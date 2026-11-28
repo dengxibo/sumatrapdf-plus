@@ -17,6 +17,7 @@
 #include "resource.h"
 
 #include <uxtheme.h>
+#include <vsstyle.h>
 #include <commctrl.h>
 
 // Windows 11 push buttons stay paper-white. On Light-Warm that reads as a bright
@@ -178,7 +179,14 @@ static LRESULT CALLBACK WarmPushButtonProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
 }
 
 static void InstallWarmPushButton(HWND hwnd) {
-    if (!IsPushButton(hwnd) || GetPropW(hwnd, kWarmPushButtonProp)) {
+    if (!IsPushButton(hwnd)) {
+        return;
+    }
+    if (auto* existing = (WarmPushButtonState*)GetPropW(hwnd, kWarmPushButtonProp)) {
+        // A theme refresh can install native painters above the shared painter.
+        RemoveWindowSubclass(hwnd, WarmPushButtonProc, kWarmPushButtonSubclassId);
+        SetWindowSubclass(hwnd, WarmPushButtonProc, kWarmPushButtonSubclassId, (DWORD_PTR)existing);
+        InvalidateRect(hwnd, nullptr, FALSE);
         return;
     }
     auto* st = AllocStruct<WarmPushButtonState>();
@@ -373,7 +381,56 @@ void AppDialogStyleEdit(HWND hwnd, bool verticallyCenter) {
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
+static LRESULT CALLBACK ThemedProgressProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, ThemedProgressProc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    bool themed = ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome();
+    bool marquee = (GetWindowLongPtrW(hwnd, GWL_STYLE) & PBS_MARQUEE) != 0;
+    if (themed && !marquee && msg == WM_ERASEBKGND) return 1;
+    if (themed && !marquee && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        PAINTSTRUCT ps{};
+        HDC dc = msg == WM_PAINT ? BeginPaint(hwnd, &ps) : (HDC)wp;
+        Rect client = ClientRect(hwnd);
+        if (dc && client.dx > 0 && client.dy > 0) {
+            DoubleBuffer buffer(hwnd, client);
+            RECT track = ToRECT(client);
+            ScopedGdiObj<HBRUSH> background(CreateSolidBrush(ThemeWindowControlBackgroundColor()));
+            FillRect(buffer.GetDC(), &track, background);
+            PBRANGE range{};
+            SendMessageW(hwnd, PBM_GETRANGE, 0, (LPARAM)&range);
+            int position = (int)SendMessageW(hwnd, PBM_GETPOS, 0, 0);
+            if (range.iHigh > range.iLow && position > range.iLow) {
+                RECT completed = track;
+                completed.right = (LONG)((i64)client.dx * (limitValue(position, range.iLow, range.iHigh) - range.iLow) /
+                                         (range.iHigh - range.iLow));
+                int state = (int)SendMessageW(hwnd, PBM_GETSTATE, 0, 0);
+                COLORREF color = state == PBST_ERROR     ? RGB(190, 60, 48)
+                                 : state == PBST_PAUSED  ? RGB(170, 126, 24)
+                                 : IsWindowEnabled(hwnd) ? ThemeWindowLinkColor()
+                                                         : ThemeWindowTextDisabledColor();
+                ScopedGdiObj<HBRUSH> fill(CreateSolidBrush(color));
+                FillRect(buffer.GetDC(), &completed, fill);
+            }
+            buffer.Flush(dc, msg == WM_PAINT ? &ps.rcPaint : nullptr);
+        }
+        if (msg == WM_PAINT) EndPaint(hwnd, &ps);
+        return 0;
+    }
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == PBM_SETPOS || msg == PBM_DELTAPOS || msg == PBM_SETRANGE || msg == PBM_SETRANGE32 ||
+        msg == PBM_SETSTATE || msg == WM_ENABLE || msg == WM_THEMECHANGED)
+        InvalidateRect(hwnd, nullptr, FALSE);
+    return result;
+}
+
 static BOOL CALLBACK SyncWarmPushButton(HWND child, LPARAM warm) {
+    WCHAR className[64]{};
+    if (GetClassNameW(child, className, dimof(className)) && str::EqI(className, PROGRESS_CLASSW)) {
+        SetWindowSubclass(child, ThemedProgressProc, 0xA123, 0);
+        InvalidateRect(child, nullptr, FALSE);
+    }
     // Dropdown faces share one painter in all four themes, including White.
     // Theme tokens supply the colors; only push-button treatment is Warm-only.
     InstallWarmCombo(child);
@@ -435,7 +492,8 @@ static COLORREF WarmComboPageColor(HWND hwnd) {
     if (GetClassNameW(parent, cls, dimof(cls)) > 0 && str::EqI(cls, WC_TREEVIEWW)) {
         return ThemeSidebarBackgroundColor();
     }
-    if (GetClassNameW(parent, cls, dimof(cls)) > 0 && str::EqI(cls, L"SumatraWgDefaultWinClass")) {
+    if (GetClassNameW(parent, cls, dimof(cls)) > 0 &&
+        (str::EqI(cls, L"SumatraWgDefaultWinClass") || str::EqI(cls, L"#32770"))) {
         page = ThemeWindowControlBackgroundColor();
     }
     return page;
@@ -1013,6 +1071,91 @@ static void InstallWarmCombo(HWND hwnd) {
     InvalidateRect(hwnd, nullptr, TRUE);
 }
 
+static void PaintWarmCheckbox(HWND hwnd, HDC dc) {
+    Rect client = ClientRect(hwnd);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = client.dx;
+    info.bmiHeader.biHeight = -client.dy;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HDC memory = CreateCompatibleDC(dc);
+    if (!bitmap || !memory) {
+        if (bitmap) DeleteObject(bitmap);
+        if (memory) DeleteDC(memory);
+        DefSubclassProc(hwnd, WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT);
+        return;
+    }
+    HGDIOBJ old = SelectObject(memory, bitmap);
+    RECT rect{0, 0, client.dx, client.dy};
+    ScopedGdiObj<HBRUSH> background(CreateSolidBrush(AppDialogPanelBackgroundColor()));
+    FillRect(memory, &rect, background);
+    // Keep the native glyph, label, focus cue and all native interaction states.
+    DefSubclassProc(hwnd, WM_PRINTCLIENT, (WPARAM)memory, PRF_CLIENT);
+    GdiFlush();
+    SIZE glyph{DpiScale(hwnd, 13), DpiScale(hwnd, 13)};
+    HTHEME theme = OpenThemeData(hwnd, L"Button");
+    if (theme) {
+        UINT type = (UINT)GetWindowLongPtrW(hwnd, GWL_STYLE) & BS_TYPEMASK;
+        int part = (type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON) ? BP_RADIOBUTTON : BP_CHECKBOX;
+        GetThemePartSize(theme, memory, part, CBS_UNCHECKEDNORMAL, nullptr, TS_TRUE, &glyph);
+        CloseThemeData(theme);
+    }
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    int left = (style & BS_LEFTTEXT) ? client.dx - glyph.cx : 0;
+    int top = (client.dy - glyph.cy) / 2;
+    COLORREF paper = ThemeWindowControlBackgroundColor();
+    auto* pixels = (DWORD*)bits;
+    for (int y = std::max(0, top); y < std::min(client.dy, top + (int)glyph.cy); y++) {
+        for (int x = std::max(0, left); x < std::min(client.dx, left + (int)glyph.cx); x++) {
+            DWORD& pixel = pixels[y * client.dx + x];
+            int b = pixel & 255, g = (pixel >> 8) & 255, r = (pixel >> 16) & 255;
+            int low = std::min(r, std::min(g, b)), high = std::max(r, std::max(g, b));
+            if (low < 210 || high - low > 8) continue;
+            // Tint light gray interiors as well as pure white.
+            auto tint = [](int value, int target) { return value * target / 255; };
+            pixel = (pixel & 0xff000000) | ((DWORD)tint(r, GetRValue(paper)) << 16) |
+                    ((DWORD)tint(g, GetGValue(paper)) << 8) | (DWORD)tint(b, GetBValue(paper));
+        }
+    }
+    BitBlt(dc, 0, 0, client.dx, client.dy, memory, 0, 0, SRCCOPY);
+    SelectObject(memory, old);
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+}
+
+static LRESULT CALLBACK WarmCheckboxProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    bool painting = msg == WM_PAINT || msg == WM_PRINTCLIENT || msg == WM_ERASEBKGND;
+    bool unchecked = painting && DefSubclassProc(hwnd, BM_GETCHECK, 0, 0) == BST_UNCHECKED;
+    if (ThemeUsesEyeCareChrome() && unchecked) {
+        if (msg == WM_ERASEBKGND) return 1;
+        if (msg == WM_PAINT) {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            Rect rect = ClientRect(hwnd);
+            if (rect.dx > 0 && rect.dy > 0) {
+                DoubleBuffer buffer(hwnd, rect);
+                PaintWarmCheckbox(hwnd, buffer.GetDC());
+                buffer.Flush(dc, &ps.rcPaint);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        if (msg == WM_PRINTCLIENT) {
+            PaintWarmCheckbox(hwnd, (HDC)wp);
+            return 0;
+        }
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, WarmCheckboxProc, id);
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == BM_SETCHECK || msg == BM_SETSTATE || msg == WM_ENABLE || msg == WM_SETFOCUS || msg == WM_KILLFOCUS ||
+        msg == WM_UPDATEUISTATE)
+        InvalidateRect(hwnd, nullptr, FALSE);
+    return result;
+}
+
 void AppDialogSyncWarmPushButtons(HWND hwnd) {
     if (!hwnd) {
         return;
@@ -1021,6 +1164,23 @@ void AppDialogSyncWarmPushButtons(HWND hwnd) {
     // system push-button rim (Delete / Export / Save / Options OK).
     bool paintPush = ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome();
     EnumChildWindows(hwnd, SyncWarmPushButton, paintPush ? 1 : 0);
+    EnumChildWindows(
+        hwnd,
+        [](HWND child, LPARAM) -> BOOL {
+            WCHAR cls[32]{};
+            if (GetClassNameW(child, cls, dimof(cls)) <= 0 || !str::EqI(cls, L"Button")) return TRUE;
+            UINT type = (UINT)GetWindowLongPtrW(child, GWL_STYLE) & BS_TYPEMASK;
+            if (type != BS_CHECKBOX && type != BS_AUTOCHECKBOX && type != BS_3STATE && type != BS_AUTO3STATE &&
+                type != BS_RADIOBUTTON && type != BS_AUTORADIOBUTTON)
+                return TRUE;
+            if (ThemeUsesEyeCareChrome())
+                SetWindowSubclass(child, WarmCheckboxProc, 0xA122, 0);
+            else
+                RemoveWindowSubclass(child, WarmCheckboxProc, 0xA122);
+            InvalidateRect(child, nullptr, FALSE);
+            return TRUE;
+        },
+        0);
 }
 
 void AppDialogFonts::CreateForHwnd(HWND hwnd) {
@@ -1187,8 +1347,13 @@ void AppDialogUseStandardControls(HWND hwnd, bool registerForTheme) {
                 RegisterAppDialogForTheme(
                     hwnd,
                     [](HWND dialog, void*) {
-                        AppDialogApplyChrome(dialog);
-                        RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+                        if (gWarmColorPreview) {
+                            AppDialogRefreshPalette(dialog);
+                            RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
+                        } else {
+                            AppDialogApplyChrome(dialog);
+                            RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+                        }
                     },
                     nullptr);
             }
@@ -1200,6 +1365,18 @@ void AppDialogUseStandardControls(HWND hwnd, bool registerForTheme) {
     data->control = CreateSolidBrush(ThemeWindowControlBackgroundColor());
     RemoveWindowSubclass(hwnd, StandardDialogControlsProc, 0xA121);
     SetWindowSubclass(hwnd, StandardDialogControlsProc, 0xA121, (DWORD_PTR)data);
+}
+
+void AppDialogRefreshPalette(HWND hwnd) {
+    auto data = (StandardDialogControls*)GetPropW(hwnd, L"SumatraStandardDialogControls");
+    if (data) {
+        DeleteObject(data->panel);
+        data->panel = CreateSolidBrush(AppDialogPanelBackgroundColor());
+        DeleteObject(data->control);
+        data->control = CreateSolidBrush(ThemeWindowControlBackgroundColor());
+    }
+    UpdateWindowCaptionTheme(hwnd);
+    AppDialogSyncWarmPushButtons(hwnd);
 }
 
 void AppDialogApplyChrome(HWND hwnd) {

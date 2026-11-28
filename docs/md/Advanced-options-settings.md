@@ -263,6 +263,9 @@ TabFontSize = 0
 ; (introduced in version 3.8)
 TabBarHeight = 0
 
+; Light-Warm color intensity from 0 to 100
+LightWarmIntensity = 50
+
 ; Valid themes: Light-Warm, Light-White, System, Dark-Dracula, Dark-Black
 ; (introduced in version 3.5)
 Theme = 

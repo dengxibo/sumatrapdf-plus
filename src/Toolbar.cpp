@@ -1107,6 +1107,7 @@ static void ConfigureToolbarColors(HWND hwndToolbar) {
     cs.clrBtnHighlight = bgCol;
     cs.clrBtnShadow = bgCol;
     SendMessageW(hwndToolbar, TB_SETCOLORSCHEME, 0, (LPARAM)&cs);
+    ThemeTooltip((HWND)SendMessageW(hwndToolbar, TB_GETTOOLTIPS, 0, 0));
 }
 
 static bool IsToolbarSeparatorAtIndex(HWND hwnd, int idx, TBBUTTON* outTb) {

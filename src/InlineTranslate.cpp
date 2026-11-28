@@ -1675,12 +1675,9 @@ static void ResizePopupHeight(InlineTranslatePopup* p, int dy) {
 }
 
 static void SyncEditScrollbar(HWND edit, int contentH, int visibleH) {
-    // Docked RichEdit keeps a stable gutter even for a short response. Repeated
-    // hide/show calls recalculate its non-client area while text is streaming.
-    if (GetWindowLongPtrW(edit, GWL_STYLE) & ES_DISABLENOSCROLL) {
-        return;
-    }
-    ShowScrollBar(edit, SB_VERT, contentH > visibleH);
+    bool needed = contentH > visibleH;
+    bool shown = (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VSCROLL) != 0;
+    if (needed != shown) ShowScrollBar(edit, SB_VERT, needed);
 }
 
 // Prefer the DPI we chose for this monitor. GetDpiForWindow still reports the
@@ -1900,7 +1897,6 @@ static void LayoutAskSidebar(InlineTranslatePopup* p) {
     int lineH = FontLineHeight(h, p->font);
     HFONT reading = p->bodyFont ? p->bodyFont : p->font;
     int readLine = FontLineHeight(h, reading);
-    int scrollW = GetSystemMetrics(SM_CXVSCROLL);
     if (p->docked) EnsureChatCfg(p);
     bool aiOk = p->docked ? AiTocApiIsConfigured(p->chatCfg) : InlineTranslateAiApiIsConfigured();
     bool showChat = p->turns.Size() > 0 || p->asking;
@@ -1950,7 +1946,7 @@ static void LayoutAskSidebar(InlineTranslatePopup* p) {
         int inset = padX;
         int chatW = std::max(1, rc.dx - inset);
         p->chatRc = Rect(0, y, rc.dx, chatH);
-        int textW = std::max(1, chatW - scrollW - Px(h, 10));
+        int textW = std::max(1, chatW - Px(h, 10));
         int textH = p->chatIsRich ? MeasureRichHeight(p->hwndChat, textW)
                                   : MeasureTextHeight(h, reading, ChatDisplayTextTemp(p), textW);
         MoveWindow(p->hwndChat, inset, y, chatW, std::max(1, chatH), TRUE);
@@ -2728,34 +2724,36 @@ static void ApplyPopupTheme(InlineTranslatePopup* p) {
     }
     p->fieldBrush = CreateSolidBrush(FloatingPopupFieldBg());
     p->chatBrush = CreateSolidBrush(ChatContentBg(p));
-    ApplyEditTheme(p->hwndTrans, false);
-    if (!p->docked && p->hwndTrans) {
-        StripEditFrame(p->hwndTrans);
-        if (DynSetWindowTheme) {
-            DynSetWindowTheme(p->hwndTrans, L"", L"");
+    if (!gWarmColorPreview) {
+        ApplyEditTheme(p->hwndTrans, false);
+        if (!p->docked && p->hwndTrans) {
+            StripEditFrame(p->hwndTrans);
+            if (DynSetWindowTheme) {
+                DynSetWindowTheme(p->hwndTrans, L"", L"");
+            }
+            if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
+                DarkMode::setDarkScrollBar(p->hwndTrans);
+            }
         }
-        if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
-            DarkMode::setDarkScrollBar(p->hwndTrans);
-        }
+        if (p->docked) {
+            SyncSidebarScrollbarTheme(p->hwndChat);
+            // Global DarkMode::setChildCtrlsTheme adds WS_BORDER/CLIENTEDGE to
+            // RichEdit on every switch. Restore the intended borderless style
+            // after theming, before rebuilding content and scrollbar geometry.
+            StripEditFrame(p->hwndChat);
+        } else
+            ApplyEditTheme(p->hwndChat, p->chatIsRich);
+        if (p->docked) {
+            StripEditFrame(p->hwndInput);
+            SyncSidebarScrollbarTheme(p->hwndInput);
+        } else
+            ApplyEditTheme(p->hwndInput, false);
     }
-    if (p->docked) {
-        SyncSidebarScrollbarTheme(p->hwndChat);
-        // Global DarkMode::setChildCtrlsTheme adds WS_BORDER/CLIENTEDGE to
-        // RichEdit on every switch. Restore the intended borderless style
-        // after theming, before rebuilding content and scrollbar geometry.
-        StripEditFrame(p->hwndChat);
-    } else
-        ApplyEditTheme(p->hwndChat, p->chatIsRich);
-    if (p->docked) {
-        StripEditFrame(p->hwndInput);
-        SyncSidebarScrollbarTheme(p->hwndInput);
-    } else
-        ApplyEditTheme(p->hwndInput, false);
     if (p->chatIsRich) {
         SendMessageW(p->hwndChat, EM_SETBKGNDCOLOR, 0, (LPARAM)ChatContentBg(p));
         // colors live in the RTF color table
         RebuildChatView(p);
-        if (IsWindowVisible(p->hwnd) || p->deferPaint) {
+        if (!gWarmColorPreview && (IsWindowVisible(p->hwnd) || p->deferPaint)) {
             LayoutPopup(p);
         }
     }
@@ -2827,6 +2825,11 @@ static void ThawPopupRedraw(InlineTranslatePopup* p) {
 }
 
 void RefreshInlineTranslatePopupTheme() {
+    if (gWarmColorPreview) {
+        ApplyPopupTheme(gPopup);
+        ApplyPopupTheme(gAsk);
+        return;
+    }
     if (gPopup) {
         bool live = gPopup->hwnd && (GetWindowLongPtrW(gPopup->hwnd, GWL_STYLE) & WS_VISIBLE);
         if (live) {
@@ -3220,8 +3223,7 @@ static bool TestChatStreaming() {
     defer {
         DestroyWindow(parent);
     };
-    HWND chat = CreateWindowExW(0, MSFTEDIT_CLASS, L"",
-                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_DISABLENOSCROLL | ES_READONLY,
+    HWND chat = CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY,
                                 12, 12, 380, 240, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!chat) return false;
     SendMessageW(chat, EM_SETTARGETDEVICE, 0, 0);
@@ -3306,8 +3308,7 @@ static bool TestChatStreaming() {
         LONG_PTR style = GetWindowLongPtrW(chat, GWL_STYLE);
         ok = ok && EqualRect(&initial, &current) && before.x == after.x && before.y == after.y &&
              barBefore.nPos == barAfter.nPos && selection.cpMin == restored.cpMin &&
-             selection.cpMax == restored.cpMax && (style & (WS_VISIBLE | WS_VSCROLL)) == (WS_VISIBLE | WS_VSCROLL) &&
-             !(style & WS_HSCROLL);
+             selection.cpMax == restored.cpMax && (style & WS_VISIBLE) != 0 && !(style & WS_HSCROLL);
         if (chunk == 20) {
             // Simulate reading older text and selecting a passage while the
             // reply continues to grow beyond the visible control.
@@ -3317,7 +3318,26 @@ static bool TestChatStreaming() {
             SendMessageW(chat, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
         }
     }
-    return ok;
+    // Exercise the native scrollbar across short, overflowing and cleared replies.
+    for (auto& turn : popup.turns) turn.Free();
+    popup.turns.Reset();
+    ChatTurn shortReply;
+    shortReply.role = str::Dup("assistant");
+    shortReply.content = str::Dup("Short reply.");
+    popup.turns.Append(shortReply);
+    popup.chatFollowTail = true;
+    RefreshStreamingChatView(&popup);
+    bool shortHidden = (GetWindowLongPtrW(chat, GWL_STYLE) & WS_VSCROLL) == 0;
+    StrBuilder longReply;
+    for (int i = 0; i < 100; i++) longReply.Append("A long reply needs scrolling.\n\n");
+    str::ReplaceWithCopy(&popup.turns.Last().content, longReply.Get());
+    RefreshStreamingChatView(&popup);
+    bool longShown = (GetWindowLongPtrW(chat, GWL_STYLE) & WS_VSCROLL) != 0;
+    str::ReplaceWithCopy(&popup.turns.Last().content, "");
+    RefreshStreamingChatView(&popup);
+    bool emptyHidden = (GetWindowLongPtrW(chat, GWL_STYLE) & WS_VSCROLL) == 0;
+    printf("AI chat scrollbar: short=%d, long=%d, cleared=%d\n", shortHidden, longShown, emptyHidden);
+    return ok && shortHidden && longShown && emptyHidden;
 }
 
 bool TestAskAiChatLayout() {
@@ -3585,13 +3605,14 @@ static InlineTranslatePopup* CreatePopup(MainWindow* win, bool docked) {
                                      CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, p->hwnd, nullptr, inst,
                                      nullptr);
         if (p->hwndTip) {
+            ThemeTooltip(p->hwndTip);
             int maxTip = Px(p->hwnd, 220);
             SendMessageW(p->hwndTip, TTM_SETMAXTIPWIDTH, 0, maxTip);
         }
     }
     static HMODULE richEditLib = LoadLibraryW(L"Msftedit.dll");
     if (richEditLib) {
-        DWORD chatStyle = roStyle | (docked ? ES_DISABLENOSCROLL : 0);
+        DWORD chatStyle = roStyle;
         p->hwndChat = CreateWindowExW(0, MSFTEDIT_CLASS, L"", chatStyle, 0, 0, 0, 0, p->hwnd, nullptr, inst, nullptr);
     }
     p->chatIsRich = p->hwndChat != nullptr;

@@ -35,6 +35,7 @@ MenuThemeColors ThemeMenuColors();
 COLORREF ThemeThumbnailBackgroundColor();
 COLORREF ThemeThumbnailBorderColor();
 COLORREF ThemeWindowBackgroundColor();
+COLORREF ThemeWarmPageBackgroundColor();
 COLORREF ThemeWindowTextColor();
 COLORREF ThemeReadingTextColor();
 COLORREF ThemeWindowTextDisabledColor();
@@ -71,9 +72,12 @@ bool IsCurrentThemeDefault();
 void UpdateWindowCaptionTheme(HWND hwnd);
 COLORREF AccentColor(COLORREF col, int light, int dark = 0);
 
+void ThemeTooltip(HWND hwnd);
 void FreeThemes();
 bool UseDarkModeLib();
 
 extern int gFirstSetThemeCmdId;
 extern int gLastSetThemeCmdId;
 extern int gCurrSetThemeCmdId;
+
+extern bool gWarmColorPreview;

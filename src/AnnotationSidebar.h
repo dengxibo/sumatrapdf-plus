@@ -606,6 +606,18 @@ struct AnnotNoteEdit : Edit {
         COLORREF innerShadow = RGB(214, 214, 214);
         COLORREF highlight = RGB(255, 255, 255);
         COLORREF innerHi = RGB(250, 250, 250);
+        if (ThemeUsesEyeCareChrome()) {
+            COLORREF panel = ThemeWindowControlBackgroundColor();
+            auto tint = [panel](COLORREF toward, int amount) {
+                auto mix = [amount](int from, int to) { return (from * (100 - amount) + to * amount + 50) / 100; };
+                return RGB(mix(GetRValue(panel), GetRValue(toward)), mix(GetGValue(panel), GetGValue(toward)),
+                           mix(GetBValue(panel), GetBValue(toward)));
+            };
+            shadow = tint(ThemeWindowTextColor(), 28);
+            innerShadow = tint(ThemeWindowTextColor(), 12);
+            highlight = tint(RGB(255, 255, 255), 20);
+            innerHi = tint(RGB(255, 255, 255), 10);
+        }
         auto fill = [&](int x, int y, int dx, int dy, COLORREF c) {
             if (dx <= 0 || dy <= 0) {
                 return;
@@ -1032,6 +1044,7 @@ struct AnnotResetButton : Wnd {
                               CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, created, nullptr,
                               GetModuleHandle(nullptr), nullptr);
         if (tip) {
+            ThemeTooltip(tip);
             TOOLINFOW info{};
             info.cbSize = sizeof(info);
             info.uFlags = TTF_IDISHWND | TTF_SUBCLASS | TTF_TRANSPARENT;

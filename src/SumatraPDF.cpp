@@ -4234,6 +4234,26 @@ static void SyncCanvasScrollBarTheme(MainWindow* win) {
     }
 }
 
+void UpdateAfterWarmColorPreview() {
+    UpdateDocumentColors(false, false);
+    for (MainWindow* win : gWindows) {
+        DeleteObject(win->brControlBgColor);
+        win->brControlBgColor = CreateSolidBrush(ThemeChromeBackgroundColor());
+        UpdateToolbarAfterThemeChange(win);
+        UpdateFindWindowTheme(win);
+        UpdateControlsColors(win);
+        dwm::SetWindowCaptionColors(win->hwndFrame, ThemeChromeBackgroundColor(), ThemeWindowTextColor());
+        UpdateWindowFrameBorderColor(win);
+        if (DisplayModel* dm = win->AsFixed()) dm->RenderVisibleParts();
+        RedrawWindow(win->hwndFrame, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+    }
+    RefreshAllAppDialogsTheme();
+    RefreshEditAnnotationsWindowsTheme();
+    RefreshEbookAnnotationsWindowsTheme();
+    RefreshInlineTranslatePopupTheme();
+    FinishInlineTranslatePopupTheme();
+}
+
 void UpdateAfterThemeChange() {
     auto themeStart = TimeGet();
     // Theme changes touch the toolbar, rebars, sidebars, canvas background and
@@ -4245,8 +4265,9 @@ void UpdateAfterThemeChange() {
     // WS_VISIBLE and breaks taskbar/sidebar visibility decisions.
     HWND frozenFrame = nullptr;
     HWND foreground = GetForegroundWindow();
+    HWND foregroundOwner = foreground ? GetAncestor(foreground, GA_ROOTOWNER) : nullptr;
     for (auto win : gWindows) {
-        if (win->hwndFrame == foreground || IsChild(win->hwndFrame, foreground)) {
+        if (win->hwndFrame == foreground || win->hwndFrame == foregroundOwner || IsChild(win->hwndFrame, foreground)) {
             frozenFrame = win->hwndFrame;
             break;
         }
@@ -5661,7 +5682,10 @@ static void RepaintCanvasAfterTabSwitch(MainWindow* win, bool discardEbookTiles)
         gRenderCache->CancelRendering(dm);
         EngineBase* engine = dm->GetEngine();
         if (discardEbookTiles && engine && IsReflowableEbookEngine(engine)) {
-            gRenderCache->FreeForDisplayModel(dm);
+            if (gWarmColorPreview)
+                gRenderCache->KeepForColorTransition(dm);
+            else
+                gRenderCache->FreeForDisplayModel(dm);
             dm->RepaintDisplay();
         } else {
             gRenderCache->KeepForDisplayModel(dm, dm);
@@ -6484,7 +6508,10 @@ void UpdateDocumentColors(bool rerender, bool updateReflowDocuments) {
             }
             EngineMupdfInvalidateDarkMode(dm->GetEngine());
             gRenderCache->CancelRendering(dm);
-            gRenderCache->FreeForDisplayModel(dm);
+            if (gWarmColorPreview)
+                gRenderCache->KeepForColorTransition(dm);
+            else
+                gRenderCache->FreeForDisplayModel(dm);
         }
     }
 

@@ -31,6 +31,134 @@ bool UseDarkModeLib() {
     return gUseDarkModeLib;
 }
 
+static LRESULT CALLBACK WarmTooltipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, WarmTooltipProc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    bool showing = msg == WM_SHOWWINDOW && wp;
+    if (msg == WM_WINDOWPOSCHANGING && lp) {
+        showing |= (((WINDOWPOS*)lp)->flags & SWP_SHOWWINDOW) != 0;
+    }
+    if (ThemeUsesEyeCareChrome() && (showing || msg == WM_THEMECHANGED)) {
+        ThemeTooltip(hwnd);
+    }
+    return result;
+}
+
+void ThemeTooltip(HWND hwnd) {
+    static bool applying = false;
+    if (!hwnd || applying) return;
+    applying = true;
+    if (ThemeUsesEyeCareChrome())
+        SetWindowSubclass(hwnd, WarmTooltipProc, 0x5754, 0);
+    else
+        RemoveWindowSubclass(hwnd, WarmTooltipProc, 0x5754);
+    // Visual styles ignore TTM_SETTIPBKCOLOR. Native classic drawing accepts
+    // the palette and retains standard tooltip sizing and behavior.
+    if (ThemeUsesEyeCareChrome()) {
+        SetWindowTheme(hwnd, L"", L"");
+        SendMessageW(hwnd, TTM_SETTIPBKCOLOR, ThemeWindowControlBackgroundColor(), 0);
+        SendMessageW(hwnd, TTM_SETTIPTEXTCOLOR, ThemeWindowTextColor(), 0);
+    } else if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
+        DarkMode::setDarkTooltips(hwnd, static_cast<int>(DarkMode::ToolTipsType::tooltip));
+    } else {
+        SetWindowTheme(hwnd, nullptr, nullptr);
+        SendMessageW(hwnd, TTM_SETTIPBKCOLOR, GetSysColor(COLOR_INFOBK), 0);
+        SendMessageW(hwnd, TTM_SETTIPTEXTCOLOR, GetSysColor(COLOR_INFOTEXT), 0);
+    }
+    applying = false;
+}
+
+// The legacy IMM composition surface is a separate window, not the edit's
+// client area. Keep its native text/layout/IME handling and tint only its raster.
+static LRESULT CALLBACK WarmImeCompositionProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, WarmImeCompositionProc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (msg != WM_PAINT || !ThemeUsesEyeCareChrome()) return DefSubclassProc(hwnd, msg, wp, lp);
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    int width = rc.right, height = rc.bottom;
+    if (width <= 0 || height <= 0) return DefSubclassProc(hwnd, msg, wp, lp);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HDC memory = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!memory || !bitmap || !bits) {
+        if (bitmap) DeleteObject(bitmap);
+        if (memory) DeleteDC(memory);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    HGDIOBJ old = SelectObject(memory, bitmap);
+    // This system window does not implement WM_PRINTCLIENT. Let it render
+    // normally, then recolor its small client surface within the same paint.
+    InvalidateRect(hwnd, nullptr, FALSE);
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    HDC dc = GetDC(hwnd);
+    if (!dc || !BitBlt(memory, 0, 0, width, height, dc, 0, 0, SRCCOPY)) {
+        if (dc) ReleaseDC(hwnd, dc);
+        SelectObject(memory, old);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        return result;
+    }
+    GdiFlush();
+    COLORREF fill = ThemeWindowControlBackgroundColor();
+    DWORD* pixels = (DWORD*)bits;
+    for (int i = 0; i < width * height; i++) {
+        DWORD pixel = pixels[i];
+        int r = (pixel >> 16) & 255, g = (pixel >> 8) & 255, b = pixel & 255;
+        int low = std::min(r, std::min(g, b)), high = std::max(r, std::max(g, b));
+        if (high - low > 12) continue;
+        pixels[i] = (pixel & 0xff000000) | ((DWORD)(r * GetRValue(fill) / 255) << 16) |
+                    ((DWORD)(g * GetGValue(fill) / 255) << 8) | (DWORD)(b * GetBValue(fill) / 255);
+    }
+    BitBlt(dc, 0, 0, width, height, memory, 0, 0, SRCCOPY);
+    ReleaseDC(hwnd, dc);
+    SelectObject(memory, old);
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+    return result;
+}
+
+static BOOL CALLBACK ThemeImeCompositionWindow(HWND hwnd, LPARAM) {
+    WCHAR cls[80];
+    if (GetClassNameW(hwnd, cls, dimof(cls)) && lstrcmpiW(cls, L"MSCTFIME Composition") == 0) {
+        SetWindowSubclass(hwnd, WarmImeCompositionProc, 0x5749, 0);
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    return TRUE;
+}
+
+static LRESULT CALLBACK WarmImeMessageHook(int code, WPARAM wp, LPARAM lp) {
+    if (code >= 0 && ThemeUsesEyeCareChrome()) {
+        auto message = (CWPRETSTRUCT*)lp;
+        if (message->message == WM_IME_STARTCOMPOSITION || message->message == WM_IME_COMPOSITION) {
+            EnumThreadWindows(GetCurrentThreadId(), ThemeImeCompositionWindow, 0);
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+static void InstallWarmImeTheme() {
+    static HHOOK hook = nullptr;
+    if (!hook) hook = SetWindowsHookExW(WH_CALLWNDPROCRET, WarmImeMessageHook, nullptr, GetCurrentThreadId());
+}
+static BOOL CALLBACK RefreshTooltipTheme(HWND hwnd, LPARAM) {
+    WCHAR className[64];
+    if (GetClassNameW(hwnd, className, dimof(className)) && lstrcmpiW(className, TOOLTIPS_CLASSW) == 0) {
+        ThemeTooltip(hwnd);
+    }
+    return TRUE;
+}
 /*
 preserve those translations:
 _TRN("Set theme 'Light-Warm'")
@@ -73,7 +201,19 @@ constexpr COLORREF kRedColor = RgbToCOLORREF(0xff0000);
 // warm eye-care palette for light mode (paper-like, less glare than pure white)
 constexpr COLORREF kColEyeCareWindowBg = RgbToCOLORREF(0xebe6da);
 constexpr COLORREF kColEyeCareControlBg = RgbToCOLORREF(0xf5f1e8);
-constexpr COLORREF kColEyeCarePageBg = RgbToCOLORREF(0xf7f3e8);
+static COLORREF WarmColor(COLORREF low, COLORREF medium, COLORREF high) {
+    int strength = gGlobalPrefs ? limitValue(gGlobalPrefs->lightWarmIntensity, 0, 100) : 50;
+    COLORREF from = strength <= 50 ? low : medium;
+    COLORREF to = strength <= 50 ? medium : high;
+    int fraction = strength <= 50 ? strength : strength - 50;
+    auto blend = [fraction](int a, int b) { return (a * (50 - fraction) + b * fraction + 25) / 50; };
+    return RGB(blend(GetRValue(from), GetRValue(to)), blend(GetGValue(from), GetGValue(to)),
+               blend(GetBValue(from), GetBValue(to)));
+}
+
+COLORREF ThemeWarmPageBackgroundColor() {
+    return WarmColor(RGB(247, 243, 232), RGB(242, 235, 204), RGB(233, 221, 166));
+}
 constexpr COLORREF kColEyeCareText = RgbToCOLORREF(0x333333);
 constexpr COLORREF kColReadingText = RgbToCOLORREF(0xe6e1d8);
 
@@ -121,7 +261,9 @@ static const char* themesTxt = R"(Themes [
 ]
 )";
 
+bool gWarmColorPreview = false;
 extern void UpdateAfterThemeChange();
+extern void UpdateAfterWarmColorPreview();
 
 int gFirstSetThemeCmdId;
 int gLastSetThemeCmdId;
@@ -386,9 +528,15 @@ void SetThemeByIndex(int themeIdx) {
     gLastSystemDark = systemDark;
     int resolvedThemeIdx = GetResolvedThemeIndex();
     bool themeChanged = (prevResolvedThemeIdx != resolvedThemeIdx) || (prevThemeIdx != themeIdx);
+    static int appliedWarmIntensity = -1;
+    int warmIntensity = limitValue(gGlobalPrefs->lightWarmIntensity, 0, 100);
+    themeChanged |= resolvedThemeIdx == kThemeIdxLightWarm && warmIntensity != appliedWarmIntensity;
+    appliedWarmIntensity = warmIntensity;
     if (themeChanged) {
         gThemeEpoch++;
     }
+    InstallWarmImeTheme();
+    EnumThreadWindows(GetCurrentThreadId(), RefreshTooltipTheme, 0);
     str::ReplaceWithCopy(&gGlobalPrefs->theme, gCurrentTheme->name);
     if (UseDarkModeLib()) {
         if (IsSystemTheme()) {
@@ -433,13 +581,19 @@ void SetThemeByIndex(int themeIdx) {
         DarkMode::calculateTreeViewStyle();
 
         if (themeChanged) {
-            UpdateAfterThemeChange();
+            if (gWarmColorPreview)
+                UpdateAfterWarmColorPreview();
+            else
+                UpdateAfterThemeChange();
         }
 
         DarkMode::setPrevTreeViewStyle();
     } else {
         if (themeChanged) {
-            UpdateAfterThemeChange();
+            if (gWarmColorPreview)
+                UpdateAfterWarmColorPreview();
+            else
+                UpdateAfterThemeChange();
         }
     }
 };
@@ -629,7 +783,7 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
         if (allowEyeCare && (!respectPdfDocColorMode || docMode == PdfDocumentColorMode::Auto ||
                              docMode == PdfDocumentColorMode::Black)) {
             text = kColEyeCareText;
-            bg = kColEyeCarePageBg;
+            bg = ThemeWarmPageBackgroundColor();
         }
         return text;
     }
@@ -647,7 +801,7 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
     // default colors
     if (!ThemeUsesDarkChrome()) {
         text = kColEyeCareText;
-        bg = kColEyeCarePageBg;
+        bg = ThemeWarmPageBackgroundColor();
         return text;
     }
 
@@ -730,10 +884,7 @@ COLORREF ThemeSidebarSeparatorColor(SidebarSeparatorState state) {
 }
 
 COLORREF ThemeControlBackgroundColor() {
-    // note: we can change it in ThemeUpdateAfterLoadSettings()
-    Theme* theme = GetResolvedTheme();
-    auto col = GetThemeCol(theme->controlBackgroundColor, kRedColor);
-    return col;
+    return ThemeWindowControlBackgroundColor();
 }
 
 // Toolbar, tabs and caption follow the application theme.
@@ -761,8 +912,7 @@ COLORREF ThemeThumbnailBorderColor() {
 }
 
 COLORREF ThemeMainWindowBackgroundColor() {
-    Theme* theme = GetResolvedTheme();
-    COLORREF bgColor = GetThemeCol(theme->backgroundColor, kRedColor);
+    COLORREF bgColor = ThemeWindowBackgroundColor();
     if (!ThemeUsesDarkChrome()) {
         // Special behavior for light theme.
         ParsedColor* bgParsed = GetPrefsColor(gGlobalPrefs->mainWindowBackground);
@@ -775,6 +925,9 @@ COLORREF ThemeMainWindowBackgroundColor() {
 
 COLORREF ThemeWindowBackgroundColor() {
     Theme* theme = GetResolvedTheme();
+    if (theme == gThemeLight) {
+        return WarmColor(kColEyeCareWindowBg, RGB(235, 230, 201), RGB(221, 209, 154));
+    }
     auto col = GetThemeCol(theme->backgroundColor, kRedColor);
     return col;
 }
@@ -821,6 +974,9 @@ COLORREF ThemeReadingTextDisabledColor() {
 
 COLORREF ThemeWindowControlBackgroundColor() {
     Theme* theme = GetResolvedTheme();
+    if (theme == gThemeLight && IsDefaultMainWinColor(GetPrefsColor(gGlobalPrefs->mainWindowBackground))) {
+        return WarmColor(kColEyeCareControlBg, RGB(245, 239, 212), RGB(239, 227, 172));
+    }
     auto col = GetThemeCol(theme->controlBackgroundColor, kRedColor);
     return col;
 }

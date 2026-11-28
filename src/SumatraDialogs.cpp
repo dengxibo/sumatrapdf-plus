@@ -2,6 +2,8 @@
    License: GPLv3 */
 
 #include "utils/BaseUtil.h"
+#include <uxtheme.h>
+#include <vsstyle.h>
 #include "utils/ScopedWin.h"
 #include "wingui/DialogSizer.h"
 #include "utils/WinUtil.h"
@@ -890,6 +892,9 @@ static const int gSettingsGeneralControls[] = {IDC_GROUP_UPDATE,
 static const int gSettingsInterfaceControls[] = {IDC_GROUP_APPEARANCE,
                                                  IDC_THEME_LABEL,
                                                  IDC_THEME,
+                                                 IDC_LIGHT_WARM_INTENSITY_LABEL,
+                                                 IDC_LIGHT_WARM_INTENSITY,
+                                                 IDC_LIGHT_WARM_RESET,
                                                  IDC_DOCUMENT_COLOR_LABEL,
                                                  IDC_DOCUMENT_COLOR,
                                                  IDC_GROUP_TOOLBAR,
@@ -1608,6 +1613,7 @@ static void AiTocAddFetchModelsTip(HWND hDlg) {
         return;
     }
     SetWindowPos(tip, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    ThemeTooltip(tip);
     SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 320);
     state->fetchTipText = str::Dup(
         ToWStrTemp(_TRA("Ask the API for model names and put the one you pick in the box. You can also type a name.")));
@@ -2039,6 +2045,34 @@ static void CloseSettingsDialog(HWND hDlg, INT_PTR result) {
     }
 }
 
+static constexpr UINT_PTR kWarmSliderPreviewTimer = 0x5753;
+static HWND gWarmSliderPreviewDialog = nullptr;
+
+static void ApplyWarmSliderPreview(HWND hDlg) {
+    KillTimer(hDlg, kWarmSliderPreviewTimer);
+    RemovePropW(hDlg, L"WarmSliderPreviewPending");
+    HWND slider = GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY);
+    if (!IsWindowEnabled(slider)) return;
+    int strength = (int)SendMessageW(slider, TBM_GETPOS, 0, 0);
+    if (gGlobalPrefs->lightWarmIntensity != strength) {
+        gGlobalPrefs->lightWarmIntensity = strength;
+        gWarmSliderPreviewDialog = hDlg;
+        gWarmColorPreview = true;
+        SetCurrentThemeFromSettings();
+        gWarmColorPreview = false;
+        gWarmSliderPreviewDialog = nullptr;
+        RedrawWindow(hDlg, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
+}
+
+static void UpdateWarmIntensityAvailability(HWND hDlg) {
+    int index = (int)SendDlgItemMessage(hDlg, IDC_THEME, CB_GETCURSEL, 0, 0);
+    bool enabled = index >= 0 && str::EqI(GetThemeName(index), "Light-Warm");
+    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled);
+    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), enabled);
+    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled);
+}
+
 static void SyncSettingsThemeCombo(HWND hDlg) {
     HWND themes = GetDlgItem(hDlg, IDC_THEME);
     if (!themes || !gGlobalPrefs || !gGlobalPrefs->theme) {
@@ -2047,9 +2081,10 @@ static void SyncSettingsThemeCombo(HWND hDlg) {
     for (int i = 0; i < GetThemeCount(); i++) {
         if (str::EqI(GetThemeName(i), gGlobalPrefs->theme)) {
             CbSetCurrentSelection(themes, i);
-            return;
+            break;
         }
     }
+    UpdateWarmIntensityAvailability(hDlg);
 }
 
 // CBS_DROPDOWN (not DROPDOWNLIST) selects edit text after theme/chrome refresh.
@@ -2084,12 +2119,90 @@ static void ClearSettingsComboEditSelections(HWND hDlg) {
 
 static void SettingsCategoryRefreshChrome(HWND category);
 
+static void PaintWarmSlider(HWND hwnd, HDC dc) {
+    RECT client{}, channel{}, thumb{};
+    GetClientRect(hwnd, &client);
+    SendMessageW(hwnd, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
+    SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
+    FillRect(dc, &client, gSettingsDialogBrushes.background);
+
+    int inset = DpiScale(hwnd, 2);
+    InflateRect(&thumb, -inset, -inset);
+    int centerY = (channel.top + channel.bottom) / 2;
+    channel.top = centerY - DpiScale(hwnd, 1);
+    channel.bottom = centerY + DpiScale(hwnd, 1);
+    COLORREF panel = AppDialogPanelBackgroundColor();
+    ScopedGdiObj<HBRUSH> rail(CreateSolidBrush(AccentColor(panel, 30)));
+    FillRect(dc, &channel, rail);
+
+    POINT mouse{};
+    GetCursorPos(&mouse);
+    ScreenToClient(hwnd, &mouse);
+    int state = TUS_NORMAL;
+    if (!IsWindowEnabled(hwnd))
+        state = TUS_DISABLED;
+    else if (GetCapture() == hwnd)
+        state = TUS_PRESSED;
+    else if (PtInRect(&thumb, mouse))
+        state = TUS_HOT;
+    else if (GetFocus() == hwnd)
+        state = TUS_FOCUSED;
+
+    HTHEME theme = OpenThemeData(hwnd, L"TRACKBAR");
+    HRESULT drawn = E_FAIL;
+    if (theme) {
+        drawn = DrawThemeBackground(theme, dc, TKP_THUMBBOTTOM, state, &thumb, nullptr);
+        CloseThemeData(theme);
+    }
+    if (FAILED(drawn)) {
+        ScopedGdiObj<HBRUSH> ink(
+            CreateSolidBrush(IsWindowEnabled(hwnd) ? ThemeWindowLinkColor() : AccentColor(panel, 38)));
+        FillRect(dc, &thumb, ink);
+    }
+    if (GetFocus() == hwnd && !(SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        InflateRect(&client, -1, -1);
+        DrawFocusRect(dc, &client);
+    }
+}
+
+static LRESULT CALLBACK WarmSliderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        Rect client = ClientRect(hwnd);
+        if (client.dx > 0 && client.dy > 0) {
+            DoubleBuffer buffer(hwnd, client);
+            PaintWarmSlider(hwnd, buffer.GetDC());
+            buffer.Flush(dc, &ps.rcPaint);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_PRINTCLIENT) {
+        PaintWarmSlider(hwnd, (HDC)wp);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, WarmSliderProc, id);
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_CAPTURECHANGED || msg == WM_LBUTTONUP || msg == WM_LBUTTONDOWN || msg == WM_MOUSEMOVE ||
+        msg == WM_ENABLE || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_UPDATEUISTATE || msg == TBM_SETPOS) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    return result;
+}
+
 static void SettingsDialogThemeRefresh(HWND hwnd, void*) {
     if (!hwnd || !IsWindow(hwnd)) {
         return;
     }
     gSettingsDialogBrushes.Destroy();
     gSettingsDialogBrushes.Create();
+    if (hwnd == gWarmSliderPreviewDialog) {
+        AppDialogRefreshPalette(hwnd);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        return;
+    }
     AppDialogApplyChrome(hwnd);
     SettingsCategoryRefreshChrome(GetDlgItem(hwnd, IDC_SETTINGS_CATEGORY));
     EnumChildWindows(hwnd, SoftenSettingsInputTheme, 0);
@@ -2610,6 +2723,13 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_LAZY_LOADING, _TRA("&Lazy-load inactive tabs"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_APPEARANCE, _TRA("Appearance"));
             HwndSetDlgItemText(hDlg, IDC_THEME_LABEL, _TRA("&Theme:"));
+            HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_RESET, _TRA("Reset"));
+            HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL, _TRA("Light-Warm intensity:"));
+            SetWindowSubclass(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), WarmSliderProc, 1, 0);
+            SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+            SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETPOS, TRUE,
+                               limitValue(prefs->lightWarmIntensity, 0, 100));
+            UpdateWarmIntensityAvailability(hDlg);
             HwndSetDlgItemText(hDlg, IDC_DOCUMENT_COLOR_LABEL, _TRA("Default document &colors:"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_TOOLBAR, _TRA("Tabs and toolbar"));
             HwndSetDlgItemText(hDlg, IDC_TAB_FONT_SIZE_LABEL, _TRA("Tab fo&nt size (0 = auto, 6-72):"));
@@ -2895,6 +3015,9 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             break;
         }
 
+        case WM_ERASEBKGND:
+            return AppDialogHandleEraseBkgnd(wp, hDlg, gSettingsDialogBrushes.background);
+
         case WM_CTLCOLORDLG:
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN:
@@ -2935,6 +3058,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             RemovePropW(hDlg, kAiTocSettingsStateProp);
             gSettingsCategoryHover = -1;
             gSettingsDialogBrushes.Destroy();
+            KillTimer(hDlg, kWarmSliderPreviewTimer);
+            RemovePropW(hDlg, L"WarmSliderPreviewPending");
             UnregisterAppDialogForTheme(hDlg);
             if (GetCurrentModelessDialog() == hDlg) {
                 SetCurrentModelessDialog(nullptr);
@@ -2944,14 +3069,47 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             }
             break;
 
+        case WM_TIMER:
+            if (wp == kWarmSliderPreviewTimer) {
+                ApplyWarmSliderPreview(hDlg);
+                return TRUE;
+            }
+            break;
+
+        case WM_HSCROLL:
+            if (lp && (HWND)lp == GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY)) {
+                InvalidateRect((HWND)lp, nullptr, FALSE);
+                if (LOWORD(wp) == TB_ENDTRACK) {
+                    ApplyWarmSliderPreview(hDlg);
+                } else {
+                    if (!GetPropW(hDlg, L"WarmSliderPreviewPending") &&
+                        SetTimer(hDlg, kWarmSliderPreviewTimer, 65, nullptr)) {
+                        SetPropW(hDlg, L"WarmSliderPreviewPending", (HANDLE)1);
+                    }
+                }
+                return TRUE;
+            }
+            break;
+
         case WM_COMMAND:
             switch (LOWORD(wp)) {
+                case IDC_LIGHT_WARM_RESET:
+                    SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETPOS, TRUE, 50);
+                    ApplyWarmSliderPreview(hDlg);
+                    return TRUE;
+                case IDC_THEME:
+                    if (HIWORD(wp) == CBN_SELCHANGE) {
+                        UpdateWarmIntensityAvailability(hDlg);
+                        return TRUE;
+                    }
+                    break;
                 case IDC_EBOOK_LATIN_FONT:
                 case IDC_EBOOK_CJK_FONT:
                     EbookFontComboCommand((HWND)lp, HIWORD(wp));
                     return TRUE;
 
                 case IDOK: {
+                    if (GetPropW(hDlg, L"WarmSliderPreviewPending")) ApplyWarmSliderPreview(hDlg);
                     prefs = (GlobalPrefs*)GetWindowLongPtr(hDlg, GWLP_USERDATA);
                     BOOL wheelLinesOk = FALSE;
                     int wheelLines = (int)GetDlgItemInt(hDlg, IDC_WHEEL_SCROLL_LINES, &wheelLinesOk, FALSE);
@@ -3338,6 +3496,7 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
         return IDCANCEL;
     }
 
+    int warmIntensityBefore = prefs->lightWarmIntensity;
     gSettingsDialogResult = IDCANCEL;
     // Modeless create + local pump: keep the owner enabled so the toolbar
     // light/dark theme toggle stays clickable while Options is open.
@@ -3378,6 +3537,10 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
         SetCurrentModelessDialog(nullptr);
     }
     gSettingsDialogHwnd = nullptr;
+    if (gSettingsDialogResult != IDOK && gGlobalPrefs->lightWarmIntensity != warmIntensityBefore) {
+        gGlobalPrefs->lightWarmIntensity = warmIntensityBefore;
+        SetCurrentThemeFromSettings();
+    }
     return gSettingsDialogResult;
 }
 

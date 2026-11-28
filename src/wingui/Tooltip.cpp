@@ -134,11 +134,7 @@ void Tooltip::UpdateTheme() {
     if (!hwnd) {
         return;
     }
-    if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
-        DarkMode::setDarkTooltips(hwnd, static_cast<int>(DarkMode::ToolTipsType::tooltip));
-    } else {
-        SetWindowTheme(hwnd, nullptr, nullptr);
-    }
+    ThemeTooltip(hwnd);
 }
 
 HWND Tooltip::Create(const CreateArgs& args) {

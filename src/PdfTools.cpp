@@ -354,7 +354,8 @@ void ShowPdfBakeDialog(MainWindow* win) {
         DarkMode::setDarkWndSafe(hwnd);
         DarkMode::setWindowEraseBgSubclass(hwnd);
     }
-    UpdateWindowCaptionTheme(hwnd);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
 }
@@ -628,7 +629,8 @@ void ShowPdfExtractTextDialog(MainWindow* win) {
         DarkMode::setDarkWndSafe(hwnd);
         DarkMode::setWindowEraseBgSubclass(hwnd);
     }
-    UpdateWindowCaptionTheme(hwnd);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
 }
@@ -842,7 +844,8 @@ void ShowPdfCompressDialog(MainWindow* win) {
         DarkMode::setDarkWndSafe(hwnd);
         DarkMode::setWindowEraseBgSubclass(hwnd);
     }
-    UpdateWindowCaptionTheme(hwnd);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
 }
@@ -1052,7 +1055,8 @@ void ShowPdfDecompressDialog(MainWindow* win) {
         DarkMode::setDarkWndSafe(hwnd);
         DarkMode::setWindowEraseBgSubclass(hwnd);
     }
-    UpdateWindowCaptionTheme(hwnd);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
 }
@@ -1499,7 +1503,8 @@ static void ShowPdfPageRangeDialog(MainWindow* win, bool isExtract) {
         DarkMode::setDarkWndSafe(hwnd);
         DarkMode::setWindowEraseBgSubclass(hwnd);
     }
-    UpdateWindowCaptionTheme(hwnd);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
 }
@@ -2728,6 +2733,14 @@ static void PdfRotatePaintSlider(HWND hwnd, HDC dc, PdfRotatePagesDialog* dlg) {
     SendMessageW(hwnd, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
     SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
     FillRect(dc, &client, dlg->bgBrush);
+    int inset = DpiScale(hwnd, 2);
+    InflateRect(&thumb, -inset, -inset);
+    int centerY = (channel.top + channel.bottom) / 2;
+    channel.top = centerY - DpiScale(hwnd, 1);
+    channel.bottom = centerY + DpiScale(hwnd, 1);
+    COLORREF panel = AppDialogPanelBackgroundColor();
+    ScopedGdiObj<HBRUSH> rail(CreateSolidBrush(AccentColor(panel, 30)));
+    FillRect(dc, &channel, rail);
     POINT pt{};
     GetCursorPos(&pt);
     ScreenToClient(hwnd, &pt);
@@ -2737,21 +2750,21 @@ static void PdfRotatePaintSlider(HWND hwnd, HDC dc, PdfRotatePagesDialog* dlg) {
                 : GetFocus() == hwnd   ? TUS_FOCUSED
                                        : TUS_NORMAL;
     HTHEME theme = OpenThemeData(hwnd, L"TRACKBAR");
+    HRESULT drawn = E_FAIL;
     if (theme) {
-        DrawThemeBackground(theme, dc, TKP_TRACK, TRS_NORMAL, &channel, nullptr);
-        DrawThemeBackground(theme, dc, TKP_THUMBBOTTOM, state, &thumb, nullptr);
+        drawn = DrawThemeBackground(theme, dc, TKP_THUMBBOTTOM, state, &thumb, nullptr);
         CloseThemeData(theme);
-    } else {
-        RECT line = channel;
-        line.top = (line.top + line.bottom) / 2;
-        line.bottom = line.top + std::max(1, DpiScale(hwnd, 1));
-        HBRUSH brush = CreateSolidBrush(ThemeWindowTextDisabledColor());
-        FillRect(dc, &line, brush);
-        FillRect(dc, &thumb, brush);
-        DeleteObject(brush);
+    }
+    if (FAILED(drawn)) {
+        ScopedGdiObj<HBRUSH> ink(
+            CreateSolidBrush(IsWindowEnabled(hwnd) ? ThemeWindowLinkColor() : AccentColor(panel, 38)));
+        FillRect(dc, &thumb, ink);
+    }
+    if (GetFocus() == hwnd && !(SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        InflateRect(&client, -1, -1);
+        DrawFocusRect(dc, &client);
     }
 }
-
 static LRESULT CALLBACK PdfRotateSliderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
     auto* dlg = (PdfRotatePagesDialog*)data;
     if (msg == WM_ERASEBKGND) return 1;
@@ -2773,7 +2786,8 @@ static LRESULT CALLBACK PdfRotateSliderProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
     }
     LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
     if (msg == WM_SIZE || msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
-        msg == WM_CAPTURECHANGED || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_THEMECHANGED)
+        msg == WM_CAPTURECHANGED || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_THEMECHANGED ||
+        msg == WM_ENABLE || msg == WM_UPDATEUISTATE || msg == TBM_SETPOS)
         InvalidateRect(hwnd, nullptr, FALSE);
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, PdfRotateSliderProc, 1);
     return result;
@@ -2897,7 +2911,7 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
         // Erasing the visible canvas first exposes a dark flash while dragging.
         return 1;
     }
-    if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORBTN) {
+    if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORBTN || msg == WM_CTLCOLORLISTBOX) {
         return PdfRotatePagesColorControl(dlg, (HDC)wp, (HWND)lp);
     }
 
@@ -3819,6 +3833,18 @@ static void PdfRotatePagesThemeRefreshCb(HWND hwnd, void* ctx) {
         return;
     }
     PdfRotateStopHold(dlg);
+    if (gWarmColorPreview) {
+        DeleteObject(dlg->bgBrush);
+        DeleteObject(dlg->ctrlBrush);
+        dlg->bgBrush = CreateSolidBrush(AppDialogPanelBackgroundColor());
+        dlg->ctrlBrush = CreateSolidBrush(ThemeWindowControlBackgroundColor());
+        AppDialogRefreshPalette(hwnd);
+        if (dlg->tooltip) dlg->tooltip->UpdateTheme();
+        dlg->previewColorEpoch = -1;
+        PdfRotateLoadPreview(dlg);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        return;
+    }
     // Theme hooks may invalidate/update native child controls synchronously.
     // Suspend the whole subtree until brushes, chrome and display cache agree.
     SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
@@ -4125,7 +4151,8 @@ void ShowPdfEncryptDialog(MainWindow* win) {
         DarkMode::setDarkWndSafe(hwnd);
         DarkMode::setWindowEraseBgSubclass(hwnd);
     }
-    UpdateWindowCaptionTheme(hwnd);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
     SetFocus(dlg->hwndPasswordEdit);
@@ -4355,7 +4382,8 @@ void ShowPdfDecryptDialog(MainWindow* win) {
         DarkMode::setDarkWndSafe(hwnd);
         DarkMode::setWindowEraseBgSubclass(hwnd);
     }
-    UpdateWindowCaptionTheme(hwnd);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
 }

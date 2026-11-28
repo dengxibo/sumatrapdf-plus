@@ -866,6 +866,7 @@ static void ToolbarFindEnsureTip(ToolbarFindState* st) {
     if (!st->tip) {
         return;
     }
+    ThemeTooltip(st->tip);
     TOOLINFOW ti{};
     ti.cbSize = sizeof(ti);
     ti.uFlags = TTF_TRACK | TTF_ABSOLUTE | TTF_IDISHWND | TTF_TRANSPARENT;

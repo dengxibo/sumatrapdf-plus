@@ -574,6 +574,7 @@ void RenderCache::KeepForColorTransition(DisplayModel* dm) {
         entry->darkModeEpoch = darkModeEpoch;
         entry->zoom = kInvalidZoom;
         entry->outOfDate = true;
+        entry->colorTransition = true;
     }
 }
 
@@ -1326,7 +1327,7 @@ int RenderCache::PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, T
     }
 
     if (entry->outOfDate) {
-        if (renderOutOfDateCue) {
+        if (renderOutOfDateCue && !entry->colorTransition) {
             *renderOutOfDateCue = true;
         }
         ReportIf(renderedReplacement && !*renderedReplacement);

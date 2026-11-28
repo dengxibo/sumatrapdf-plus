@@ -69,3 +69,5 @@ HRESULT AppTaskDialogIndirect(const _TASKDIALOGCONFIG* config, int* button, int*
 
 // Shared action-button metrics: font-aware height and text-dependent width.
 Size AppDialogButtonSize(HWND button, int dpi);
+
+void AppDialogRefreshPalette(HWND hwnd);

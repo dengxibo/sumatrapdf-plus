@@ -913,6 +913,17 @@ static LRESULT CALLBACK AnnotTrackbarBgNotifyProc(HWND hwnd, UINT msg, WPARAM wp
             WCHAR cls[64]{};
             if (GetClassNameW(hdr->hwndFrom, cls, dimof(cls)) > 0 && str::EqI(cls, TRACKBAR_CLASS)) {
                 auto* cd = (LPNMCUSTOMDRAW)lp;
+                if (ThemeUsesEyeCareChrome() && cd->dwDrawStage == CDDS_ITEMPREPAINT &&
+                    cd->dwItemSpec == TBCD_CHANNEL) {
+                    RECT channel{};
+                    SendMessageW(hdr->hwndFrom, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
+                    ScopedGdiObj<HBRUSH> edge(CreateSolidBrush(ThemeInspectorSeparatorColor()));
+                    ScopedGdiObj<HBRUSH> fill(CreateSolidBrush(ThemeWindowControlBackgroundColor()));
+                    FillRect(cd->hdc, &channel, edge);
+                    InflateRect(&channel, -1, -1);
+                    FillRect(cd->hdc, &channel, fill);
+                    return CDRF_SKIPDEFAULT;
+                }
                 if (cd->dwDrawStage == CDDS_PREPAINT) {
                     // Let the parent panel show through between channel and ticks.
                     SetWindowLongPtrW(hdr->hwndFrom, GWL_STYLE,
@@ -1308,9 +1319,9 @@ static void ApplyEditAnnotationsWindowTheme(EditAnnotationsWindow* ew, bool inst
     ew->SetColors(colors.text, colors.bg);
     EnumChildWindows(ew->hwnd, ApplyThemeColorsToChildWnd, (LPARAM)&colors);
     ew->editContents->SetColors(colors.text, ThemeAnnotationContentsEditBackgroundColor());
-    UpdateAnnotationContentsEditChrome(ew->editContents, ew->editContents);
+    if (!gWarmColorPreview) UpdateAnnotationContentsEditChrome(ew->editContents, ew->editContents);
     ew->editAuthor->SetColors(colors.text, ThemeAnnotationContentsEditBackgroundColor());
-    UpdateAnnotationContentsEditChrome(ew->editAuthor);
+    if (!gWarmColorPreview) UpdateAnnotationContentsEditChrome(ew->editAuthor);
     COLORREF secondary = ThemeInspectorSecondaryTextColor();
     if (ew->staticHeading) {
         ew->staticHeading->SetColors(colors.text, colors.bg);
@@ -1337,7 +1348,7 @@ static void ApplyEditAnnotationsWindowTheme(EditAnnotationsWindow* ew, bool inst
         ew->inspectorPane->SetColors(colors.text, colors.bg);
     }
 
-    if (UseDarkModeLib()) {
+    if (UseDarkModeLib() && !gWarmColorPreview) {
         if (ThemeUsesDarkChrome()) {
             // Same DarkMode stack as Options (AppDialogApplyChrome), plus notify
             // on the inspector pane so Border trackbars custom-draw correctly.
@@ -1362,13 +1373,13 @@ static void ApplyEditAnnotationsWindowTheme(EditAnnotationsWindow* ew, bool inst
         RemoveWindowSubclass(ew->inspectorPane->hwnd, AnnotTrackbarBgNotifyProc, kAnnotTrackbarBgNotifyId);
         SetWindowSubclass(ew->inspectorPane->hwnd, AnnotTrackbarBgNotifyProc, kAnnotTrackbarBgNotifyId, 0);
     }
-    UpdateWindowCaptionTheme(ew->hwnd);
+    AppDialogRefreshPalette(ew->hwnd);
     // Warm + dark: custom push paint so Delete/Export/Save match Options chrome.
     AppDialogSyncWarmPushButtons(ew->hwnd);
     RemoveWindowSubclass(ew->dropDownColor->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
     RemoveWindowSubclass(ew->buttonSaveToNewFile->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
 
-    uint flags = RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN;
+    uint flags = RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN;
     RedrawWindow(ew->hwnd, nullptr, nullptr, flags);
 }
 
@@ -4998,6 +5009,7 @@ struct FreeTextPropertyToolbar : Wnd {
                         WS_EX_TOPMOST, TOOLTIPS_CLASS, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT,
                         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
                     if (tip) {
+                        ThemeTooltip(tip);
                         TOOLINFOW info{};
                         info.cbSize = sizeof(info);
                         info.uFlags = TTF_SUBCLASS | TTF_IDISHWND;

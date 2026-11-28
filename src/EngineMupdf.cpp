@@ -4583,7 +4583,10 @@ figcaption, caption, p.caption, div.caption, span.caption,
   color: #68625a !important;
 }
 )";
-        return str::DupTemp(isEpub ? kEpubReaderLightCss : kLightEyeCareCss);
+        COLORREF paper = ThemeWarmPageBackgroundColor();
+        return str::FormatTemp("%s\nhtml, body, pre%s { background-color: #%02x%02x%02x !important; }",
+                               isEpub ? kEpubReaderLightCss : kLightEyeCareCss, isEpub ? ", table, td, th" : "",
+                               GetRValue(paper), GetGValue(paper), GetBValue(paper));
     }
     return nullptr;
 }

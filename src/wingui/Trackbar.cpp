@@ -57,6 +57,7 @@ HWND Trackbar::Create(const CreateArgs& args) {
     SizeToIdealSize(this);
 
     if (hwnd) {
+        ThemeTooltip((HWND)SendMessageW(hwnd, TBM_GETTOOLTIPS, 0, 0));
         SetRange(args.rangeMin, args.rangeMax);
         SetValue(args.rangeMin);
     }

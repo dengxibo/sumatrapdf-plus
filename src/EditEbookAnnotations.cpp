@@ -60,6 +60,17 @@ static LRESULT CALLBACK EbookAnnotTrackbarBgNotifyProc(HWND hwnd, UINT msg, WPAR
             WCHAR cls[64]{};
             if (GetClassNameW(hdr->hwndFrom, cls, dimof(cls)) > 0 && str::EqI(cls, TRACKBAR_CLASS)) {
                 auto* cd = (LPNMCUSTOMDRAW)lp;
+                if (ThemeUsesEyeCareChrome() && cd->dwDrawStage == CDDS_ITEMPREPAINT &&
+                    cd->dwItemSpec == TBCD_CHANNEL) {
+                    RECT channel{};
+                    SendMessageW(hdr->hwndFrom, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
+                    ScopedGdiObj<HBRUSH> edge(CreateSolidBrush(ThemeInspectorSeparatorColor()));
+                    ScopedGdiObj<HBRUSH> fill(CreateSolidBrush(ThemeWindowControlBackgroundColor()));
+                    FillRect(cd->hdc, &channel, edge);
+                    InflateRect(&channel, -1, -1);
+                    FillRect(cd->hdc, &channel, fill);
+                    return CDRF_SKIPDEFAULT;
+                }
                 if (cd->dwDrawStage == CDDS_PREPAINT) {
                     SetWindowLongPtrW(hdr->hwndFrom, GWL_STYLE,
                                       GetWindowLongPtrW(hdr->hwndFrom, GWL_STYLE) | TBS_TRANSPARENTBKGND);
@@ -243,12 +254,12 @@ static void ApplyEbookAnnotationsWindowTheme(EbookAnnotationsWindow* window, boo
         },
         (LPARAM)&colors);
     window->editContents->SetColors(text, ThemeAnnotationContentsEditBackgroundColor());
-    UpdateAnnotationContentsEditChrome(window->editContents, window->editContents);
+    if (!gWarmColorPreview) UpdateAnnotationContentsEditChrome(window->editContents, window->editContents);
     if (window->listBox) {
         window->listBox->SetColors(text, bg);
     }
 
-    if (UseDarkModeLib()) {
+    if (UseDarkModeLib() && !gWarmColorPreview) {
         if (ThemeUsesDarkChrome()) {
             DarkMode::setDarkWndNotifySafe(window->hwnd);
             DarkMode::setWindowEraseBgSubclass(window->hwnd);
@@ -261,7 +272,7 @@ static void ApplyEbookAnnotationsWindowTheme(EbookAnnotationsWindow* window, boo
             DarkMode::setChildCtrlsTheme(window->hwnd);
         }
     }
-    UpdateWindowCaptionTheme(window->hwnd);
+    AppDialogRefreshPalette(window->hwnd);
     // Same push/combo chrome as PDF annotations and Options.
     AppDialogSyncWarmPushButtons(window->hwnd);
     RemoveWindowSubclass(window->buttonSaveCopy->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
@@ -277,7 +288,7 @@ static void ApplyEbookAnnotationsWindowTheme(EbookAnnotationsWindow* window, boo
         SetWindowSubclass(pane, EbookAnnotTrackbarBgNotifyProc, kEbookAnnotTrackbarBgNotifyId, 0);
     }
 
-    uint flags = RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN;
+    uint flags = RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN;
     RedrawWindow(window->hwnd, nullptr, nullptr, flags);
 }
 
@@ -589,8 +600,8 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
         window->staticTextColor->SetIsVisible(true);
         window->dropDownTextColor->SetIsVisible(true);
         if (window->dropDownBorderColor) {
-            FillAnnotationColorDropDown(window->dropDownBorderColor,
-                                        EbookAnnotationGetFreeTextBorderColor(annotation), window->currBorderColor);
+            FillAnnotationColorDropDown(window->dropDownBorderColor, EbookAnnotationGetFreeTextBorderColor(annotation),
+                                        window->currBorderColor);
             window->staticBorderColor->SetIsVisible(true);
             window->dropDownBorderColor->SetIsVisible(true);
         }

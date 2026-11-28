@@ -878,7 +878,7 @@ static void SyncSidebarTreeViewTheme(HWND hwnd) {
         SyncSidebarScrollbarTheme(hwnd);
         HWND tips = TreeView_GetToolTips(hwnd);
         if (tips && DynSetWindowTheme) {
-            DynSetWindowTheme(tips, nullptr, nullptr);
+            ThemeTooltip(tips);
         }
     }
 }

@@ -44424,3 +44424,76 @@ tw:加入頁面圖片（需支援圖片的模型）
 :Remove an image before adding another (maximum 4).
 cn:最多添加 4 张图片。请先移除一张。
 tw:最多加入 4 張圖片。請先移除一張。
+:Light-Warm intensity:
+af:Light-Warm-sterkte:
+am:የLight-Warm ጥንካሬ፦
+ar:شدة الدفء:
+az:İsti rəngin intensivliyi:
+bg:Интензивност на топлия тон:
+bn:উষ্ণ রঙের তীব্রতা:
+br:Intensidade do tom quente:
+bs:Jačina toplog tona:
+by:Інтэнсіўнасць цёплага тону:
+ca:Intensitat del to càlid:
+ca-xv:Intensitat del to càlid:
+cn:暖色强度：
+co:Intensità di u tonu caldu:
+cy:Cryfder y lliw cynnes:
+cz:Intenzita teplého odstínu:
+de:Stärke des warmen Farbtons:
+dk:Styrke af varm tone:
+el:Ένταση θερμής απόχρωσης:
+es:Intensidad del tono cálido:
+et:Soja tooni tugevus:
+eu:Tonu beroaren intentsitatea:
+fa:شدت رنگ گرم:
+fi:Lämpimän sävyn voimakkuus:
+fo:Styrki á heitum liti:
+fr:Intensité du ton chaud :
+fy-nl:Sterkte fan de waarme tint:
+ga:Déine na toin teo:
+gl:Intensidade do ton cálido:
+he:עוצמת הגוון החם:
+hi:गर्म रंग की तीव्रता:
+hr:Jačina toplog tona:
+hu:Meleg árnyalat erőssége:
+id:Intensitas warna hangat:
+it:Intensità della tonalità calda:
+ja:暖色の強さ：
+jv:Intensitas warna anget:
+ka:თბილი ტონის ინტენსივობა:
+kr:따뜻한 색조 강도:
+ku:Tundiya rengê germ:
+kw:Nerth an liw tomm:
+lt:Šilto atspalvio intensyvumas:
+lv:Siltā toņa intensitāte:
+mk:Јачина на топлиот тон:
+ml:ഊഷ്മള നിറത്തിന്റെ തീവ്രത:
+mm:နွေးရောင် ပြင်းအား:
+my:Keamatan tona hangat:
+ne:न्यानो रङको तीव्रता:
+nl:Sterkte van de warme tint:
+nn:Styrke på varm fargetone:
+no:Styrke på varm fargetone:
+pa:ਗਰਮ ਰੰਗ ਦੀ ਤੀਬਰਤਾ:
+pl:Intensywność ciepłego odcienia:
+pt:Intensidade do tom quente:
+ro:Intensitatea nuanței calde:
+ru:Интенсивность тёплого оттенка:
+sat:ᱞᱚᱞᱚ ᱨᱚᱝ ᱨᱮᱭᱟᱜ ᱯᱮᱲᱮᱡ:
+si:උණුසුම් වර්ණයේ තීව්‍රතාව:
+sk:Intenzita teplého odtieňa:
+sl:Jakost toplega odtenka:
+sn:Kusimba kweruvara runodziya:
+sp-rs:Jačina toplog tona:
+sq:Intensiteti i tonit të ngrohtë:
+sr-rs:Јачина топлог тона:
+sv:Styrka på den varma tonen:
+ta:வெப்ப நிறத்தின் தீவிரம்:
+th:ความเข้มของโทนสีอุ่น:
+tl:Tindi ng mainit na kulay:
+tr:Sıcak renk yoğunluğu:
+tw:暖色強度：
+uk:Інтенсивність теплого відтінку:
+uz:Iliq rang kuchi:
+vn:Cường độ tông màu ấm:

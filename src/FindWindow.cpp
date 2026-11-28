@@ -1351,7 +1351,8 @@ void FindWindowWnd::ApplySurfaceColors() {
     statusBgCol = colBg;
     SetColors(colTxt, colBg);
     if (edit) {
-        COLORREF editBg = docked ? ThemeFindEditBackgroundColor() : FloatingPopupFieldBg();
+        COLORREF editBg =
+            (docked || ThemeUsesEyeCareChrome()) ? ThemeFindEditBackgroundColor() : FloatingPopupFieldBg();
         edit->SetColors(colTxt, editBg);
     }
     if (status) {
@@ -1367,14 +1368,17 @@ void FindWindowWnd::ApplySurfaceColors() {
 
 void FindWindowWnd::UpdateTheme() {
     ApplySurfaceColors();
-    RefreshToolbarDpi();
-    if (!docked) {
-        UpdateFloatingPopupWindowRgn(hwnd, kFloatingPopupCornerRadius, false);
+    // Warm previews only change the palette. Keep geometry, scroll position,
+    // toolbar images and window region intact while the slider is moving.
+    if (!gWarmColorPreview) {
+        RefreshToolbarDpi();
+        if (!docked) {
+            UpdateFloatingPopupWindowRgn(hwnd, kFloatingPopupCornerRadius, false);
+        }
+        SyncFindResultsScrollbar(this);
     }
-    SyncFindResultsScrollbar(this);
     RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
-
 void FindWindowWnd::OnTextChanged() {
     if (suppressTextChanged) {
         return;

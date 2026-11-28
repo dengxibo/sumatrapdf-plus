@@ -1319,9 +1319,7 @@ static void FavPopEnsure(HWND owner) {
     SendMessageW(gFavPopTip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     int maxDx = DpiScale(owner, 420);
     SendMessageW(gFavPopTip, TTM_SETMAXTIPWIDTH, 0, maxDx);
-    if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
-        DarkMode::setDarkTooltips(gFavPopTip, (int)DarkMode::ToolTipsType::tooltip);
-    }
+    ThemeTooltip(gFavPopTip);
 }
 
 static void FavPopHide() {

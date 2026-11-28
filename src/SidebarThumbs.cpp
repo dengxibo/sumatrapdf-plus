@@ -66,6 +66,7 @@ struct SidebarThumbsWnd {
     int anchor = 0;
     Point dragStart;
     bool dragging = false;
+    bool layingOut = false;
     int dropBefore = 0;
     bool busy = false;
     int pendingAction = 0;
@@ -255,23 +256,31 @@ static void StoreThumb(SidebarThumbsWnd* t, int pageNo, RenderedBitmap* bmp) {
 }
 
 static void LayoutMetrics(SidebarThumbsWnd* t) {
+    // Changing scrollbar visibility synchronously sends WM_SIZE back to this window.
+    if (t->layingOut) return;
+    t->layingOut = true;
     Rect rc = ClientRect(t->hwnd);
     t->gap = DpiScale(t->hwnd, 8);
     int pad = DpiScale(t->hwnd, 8);
-    int inner = rc.dx - pad * 2;
-    if (inner < 40) {
-        inner = 40;
+    int scrollbarDx = GetSystemMetrics(SM_CXVSCROLL);
+    int fullWidth = rc.dx + ((GetWindowLongPtrW(t->hwnd, GWL_STYLE) & WS_VSCROLL) ? scrollbarDx : 0);
+    for (int pass = 0; pass < 2; pass++) {
+        int inner = fullWidth - (pass ? scrollbarDx : 0) - pad * 2;
+        if (inner < 40) {
+            inner = 40;
+        }
+        int minDx = DpiScale(t->hwnd, 96);
+        t->cols = std::max(1, (inner + t->gap) / (minDx + t->gap));
+        t->thumbDx = (inner - (t->cols - 1) * t->gap) / t->cols;
+        if (t->thumbDx < 40) {
+            t->thumbDx = 40;
+        }
+        t->thumbDy = t->thumbDx * 4 / 3;
+        int n = t->shownPages.Size();
+        int rows = n > 0 ? (n + t->cols - 1) / t->cols : 0;
+        t->contentDy = rows > 0 ? pad + rows * (t->thumbDy + t->gap) : 0;
+        if (t->contentDy <= rc.dy) break;
     }
-    int minDx = DpiScale(t->hwnd, 96);
-    t->cols = std::max(1, (inner + t->gap) / (minDx + t->gap));
-    t->thumbDx = (inner - (t->cols - 1) * t->gap) / t->cols;
-    if (t->thumbDx < 40) {
-        t->thumbDx = 40;
-    }
-    t->thumbDy = t->thumbDx * 4 / 3;
-    int n = t->shownPages.Size();
-    int rows = n > 0 ? (n + t->cols - 1) / t->cols : 0;
-    t->contentDy = rows > 0 ? pad + rows * (t->thumbDy + t->gap) : 0;
     int maxScroll = std::max(0, t->contentDy - rc.dy);
     if (t->scrollY > maxScroll) {
         t->scrollY = maxScroll;
@@ -279,15 +288,9 @@ static void LayoutMetrics(SidebarThumbsWnd* t) {
     if (t->scrollY < 0) {
         t->scrollY = 0;
     }
-    // SetScrollInfo can bring back a scrollbar hidden during a width drag.
-    if (!(GetWindowLongPtrW(t->hwnd, GWL_STYLE) & WS_VSCROLL)) {
-        return;
-    }
-    // Keep the scrollbar present when the list fits so its width cannot change
-    // the column count while updating the scroll range.
     SCROLLINFO si{};
     si.cbSize = sizeof(si);
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL;
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
     si.nMax = std::max(0, t->contentDy - 1);
     si.nPage = (UINT)std::max(1, rc.dy);
     si.nPos = t->scrollY;
@@ -299,6 +302,7 @@ static void LayoutMetrics(SidebarThumbsWnd* t) {
         previous.nPos != si.nPos) {
         SetScrollInfo(t->hwnd, SB_VERT, &si, TRUE);
     }
+    t->layingOut = false;
 }
 
 static Rect ThumbRect(SidebarThumbsWnd* t, int pageIndex) {
