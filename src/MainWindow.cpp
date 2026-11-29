@@ -427,15 +427,8 @@ Size MainWindow::GetViewPortSize() const {
     size.dx = std::max(0, size.dx - FindPositionGutterWidth(this));
     // can be empty transiently during RelayoutFrame / EndDeferWindowPos
 
-    DWORD style = GetWindowLong(hwndCanvas, GWL_STYLE);
-    if ((style & WS_VSCROLL)) {
-        size.dx += GetSystemMetrics(SM_CXVSCROLL);
-    }
-    if ((style & WS_HSCROLL)) {
-        size.dy += GetSystemMetrics(SM_CYHSCROLL);
-    }
-    // Scrollbar bits belong to the foreground canvas. A background tab is laid
-    // out while the current tab may be the home page (AsFixed() == nullptr).
+    // Standard self-drawn gutters are deducted by DisplayModel, just as the
+    // old native gutters were. The canvas itself has no non-client scrollbar.
     return size;
 }
 
@@ -849,21 +842,19 @@ bool HasOpenedDocuments(MainWindow* win) {
 
 void SyncSidebarScrollbarTheme(HWND hwnd) {
     if (!hwnd) return;
-    // Apply only the scrollbar class. Full Explorer theming loads RichEdit
-    // text services and can stall the first theme switch.
-    if (DynSetWindowTheme)
-        DynSetWindowTheme(hwnd, nullptr,
-                          ThemeUsesDarkChrome() ? L"DarkMode_Explorer::ScrollBar" : L"Explorer::ScrollBar");
-    // Clear both cached theme data and non-client pixels, including the gutter
-    // when a scrollbar appeared/disappeared while the previous theme was active.
-    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
+    SidebarScrollbarSync(hwnd);
 }
 
 static void SyncSidebarTreeViewTheme(HWND hwnd) {
-    if (!hwnd || !UseDarkModeLib()) {
+    if (!hwnd) {
         return;
     }
+    SyncSidebarScrollbarTheme(hwnd);
+    if (IsCustomTreeView(hwnd)) {
+        ThemeTooltip(TreeView_GetToolTips(hwnd));
+        return;
+    }
+    if (!UseDarkModeLib()) return;
     // Sidebar tree views are nested under hwndTocBox/hwndFavBox, so frame-level
     // dark-mode setup does not reliably theme their scrollbars. Match canvas:
     // key off ThemeUsesDarkChrome() and force DarkMode_Explorer when dark.

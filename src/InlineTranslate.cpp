@@ -31,6 +31,8 @@
 #include "GlobalPrefs.h"
 #include "Translations.h"
 #include "Theme.h"
+#include "OverlayScrollbar.h"
+#include "wingui/ImeCustom.h"
 #include "FloatingPopupStyle.h"
 #include "Commands.h"
 #include "SumatraPDF.h"
@@ -1675,9 +1677,7 @@ static void ResizePopupHeight(InlineTranslatePopup* p, int dy) {
 }
 
 static void SyncEditScrollbar(HWND edit, int contentH, int visibleH) {
-    bool needed = contentH > visibleH;
-    bool shown = (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VSCROLL) != 0;
-    if (needed != shown) ShowScrollBar(edit, SB_VERT, needed);
+    UpdateTextScrollbar(edit, contentH, visibleH);
 }
 
 // Prefer the DPI we chose for this monitor. GetDpiForWindow still reports the
@@ -1972,8 +1972,7 @@ static void LayoutAskSidebar(InlineTranslatePopup* p) {
         int actionsX = canCapture ? p->captureImageRc.x : p->sendRc.x;
         int editW = std::max(1, actionsX - Px(h, 4) - editX);
         MoveWindow(p->hwndInput, editX, composerTop + (rowH - editH) / 2, editW, editH, TRUE);
-        int rawLines = (int)SendMessageW(p->hwndInput, EM_GETLINECOUNT, 0, 0);
-        ShowScrollBar(p->hwndInput, SB_VERT, rawLines > 5);
+        UpdateTextScrollbar(p->hwndInput);
         ShowWindow(p->hwndInput, SW_SHOWNA);
         p->hintRc = Rect();
     } else {
@@ -2687,27 +2686,8 @@ static void PaintPopup(InlineTranslatePopup* p, HDC hdcWnd) {
     buffer.Flush(hdcWnd);
 }
 
-static void ApplyEditTheme(HWND edit, bool rich) {
-    if (!edit) {
-        return;
-    }
-    if (rich) {
-        // SetWindowTheme(rich, L"DarkMode_Explorer" / L"Explorer", ...) loads the
-        // text-services stack the first time and freezes the UI for many seconds.
-        // The scrollbar class list only recolors the bar. Answer colors stay in the RTF.
-        if (DynSetWindowTheme) {
-            // ScrollBar only. The full Explorer theme loads text services and freezes.
-            // Gating this on the experimental flag left a classic white track on a dark page.
-            const WCHAR* scroll = ThemeUsesDarkChrome() ? L"DarkMode_Explorer::ScrollBar" : L"Explorer::ScrollBar";
-            DynSetWindowTheme(edit, nullptr, scroll);
-        }
-        return;
-    }
-    if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
-        DarkMode::setDarkScrollBar(edit);
-    } else if (DynSetWindowTheme) {
-        DynSetWindowTheme(edit, L"Explorer", nullptr);
-    }
+static void ApplyEditTheme(HWND edit, bool) {
+    UpdateTextScrollbar(edit);
 }
 
 static void StripEditFrame(HWND hwnd);
@@ -2732,11 +2712,11 @@ static void ApplyPopupTheme(InlineTranslatePopup* p) {
                 DynSetWindowTheme(p->hwndTrans, L"", L"");
             }
             if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
-                DarkMode::setDarkScrollBar(p->hwndTrans);
+                UpdateTextScrollbar(p->hwndTrans);
             }
         }
         if (p->docked) {
-            SyncSidebarScrollbarTheme(p->hwndChat);
+            UpdateTextScrollbar(p->hwndChat);
             // Global DarkMode::setChildCtrlsTheme adds WS_BORDER/CLIENTEDGE to
             // RichEdit on every switch. Restore the intended borderless style
             // after theming, before rebuilding content and scrollbar geometry.
@@ -2745,7 +2725,7 @@ static void ApplyPopupTheme(InlineTranslatePopup* p) {
             ApplyEditTheme(p->hwndChat, p->chatIsRich);
         if (p->docked) {
             StripEditFrame(p->hwndInput);
-            SyncSidebarScrollbarTheme(p->hwndInput);
+            UpdateTextScrollbar(p->hwndInput);
         } else
             ApplyEditTheme(p->hwndInput, false);
     }
@@ -2940,6 +2920,7 @@ static void SyncInputHasText(InlineTranslatePopup* p);
 
 // Enter confirms an IME composition. It must not also send the question.
 static bool InputImeComposing(HWND hwnd) {
+    if (IsCustomImeComposing(hwnd)) return true;
     using GetCtxFn = void*(WINAPI*)(HWND);
     using ReleaseFn = BOOL(WINAPI*)(HWND, void*);
     using GetStrFn = LONG(WINAPI*)(void*, DWORD, LPVOID, DWORD);
@@ -3223,11 +3204,11 @@ static bool TestChatStreaming() {
     defer {
         DestroyWindow(parent);
     };
-    HWND chat = CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY,
-                                12, 12, 380, 240, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+    HWND chat = CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY, 12, 12, 380,
+                                240, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!chat) return false;
     SendMessageW(chat, EM_SETTARGETDEVICE, 0, 0);
-    SendMessageW(chat, EM_SHOWSCROLLBAR, SB_HORZ, FALSE);
+    UpdateTextScrollbar(chat);
     InlineTranslatePopup popup;
     popup.hwnd = parent;
     popup.hwndChat = chat;
@@ -3292,23 +3273,19 @@ static bool TestChatStreaming() {
         str::ReplaceWithCopy(&popup.turns.Last().content, response.Get());
         POINT before{};
         SendMessageW(chat, EM_GETSCROLLPOS, 0, (LPARAM)&before);
-        SCROLLINFO barBefore{sizeof(barBefore), SIF_POS};
-        GetScrollInfo(chat, SB_VERT, &barBefore);
         CHARRANGE selection{};
         SendMessageW(chat, EM_EXGETSEL, 0, (LPARAM)&selection);
         RefreshStreamingChatView(&popup);
         POINT after{};
         SendMessageW(chat, EM_GETSCROLLPOS, 0, (LPARAM)&after);
-        SCROLLINFO barAfter{sizeof(barAfter), SIF_POS};
-        GetScrollInfo(chat, SB_VERT, &barAfter);
         CHARRANGE restored{};
         SendMessageW(chat, EM_EXGETSEL, 0, (LPARAM)&restored);
         RECT current{};
         GetWindowRect(chat, &current);
         LONG_PTR style = GetWindowLongPtrW(chat, GWL_STYLE);
         ok = ok && EqualRect(&initial, &current) && before.x == after.x && before.y == after.y &&
-             barBefore.nPos == barAfter.nPos && selection.cpMin == restored.cpMin &&
-             selection.cpMax == restored.cpMax && (style & WS_VISIBLE) != 0 && !(style & WS_HSCROLL);
+             selection.cpMin == restored.cpMin && selection.cpMax == restored.cpMax && (style & WS_VISIBLE) != 0 &&
+             !(style & (WS_VSCROLL | WS_HSCROLL));
         if (chunk == 20) {
             // Simulate reading older text and selecting a passage while the
             // reply continues to grow beyond the visible control.
@@ -3327,15 +3304,15 @@ static bool TestChatStreaming() {
     popup.turns.Append(shortReply);
     popup.chatFollowTail = true;
     RefreshStreamingChatView(&popup);
-    bool shortHidden = (GetWindowLongPtrW(chat, GWL_STYLE) & WS_VSCROLL) == 0;
+    bool shortHidden = !TextScrollbarNeedsScrolling(chat);
     StrBuilder longReply;
     for (int i = 0; i < 100; i++) longReply.Append("A long reply needs scrolling.\n\n");
     str::ReplaceWithCopy(&popup.turns.Last().content, longReply.Get());
     RefreshStreamingChatView(&popup);
-    bool longShown = (GetWindowLongPtrW(chat, GWL_STYLE) & WS_VSCROLL) != 0;
+    bool longShown = TextScrollbarNeedsScrolling(chat);
     str::ReplaceWithCopy(&popup.turns.Last().content, "");
     RefreshStreamingChatView(&popup);
-    bool emptyHidden = (GetWindowLongPtrW(chat, GWL_STYLE) & WS_VSCROLL) == 0;
+    bool emptyHidden = !TextScrollbarNeedsScrolling(chat);
     printf("AI chat scrollbar: short=%d, long=%d, cleared=%d\n", shortHidden, longShown, emptyHidden);
     return ok && shortHidden && longShown && emptyHidden;
 }
@@ -3597,7 +3574,7 @@ static InlineTranslatePopup* CreatePopup(MainWindow* win, bool docked) {
         return nullptr;
     }
     HINSTANCE inst = GetModuleHandle(nullptr);
-    DWORD roStyle = WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL;
+    DWORD roStyle = WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL;
     p->hwndTrans = CreateWindowExW(0, WC_EDITW, L"", roStyle, 0, 0, 0, 0, p->hwnd, nullptr, inst, nullptr);
     if (p->hwndTrans) {
         if (!docked) SetWindowSubclass(p->hwndTrans, TransSubclassProc, kTransSubclassId, (DWORD_PTR)p);
@@ -3632,7 +3609,7 @@ static InlineTranslatePopup* CreatePopup(MainWindow* win, bool docked) {
     }
     // Docked composer is multiline: Enter sends, Shift+Enter breaks a line, and the
     // field grows. The floating popup stays a single line.
-    DWORD inputStyle = WS_CHILD | WS_TABSTOP | (docked ? (ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL) : ES_AUTOHSCROLL);
+    DWORD inputStyle = WS_CHILD | WS_TABSTOP | (docked ? (ES_MULTILINE | ES_AUTOVSCROLL) : ES_AUTOHSCROLL);
     p->hwndInput = CreateWindowExW(0, WC_EDITW, L"", inputStyle, 0, 0, 0, 0, p->hwnd, nullptr, inst, nullptr);
     HFONT reading = p->bodyFont ? p->bodyFont : p->font;
     SendMessageW(p->hwndTrans, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
@@ -3649,7 +3626,7 @@ static InlineTranslatePopup* CreatePopup(MainWindow* win, bool docked) {
         target->Release();
         StripEditFrame(p->hwndChat);
         StripEditFrame(p->hwndInput);
-        ShowScrollBar(p->hwndInput, SB_VERT, FALSE);
+        UpdateTextScrollbar(p->hwndInput);
         int margin = Px(p->hwnd, 2);
         SendMessageW(p->hwndInput, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(margin, margin));
         SetWindowSubclass(p->hwndChat, ChatSubclassProc, kChatSubclassId, (DWORD_PTR)p);
@@ -4058,7 +4035,7 @@ static void SyncComposerLines(InlineTranslatePopup* p) {
     if (n < 1) {
         n = 1;
     }
-    ShowScrollBar(p->hwndInput, SB_VERT, n > 5);
+    UpdateTextScrollbar(p->hwndInput);
     int shown = std::min(n, 5);
     if (shown == p->composerLines) {
         return;

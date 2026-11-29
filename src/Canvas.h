@@ -2,6 +2,9 @@
    License: GPLv3 */
 
 void UpdateDeltaPerLine();
+void CanvasGetScrollInfo(const MainWindow* win, int bar, SCROLLINFO* info);
+int CanvasGetScrollPos(const MainWindow* win, int bar);
+void CanvasSetScrollInfo(MainWindow* win, int bar, const SCROLLINFO* info, bool redraw);
 
 // Precision wheels can split one notch into many small messages.
 inline int WheelZoomSteps(int delta, int& remainder) {

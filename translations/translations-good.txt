@@ -23389,8 +23389,9 @@ tw:光源：
 uk:Джерело світла:
 vn:Nguồn sáng:
 :Light-Warm
+cn:浅色暖调
+tw:淺色暖調
 br:Claro-quente
-cn:浅色-暖色
 de:Hell-Warm
 es:Claro-cálido
 fr:Clair-chaud
@@ -23402,7 +23403,6 @@ pl:Jasny-ciepły
 pt:Claro-quente
 ru:Светлая-тёплая
 tr:Açık-sıcak
-tw:淺色-暖色
 uk:Світла-тепла
 vn:Sáng-ấm
 :Lime
@@ -37348,9 +37348,10 @@ ru:Установить тему
 sk:Nastaviť motív
 tw:設定主題
 :Set theme 'Dark-Black'
+cn:设为「暗色纯黑」主题
+tw:設為「暗色純黑」主題
 am:Սահմանել 'Dark-Black' ձևավորումը
 br:Definir tema 'Dark-Black'
-cn:设为「Dark-Black」主题
 co:Definisce u tema « Dark-Black »
 de:Design „Dark-Black“ festlegen
 el:Ορισμός θέματος 'Dark-Black'
@@ -37365,13 +37366,13 @@ pt:Definir tema «Dark-Black»
 ru:Установить тему «Dark-Black»
 sk:Nastaviť motív 'Dark-Black'
 tr:'Dark-Black' temasını ayarla
-tw:設為「Dark-Black」主題
 uk:Встановити тему «Dark-Black»
 vn:Đặt giao diện 'Dark-Black'
 :Set theme 'Dark-Dracula'
+cn:设为「暗色紫灰」主题
+tw:設為「暗色紫灰」主題
 am:Սահմանել 'Dark-Dracula' ձևավորումը
 br:Definir tema 'Dark-Dracula'
-cn:设为「Dark-Dracula」主题
 co:Definisce u tema « Dark-Dracula »
 de:Design „Dark-Dracula“ festlegen
 el:Ορισμός θέματος 'Dark-Dracula'
@@ -37386,13 +37387,13 @@ pt:Definir tema «Dark-Dracula»
 ru:Установить тему «Dark-Dracula»
 sk:Nastaviť motív 'Dark-Dracula'
 tr:'Dark-Dracula' temasını ayarla
-tw:設為「Dark-Dracula」主題
 uk:Встановити тему «Dark-Dracula»
 vn:Đặt giao diện 'Dark-Dracula'
 :Set theme 'Light-Warm'
+cn:设为「浅色暖调」主题
+tw:設為「淺色暖調」主題
 am:Սահմանել 'Light-Warm' ձևավորումը
 br:Definir tema 'Light-Warm'
-cn:设为「Light-Warm」主题
 co:Definisce u tema « Light-Warm »
 de:Design „Light-Warm“ festlegen
 el:Ορισμός θέματος 'Light-Warm'
@@ -37407,13 +37408,13 @@ pt:Definir tema «Light-Warm»
 ru:Установить тему «Light-Warm»
 sk:Nastaviť motív 'Light-Warm'
 tr:'Light-Warm' temasını ayarla
-tw:設為「Light-Warm」主題
 uk:Встановити тему «Light-Warm»
 vn:Đặt giao diện 'Light-Warm'
 :Set theme 'Light-White'
+cn:设为「浅色纯白」主题
+tw:設為「淺色純白」主題
 am:Սահմանել 'Light-White' ձևավորումը
 br:Definir tema 'Light-White'
-cn:设为「Light-White」主题
 co:Definisce u tema « Light-White »
 de:Design „Light-White“ festlegen
 el:Ορισμός θέματος 'Light-White'
@@ -37428,7 +37429,6 @@ pt:Definir tema «Light-White»
 ru:Установить тему «Light-White»
 sk:Nastaviť motív 'Light-White'
 tr:'Light-White' temasını ayarla
-tw:設為「Light-White」主題
 uk:Встановити тему «Light-White»
 vn:Đặt giao diện 'Light-White'
 :Set TOC Item to Current Page
@@ -39026,78 +39026,78 @@ tw:超慢 (0.25×)
 uk:Найповільніше (0.25×)
 uz:Eng sekin (0.25×)
 vn:Chậm nhất (0.25×)
-:Smart auto-hide scrollbars
-af:Smart auto-hide scrollbars
-am:Smart auto-hide scrollbars
-ar:Smart auto-hide scrollbars
-az:Smart auto-hide scrollbars
-bg:Smart auto-hide scrollbars
-bn:Smart auto-hide scrollbars
+:Auto-hide scrollbars
+af:Auto-hide scrollbars
+am:Auto-hide scrollbars
+ar:Auto-hide scrollbars
+az:Auto-hide scrollbars
+bg:Auto-hide scrollbars
+bn:Auto-hide scrollbars
 br:Barras de rolagem com ocultação automática
-bs:Smart auto-hide scrollbars
-by:Smart auto-hide scrollbars
-ca:Smart auto-hide scrollbars
-ca-xv:Smart auto-hide scrollbars
-cn:智能自动隐藏滚动条
-co:Smart auto-hide scrollbars
-cy:Smart auto-hide scrollbars
-cz:Smart auto-hide scrollbars
-de:Intelligente ausblendbare Bildlaufleisten
-dk:Smart auto-hide scrollbars
-el:Smart auto-hide scrollbars
-es:Barras de desplazamiento de ocultación automática
-et:Smart auto-hide scrollbars
-eu:Smart auto-hide scrollbars
-fa:Smart auto-hide scrollbars
-fi:Smart auto-hide scrollbars
-fo:Smart auto-hide scrollbars
+bs:Auto-hide scrollbars
+by:Auto-hide scrollbars
+ca:Auto-hide scrollbars
+ca-xv:Auto-hide scrollbars
+cn:自动隐藏滚动条
+co:Auto-hide scrollbars
+cy:Auto-hide scrollbars
+cz:Auto-hide scrollbars
+de:Automatisch ausgeblendete Bildlaufleisten
+dk:Auto-hide scrollbars
+el:Auto-hide scrollbars
+es:Barras de desplazamiento con ocultación automática
+et:Auto-hide scrollbars
+eu:Auto-hide scrollbars
+fa:Auto-hide scrollbars
+fi:Auto-hide scrollbars
+fo:Auto-hide scrollbars
 fr:Barres de défilement à masquage automatique
-fy-nl:Smart auto-hide scrollbars
-ga:Smart auto-hide scrollbars
-gl:Smart auto-hide scrollbars
-he:Smart auto-hide scrollbars
-hi:Smart auto-hide scrollbars
-hr:Smart auto-hide scrollbars
-hu:Smart auto-hide scrollbars
-id:Smart auto-hide scrollbars
+fy-nl:Auto-hide scrollbars
+ga:Auto-hide scrollbars
+gl:Auto-hide scrollbars
+he:Auto-hide scrollbars
+hi:Auto-hide scrollbars
+hr:Auto-hide scrollbars
+hu:Auto-hide scrollbars
+id:Auto-hide scrollbars
 it:Barre di scorrimento a scomparsa automatica
-ja:スマート自動非表示スクロールバー
-jv:Smart auto-hide scrollbars
-ka:Smart auto-hide scrollbars
-kr:스마트 자동 숨김 스크롤 막대
-ku:Smart auto-hide scrollbars
-kw:Smart auto-hide scrollbars
-lt:Smart auto-hide scrollbars
-lv:Smart auto-hide scrollbars
-mk:Smart auto-hide scrollbars
-ml:Smart auto-hide scrollbars
-mm:Smart auto-hide scrollbars
-my:Smart auto-hide scrollbars
-ne:Smart auto-hide scrollbars
-nl:Slimme automatisch verborgen schuifbalken
-nn:Smart auto-hide scrollbars
-no:Smart auto-hide scrollbars
-pa:Smart auto-hide scrollbars
-pl:Inteligentne auto-ukrywane paski
+ja:自動的に隠すスクロールバー
+jv:Auto-hide scrollbars
+ka:Auto-hide scrollbars
+kr:자동 숨김 스크롤 막대
+ku:Auto-hide scrollbars
+kw:Auto-hide scrollbars
+lt:Auto-hide scrollbars
+lv:Auto-hide scrollbars
+mk:Auto-hide scrollbars
+ml:Auto-hide scrollbars
+mm:Auto-hide scrollbars
+my:Auto-hide scrollbars
+ne:Auto-hide scrollbars
+nl:Automatisch verborgen schuifbalken
+nn:Auto-hide scrollbars
+no:Auto-hide scrollbars
+pa:Auto-hide scrollbars
+pl:Automatycznie ukrywane paski przewijania
 pt:Barras de deslocamento com ocultação automática
-ro:Smart auto-hide scrollbars
-ru:Умные автоматически скрываемые полосы прокрутки
-si:Smart auto-hide scrollbars
-sk:Smart auto-hide scrollbars
-sl:Smart auto-hide scrollbars
-sn:Smart auto-hide scrollbars
-sp-rs:Smart auto-hide scrollbars
-sq:Smart auto-hide scrollbars
-sr-rs:Smart auto-hide scrollbars
-sv:Smart auto-hide scrollbars
-ta:Smart auto-hide scrollbars
-th:Smart auto-hide scrollbars
-tl:Smart auto-hide scrollbars
-tr:Akıllı otomatik gizlenen kaydırma çubukları
-tw:智慧自動隱藏捲軸
-uk:Розумні смуги прокручування з автоприховуванням
-uz:Smart auto-hide scrollbars
-vn:Thanh cuộn tự ẩn thông minh
+ro:Auto-hide scrollbars
+ru:Автоматически скрываемые полосы прокрутки
+si:Auto-hide scrollbars
+sk:Auto-hide scrollbars
+sl:Auto-hide scrollbars
+sn:Auto-hide scrollbars
+sp-rs:Auto-hide scrollbars
+sq:Auto-hide scrollbars
+sr-rs:Auto-hide scrollbars
+sv:Auto-hide scrollbars
+ta:Auto-hide scrollbars
+th:Auto-hide scrollbars
+tl:Auto-hide scrollbars
+tr:Otomatik gizlenen kaydırma çubukları
+tw:自動隱藏捲軸
+uk:Смуги прокручування з автоприховуванням
+uz:Auto-hide scrollbars
+vn:Thanh cuộn tự động ẩn
 :Smart bilingual (English + Chinese)
 am:Խելացի երկլեզու (անգլերեն + չինարեն)
 br:Bilíngue inteligente (inglês + chinês)
@@ -46409,78 +46409,78 @@ tw:視窗
 uk:Вікно
 uz:Window
 vn:Cửa sổ
-:Windows scrollbars
-af:Windows scrollbars
-am:Windows scrollbars
-ar:Windows scrollbars
-az:Windows scrollbars
-bg:Windows scrollbars
-bn:Windows scrollbars
-br:Barras de rolagem do Windows
-bs:Windows scrollbars
-by:Windows scrollbars
-ca:Windows scrollbars
-ca-xv:Windows scrollbars
-cn:Windows 滚动条
-co:Windows scrollbars
-cy:Windows scrollbars
-cz:Windows scrollbars
-de:Windows-Bildlaufleisten
-dk:Windows scrollbars
-el:Windows scrollbars
-es:Barras de desplazamiento de Windows
-et:Windows scrollbars
-eu:Windows scrollbars
-fa:Windows scrollbars
-fi:Windows scrollbars
-fo:Windows scrollbars
-fr:Barres de défilement Windows
-fy-nl:Windows scrollbars
-ga:Windows scrollbars
-gl:Windows scrollbars
-he:Windows scrollbars
-hi:Windows scrollbars
-hr:Windows scrollbars
-hu:Windows scrollbars
-id:Windows scrollbars
-it:Barre di scorrimento Windows
-ja:Windows スクロールバー
-jv:Windows scrollbars
-ka:Windows scrollbars
-kr:Windows 스크롤 막대
-ku:Windows scrollbars
-kw:Windows scrollbars
-lt:Windows scrollbars
-lv:Windows scrollbars
-mk:Windows scrollbars
-ml:Windows scrollbars
-mm:Windows scrollbars
-my:Windows scrollbars
-ne:Windows scrollbars
-nl:Windows-schuifbalken
-nn:Windows scrollbars
-no:Windows scrollbars
-pa:Windows scrollbars
-pl:Paski przewijania Windows
-pt:Barras de deslocamento do Windows
-ro:Windows scrollbars
-ru:Полосы прокрутки Windows
-si:Windows scrollbars
-sk:Windows scrollbars
-sl:Windows scrollbars
-sn:Windows scrollbars
-sp-rs:Windows scrollbars
-sq:Windows scrollbars
-sr-rs:Windows scrollbars
-sv:Windows scrollbars
-ta:Windows scrollbars
-th:Windows scrollbars
-tl:Windows scrollbars
-tr:Windows kaydırma çubukları
-tw:Windows 捲軸
-uk:Смуги прокручування Windows
-uz:Windows scrollbars
-vn:Thanh cuộn Windows
+:Standard scrollbars
+af:Standard scrollbars
+am:Standard scrollbars
+ar:Standard scrollbars
+az:Standard scrollbars
+bg:Standard scrollbars
+bn:Standard scrollbars
+br:Barras de rolagem padrão
+bs:Standard scrollbars
+by:Standard scrollbars
+ca:Standard scrollbars
+ca-xv:Standard scrollbars
+cn:标准滚动条
+co:Standard scrollbars
+cy:Standard scrollbars
+cz:Standard scrollbars
+de:Standard-Bildlaufleisten
+dk:Standard scrollbars
+el:Standard scrollbars
+es:Barras de desplazamiento estándar
+et:Standard scrollbars
+eu:Standard scrollbars
+fa:Standard scrollbars
+fi:Standard scrollbars
+fo:Standard scrollbars
+fr:Barres de défilement standard
+fy-nl:Standard scrollbars
+ga:Standard scrollbars
+gl:Standard scrollbars
+he:Standard scrollbars
+hi:Standard scrollbars
+hr:Standard scrollbars
+hu:Standard scrollbars
+id:Standard scrollbars
+it:Barre di scorrimento standard
+ja:標準スクロールバー
+jv:Standard scrollbars
+ka:Standard scrollbars
+kr:표준 스크롤 막대
+ku:Standard scrollbars
+kw:Standard scrollbars
+lt:Standard scrollbars
+lv:Standard scrollbars
+mk:Standard scrollbars
+ml:Standard scrollbars
+mm:Standard scrollbars
+my:Standard scrollbars
+ne:Standard scrollbars
+nl:Standaardschuifbalken
+nn:Standard scrollbars
+no:Standard scrollbars
+pa:Standard scrollbars
+pl:Standardowe paski przewijania
+pt:Barras de deslocamento padrão
+ro:Standard scrollbars
+ru:Стандартные полосы прокрутки
+si:Standard scrollbars
+sk:Standard scrollbars
+sl:Standard scrollbars
+sn:Standard scrollbars
+sp-rs:Standard scrollbars
+sq:Standard scrollbars
+sr-rs:Standard scrollbars
+sv:Standard scrollbars
+ta:Standard scrollbars
+th:Standard scrollbars
+tl:Standard scrollbars
+tr:Standart kaydırma çubukları
+tw:標準捲軸
+uk:Стандартні смуги прокручування
+uz:Standard scrollbars
+vn:Thanh cuộn tiêu chuẩn
 :Windows user name
 br:Nome de usuário do Windows
 cn:Windows 用户名
@@ -48381,3 +48381,29 @@ tw:暖色強度：
 uk:Інтенсивність теплого відтінку:
 uz:Iliq rang kuchi:
 vn:Cường độ tông màu ấm:
+
+:Custom Light
+cn:自定义浅色
+tw:自訂淺色
+:Base color:
+cn:基色：
+tw:基色：
+:Color...
+cn:选色…
+tw:選色…
+:Set theme 'Custom Light'
+cn:设为「自定义浅色」主题
+tw:設為「自訂淺色」主題
+:Light-White
+cn:浅色纯白
+tw:淺色純白
+:Dark-Dracula
+cn:暗色紫灰
+tw:暗色紫灰
+:Dark-Black
+cn:暗色纯黑
+tw:暗色純黑
+
+:Brightness:
+cn:亮度：
+tw:亮度：

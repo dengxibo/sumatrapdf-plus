@@ -17,6 +17,7 @@
 #include "wingui/WinGui.h"
 
 #include "Settings.h"
+#include "OverlayScrollbar.h"
 #include "AppSettings.h"
 #include "GlobalPrefs.h"
 #include "DocProperties.h"
@@ -2820,7 +2821,7 @@ static AiTocThumbGeom AiTocThumbGeomFor(AiTocDialog* dlg, int viewportW) {
     int minW = DpiScale(ref, kAiTocThumbMinWidthDip);
     // Reserve room for the pane's vertical scrollbar so cards never sit
     // underneath it.
-    int avail = viewportW - 2 * g.pad - GetSystemMetrics(SM_CXVSCROLL);
+    int avail = viewportW - 2 * g.pad - DpiScale(ref, 16);
     g.cols = kAiTocThumbCols;
     while (g.cols > 1 && (avail - (g.cols - 1) * g.gap) / g.cols < minW) {
         g.cols--;
@@ -2863,7 +2864,7 @@ static void AiTocLayoutThumbnails(AiTocDialog* dlg) {
     info.nMax = contentHeight > 0 ? contentHeight - 1 : 0;
     info.nPage = viewportHeight > 0 ? (UINT)viewportHeight : 0;
     info.nPos = dlg->thumbnailScroll;
-    SetScrollInfo(dlg->thumbnailPane, SB_VERT, &info, TRUE);
+    SidebarScrollbarSetInfo(dlg->thumbnailPane, info, DpiScale(dlg->thumbnailPane, 16));
 }
 
 static void AiTocRenderVisibleThumbnails(AiTocDialog* dlg) {
@@ -2962,7 +2963,7 @@ static void AiTocRefreshOneTheme(HWND hwnd, AiTocDialog* dlg) {
     AppDialogApplyChrome(hwnd);
     AiTocApplyPageFieldChrome(dlg);
     if (UseDarkModeLib() && dlg->thumbnailPane) {
-        DarkMode::setDarkScrollBar(dlg->thumbnailPane);
+        SidebarScrollbarSync(dlg->thumbnailPane);
     }
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     AiTocLayoutThumbnails(dlg);
@@ -3323,11 +3324,12 @@ static void AiTocEnterReview(AiTocDialog* dlg) {
     AiTocApplyStateFonts(dlg);
     ShowWindow(dlg->scanCount, SW_HIDE);
     if (!dlg->thumbnailPane) {
-        dlg->thumbnailPane = CreateWindowExW(0, kAiTocThumbPaneClass, nullptr, WS_CHILD | WS_VSCROLL | WS_CLIPCHILDREN,
-                                             0, 0, 10, 10, dlg->hwnd, nullptr, GetModuleHandleW(nullptr), dlg);
+        dlg->thumbnailPane =
+            CreateWindowExW(0, kAiTocThumbPaneClass, nullptr, WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 10,
+                            10, dlg->hwnd, nullptr, GetModuleHandleW(nullptr), dlg);
         if (UseDarkModeLib()) {
             DarkMode::setChildCtrlsTheme(dlg->thumbnailPane);
-            DarkMode::setDarkScrollBar(dlg->thumbnailPane);
+            SidebarScrollbarSync(dlg->thumbnailPane);
         }
     }
     int firstSelected = -1;
@@ -3488,8 +3490,7 @@ static void AiTocDrawPageLabel(HDC hdc, const RECT& rcCard, AiTocDialog* dlg, in
     RECT rc{rcCard.left + ((rcCard.right - rcCard.left) - w) / 2, rcCard.bottom - inset - h,
             rcCard.left + ((rcCard.right - rcCard.left) - w) / 2 + w, rcCard.bottom - inset};
     FillRect(hdc, &rc, dlg->controlBrush);
-    bool dark = ThemeUsesDarkChrome();
-    HBRUSH frame = CreateSolidBrush(dark ? RGB(78, 80, 88) : RGB(206, 208, 214));
+    HBRUSH frame = CreateSolidBrush(ThemeWindowTextDisabledColor());
     FrameRect(hdc, &rc, frame);
     DeleteObject(frame);
     SetBkMode(hdc, TRANSPARENT);
@@ -3553,8 +3554,7 @@ static LRESULT CALLBACK AiTocThumbPaneProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         RECT rect{};
         GetClientRect(hwnd, &rect);
         FillRect((HDC)wp, &rect, dlg->controlBrush);
-        bool dark = ThemeUsesDarkChrome();
-        COLORREF frame = dark ? RGB(58, 60, 66) : RGB(208, 210, 216);
+        COLORREF frame = ThemeWindowTextDisabledColor();
         HBRUSH brush = CreateSolidBrush(frame);
         FrameRect((HDC)wp, &rect, brush);
         DeleteObject(brush);
@@ -3673,9 +3673,7 @@ static LRESULT CALLBACK AiTocThumbPaneProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
             DeleteObject(pen);
         } else {
             // Subtle resting border, slightly brighter while hovered.
-            bool dark = ThemeUsesDarkChrome();
-            COLORREF frame = dark ? (hovered ? RGB(122, 126, 136) : RGB(78, 80, 88))
-                                  : (hovered ? RGB(122, 126, 136) : RGB(208, 210, 216));
+            COLORREF frame = hovered ? ThemeSelectionFrameColor() : ThemeWindowTextDisabledColor();
             HBRUSH brush = CreateSolidBrush(frame);
             FrameRect(draw->hDC, &draw->rcItem, brush);
             DeleteObject(brush);
@@ -3700,7 +3698,7 @@ static LRESULT CALLBACK AiTocThumbPaneProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 break;
             case SB_THUMBTRACK:
             case SB_THUMBPOSITION:
-                nextPos = HIWORD(wp);
+                if (!SidebarScrollbarTrackPosition(dlg->thumbnailPane, &nextPos)) nextPos = HIWORD(wp);
                 break;
             case SB_TOP:
                 nextPos = 0;
@@ -4185,7 +4183,7 @@ static LRESULT CALLBACK AiTocDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 break;
             case SB_THUMBTRACK:
             case SB_THUMBPOSITION:
-                nextPos = HIWORD(wp);
+                if (!SidebarScrollbarTrackPosition(dlg->thumbnailPane, &nextPos)) nextPos = HIWORD(wp);
                 break;
             case SB_TOP:
                 nextPos = 0;

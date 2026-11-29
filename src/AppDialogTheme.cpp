@@ -15,6 +15,8 @@
 #include "AppDialogTheme.h"
 #include "DarkModeSubclass.h"
 #include "resource.h"
+#include "OverlayScrollbar.h"
+#include "wingui/ComboBoxCustom.h"
 
 #include <uxtheme.h>
 #include <vsstyle.h>
@@ -226,7 +228,7 @@ static bool IsSingleLineEdit(HWND hwnd) {
     }
     HWND parent = GetParent(hwnd);
     WCHAR parentCls[32]{};
-    if (parent && GetClassNameW(parent, parentCls, dimof(parentCls)) > 0 && str::EqI(parentCls, L"ComboBox")) {
+    if (parent && GetClassNameW(parent, parentCls, dimof(parentCls)) > 0 && str::EqI(parentCls, L"SumatraCombo")) {
         return false;
     }
     return true;
@@ -243,7 +245,7 @@ static void PaintWarmEditChrome(HWND hwnd, HDC dc) {
 }
 
 COLORREF AppDialogEditBackgroundColor() {
-    return ThemeUsesDarkChrome() ? ThemeChromeBackgroundColor() : ThemeWindowControlBackgroundColor();
+    return ThemeUsesBlackChrome() ? ThemeChromeBackgroundColor() : ThemeWindowControlBackgroundColor();
 }
 
 void AppDialogPaintEditFrame(HWND hwnd, HDC dc, const RECT& rc, COLORREF page, bool enabled, bool focused) {
@@ -457,7 +459,7 @@ struct WarmComboState {
 
 static bool IsDropDownList(HWND hwnd) {
     WCHAR cls[32]{};
-    if (GetClassNameW(hwnd, cls, dimof(cls)) <= 0 || !str::EqI(cls, L"ComboBox")) {
+    if (GetClassNameW(hwnd, cls, dimof(cls)) <= 0 || !str::EqI(cls, L"SumatraCombo")) {
         return false;
     }
     UINT type = (UINT)GetWindowLongPtrW(hwnd, GWL_STYLE) & CBS_DROPDOWNLIST;
@@ -492,7 +494,8 @@ static COLORREF WarmComboPageColor(HWND hwnd) {
         return AppDialogPanelBackgroundColor();
     }
     WCHAR cls[64]{};
-    if (GetClassNameW(parent, cls, dimof(cls)) > 0 && str::EqI(cls, WC_TREEVIEWW)) {
+    if (GetPropW(parent, L"SumatraCustomTree") ||
+        (GetClassNameW(parent, cls, dimof(cls)) > 0 && str::EqI(cls, WC_TREEVIEWW))) {
         return ThemeSidebarBackgroundColor();
     }
     if (GetClassNameW(parent, cls, dimof(cls)) > 0 &&
@@ -537,7 +540,7 @@ static bool WarmComboFaceMetrics(HWND hwnd, WarmComboFace* out) {
 
 static bool DesiredComboEditRect(HWND combo, RECT* out) {
     COMBOBOXINFO info{sizeof(info)};
-    if (!GetComboBoxInfo(combo, &info) || info.rcButton.bottom <= 0) {
+    if (!GetAppComboBoxInfo(combo, &info) || info.rcButton.bottom <= 0) {
         return false;
     }
     WarmComboFace face{};
@@ -585,7 +588,7 @@ void AppDialogInsetComboEdit(HWND hwnd) {
         return;
     }
     COMBOBOXINFO info{sizeof(info)};
-    if (!GetComboBoxInfo(hwnd, &info) || !info.hwndItem || info.rcButton.right <= info.rcButton.left) {
+    if (!GetAppComboBoxInfo(hwnd, &info) || !info.hwndItem || info.rcButton.right <= info.rcButton.left) {
         return;
     }
     HWND edit = info.hwndItem;
@@ -635,7 +638,7 @@ static void WarmComboClosedFaceRect(HWND hwnd, RECT* out) {
     if (out->bottom <= DpiScale(hwnd, 48)) return;
     // Some layouts retain the dropped height and clip the window to its face.
     COMBOBOXINFO info{sizeof(info)};
-    if (GetComboBoxInfo(hwnd, &info) && info.rcButton.bottom > 0) {
+    if (GetAppComboBoxInfo(hwnd, &info) && info.rcButton.bottom > 0) {
         out->bottom = info.rcButton.bottom + 1;
     }
 }
@@ -654,7 +657,7 @@ static void PaintWarmCombo(HWND hwnd, HDC hdc, bool hot) {
     if (editable) {
         COMBOBOXINFO info{};
         info.cbSize = sizeof(info);
-        if (GetComboBoxInfo(hwnd, &info) && info.hwndItem) {
+        if (GetAppComboBoxInfo(hwnd, &info) && info.hwndItem) {
             // Clip the edit window, not rcItem. rcItem includes the left stroke.
             RECT er{};
             GetWindowRect(info.hwndItem, &er);
@@ -674,7 +677,7 @@ static void PaintWarmCombo(HWND hwnd, HDC hdc, bool hot) {
     // Light themes: ignore hover for the closed face. Border-delta changes on
     // enter/leave were the remaining flash after the leave-loop fix.
     bool hotVisual = hot && ThemeUsesDarkChrome();
-    COLORREF fill = ThemeUsesDarkChrome() ? ThemeChromeBackgroundColor() : ThemeWindowControlBackgroundColor();
+    COLORREF fill = AppDialogEditBackgroundColor();
     if (!enabled) {
         fill = page;
     } else if (dropped) {
@@ -816,7 +819,7 @@ static LRESULT CALLBACK WarmComboProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             // second, square rim and is what the screenshots mark as broken.
             return 0;
         case WM_CTLCOLOREDIT: {
-            COLORREF fill = ThemeUsesDarkChrome() ? ThemeChromeBackgroundColor() : ThemeWindowControlBackgroundColor();
+            COLORREF fill = AppDialogEditBackgroundColor();
             SetTextColor((HDC)wp, IsWindowEnabled(hwnd) ? ThemeWindowTextColor() : ThemeWindowTextDisabledColor());
             SetBkColor((HDC)wp, fill);
             HBRUSH br = WarmComboBrush(st, fill);
@@ -870,177 +873,17 @@ static LRESULT CALLBACK WarmComboProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-void AppDialogThemeScrollBar(HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) {
-        return;
-    }
-    // Same as InlineTranslate ApplyEditTheme(rich): theme only the scrollbar
-    // class so the list/edit face can stay on CTLCOLOR / blank theme.
-    if (DynSetWindowTheme) {
-        const WCHAR* scroll = ThemeUsesDarkChrome() ? L"DarkMode_Explorer::ScrollBar" : L"Explorer::ScrollBar";
-        DynSetWindowTheme(hwnd, nullptr, scroll);
-    }
-    if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
-        DarkMode::setDarkScrollBar(hwnd);
-    }
-    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-}
-
-static void PaintComboList(HWND list, HWND combo, HDC dc) {
-    RECT client{};
-    GetClientRect(list, &client);
-    int w = client.right - client.left;
-    int h = client.bottom - client.top;
-    if (w <= 0 || h <= 0) {
-        return;
-    }
-    HDC mem = CreateCompatibleDC(dc);
-    HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
-    HGDIOBJ oldBmp = SelectObject(mem, bmp);
-    ScopedGdiObj<HBRUSH> background(CreateSolidBrush(ThemeWindowControlBackgroundColor()));
-    FillRect(mem, &client, background);
-    ScopedSelectObject font(mem, GetWindowFont(combo));
-    SetBkMode(mem, TRANSPARENT);
-    int count = (int)SendMessageW(list, LB_GETCOUNT, 0, 0);
-    int selected = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
-    int top = (int)SendMessageW(list, LB_GETTOPINDEX, 0, 0);
-    int pad = DpiScale(combo, 8);
-    for (int i = std::max(0, top); i < count; i++) {
-        RECT row{};
-        if (SendMessageW(list, LB_GETITEMRECT, i, (LPARAM)&row) == LB_ERR || row.top >= client.bottom) {
-            break;
-        }
-        if (row.bottom <= client.top) {
-            continue;
-        }
-        bool highlight = i == selected;
-        if (highlight) {
-            FillRect(mem, &row, GetSysColorBrush(COLOR_HIGHLIGHT));
-        }
-        int length = (int)SendMessageW(list, LB_GETTEXTLEN, i, 0);
-        if (length < 0) {
-            continue;
-        }
-        ScopedMem<WCHAR> text(AllocArray<WCHAR>((size_t)length + 1));
-        if (SendMessageW(list, LB_GETTEXT, i, (LPARAM)text.Get()) == LB_ERR) {
-            continue;
-        }
-        SetTextColor(mem, highlight ? GetSysColor(COLOR_HIGHLIGHTTEXT) : ThemeWindowTextColor());
-        RECT textRc = row;
-        textRc.left += pad;
-        textRc.right -= pad;
-        DrawTextW(mem, text.Get(), length, &textRc,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    }
-    BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, oldBmp);
-    DeleteObject(bmp);
-    DeleteDC(mem);
-}
-
-static LRESULT CALLBACK ComboListProc(HWND list, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
-    HWND combo = (HWND)data;
-    bool ownerDraw = (GetWindowLongPtrW(combo, GWL_STYLE) & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) != 0;
-    if (!ownerDraw && msg == WM_PAINT) {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(list, &ps);
-        PaintComboList(list, combo, dc);
-        EndPaint(list, &ps);
-        return 0;
-    }
-    if (!ownerDraw && msg == WM_PRINTCLIENT) {
-        PaintComboList(list, combo, (HDC)wp);
-        return 0;
-    }
-    if (!ownerDraw && msg == WM_ERASEBKGND) {
-        return 1;
-    }
-    // Hover/keyboard tracking: freeze native painting, then paint our face only
-    // when the selection or scroll position actually changed.
-    if (!ownerDraw && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_KEYDOWN ||
-                       msg == WM_MOUSEWHEEL || msg == WM_VSCROLL || msg == LB_SETCURSEL || msg == LB_SETTOPINDEX)) {
-        int selBefore = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
-        int topBefore = (int)SendMessageW(list, LB_GETTOPINDEX, 0, 0);
-        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
-        LRESULT result = DefSubclassProc(list, msg, wp, lp);
-        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
-        int selAfter = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
-        int topAfter = (int)SendMessageW(list, LB_GETTOPINDEX, 0, 0);
-        if (topAfter != topBefore) {
-            InvalidateRect(list, nullptr, FALSE);
-            UpdateWindow(list);
-        } else if (selAfter != selBefore) {
-            // Only the old and new rows change; avoid flashing the whole popup.
-            RECT dirty{};
-            bool have = false;
-            RECT row{};
-            if (selBefore >= 0 && SendMessageW(list, LB_GETITEMRECT, selBefore, (LPARAM)&row) != LB_ERR) {
-                dirty = row;
-                have = true;
-            }
-            if (selAfter >= 0 && SendMessageW(list, LB_GETITEMRECT, selAfter, (LPARAM)&row) != LB_ERR) {
-                if (have) {
-                    UnionRect(&dirty, &dirty, &row);
-                } else {
-                    dirty = row;
-                    have = true;
-                }
-            }
-            if (have) {
-                InvalidateRect(list, &dirty, FALSE);
-                UpdateWindow(list);
-            }
-        }
-        return result;
-    }
-    LRESULT result = DefSubclassProc(list, msg, wp, lp);
-    if (msg == WM_NCPAINT) {
-        // Draw every edge explicitly; the unthemed popup's native left rim
-        // otherwise blends into the page behind it in the light themes.
-        HDC dc = GetWindowDC(list);
-        RECT border{};
-        GetWindowRect(list, &border);
-        OffsetRect(&border, -border.left, -border.top);
-        COLORREF color = ThemeUsesDarkChrome() ? AccentColor(ThemeWindowLinkColor(), -20)
-                                               : AccentColor(ThemeWindowControlBackgroundColor(), -48);
-        ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(color));
-        FrameRect(dc, &border, brush);
-        ReleaseDC(list, dc);
-    } else if (msg == WM_NCDESTROY) {
-        RemoveWindowSubclass(list, ComboListProc, id);
-    }
-    return result;
-}
-
 static void ThemeWarmComboListScrollBar(HWND combo) {
-    COMBOBOXINFO info{};
-    info.cbSize = sizeof(info);
-    if (!GetComboBoxInfo(combo, &info) || !info.hwndList) {
-        return;
-    }
-    RemoveWindowSubclass(info.hwndList, ComboListProc, kWarmComboSubclassId);
-    SetWindowSubclass(info.hwndList, ComboListProc, kWarmComboSubclassId, (DWORD_PTR)combo);
-    // Blank the list face so Warm CTLCOLOR cream shows through, then put back
-    // a themed scrollbar only (full Explorer theme would paint a white slab).
-    SetWindowTheme(info.hwndList, L" ", L" ");
-    AppDialogThemeScrollBar(info.hwndList);
-    LONG_PTR style = GetWindowLongPtrW(info.hwndList, GWL_STYLE);
-    if ((style & WS_VSCROLL) == 0) {
-        SetWindowLongPtrW(info.hwndList, GWL_STYLE, style | WS_VSCROLL);
-        SetWindowPos(info.hwndList, nullptr, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    }
-    // Short lists (OCR detail, voice mode) do not need a bar. Leaving WS_VSCROLL
-    // visible reserves gutter space and the popup width jumps while hovering.
-    int count = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
-    int minVis = (int)SendMessageW(combo, CB_GETMINVISIBLE, 0, 0);
-    if (minVis <= 0) {
-        minVis = 30;
-    }
-    ShowScrollBar(info.hwndList, SB_VERT, count > minVis);
+    InstallCustomComboDropdown(combo);
 }
 
 static void InstallWarmCombo(HWND hwnd) {
+    WCHAR ownClass[32]{};
+    GetClassNameW(hwnd, ownClass, dimof(ownClass));
+    if (str::Eq(ownClass, L"SumatraCombo")) {
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return;
+    }
     if (!IsDropDownList(hwnd)) {
         return;
     }
@@ -1076,6 +919,41 @@ static void InstallWarmCombo(HWND hwnd) {
 
 static void PaintWarmCheckbox(HWND hwnd, HDC dc) {
     Rect client = ClientRect(hwnd);
+    if (!IsWindowEnabled(hwnd)) {
+        COLORREF bg = AppDialogPanelBackgroundColor();
+        COLORREF fg = ThemeWindowTextColor();
+        auto mix = [](int a, int b, int amount) { return (a * (100 - amount) + b * amount) / 100; };
+        auto tint = [&](int amount) {
+            return RGB(mix(GetRValue(bg), GetRValue(fg), amount), mix(GetGValue(bg), GetGValue(fg), amount),
+                       mix(GetBValue(bg), GetBValue(fg), amount));
+        };
+        RECT rc = ToRECT(client);
+        ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(bg));
+        FillRect(dc, &rc, brush);
+        int size = DpiScale(hwnd, 13);
+        int y = std::max(0, (client.dy - size) / 2);
+        DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+        int x = (style & BS_LEFTTEXT) ? client.dx - size : 0;
+        ScopedGdiObj<HPEN> pen(CreatePen(PS_SOLID, 1, tint(28)));
+        ScopedSelectObject selectPen(dc, pen);
+        ScopedSelectObject selectBrush(dc, brush);
+        UINT type = style & BS_TYPEMASK;
+        if (type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON)
+            Ellipse(dc, x, y, x + size, y + size);
+        else
+            RoundRect(dc, x, y, x + size, y + size, DpiScale(hwnd, 3), DpiScale(hwnd, 3));
+        WCHAR label[512]{};
+        GetWindowTextW(hwnd, label, dimof(label));
+        if (style & BS_LEFTTEXT)
+            rc.right -= size + DpiScale(hwnd, 4);
+        else
+            rc.left += size + DpiScale(hwnd, 4);
+        ScopedSelectFont font(dc, GetWindowFont(hwnd));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, tint(48));
+        DrawTextW(dc, label, -1, &rc, DT_SINGLELINE | DT_VCENTER);
+        return;
+    }
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = client.dx;
@@ -1218,6 +1096,15 @@ void AppDialogSyncWarmPushButtons(HWND hwnd) {
     // Light-Warm: replace paper-white Win11 chips. Dark: replace the white
     // system push-button rim (Delete / Export / Save / Options OK).
     bool paintPush = ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome();
+    EnumChildWindows(
+        hwnd,
+        [](HWND child, LPARAM) -> BOOL {
+            WCHAR cls[32]{};
+            GetClassNameW(child, cls, dimof(cls));
+            if (str::EqI(cls, L"SumatraCombo")) InstallCustomComboDropdown(child);
+            return TRUE;
+        },
+        0);
     EnumChildWindows(hwnd, SyncWarmPushButton, paintPush ? 1 : 0);
     EnumChildWindows(
         hwnd,
@@ -1534,14 +1421,14 @@ static void TranslateMessageBoxButtons(HWND hwnd) {
     }
 }
 
-static void LayoutMessageBoxButtons(HWND hwnd) {
+static void LayoutMessageBoxButtons(HWND hwnd, int contentWidth) {
     Vec<HWND> buttons;
     int dpi = DpiGet(hwnd);
     int gap = MulDiv(8, dpi, 96), width = 0, height = 0;
     Rect oldRow;
     bool first = true;
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
-        if (!IsPushButton(child) || !IsWindowVisible(child)) continue;
+        if (!IsPushButton(child) || !(GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE)) continue;
         buttons.Append(child);
         Size size = AppDialogButtonSize(child, dpi);
         width += size.dx;
@@ -1553,11 +1440,11 @@ static void LayoutMessageBoxButtons(HWND hwnd) {
     if (buttons.IsEmpty()) return;
     width += gap * (buttons.Size() - 1);
     Rect client = ClientRect(hwnd), window = WindowRect(hwnd);
-    int extraW = std::max(0, width + MulDiv(32, dpi, 96) - client.dx);
+    int extraW = std::max(0, width + MulDiv(32, dpi, 96) - contentWidth);
     int extraH = std::max(0, height - oldRow.dy);
     SetWindowPos(hwnd, nullptr, window.x - extraW / 2, window.y - extraH / 2, window.dx + extraW, window.dy + extraH,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    int x = (client.dx + extraW - width) / 2;
+    int x = contentWidth + extraW - MulDiv(20, dpi, 96) - width;
     for (HWND button : buttons) {
         Size size = AppDialogButtonSize(button, dpi);
         MoveWindow(button, x, oldRow.y, size.dx, height, TRUE);
@@ -1572,13 +1459,132 @@ void InitAppMessageBoxTheme() {
     SetNativeMessageBoxHandler(AppMessageBoxW);
 }
 
+static LRESULT CALLBACK WarmMessageWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, WarmMessageWindowProc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (ThemeUsesEyeCareChrome() && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        RECT footer{};
+        GetClientRect(hwnd, &footer);
+        int firstButton = footer.bottom;
+        for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+            WCHAR cls[32]{};
+            GetClassNameW(child, cls, dimof(cls));
+            if (!str::EqI(cls, L"Button") || !IsWindowVisible(child)) continue;
+            RECT rc{};
+            GetWindowRect(child, &rc);
+            MapWindowPoints(nullptr, hwnd, (POINT*)&rc, 2);
+            firstButton = std::min(firstButton, (int)rc.top);
+        }
+        if (firstButton < footer.bottom) {
+            footer.top = 0;
+
+            HDC dc = msg == WM_PRINTCLIENT ? (HDC)wp : GetDC(hwnd);
+            int saved = SaveDC(dc);
+            for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                if (!IsWindowVisible(child)) continue;
+                RECT rc{};
+                GetWindowRect(child, &rc);
+                MapWindowPoints(nullptr, hwnd, (POINT*)&rc, 2);
+                ExcludeClipRect(dc, rc.left, rc.top, rc.right, rc.bottom);
+            }
+            ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(AppDialogPanelBackgroundColor()));
+            FillRect(dc, &footer, brush);
+            RestoreDC(dc, saved);
+            if (msg != WM_PRINTCLIENT) ReleaseDC(hwnd, dc);
+        }
+    }
+    return result;
+}
+
 static void AppThemeNativeMessageWindow(HWND hwnd) {
     // Modal windows can be opened on worker threads; their resources stay with
     // the window instead of entering the UI thread's live-dialog registry.
     AppDialogUseStandardControls(hwnd, false);
     AppDialogApplyChrome(hwnd);
+    if (ThemeUsesEyeCareChrome()) {
+        int footerTop = ClientRect(hwnd).dy;
+        for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+            WCHAR cls[32]{};
+            GetClassNameW(child, cls, dimof(cls));
+            if (str::EqI(cls, L"Button")) footerTop = std::min(footerTop, ChildPosWithinParent(child).y);
+        }
+        footerTop = std::max(0, footerTop - DpiScale(hwnd, 16));
+        SetWindowSubclass(hwnd, WarmMessageWindowProc, 0xA131, footerTop + 1);
+    }
 }
 
+static int LayoutMessageBoxContent(HWND hwnd) {
+    Rect oldClient = ClientRect(hwnd), oldWindow = WindowRect(hwnd);
+    int padding = DpiScale(hwnd, 20);
+    int clientWidth = DpiScale(hwnd, 300);
+    int maxWidth = DpiScale(hwnd, 640);
+    MONITORINFO monitor{sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+        maxWidth = std::min(maxWidth, (int)(monitor.rcWork.right - monitor.rcWork.left) * 3 / 4);
+    clientWidth = std::min(clientWidth, maxWidth);
+    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        WCHAR cls[32]{};
+        GetClassNameW(child, cls, dimof(cls));
+        if (!str::EqI(cls, L"Static") || (GetWindowLongPtrW(child, GWL_STYLE) & SS_TYPEMASK) == SS_ICON) continue;
+        TempWStr text = ToWStrTemp(HwndGetTextTemp(child));
+        if (!text || !*text) continue;
+        HDC dc = GetDC(child);
+        HGDIOBJ oldFont = SelectObject(dc, GetWindowFont(child));
+        RECT natural{};
+        DrawTextW(dc, text, -1, &natural, DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS);
+        SelectObject(dc, oldFont);
+        ReleaseDC(child, dc);
+        clientWidth =
+            std::max(clientWidth, std::min(maxWidth, ChildPosWithinParent(child).x + (int)natural.right + padding));
+    }
+    int contentBottom = padding;
+    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        WCHAR cls[32]{};
+        GetClassNameW(child, cls, dimof(cls));
+        if (!str::EqI(cls, L"Static")) continue;
+        Rect rc = ChildPosWithinParent(child);
+        if ((GetWindowLongPtrW(child, GWL_STYLE) & SS_TYPEMASK) != SS_ICON) {
+            TempWStr text = ToWStrTemp(HwndGetTextTemp(child));
+            if (!text || !*text) continue;
+            RECT needed{0, 0, std::max(1, clientWidth - rc.x - padding), 0};
+            HDC dc = GetDC(child);
+            HGDIOBJ oldFont = SelectObject(dc, GetWindowFont(child));
+            DrawTextW(dc, text, -1, &needed, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS);
+            SelectObject(dc, oldFont);
+            ReleaseDC(child, dc);
+            rc.dx = clientWidth - rc.x - padding;
+            rc.dy = needed.bottom;
+            SetWindowPos(child, nullptr, rc.x, rc.y, rc.dx, rc.dy, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        contentBottom = std::max(contentBottom, rc.Bottom());
+    }
+    int buttonY = contentBottom + padding;
+    int buttonHeight = 0;
+    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (!IsPushButton(child)) continue;
+        Rect rc = ChildPosWithinParent(child);
+        buttonHeight = std::max(buttonHeight, rc.dy);
+        SetWindowPos(child, nullptr, rc.x, buttonY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    int width = clientWidth + oldWindow.dx - oldClient.dx;
+    int height = buttonY + buttonHeight + DpiScale(hwnd, 16) + oldWindow.dy - oldClient.dy;
+    SetWindowPos(hwnd, nullptr, oldWindow.x - (width - oldWindow.dx) / 2, oldWindow.y - (height - oldWindow.dy) / 2,
+                 width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    return clientWidth;
+}
+static LRESULT CALLBACK MessageBoxLayoutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_APP + 0x373) {
+        int contentWidth = LayoutMessageBoxContent(hwnd);
+        LayoutMessageBoxButtons(hwnd, contentWidth);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, MessageBoxLayoutProc, id);
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
 static LRESULT CALLBACK AppMessageBoxCbtProc(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_ACTIVATE) {
         HWND hwnd = (HWND)wp;
@@ -1587,7 +1593,10 @@ static LRESULT CALLBACK AppMessageBoxCbtProc(int code, WPARAM wp, LPARAM lp) {
         if (wcscmp(cls, L"#32770") == 0 && !GetPropW(hwnd, L"SumatraStandardDialogControls")) {
             AppThemeNativeMessageWindow(hwnd);
             TranslateMessageBoxButtons(hwnd);
-            LayoutMessageBoxButtons(hwnd);
+            // MessageBox finishes arranging its buttons after CBT activation.
+            // Apply our layout once its native initialization has completed.
+            SetWindowSubclass(hwnd, MessageBoxLayoutProc, 0xA132, 0);
+            PostMessageW(hwnd, WM_APP + 0x373, 0, 0);
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
@@ -1687,6 +1696,11 @@ static HRESULT CALLBACK AppMessageBoxTaskDialogExtra(HWND hwnd, UINT notificatio
 int AppMessageBoxW(HWND owner, const WCHAR* text, const WCHAR* caption, UINT flags) {
     if (!InterlockedCompareExchange(&gNativeDialogThemeReady, 0, 0)) {
         return MessageBoxW(owner, text, caption, flags);
+    }
+    // DirectUI task-dialog text surfaces ignore warm CTLCOLOR brushes. The
+    // classic message box exposes real static/button windows to our theme hook.
+    if (ThemeUsesEyeCareChrome()) {
+        return AppMessageBoxFallbackW(owner, text, caption, flags);
     }
     // Custom button sets (Abort/Retry/Ignore, Cancel/Try/Continue) stay on the
     // classic MessageBox path; everything Options uses is OK / YesNo / etc.

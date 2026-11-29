@@ -1194,5 +1194,8 @@ void TabsCtrl::SetHighlighted(int idx) {
 
 HWND TabsCtrl::GetToolTipsHwnd() {
     HWND res = TabCtrl_GetToolTips(hwnd);
+    // This tooltip is created by the native tab control, bypassing Tooltip::Create.
+    // Theme it immediately, including when tab layout rebuilds its tools.
+    ThemeTooltip(res);
     return res;
 }

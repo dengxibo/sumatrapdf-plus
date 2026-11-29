@@ -215,6 +215,7 @@ struct MainWindow {
     bool tocVisible = false;
     // set to temporarily disable UpdateTocSelection
     bool tocKeepSelection = false;
+    int tocLastSyncedPageNo = 0;
 
     // state related to favorites
     HWND hwndFavBox = nullptr;

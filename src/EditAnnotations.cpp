@@ -913,10 +913,23 @@ static LRESULT CALLBACK AnnotTrackbarBgNotifyProc(HWND hwnd, UINT msg, WPARAM wp
             WCHAR cls[64]{};
             if (GetClassNameW(hdr->hwndFrom, cls, dimof(cls)) > 0 && str::EqI(cls, TRACKBAR_CLASS)) {
                 auto* cd = (LPNMCUSTOMDRAW)lp;
-                if (ThemeUsesEyeCareChrome() && cd->dwDrawStage == CDDS_ITEMPREPAINT &&
+                if ((ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome()) && cd->dwDrawStage == CDDS_ITEMPREPAINT &&
                     cd->dwItemSpec == TBCD_CHANNEL) {
                     RECT channel{};
                     SendMessageW(hdr->hwndFrom, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
+                    if (ThemeUsesDarkChrome()) {
+                        COLORREF bg = AnnotTrackbarPanelColor();
+                        COLORREF fg = ThemeWindowTextColor();
+                        auto mix = [](int a, int b) { return (a * 2 + b) / 3; };
+                        COLORREF track = RGB(mix(GetRValue(bg), GetRValue(fg)), mix(GetGValue(bg), GetGValue(fg)),
+                                             mix(GetBValue(bg), GetBValue(fg)));
+                        int middle = (channel.top + channel.bottom) / 2;
+                        channel.top = middle - 1;
+                        channel.bottom = middle + 1;
+                        ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(track));
+                        FillRect(cd->hdc, &channel, brush);
+                        return CDRF_SKIPDEFAULT;
+                    }
                     ScopedGdiObj<HBRUSH> edge(CreateSolidBrush(ThemeInspectorSeparatorColor()));
                     ScopedGdiObj<HBRUSH> fill(CreateSolidBrush(ThemeWindowControlBackgroundColor()));
                     FillRect(cd->hdc, &channel, edge);

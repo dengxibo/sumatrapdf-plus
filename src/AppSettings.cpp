@@ -648,7 +648,8 @@ bool LoadSettings() {
         if (!(facing >= kEbookFontSizeMinPt && facing <= kEbookFontSizeMaxPt)) facing = kEbookFacingFontSizeBuiltinPt;
     }
 
-    if (seqstrings::StrToIdxIS(gScrollbarModeNames, gprefs->scrollbars) < 0) {
+    if (seqstrings::StrToIdxIS(gScrollbarModeNames, gprefs->scrollbars) < 0 ||
+        str::EqI(gprefs->scrollbars, "overlay")) {
         str::ReplaceWithCopy(&gprefs->scrollbars, "windows");
     }
 

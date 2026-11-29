@@ -671,9 +671,9 @@ struct GlobalPrefs {
     bool showStartPage;
     // width of favorites/bookmarks sidebar (if shown)
     int sidebarDx;
-    // scrollbar mode: windows (standard Windows scrollbar), smart (overlay
-    // scrollbar with auto-hide), overlay (always visible overlay
-    // scrollbar), hidden (no scrollbars)
+    // scrollbar mode: windows (standard self-drawn scrollbars), smart
+    // (auto-hiding self-drawn scrollbars), hidden (no scrollbars); legacy
+    // overlay is treated as windows
     char* scrollbars;
     // if true, we show scrollbar in single page mode
     bool scrollbarInSinglePage;
@@ -700,6 +700,10 @@ struct GlobalPrefs {
     int lightWarmIntensity;
     // internal version of the Light-Warm intensity scale
     int lightWarmIntensityScale;
+    // Light-Warm interface and paper brightness from 65 to 100
+    int lightWarmBrightness;
+    // base color for the custom light theme, stored as a Windows COLORREF
+    int lightCustomColor;
     // the name of the theme to use
     char* theme;
     // the dark theme to use when toggling from light mode
@@ -1299,6 +1303,8 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, tabBarHeight), SettingType::Int, 0, "标签栏高度（0=自动）"},
     {offsetof(GlobalPrefs, lightWarmIntensity), SettingType::Int, 20, nullptr},
     {offsetof(GlobalPrefs, lightWarmIntensityScale), SettingType::Int, 2, nullptr},
+    {offsetof(GlobalPrefs, lightWarmBrightness), SettingType::Int, 100, nullptr},
+    {offsetof(GlobalPrefs, lightCustomColor), SettingType::Int, 12949088, nullptr},
     {offsetof(GlobalPrefs, theme), SettingType::String, (intptr_t)"", "当前主题"},
     {offsetof(GlobalPrefs, lastDarkTheme), SettingType::String, (intptr_t)"Dark-Dracula", "切换到深色模式时的主题"},
     {offsetof(GlobalPrefs, lastLightTheme), SettingType::String, (intptr_t)"Light-Warm", "切换到浅色模式时的主题"},
@@ -1394,7 +1400,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 152, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 154, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0HomePage"
     "ViewMode\0HomePageThumbnailDx\0ReloadModifiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSess"
@@ -1405,17 +1411,18 @@ static const StructInfo gGlobalPrefsInfo = {
     "dOfDoubao\0EnableAskAI\0EnableInlineTranslate\0TranslateVolcAccessKey\0TranslateVolcSecretKey\0TranslateTargetMode"
     "\0ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0Scrollbars\0ScrollbarInSinglePage\0SmoothScroll\0Wh"
     "eelScrollLines\0FastScrollOverScrollbar\0PreventSleepInFullscreen\0TabWidth\0TabFontSize\0TabBarHeight\0LightWarmI"
-    "ntensity\0LightWarmIntensityScale\0Theme\0LastDarkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrat"
-    "egy\0TocDy\0ToolbarSize\0TreeFontName\0TreeFontSize\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDraw"
-    "ingEnhance\0UseSysColors\0UseTabs\0TabsMru\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0"
-    "ImageUI\0ImageOpenAfterSave\0PageImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalV"
-    "iewers\0\0ForwardSearch\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups"
-    "\0\0ReadAloudSystemVoiceId\0ReadAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudV"
-    "oiceId\0ReadAloudSpeakingRate\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudS"
-    "martVoiceEn\0ReadAloudSmartOnlineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighli"
-    "ghtColor\0ReadAloudAutoFollow\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0\0\0DefaultP"
-    "asswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0ReopenOnc"
-    "e\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
+    "ntensity\0LightWarmIntensityScale\0LightWarmBrightness\0LightCustomColor\0Theme\0LastDarkTheme\0LastLightTheme\0Do"
+    "cumentColorMode\0DocumentImageDarkStrategy\0TocDy\0ToolbarSize\0TreeFontName\0TreeFontSize\0TreeWrapLabels\0UIFont"
+    "Size\0DisableAntiAlias\0EngineeringDrawingEnhance\0UseSysColors\0UseTabs\0TabsMru\0ZoomLevels\0ZoomIncrement\0\0Fi"
+    "xedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0ImageOpenAfterSave\0PageImagesOpenFolderAfterExport\0ImageSaveFold"
+    "er\0\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandle"
+    "rs\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAloudSystemVoiceId\0ReadAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0R"
+    "eadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0ReadAloudSpeakingRate\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRat"
+    "eEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn\0ReadAloudSmartOnlineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadA"
+    "loudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoFollow\0NarrationUseBookAudio\0NarrationUseBookHighli"
+    "ghtColor\0NarrationSpeed\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowP"
+    "os\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos"
+    "\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)"", "主题名称"},
     {offsetof(Theme, textColor), SettingType::Color, (intptr_t)"", "文字颜色"},

@@ -626,7 +626,7 @@ static HACCEL FindAcceleratorsForHwnd(HWND hwnd, HWND* hwndAccel) {
         return editAccTable;
     }
 
-    if (str::EqI(clsName, WC_TREEVIEWW)) {
+    if (str::EqI(clsName, WC_TREEVIEWW) || IsCustomTreeView(hwnd)) {
         *hwndAccel = win->hwndFrame;
         return treeViewAccTable;
     }
@@ -1756,7 +1756,8 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE, _In_ LPST
 
     if (flags.testRenderPage) {
         if (getenv("SUMATRA_TEST_TOOLBAR_OVERFLOW") || getenv("SUMATRA_TEST_ANNOTATION_UI") ||
-            getenv("SUMATRA_TEST_TOC_LOCATE") || getenv("SUMATRA_TEST_OCR_IMAGE_LINKS")) {
+            getenv("SUMATRA_TEST_TOC_LOCATE") || getenv("SUMATRA_TEST_OCR_IMAGE_LINKS") ||
+            getenv("SUMATRA_TEST_CANVAS_MODES")) {
             RegisterWinClass();
             InstanceInit();
         }

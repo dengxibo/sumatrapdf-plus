@@ -31,6 +31,7 @@
 #include "Translations.h"
 #include "Theme.h"
 #include "AppDialogTheme.h"
+#include "OverlayScrollbar.h"
 #include "DarkModeSubclass.h"
 #include "AiTocApi.h"
 #include "InlineTranslateLang.h"
@@ -39,6 +40,7 @@
 // Modeless Enter/Esc routing (defined in wingui/Wnd.cpp).
 HWND GetCurrentModelessDialog();
 void SetCurrentModelessDialog(HWND);
+const WCHAR* RegisterCustomListBox();
 
 // http://msdn.microsoft.com/en-us/library/ms645398(v=VS.85).aspx
 #pragma pack(push, 1)
@@ -198,6 +200,8 @@ static INT_PTR CALLBACK AppDialogDispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
 // creates a dialog box that dynamically gets a right-to-left layout if needed
 INT_PTR CreateAppDialogBox(int dlgId, HWND parent, DLGPROC DlgProc, LPARAM data) {
+    RegisterCustomListBox();
+    RegisterCustomComboBox();
     AppDialogInit init{DlgProc, data};
     bool isRtl = IsUIRtl();
     bool isDefaultFont = IsAppFontSizeDefault();
@@ -219,6 +223,8 @@ INT_PTR CreateAppDialogBox(int dlgId, HWND parent, DLGPROC DlgProc, LPARAM data)
 }
 
 HWND CreateAppDialogModeless(int dlgId, HWND parent, DLGPROC DlgProc, LPARAM data) {
+    RegisterCustomListBox();
+    RegisterCustomComboBox();
     AppDialogInit init{DlgProc, data};
     bool isRtl = IsUIRtl();
     bool isDefaultFont = IsAppFontSizeDefault();
@@ -835,13 +841,14 @@ static INT_PTR CALLBACK Dialog_ChangeScrollbar_Proc(HWND hDlg, UINT msg, WPARAM 
             int checkId = IDC_SCROLLBAR_WINDOWS;
             if (str::EqI(s, "smart")) {
                 checkId = IDC_SCROLLBAR_SMART;
-            } else if (str::EqI(s, "overlay")) {
-                checkId = IDC_SCROLLBAR_OVERLAY;
             } else if (str::EqI(s, "hidden")) {
                 checkId = IDC_SCROLLBAR_HIDDEN;
             }
             CheckRadioButton(hDlg, IDC_SCROLLBAR_WINDOWS, IDC_SCROLLBAR_HIDDEN, checkId);
             HwndSetText(hDlg, _TRA("Change Scrollbar"));
+            HwndSetDlgItemText(hDlg, IDC_SCROLLBAR_WINDOWS, _TRA("Standard scrollbars"));
+            HwndSetDlgItemText(hDlg, IDC_SCROLLBAR_SMART, _TRA("Auto-hide scrollbars"));
+            HwndSetDlgItemText(hDlg, IDC_SCROLLBAR_HIDDEN, _TRA("No scrollbars"));
             HwndSetDlgItemText(hDlg, IDOK, _TRA("OK"));
             HwndSetDlgItemText(hDlg, IDCANCEL, _TRA("Cancel"));
             CenterDialog(hDlg);
@@ -853,8 +860,6 @@ static INT_PTR CALLBACK Dialog_ChangeScrollbar_Proc(HWND hDlg, UINT msg, WPARAM 
                     const char* val = "windows";
                     if (IsDlgButtonChecked(hDlg, IDC_SCROLLBAR_SMART) == BST_CHECKED) {
                         val = "smart";
-                    } else if (IsDlgButtonChecked(hDlg, IDC_SCROLLBAR_OVERLAY) == BST_CHECKED) {
-                        val = "overlay";
                     } else if (IsDlgButtonChecked(hDlg, IDC_SCROLLBAR_HIDDEN) == BST_CHECKED) {
                         val = "hidden";
                     }
@@ -895,6 +900,8 @@ static const int gSettingsInterfaceControls[] = {IDC_GROUP_APPEARANCE,
                                                  IDC_LIGHT_WARM_INTENSITY_LABEL,
                                                  IDC_LIGHT_WARM_INTENSITY,
                                                  IDC_LIGHT_WARM_RESET,
+                                                 IDC_LIGHT_WARM_BRIGHTNESS_LABEL,
+                                                 IDC_LIGHT_WARM_BRIGHTNESS,
                                                  IDC_DOCUMENT_COLOR_LABEL,
                                                  IDC_DOCUMENT_COLOR,
                                                  IDC_GROUP_TOOLBAR,
@@ -1065,7 +1072,7 @@ static void FitSettingsLabelColumn(HWND hDlg, const int* labelIds, int labelCoun
         // a combo's window height is its dropped-down height
         WCHAR cls[32]{};
         GetClassNameW(h, cls, dimof(cls));
-        int dy = str::EqI(cls, L"ComboBox") ? DpiScale(hDlg, 300) : r.dy;
+        int dy = str::EqI(cls, L"SumatraCombo") ? DpiScale(hDlg, 300) : r.dy;
         SetWindowPos(h, nullptr, r.x + shift, r.y, dx, dy, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
@@ -1175,7 +1182,7 @@ static void FitSettingsAiLabels(HWND hDlg) {
         int dx = std::max(fullRight - (r.x + shift), DpiScale(hDlg, 80));
         WCHAR cls[32]{};
         GetClassNameW(h, cls, dimof(cls));
-        int dy = str::EqI(cls, L"ComboBox") ? DpiScale(hDlg, 300) : r.dy;
+        int dy = str::EqI(cls, L"SumatraCombo") ? DpiScale(hDlg, 300) : r.dy;
         SetWindowPos(h, nullptr, r.x + shift, r.y, dx, dy, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     for (int id : midFieldIds) {
@@ -1183,7 +1190,7 @@ static void FitSettingsAiLabels(HWND hDlg) {
         Rect r = MapRectToWindow(WindowRect(h), HWND_DESKTOP, hDlg);
         WCHAR cls[32]{};
         GetClassNameW(h, cls, dimof(cls));
-        int dy = str::EqI(cls, L"ComboBox") ? DpiScale(hDlg, 300) : r.dy;
+        int dy = str::EqI(cls, L"SumatraCombo") ? DpiScale(hDlg, 300) : r.dy;
         // Keep the right edge so the field never runs under its button.
         int dx = std::max(r.dx - shift, DpiScale(hDlg, 60));
         SetWindowPos(h, nullptr, r.x + shift, r.y, dx, dy, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1460,7 +1467,7 @@ static void InitSettingsViewport(HWND hwnd) {
             SetWindowPos(child, nullptr, 0, 0, r.dx, r.dy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         RECT dropped{};
-        if (str::EqI(cls, L"ComboBox") && SendMessageW(child, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&dropped)) {
+        if (str::EqI(cls, L"SumatraCombo") && SendMessageW(child, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&dropped)) {
             height = dropped.bottom - dropped.top;
             // Window rect includes the dropped list. Clip the scroll region to
             // the closed face, or the unthemed frame paints over the next row.
@@ -1493,13 +1500,15 @@ static void InitSettingsViewport(HWND hwnd) {
     Rect work = GetWorkAreaRect(window, GetParent(hwnd));
     gSettingsWindowWidth = window.dx + GetSystemMetrics(SM_CXVSCROLL);
     int height = std::min(window.dy, work.dy - DpiScale(hwnd, 16));
-    gSettingsScrollbar = CreateWindowExW(0, L"SCROLLBAR", nullptr, WS_CHILD | SBS_VERT, 0, 0, 0, 0, hwnd, nullptr,
-                                         GetModuleHandleW(nullptr), nullptr);
+    gSettingsScrollbar = CreateWindowExW(0, RegisterCustomScrollbar(), nullptr, WS_CHILD | SBS_VERT, 0, 0, 0, 0, hwnd,
+                                         nullptr, GetModuleHandleW(nullptr), nullptr);
     gSettingsFooter = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 0, 0, hwnd,
                                       nullptr, GetModuleHandleW(nullptr), nullptr);
     SetWindowPos(hwnd, nullptr, 0, 0, gSettingsWindowWidth, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     LayoutSettingsViewport(hwnd, 0);
 }
+
+static void UpdateWarmIntensityAvailability(HWND hDlg);
 
 static void ShowSettingsPage(HWND hDlg, int page) {
     struct PageControls {
@@ -1523,6 +1532,7 @@ static void ShowSettingsPage(HWND hDlg, int page) {
             ShowWindow(GetDlgItem(hDlg, id), show ? SW_SHOW : SW_HIDE);
         }
     }
+    if (page == 1) UpdateWarmIntensityAvailability(hDlg);
     LayoutSettingsViewport(hDlg, 0);
 }
 
@@ -2054,8 +2064,10 @@ static void ApplyWarmSliderPreview(HWND hDlg) {
     HWND slider = GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY);
     if (!IsWindowEnabled(slider)) return;
     int strength = (int)SendMessageW(slider, TBM_GETPOS, 0, 0);
-    if (gGlobalPrefs->lightWarmIntensity != strength) {
+    int brightness = (int)SendDlgItemMessageW(hDlg, IDC_LIGHT_WARM_BRIGHTNESS, TBM_GETPOS, 0, 0);
+    if (gGlobalPrefs->lightWarmIntensity != strength || gGlobalPrefs->lightWarmBrightness != brightness) {
         gGlobalPrefs->lightWarmIntensity = strength;
+        gGlobalPrefs->lightWarmBrightness = brightness;
         gWarmSliderPreviewDialog = hDlg;
         gWarmColorPreview = true;
         SetCurrentThemeFromSettings();
@@ -2065,12 +2077,29 @@ static void ApplyWarmSliderPreview(HWND hDlg) {
     }
 }
 
+static bool SettingsUsesCustomLight(HWND hDlg) {
+    int index = (int)SendDlgItemMessage(hDlg, IDC_THEME, CB_GETCURSEL, 0, 0);
+    return index >= 0 && str::EqI(GetThemeName(index), "Light-Custom");
+}
+
 static void UpdateWarmIntensityAvailability(HWND hDlg) {
     int index = (int)SendDlgItemMessage(hDlg, IDC_THEME, CB_GETCURSEL, 0, 0);
     bool enabled = index >= 0 && str::EqI(GetThemeName(index), "Light-Warm");
-    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled);
+    bool custom = SettingsUsesCustomLight(hDlg);
+    HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL,
+                       custom ? _TRA("Base color:") : _TRA("Light-Warm intensity:"));
+    HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_RESET, custom ? _TRA("Color...") : _TRA("Reset"));
+    if (GetWindowLongPtrW(GetDlgItem(hDlg, IDC_THEME), GWL_STYLE) & WS_VISIBLE)
+        ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), custom ? SW_HIDE : SW_SHOWNA);
+    for (int id : {IDC_LIGHT_WARM_BRIGHTNESS_LABEL, IDC_LIGHT_WARM_BRIGHTNESS}) {
+        HWND control = GetDlgItem(hDlg, id);
+        if (GetWindowLongPtrW(GetDlgItem(hDlg, IDC_THEME), GWL_STYLE) & WS_VISIBLE)
+            ShowWindow(control, enabled ? SW_SHOWNA : SW_HIDE);
+        EnableWindow(control, enabled);
+    }
+    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled || custom);
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), enabled);
-    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled);
+    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled || custom);
 }
 
 static void SyncSettingsThemeCombo(HWND hDlg) {
@@ -2092,7 +2121,7 @@ static constexpr UINT kClearSettingsComboSelMsg = WM_APP + 0x51;
 
 static BOOL CALLBACK ClearSettingsComboEditSelProc(HWND hwnd, LPARAM) {
     WCHAR cls[32]{};
-    if (GetClassNameW(hwnd, cls, dimof(cls)) <= 0 || !str::EqI(cls, L"ComboBox")) {
+    if (GetClassNameW(hwnd, cls, dimof(cls)) <= 0 || !str::EqI(cls, L"SumatraCombo")) {
         return TRUE;
     }
     // CBS_DROPDOWN=2, CBS_DROPDOWNLIST=3 — mask equals DROPDOWN only for editable.
@@ -2105,7 +2134,7 @@ static BOOL CALLBACK ClearSettingsComboEditSelProc(HWND hwnd, LPARAM) {
     InvalidateRect(hwnd, nullptr, FALSE);
     SendMessageW(hwnd, CB_SETEDITSEL, 0, MAKELPARAM(-1, 0));
     COMBOBOXINFO info{sizeof(info)};
-    if (GetComboBoxInfo(hwnd, &info) && info.hwndItem) {
+    if (GetAppComboBoxInfo(hwnd, &info) && info.hwndItem) {
         SendMessageW(info.hwndItem, EM_SETSEL, (WPARAM)-1, 0);
     }
     return TRUE;
@@ -2454,7 +2483,7 @@ static BOOL CALLBACK SoftenSettingsInputTheme(HWND hwnd, LPARAM) {
     WCHAR cls[32]{};
     GetClassNameW(hwnd, cls, dimof(cls));
     // Untheme Edit/Combo so Warm CTLCOLOR cream shows instead of pure white.
-    if (str::EqI(cls, L"Edit") || str::EqI(cls, L"ComboBox")) {
+    if (str::EqI(cls, L"Edit") || str::EqI(cls, L"SumatraCombo")) {
         if (DynSetWindowTheme) {
             DynSetWindowTheme(hwnd, L"", L"");
         }
@@ -2567,18 +2596,32 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             ListBox_SetCurSel(category, gSettingsInitialPage);
 
             HWND scrollbars = GetDlgItem(hDlg, IDC_SCROLLBARS);
-            CbAddString(scrollbars, _TRA("Windows scrollbars"));
-            CbAddString(scrollbars, _TRA("Smart auto-hide scrollbars"));
-            CbAddString(scrollbars, _TRA("Always-visible overlay scrollbars"));
+            CbAddString(scrollbars, _TRA("Standard scrollbars"));
+            CbAddString(scrollbars, _TRA("Auto-hide scrollbars"));
             CbAddString(scrollbars, _TRA("No scrollbars"));
             int scrollbarIdx = seqstrings::StrToIdxIS(gScrollbarModeNames, prefs->scrollbars);
+            if (scrollbarIdx == kScrollbarOverlay)
+                scrollbarIdx = kScrollbarWindows;
+            else if (scrollbarIdx == kScrollbarHidden)
+                scrollbarIdx = 2;
             CbSetCurrentSelection(scrollbars, std::max(0, scrollbarIdx));
 
             HWND themes = GetDlgItem(hDlg, IDC_THEME);
             int themeSelection = 0;
             for (int i = 0; i < GetThemeCount(); i++) {
                 const char* name = GetThemeName(i);
-                CbAddString(themes, name);
+                const char* displayName = name;
+                if (str::EqI(name, "Light-Warm"))
+                    displayName = _TRA("Light-Warm");
+                else if (str::EqI(name, "Light-White"))
+                    displayName = _TRA("Light-White");
+                else if (str::EqI(name, "Dark-Dracula"))
+                    displayName = _TRA("Dark-Dracula");
+                else if (str::EqI(name, "Dark-Black"))
+                    displayName = _TRA("Dark-Black");
+                else if (str::EqI(name, "Light-Custom"))
+                    displayName = _TRA("Custom Light");
+                CbAddString(themes, displayName);
                 if (str::EqI(name, prefs->theme)) {
                     themeSelection = i;
                 }
@@ -2726,6 +2769,11 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_RESET, _TRA("Reset"));
             HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL, _TRA("Light-Warm intensity:"));
             SetWindowSubclass(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), WarmSliderProc, 1, 0);
+            HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_BRIGHTNESS_LABEL, _TRA("Brightness:"));
+            SetWindowSubclass(GetDlgItem(hDlg, IDC_LIGHT_WARM_BRIGHTNESS), WarmSliderProc, 1, 0);
+            SendDlgItemMessageW(hDlg, IDC_LIGHT_WARM_BRIGHTNESS, TBM_SETRANGE, TRUE, MAKELPARAM(65, 100));
+            SendDlgItemMessageW(hDlg, IDC_LIGHT_WARM_BRIGHTNESS, TBM_SETPOS, TRUE,
+                                limitValue(prefs->lightWarmBrightness, 65, 100));
             SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
             SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETPOS, TRUE,
                                limitValue(prefs->lightWarmIntensity, 0, 100));
@@ -3077,7 +3125,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             break;
 
         case WM_HSCROLL:
-            if (lp && (HWND)lp == GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY)) {
+            if (lp && ((HWND)lp == GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY) ||
+                       (HWND)lp == GetDlgItem(hDlg, IDC_LIGHT_WARM_BRIGHTNESS))) {
                 InvalidateRect((HWND)lp, nullptr, FALSE);
                 if (LOWORD(wp) == TB_ENDTRACK) {
                     ApplyWarmSliderPreview(hDlg);
@@ -3094,7 +3143,21 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
         case WM_COMMAND:
             switch (LOWORD(wp)) {
                 case IDC_LIGHT_WARM_RESET:
+                    if (SettingsUsesCustomLight(hDlg)) {
+                        COLORREF presets[16]{};
+                        CHOOSECOLORW picker{sizeof(picker)};
+                        picker.hwndOwner = hDlg;
+                        picker.rgbResult = (COLORREF)gGlobalPrefs->lightCustomColor;
+                        picker.lpCustColors = presets;
+                        picker.Flags = CC_RGBINIT | CC_FULLOPEN;
+                        if (ChooseColorW(&picker) && picker.rgbResult != (COLORREF)gGlobalPrefs->lightCustomColor) {
+                            gGlobalPrefs->lightCustomColor = (int)picker.rgbResult;
+                            SetTheme("Light-Custom");
+                        }
+                        return TRUE;
+                    }
                     SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETPOS, TRUE, 20);
+                    SendDlgItemMessageW(hDlg, IDC_LIGHT_WARM_BRIGHTNESS, TBM_SETPOS, TRUE, 100);
                     ApplyWarmSliderPreview(hDlg);
                     return TRUE;
                 case IDC_THEME:
@@ -3283,6 +3346,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     str::ReplaceWithCopy(&prefs->annotations.defaultAuthor, defaultAuthor);
                     AiTocCommitProfiles(hDlg, prefs);
                     int scrollbarIdx = (int)SendDlgItemMessage(hDlg, IDC_SCROLLBARS, CB_GETCURSEL, 0, 0);
+                    if (scrollbarIdx == 2) scrollbarIdx = kScrollbarHidden;
                     const char* scrollbarMode = seqstrings::IdxToStr(gScrollbarModeNames, scrollbarIdx);
                     if (scrollbarMode) {
                         str::ReplaceWithCopy(&prefs->scrollbars, scrollbarMode);
@@ -3499,6 +3563,8 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
     }
 
     int warmIntensityBefore = prefs->lightWarmIntensity;
+    int warmBrightnessBefore = prefs->lightWarmBrightness;
+    int customColorBefore = prefs->lightCustomColor;
     char* themeBefore = str::Dup(prefs->theme);
     char* lightBefore = str::Dup(prefs->lastLightTheme);
     char* darkBefore = str::Dup(prefs->lastDarkTheme);
@@ -3551,9 +3617,13 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
     }
     gSettingsDialogHwnd = nullptr;
     if (gSettingsDialogResult != IDOK) {
-        bool changed =
-            gGlobalPrefs->lightWarmIntensity != warmIntensityBefore || !str::Eq(gGlobalPrefs->theme, themeBefore);
+        bool changed = gGlobalPrefs->lightWarmIntensity != warmIntensityBefore ||
+                       gGlobalPrefs->lightWarmBrightness != warmBrightnessBefore ||
+                       gGlobalPrefs->lightCustomColor != customColorBefore ||
+                       !str::Eq(gGlobalPrefs->theme, themeBefore);
         gGlobalPrefs->lightWarmIntensity = warmIntensityBefore;
+        gGlobalPrefs->lightWarmBrightness = warmBrightnessBefore;
+        gGlobalPrefs->lightCustomColor = customColorBefore;
         str::ReplaceWithCopy(&gGlobalPrefs->theme, themeBefore);
         str::ReplaceWithCopy(&gGlobalPrefs->lastLightTheme, lightBefore);
         str::ReplaceWithCopy(&gGlobalPrefs->lastDarkTheme, darkBefore);

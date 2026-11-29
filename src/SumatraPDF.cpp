@@ -1507,6 +1507,7 @@ int ScrollbarModeFromPrefs() {
     if (idx < 0) {
         idx = kScrollbarWindows;
     }
+    if (idx == kScrollbarOverlay) idx = kScrollbarWindows; // legacy overlay preference
     return idx;
 }
 
@@ -1520,130 +1521,60 @@ bool ScrollbarsUseOverlay() {
 }
 
 OverlayScrollbar::Mode ScrollbarsOverlayMode() {
-    if (ScrollbarModeFromPrefs() == kScrollbarOverlay) {
-        return OverlayScrollbar::Mode::Thick;
-    }
-    return OverlayScrollbar::Mode::Smart;
+    return ScrollbarModeFromPrefs() == kScrollbarSmart ? OverlayScrollbar::Mode::AutoHide
+                                                       : OverlayScrollbar::Mode::Standard;
 }
 
 void ControllerCallbackHandler::UpdateScrollbars(Size canvas) {
     DisplayModel* dm = win->AsFixed();
-    if (!dm) {
-        return;
-    }
-
-    bool hideScrollbar = ScrollbarsAreHidden();
-    bool useOverlay = ScrollbarsUseOverlay();
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_ALL;
-
-    Size viewPort = dm->GetViewPort().Size();
-
-    if (viewPort.dx >= canvas.dx) {
+    if (!dm) return;
+    bool hidden = ScrollbarsAreHidden() || win->presentation != PM_DISABLED;
+    Size view = dm->GetViewPort().Size();
+    SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
+    if (view.dx >= canvas.dx)
         makeFullScrollbar(si);
-    } else {
-        si.nPos = dm->GetViewPort().x;
+    else {
         si.nMin = 0;
         si.nMax = canvas.dx - 1;
-        si.nPage = viewPort.dx;
+        si.nPage = view.dx;
+        si.nPos = dm->GetViewPort().x;
     }
+    CanvasSetScrollInfo(win, SB_HORZ, &si, !hidden);
+    OverlayScrollbarShow(win->overlayScrollH, !hidden && view.dx < canvas.dx);
 
-    bool showHScroll = (viewPort.dx < canvas.dx) && !hideScrollbar;
-    if (useOverlay) {
-        SetScrollInfo(win->hwndCanvas, SB_HORZ, &si, FALSE);
-        // SetScrollInfo's last arg is redraw, not visibility, and a non-empty
-        // range re-shows the window scrollbar -- hide it explicitly so overlay
-        // mode doesn't show both the window scrollbar and the overlay one
-        ShowScrollBar(win->hwndCanvas, SB_HORZ, FALSE);
-        if (!win->overlayScrollH) {
-            win->overlayScrollH =
-                OverlayScrollbarCreate(win->hwndCanvas, OverlayScrollbar::Type::Horz, ScrollbarsOverlayMode());
-        } else {
-            OverlayScrollbarSetMode(win->overlayScrollH, ScrollbarsOverlayMode());
-        }
-        if (showHScroll) {
-            OverlayScrollbarShow(win->overlayScrollH, true);
-            OverlayScrollbarSetInfo(win->overlayScrollH, &si, TRUE);
-        } else {
-            OverlayScrollbarShow(win->overlayScrollH, false);
-        }
-    } else {
-        // Set range/page before showing so first paint has a thumb (issue #5850)
-        SetScrollInfo(win->hwndCanvas, SB_HORZ, &si, TRUE);
-        ShowScrollBar(win->hwndCanvas, SB_HORZ, showHScroll);
-        OverlayScrollbarShow(win->overlayScrollH, false);
-    }
-
-    bool isSinglePageMode = gGlobalPrefs->scrollbarInSinglePage && (dm->GetDisplayMode() == DisplayMode::SinglePage);
-    bool showVScroll = true;
-    if (isSinglePageMode) {
-        int pageCount = dm->PageCount();
-        int currentPage = dm->CurrentPageNo();
-        si.nPos = currentPage - 1; // 0-based position
+    bool pageScrollbar =
+        UsesPageScrollbar(dm->GetDisplayMode(), dm->GetZoomVirtual(), gGlobalPrefs->scrollbarInSinglePage);
+    bool showVertical;
+    if (pageScrollbar) {
         si.nMin = 0;
-        si.nMax = pageCount - 1; // 0-based max
-        si.nPage = 1;            // One page visible at a time
+        si.nMax = dm->PageCount() - 1;
+        si.nPage = 1;
+        si.nPos = dm->CurrentPageNo() - 1;
+        showVertical = dm->PageCount() > 1;
     } else {
-        if (viewPort.dy >= canvas.dy) {
+        showVertical = view.dy < canvas.dy;
+        if (!showVertical)
             makeFullScrollbar(si);
-        } else {
-            si.nPos = dm->GetViewPort().y;
+        else {
             si.nMin = 0;
             si.nMax = canvas.dy - 1;
-            si.nPage = viewPort.dy;
-
+            si.nPage = view.dy;
+            si.nPos = dm->GetViewPort().y;
             if (kZoomFitPage != dm->GetZoomVirtual()) {
-                // keep the top/bottom 5% of the previous page visible after paging down/up
+                // Preserve the existing 5% overlap when paging through a book.
                 si.nPage = (uint)(si.nPage * 0.95);
-                si.nMax -= viewPort.dy - (int)si.nPage;
-            }
-        }
-        showVScroll = (viewPort.dy < canvas.dy);
-    }
-    bool showScrollbar = !hideScrollbar;
-    BOOL showWinScrollbar = showScrollbar && !useOverlay;
-
-    if (useOverlay || hideScrollbar) {
-        SetScrollInfo(win->hwndCanvas, SB_VERT, &si, FALSE);
-        // hide the window scrollbar explicitly (see SB_HORZ note above)
-        ShowScrollBar(win->hwndCanvas, SB_VERT, FALSE);
-    } else {
-        // Match upstream: SetScrollInfo first, then ShowScrollBar(wantV).
-        DWORD styleBefore = (DWORD)GetWindowLongW(win->hwndCanvas, GWL_STYLE);
-        bool wantV = showWinScrollbar && showVScroll;
-        SetScrollInfo(win->hwndCanvas, SB_VERT, &si, TRUE);
-        ShowScrollBar(win->hwndCanvas, SB_VERT, wantV);
-        if (wantV) {
-            DWORD styleAfter = (DWORD)GetWindowLongW(win->hwndCanvas, GWL_STYLE);
-            bool newlyShown = !(styleBefore & WS_VSCROLL) && (styleAfter & WS_VSCROLL);
-            if (newlyShown) {
-                RedrawWindow(win->hwndCanvas, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
+                si.nMax -= view.dy - (int)si.nPage;
             }
         }
     }
-
-    if (useOverlay) {
-        if (!win->overlayScrollV) {
-            win->overlayScrollV =
-                OverlayScrollbarCreate(win->hwndCanvas, OverlayScrollbar::Type::Vert, ScrollbarsOverlayMode());
-        } else {
-            OverlayScrollbarSetMode(win->overlayScrollV, ScrollbarsOverlayMode());
-        }
-        if (showVScroll && showScrollbar) {
-            OverlayScrollbarShow(win->overlayScrollV, true);
-            OverlayScrollbarSetInfo(win->overlayScrollV, &si, TRUE);
-        } else {
-            OverlayScrollbarShow(win->overlayScrollV, false);
-        }
-    } else {
-        // The home page uses the same canvas and always owns an overlay
-        // scrollbar. Do not let that overlay survive when this document uses
-        // Windows or hidden scrollbars.
-        OverlayScrollbarShow(win->overlayScrollV, false);
-    }
+    CanvasSetScrollInfo(win, SB_VERT, &si, !hidden);
+    OverlayScrollbarShow(win->overlayScrollV, !hidden && showVertical);
+    // Positions can change while both bars remain visible.
+    OverlayScrollbarUpdatePos(win->overlayScrollV);
+    OverlayScrollbarUpdatePos(win->overlayScrollH);
+    OverlayScrollbarRedraw(win->overlayScrollV);
+    OverlayScrollbarRedraw(win->overlayScrollH);
 }
-
 static TempStr BuildZoomString(float zoomLevel) {
     TempStr zoomLevelStr = ZoomLevelStr(zoomLevel);
     const char* zoomStr = _TRA("Zoom");
@@ -3456,9 +3387,6 @@ static MainWindow* CreateMainWindow() {
     // no additional adjustments needed when (un)maximizing
     clsName = CANVAS_CLASS_NAME;
     style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
-    if (!ScrollbarsAreHidden() && !ScrollbarsUseOverlay()) {
-        style |= WS_HSCROLL | WS_VSCROLL;
-    }
     /* position and size determined in OnSize */
     Rect rcFrame = ClientRect(hwndFrame);
     win->hwndCanvas =
@@ -4217,21 +4145,8 @@ static void SyncCanvasScrollBarTheme(MainWindow* win) {
     if (!win || !win->hwndCanvas) {
         return;
     }
-    if (UseDarkModeLib()) {
-        if (ThemeUsesDarkChrome()) {
-            DarkMode::setDarkScrollBar(win->hwndCanvas);
-        } else {
-            SetWindowTheme(win->hwndCanvas, nullptr, nullptr);
-            SendMessageW(win->hwndCanvas, WM_THEMECHANGED, 0, 0);
-            RedrawWindow(win->hwndCanvas, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
-        }
-    }
-    if (win->overlayScrollV) {
-        InvalidateRect(win->overlayScrollV->hwnd, nullptr, TRUE);
-    }
-    if (win->overlayScrollH) {
-        InvalidateRect(win->overlayScrollH->hwnd, nullptr, TRUE);
-    }
+    OverlayScrollbarRedraw(win->overlayScrollV);
+    OverlayScrollbarRedraw(win->overlayScrollH);
 }
 
 void UpdateAfterWarmColorPreview() {
@@ -6534,15 +6449,22 @@ void UpdateDocumentColors(bool rerender, bool updateReflowDocuments) {
 }
 
 void UpdateFixedPageScrollbarsVisibility() {
-    bool showOverlayScrollbar = ScrollbarsUseOverlay();
     auto mode = ScrollbarsOverlayMode();
     for (MainWindow* w : gWindows) {
         OverlayScrollbarSetMode(w->overlayScrollV, mode);
         OverlayScrollbarSetMode(w->overlayScrollH, mode);
-        OverlayScrollbarShow(w->overlayScrollV, showOverlayScrollbar);
-        OverlayScrollbarShow(w->overlayScrollH, showOverlayScrollbar);
+        if (ScrollbarsAreHidden()) {
+            OverlayScrollbarShow(w->overlayScrollV, false);
+            OverlayScrollbarShow(w->overlayScrollH, false);
+        }
     }
     RerenderFixedPage();
+    for (MainWindow* w : gWindows) {
+        if (auto* dm = w->AsFixed())
+            w->cbHandler->UpdateScrollbars(dm->GetCanvasSize());
+        else
+            HomePageUpdateScrollbar(w, w->CurrentTab() && w->CurrentTab()->IsAboutTab());
+    }
 }
 
 static void CloseAuxiliaryTopLevelWindows() {
@@ -9019,12 +8941,6 @@ static void SetSidebarScrollbarMasksVisible(MainWindow* win, bool visible) {
     if (!win) {
         return;
     }
-    if (HWND thumbs = win->hwndSidebarThumbs) {
-        const bool hasScrollbar = (GetWindowLongPtrW(thumbs, GWL_STYLE) & WS_VSCROLL) != 0;
-        if (hasScrollbar == visible) {
-            ShowScrollBar(thumbs, SB_VERT, !visible);
-        }
-    }
     HWND trees[] = {win->tocTreeView ? win->tocTreeView->hwnd : nullptr,
                     win->favTreeView ? win->favTreeView->hwnd : nullptr};
     HWND parents[] = {win->hwndTocBox, win->hwndFavBox};
@@ -9033,6 +8949,10 @@ static void SetSidebarScrollbarMasksVisible(MainWindow* win, bool visible) {
         HWND tree = trees[i];
         HWND& mask = *masks[i];
         if (!tree || !IsWindow(tree)) {
+            continue;
+        }
+        if (IsCustomTreeView(tree)) {
+            if (mask) ShowWindow(mask, SW_HIDE);
             continue;
         }
         // A TreeView can recreate its native scrollbar during WM_SIZE.
@@ -11007,9 +10927,11 @@ static void RunScheduledSidebarRelayout(MainWindow* win) {
         return;
     }
     RelayoutFrame(win, false, sidebarDx);
-    // Geometry changes suppress painting until the higher sibling mask has
-    // reached the new scrollbar position. Then present the complete sidebar.
-    SetSidebarScrollbarMasksVisible(win, true);
+    // The container's WM_SIZE has already repositioned the header and its
+    // actions. Invalidate its full width so the previous right edge is cleared.
+    if (win->tocLabelWithClose) {
+        InvalidateRect(win->tocLabelWithClose->hwnd, nullptr, FALSE);
+    }
 
     // RelayoutFrame has already invalidated the sidebar. Present all the
     // affected siblings in one composited paint of their common parent.
@@ -12872,9 +12794,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 return 0;
             }
             bool isCont = IsContinuous(win->ctrl->GetDisplayMode());
-            int currentPos = GetScrollPos(win->hwndCanvas, SB_VERT);
+            int currentPos = CanvasGetScrollPos(win, SB_VERT);
             SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_HALF_PAGEUP, 0);
-            if (isCont && GetScrollPos(win->hwndCanvas, SB_VERT) == currentPos) {
+            if (isCont && CanvasGetScrollPos(win, SB_VERT) == currentPos) {
                 win->ctrl->GoToPrevPage(true);
             }
         } break;
@@ -12888,11 +12810,11 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (!win->IsDocLoaded()) {
                 return 0;
             }
-            int currentPos = GetScrollPos(win->hwndCanvas, SB_VERT);
+            int currentPos = CanvasGetScrollPos(win, SB_VERT);
             if (win->ctrl->GetZoomVirtual() != kZoomFitContent) {
                 SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_PAGEUP, 0);
             }
-            if (GetScrollPos(win->hwndCanvas, SB_VERT) == currentPos) {
+            if (CanvasGetScrollPos(win, SB_VERT) == currentPos) {
                 win->ctrl->GoToPrevPage(true);
             }
         } break;
@@ -12947,9 +12869,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 return 0;
             }
             bool isCont = IsContinuous(win->ctrl->GetDisplayMode());
-            int currentPos = GetScrollPos(win->hwndCanvas, SB_VERT);
+            int currentPos = CanvasGetScrollPos(win, SB_VERT);
             SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_HALF_PAGEDOWN, 0);
-            if (isCont && GetScrollPos(win->hwndCanvas, SB_VERT) == currentPos) {
+            if (isCont && CanvasGetScrollPos(win, SB_VERT) == currentPos) {
                 win->ctrl->GoToNextPage();
             }
         } break;
@@ -12962,11 +12884,11 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (!win->IsDocLoaded()) {
                 return 0;
             }
-            int currentPos = GetScrollPos(win->hwndCanvas, SB_VERT);
+            int currentPos = CanvasGetScrollPos(win, SB_VERT);
             if (win->ctrl->GetZoomVirtual() != kZoomFitContent) {
                 SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_PAGEDOWN, 0);
             }
-            if (GetScrollPos(win->hwndCanvas, SB_VERT) == currentPos) {
+            if (CanvasGetScrollPos(win, SB_VERT) == currentPos) {
                 win->ctrl->GoToNextPage();
             }
         } break;

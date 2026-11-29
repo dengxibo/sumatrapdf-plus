@@ -22568,8 +22568,9 @@ tw:光源：
 uk:Джерело світла:
 vn:Nguồn sáng:
 :Light-Warm
+cn:浅色暖调
+tw:淺色暖調
 br:Claro-quente
-cn:浅色-暖色
 de:Hell-Warm
 es:Claro-cálido
 fr:Clair-chaud
@@ -22581,7 +22582,6 @@ pl:Jasny-ciepły
 pt:Claro-quente
 ru:Светлая-тёплая
 tr:Açık-sıcak
-tw:淺色-暖色
 uk:Світла-тепла
 vn:Sáng-ấm
 :Lime
@@ -35133,9 +35133,10 @@ ru:Установить тему
 sk:Nastaviť motív
 tw:設定主題
 :Set theme 'Dark-Black'
+cn:设为「暗色纯黑」主题
+tw:設為「暗色純黑」主題
 am:Սահմանել 'Dark-Black' ձևավորումը
 br:Definir tema 'Dark-Black'
-cn:设为「Dark-Black」主题
 co:Definisce u tema « Dark-Black »
 de:Design „Dark-Black“ festlegen
 el:Ορισμός θέματος 'Dark-Black'
@@ -35150,13 +35151,13 @@ pt:Definir tema «Dark-Black»
 ru:Установить тему «Dark-Black»
 sk:Nastaviť motív 'Dark-Black'
 tr:'Dark-Black' temasını ayarla
-tw:設為「Dark-Black」主題
 uk:Встановити тему «Dark-Black»
 vn:Đặt giao diện 'Dark-Black'
 :Set theme 'Dark-Dracula'
+cn:设为「暗色紫灰」主题
+tw:設為「暗色紫灰」主題
 am:Սահմանել 'Dark-Dracula' ձևավորումը
 br:Definir tema 'Dark-Dracula'
-cn:设为「Dark-Dracula」主题
 co:Definisce u tema « Dark-Dracula »
 de:Design „Dark-Dracula“ festlegen
 el:Ορισμός θέματος 'Dark-Dracula'
@@ -35171,13 +35172,13 @@ pt:Definir tema «Dark-Dracula»
 ru:Установить тему «Dark-Dracula»
 sk:Nastaviť motív 'Dark-Dracula'
 tr:'Dark-Dracula' temasını ayarla
-tw:設為「Dark-Dracula」主題
 uk:Встановити тему «Dark-Dracula»
 vn:Đặt giao diện 'Dark-Dracula'
 :Set theme 'Light-Warm'
+cn:设为「浅色暖调」主题
+tw:設為「淺色暖調」主題
 am:Սահմանել 'Light-Warm' ձևավորումը
 br:Definir tema 'Light-Warm'
-cn:设为「Light-Warm」主题
 co:Definisce u tema « Light-Warm »
 de:Design „Light-Warm“ festlegen
 el:Ορισμός θέματος 'Light-Warm'
@@ -35192,13 +35193,13 @@ pt:Definir tema «Light-Warm»
 ru:Установить тему «Light-Warm»
 sk:Nastaviť motív 'Light-Warm'
 tr:'Light-Warm' temasını ayarla
-tw:設為「Light-Warm」主題
 uk:Встановити тему «Light-Warm»
 vn:Đặt giao diện 'Light-Warm'
 :Set theme 'Light-White'
+cn:设为「浅色纯白」主题
+tw:設為「淺色純白」主題
 am:Սահմանել 'Light-White' ձևավորումը
 br:Definir tema 'Light-White'
-cn:设为「Light-White」主题
 co:Definisce u tema « Light-White »
 de:Design „Light-White“ festlegen
 el:Ορισμός θέματος 'Light-White'
@@ -35213,7 +35214,6 @@ pt:Definir tema «Light-White»
 ru:Установить тему «Light-White»
 sk:Nastaviť motív 'Light-White'
 tr:'Light-White' temasını ayarla
-tw:設為「Light-White」主題
 uk:Встановити тему «Light-White»
 vn:Đặt giao diện 'Light-White'
 :Set TOC Item to Current Page
@@ -36602,23 +36602,23 @@ tw:超慢 (0.25×)
 uk:Найповільніше (0.25×)
 uz:Eng sekin (0.25×)
 vn:Chậm nhất (0.25×)
-:Smart auto-hide scrollbars
+:Auto-hide scrollbars
 br:Barras de rolagem com ocultação automática
-cn:智能自动隐藏滚动条
-de:Intelligente ausblendbare Bildlaufleisten
-es:Barras de desplazamiento de ocultación automática
+cn:自动隐藏滚动条
+de:Automatisch ausgeblendete Bildlaufleisten
+es:Barras de desplazamiento con ocultación automática
 fr:Barres de défilement à masquage automatique
 it:Barre di scorrimento a scomparsa automatica
-ja:スマート自動非表示スクロールバー
-kr:스마트 자동 숨김 스크롤 막대
-nl:Slimme automatisch verborgen schuifbalken
-pl:Inteligentne auto-ukrywane paski
+ja:自動的に隠すスクロールバー
+kr:자동 숨김 스크롤 막대
+nl:Automatisch verborgen schuifbalken
+pl:Automatycznie ukrywane paski przewijania
 pt:Barras de deslocamento com ocultação automática
-ru:Умные автоматически скрываемые полосы прокрутки
-tr:Akıllı otomatik gizlenen kaydırma çubukları
-tw:智慧自動隱藏捲軸
-uk:Розумні смуги прокручування з автоприховуванням
-vn:Thanh cuộn tự ẩn thông minh
+ru:Автоматически скрываемые полосы прокрутки
+tr:Otomatik gizlenen kaydırma çubukları
+tw:自動隱藏捲軸
+uk:Смуги прокручування з автоприховуванням
+vn:Thanh cuộn tự động ẩn
 :Smart bilingual (English + Chinese)
 af:Slim tweetalig (Engels + Chinees)
 am:Խելացի երկլեզու (անգլերեն + չինարեն)
@@ -42541,23 +42541,23 @@ tr:Pencere
 tw:視窗
 uk:Вікно
 vn:Cửa sổ
-:Windows scrollbars
-br:Barras de rolagem do Windows
-cn:Windows 滚动条
-de:Windows-Bildlaufleisten
-es:Barras de desplazamiento de Windows
-fr:Barres de défilement Windows
-it:Barre di scorrimento Windows
-ja:Windows スクロールバー
-kr:Windows 스크롤 막대
-nl:Windows-schuifbalken
-pl:Paski przewijania Windows
-pt:Barras de deslocamento do Windows
-ru:Полосы прокрутки Windows
-tr:Windows kaydırma çubukları
-tw:Windows 捲軸
-uk:Смуги прокручування Windows
-vn:Thanh cuộn Windows
+:Standard scrollbars
+br:Barras de rolagem padrão
+cn:标准滚动条
+de:Standard-Bildlaufleisten
+es:Barras de desplazamiento estándar
+fr:Barres de défilement standard
+it:Barre di scorrimento standard
+ja:標準スクロールバー
+kr:표준 스크롤 막대
+nl:Standaardschuifbalken
+pl:Standardowe paski przewijania
+pt:Barras de deslocamento padrão
+ru:Стандартные полосы прокрутки
+tr:Standart kaydırma çubukları
+tw:標準捲軸
+uk:Стандартні смуги прокручування
+vn:Thanh cuộn tiêu chuẩn
 :Windows user name
 br:Nome de usuário do Windows
 cn:Windows 用户名
@@ -44497,3 +44497,29 @@ tw:暖色強度：
 uk:Інтенсивність теплого відтінку:
 uz:Iliq rang kuchi:
 vn:Cường độ tông màu ấm:
+
+:Custom Light
+cn:自定义浅色
+tw:自訂淺色
+:Base color:
+cn:基色：
+tw:基色：
+:Color...
+cn:选色…
+tw:選色…
+:Set theme 'Custom Light'
+cn:设为「自定义浅色」主题
+tw:設為「自訂淺色」主題
+:Light-White
+cn:浅色纯白
+tw:淺色純白
+:Dark-Dracula
+cn:暗色紫灰
+tw:暗色紫灰
+:Dark-Black
+cn:暗色纯黑
+tw:暗色純黑
+
+:Brightness:
+cn:亮度：
+tw:亮度：

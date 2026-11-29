@@ -15,6 +15,9 @@
 
 #include "Theme.h"
 
+#include "OverlayScrollbar.h"
+#include "wingui/ListBoxCustom.h"
+
 #include "utils/Log.h"
 
 Kind kindListBox = "listbox";
@@ -32,7 +35,7 @@ ListBox::~ListBox() {
 
 HWND ListBox::Create(const CreateArgs& args) {
     CreateControlArgs cargs;
-    cargs.className = L"LISTBOX";
+    cargs.className = RegisterCustomListBox();
     cargs.parent = args.parent;
     cargs.font = args.font;
     cargs.isRtl = args.isRtl;
@@ -49,11 +52,9 @@ HWND ListBox::Create(const CreateArgs& args) {
 
     // https://docs.microsoft.com/en-us/windows/win32/controls/list-box-styles
     // Owner-drawn rows paint their own text, so a horizontal bar is unused.
-    cargs.style = WS_CHILD | WS_TABSTOP | WS_VISIBLE | WS_VSCROLL;
+    cargs.style = WS_CHILD | WS_TABSTOP | WS_VISIBLE | WS_CLIPSIBLINGS;
+    cargs.style |= WS_CLIPCHILDREN;
     cargs.style |= LBS_NOINTEGRALHEIGHT | LBS_NOTIFY;
-    if (!onDrawItem.IsValid()) {
-        cargs.style |= WS_HSCROLL;
-    }
     if (onDrawItem.IsValid()) {
         cargs.style |= LBS_OWNERDRAWFIXED;
     }
@@ -77,7 +78,13 @@ HWND ListBox::Create(const CreateArgs& args) {
         }
     }
 
+    UpdateScrollbar();
     return hwnd;
+}
+
+void ListBox::UpdateScrollbar() {
+    if (!hwnd) return;
+    SendMessageW(hwnd, kCustomListSync, 0, 0);
 }
 
 // https://docs.microsoft.com/en-us/windows/win32/controls/lb-getitemheight

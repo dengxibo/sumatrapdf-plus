@@ -32,6 +32,7 @@
 #include "SvgIcons.h"
 #include "Translations.h"
 #include "SidebarThumbs.h"
+#include "OverlayScrollbar.h"
 #include "InlineTranslate.h"
 #include "EngineAll.h"
 #include "EbookAnnotations.h"
@@ -256,14 +257,14 @@ static void StoreThumb(SidebarThumbsWnd* t, int pageNo, RenderedBitmap* bmp) {
 }
 
 static void LayoutMetrics(SidebarThumbsWnd* t) {
-    // Changing scrollbar visibility synchronously sends WM_SIZE back to this window.
+    // The scrollbar lives inside the client area; no native frame changes.
     if (t->layingOut) return;
     t->layingOut = true;
     Rect rc = ClientRect(t->hwnd);
     t->gap = DpiScale(t->hwnd, 8);
     int pad = DpiScale(t->hwnd, 8);
-    int scrollbarDx = GetSystemMetrics(SM_CXVSCROLL);
-    int fullWidth = rc.dx + ((GetWindowLongPtrW(t->hwnd, GWL_STYLE) & WS_VSCROLL) ? scrollbarDx : 0);
+    int scrollbarDx = DpiScale(t->hwnd, 16);
+    int fullWidth = rc.dx;
     for (int pass = 0; pass < 2; pass++) {
         int inner = fullWidth - (pass ? scrollbarDx : 0) - pad * 2;
         if (inner < 40) {
@@ -294,14 +295,7 @@ static void LayoutMetrics(SidebarThumbsWnd* t) {
     si.nMax = std::max(0, t->contentDy - 1);
     si.nPage = (UINT)std::max(1, rc.dy);
     si.nPos = t->scrollY;
-    SCROLLINFO previous{};
-    previous.cbSize = sizeof(previous);
-    previous.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    UINT effectivePage = std::min(si.nPage, (UINT)si.nMax + 1);
-    if (!GetScrollInfo(t->hwnd, SB_VERT, &previous) || previous.nMax != si.nMax || previous.nPage != effectivePage ||
-        previous.nPos != si.nPos) {
-        SetScrollInfo(t->hwnd, SB_VERT, &si, TRUE);
-    }
+    SidebarScrollbarSetInfo(t->hwnd, si, scrollbarDx);
     t->layingOut = false;
 }
 
@@ -540,8 +534,7 @@ static void DrawThumbPageLabel(HDC hdc, HWND hwnd, const Rect& pageRc, int pageN
     RECT rc{x, y, x + w, y + h};
     AutoDeleteBrush fill(CreateSolidBrush(ThemeWindowControlBackgroundColor()));
     FillRect(hdc, &rc, fill);
-    bool dark = ThemeUsesDarkChrome();
-    AutoDeleteBrush frame(CreateSolidBrush(dark ? RGB(78, 80, 88) : RGB(206, 208, 214)));
+    AutoDeleteBrush frame(CreateSolidBrush(ThemeWindowTextDisabledColor()));
     FrameRect(hdc, &rc, frame);
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, ThemeWindowTextColor());
@@ -583,7 +576,10 @@ static void PaintThumbs(SidebarThumbsWnd* t, HDC hdc) {
         }
         int pageNo = t->shownPages[i];
         RenderedBitmap* bmp = FindThumb(t, pageNo);
-        COLORREF pageBg = ThemeUsesDarkChrome() ? bg : RGB(255, 255, 255);
+        // Use the page palette beneath thumbnails as well: a white backing
+        // leaks through at the bitmap edges and while a thumbnail is loading.
+        COLORREF pageBg;
+        ThemePageRenderColors(pageBg);
         AutoDeleteBrush pageBr(CreateSolidBrush(pageBg));
         RECT pr = ToRECT(r);
         FillRect(hdc, &pr, pageBr);
@@ -630,9 +626,7 @@ static void ScrollThumbsBy(SidebarThumbsWnd* t, int dy) {
         return;
     }
     t->scrollY = next;
-    if (GetWindowLongPtrW(t->hwnd, GWL_STYLE) & WS_VSCROLL) {
-        SetScrollPos(t->hwnd, SB_VERT, t->scrollY, TRUE);
-    }
+    LayoutMetrics(t);
     InvalidateRect(t->hwnd, nullptr, FALSE);
 }
 
@@ -1139,7 +1133,9 @@ static LRESULT CALLBACK WndProcSidebarThumbs(HWND hwnd, UINT msg, WPARAM wp, LPA
                     SCROLLINFO si{};
                     si.cbSize = sizeof(si);
                     si.fMask = SIF_TRACKPOS;
-                    if (GetScrollInfo(hwnd, SB_VERT, &si)) {
+                    if (SidebarScrollbarTrackPosition(hwnd, &next)) {
+                        // The custom scrollbar keeps the full 32-bit position.
+                    } else if (GetScrollInfo(hwnd, SB_VERT, &si)) {
                         next = si.nTrackPos;
                     }
                     break;
@@ -1263,8 +1259,8 @@ void CreateSidebarThumbs(MainWindow* win) {
     }
     auto* t = new SidebarThumbsWnd();
     t->win = win;
-    t->hwnd = CreateWindowExW(0, kThumbsClass, L"", WS_CHILD | WS_CLIPCHILDREN | WS_VSCROLL, 0, 0, 0, 0,
-                              win->hwndTocBox, nullptr, GetModuleHandle(nullptr), t);
+    t->hwnd = CreateWindowExW(0, kThumbsClass, L"", WS_CHILD | WS_CLIPCHILDREN, 0, 0, 0, 0, win->hwndTocBox, nullptr,
+                              GetModuleHandle(nullptr), t);
     win->hwndSidebarThumbs = t->hwnd;
     SyncSidebarScrollbarTheme(t->hwnd);
 }

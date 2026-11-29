@@ -32,6 +32,7 @@
 #include "Theme.h"
 #include "FloatingPopupStyle.h"
 #include "AppDialogTheme.h"
+#include "OverlayScrollbar.h"
 #include "AppSettings.h"
 #include "CaptionGlyphs.h"
 #include "PdfPageAdjustment.h"
@@ -2336,8 +2337,12 @@ static LRESULT CALLBACK PdfRotateSidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPA
             RECT rc{};
             GetClientRect(hwnd, &rc);
             FillRect(dc, &rc, dlg->bgBrush);
-            HPEN pen =
-                CreatePen(PS_SOLID, 1, AccentColor(AppDialogPanelBackgroundColor(), ThemeUsesDarkChrome() ? 18 : -18));
+            COLORREF panel = AppDialogPanelBackgroundColor();
+            COLORREF text = ThemeWindowTextColor();
+            auto subtle = [](int bg, int fg) { return (bg * 88 + fg * 12) / 100; };
+            COLORREF divider = RGB(subtle(GetRValue(panel), GetRValue(text)), subtle(GetGValue(panel), GetGValue(text)),
+                                   subtle(GetBValue(panel), GetBValue(text)));
+            HPEN pen = CreatePen(PS_SOLID, 1, divider);
             HGDIOBJ old = SelectObject(dc, pen);
             for (int y : dlg->separatorY) {
                 y -= dlg->sidebarRc.top;
@@ -3389,8 +3394,12 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
             int savedDc = SaveDC(paintDc);
             IntersectClipRect(paintDc, dlg->sidebarRc.left, dlg->sidebarRc.top, dlg->sidebarRc.right,
                               dlg->sidebarRc.bottom);
-            HPEN separatorPen =
-                CreatePen(PS_SOLID, 1, AccentColor(AppDialogPanelBackgroundColor(), ThemeUsesDarkChrome() ? 18 : -18));
+            COLORREF panel = AppDialogPanelBackgroundColor();
+            COLORREF text = ThemeWindowTextColor();
+            auto subtle = [](int bg, int fg) { return (bg * 88 + fg * 12) / 100; };
+            COLORREF divider = RGB(subtle(GetRValue(panel), GetRValue(text)), subtle(GetGValue(panel), GetGValue(text)),
+                                   subtle(GetBValue(panel), GetBValue(text)));
+            HPEN separatorPen = CreatePen(PS_SOLID, 1, divider);
             HGDIOBJ oldPen = SelectObject(paintDc, separatorPen);
             for (int y : dlg->separatorY) {
                 MoveToEx(paintDc, dlg->sidebarRc.left, y, nullptr);
@@ -3678,8 +3687,9 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
                         0, 0, hwnd, (HMENU)(INT_PTR)idRotateManualCrop, h, nullptr);
     SendMessageW(dlg->hwndManualCrop, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
 
-    dlg->hwndCropRatio = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 0,
-                                         0, 0, 0, hwnd, (HMENU)(INT_PTR)idRotateCropRatio, h, nullptr);
+    dlg->hwndCropRatio =
+        CreateWindowExW(0, RegisterCustomComboBox(), L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0,
+                        0, 0, hwnd, (HMENU)(INT_PTR)idRotateCropRatio, h, nullptr);
     const char* ratios[] = {
         "Free", "Lock current ratio", "Original page ratio", "A4 Portrait", "A4 Landscape", "1:1", "4:3", "3:4"};
     for (auto text : ratios) SendMessageW(dlg->hwndCropRatio, CB_ADDSTRING, 0, (LPARAM)ToWStrTemp(_TRA(text)));
@@ -3729,15 +3739,17 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
                         0, hwnd, (HMENU)(INT_PTR)idRotateShowGrid, h, nullptr);
     SendMessageW(dlg->hwndShowGrid, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
     SendMessageW(dlg->hwndShowGrid, BM_SETCHECK, BST_CHECKED, 0);
-    dlg->hwndGridDensity = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-                                           0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)idRotateGridDensity, h, nullptr);
+    dlg->hwndGridDensity =
+        CreateWindowExW(0, RegisterCustomComboBox(), L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0,
+                        0, 0, hwnd, (HMENU)(INT_PTR)idRotateGridDensity, h, nullptr);
     SendMessageW(dlg->hwndGridDensity, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
     CbAddString(dlg->hwndGridDensity, _TRA("Sparse"));
     CbAddString(dlg->hwndGridDensity, _TRA("Normal"));
     CbAddString(dlg->hwndGridDensity, _TRA("Dense"));
     SendMessageW(dlg->hwndGridDensity, CB_SETCURSEL, 1, 0);
-    dlg->hwndGridMode = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 0,
-                                        0, 0, 0, hwnd, (HMENU)(INT_PTR)idRotateGridMode, h, nullptr);
+    dlg->hwndGridMode =
+        CreateWindowExW(0, RegisterCustomComboBox(), L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0,
+                        0, 0, hwnd, (HMENU)(INT_PTR)idRotateGridMode, h, nullptr);
     SendMessageW(dlg->hwndGridMode, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
     CbAddString(dlg->hwndGridMode, _TRA("Horizontal Lines"));
     CbAddString(dlg->hwndGridMode, _TRA("Cross Grid"));
@@ -3800,8 +3812,7 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
     dlg->hwndZoomIn = iconButton(idRotateZoomIn, _TRW("Zoom In"));
     dlg->hwndZoomOut = iconButton(idRotateZoomOut, _TRW("Zoom Out"));
     dlg->hwndSidebarScroll =
-        CreateWindowExW(0, L"SCROLLBAR", L"", WS_CHILD | SBS_VERT, 0, 0, 0, 0, hwnd, nullptr, h, nullptr);
-    AppDialogThemeScrollBar(dlg->hwndSidebarScroll);
+        CreateWindowExW(0, RegisterCustomScrollbar(), L"", WS_CHILD | SBS_VERT, 0, 0, 0, 0, hwnd, nullptr, h, nullptr);
 
     Size outer = PdfRotatePagesLayout(dlg, dpi);
     dlg->minWindowSize = PdfRotatePagesOuterSize(hwnd, dpi, PdfRotatePx(780, dpi), PdfRotatePx(480, dpi));

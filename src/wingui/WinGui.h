@@ -341,6 +341,7 @@ struct Edit : Wnd {
 
 //--- ListBox
 
+const WCHAR* RegisterCustomListBox();
 struct ListBox : Wnd {
     struct CreateArgs {
         HWND parent = nullptr;
@@ -393,6 +394,7 @@ struct ListBox : Wnd {
     bool SetCurrentSelection(int);
     void SetModel(ListBoxModel*);
     void UpdateItemHeightForDpi();
+    void UpdateScrollbar();
 };
 
 //--- CheckboxCtrl
@@ -597,6 +599,7 @@ struct TreeView : Wnd {
         bool unevenItemHeight = false;
         bool isRtl = false;
         bool editLabels = false;
+        bool custom = false;
     };
 
     struct GetTooltipEvent {
@@ -722,6 +725,8 @@ struct TreeView : Wnd {
 };
 
 TreeItem GetOrSelectTreeItemAtPos(ContextMenuEvent* args, POINT& pt);
+bool IsCustomTreeView(HWND hwnd);
+int CustomTreeViewContentRight(HWND hwnd);
 
 //--- TabsCtrl
 

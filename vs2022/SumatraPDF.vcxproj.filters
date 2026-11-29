@@ -483,6 +483,16 @@
     <ClInclude Include="..\src\wingui\WebView.h">
       <Filter>src\wingui</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\wingui\TreeViewCustom.h">
+      <Filter>src\wingui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\wingui\ListBoxCustom.h"><Filter>src\wingui</Filter></ClInclude>
+    <ClInclude Include="..\src\wingui\ComboBoxCustom.h"><Filter>src\wingui</Filter></ClInclude>
+    <ClInclude Include="..\src\wingui\ImeCustom.h"><Filter>src\wingui</Filter></ClInclude>
+    <ClInclude Include="..\src\wingui\ListBoxCustomAccessibility.h"><Filter>src\wingui</Filter></ClInclude>
+    <ClInclude Include="..\src\wingui\TreeViewCustomAccessibility.h">
+      <Filter>src\wingui</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\wingui\WinGui.h">
       <Filter>src\wingui</Filter>
     </ClInclude>
@@ -1101,6 +1111,11 @@
     <ClCompile Include="..\src\wingui\Trackbar.cpp">
       <Filter>src\wingui</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\wingui\TreeViewCustom.cpp">
+      <Filter>src\wingui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\wingui\ComboBoxCustom.cpp"><Filter>src\wingui</Filter></ClCompile>
+    <ClCompile Include="..\src\wingui\ImeCustom.cpp"><Filter>src\wingui</Filter></ClCompile>
     <ClCompile Include="..\src\wingui\TreeView.cpp">
       <Filter>src\wingui</Filter>
     </ClCompile>

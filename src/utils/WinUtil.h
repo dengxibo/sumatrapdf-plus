@@ -467,3 +467,7 @@ double TimeDiffSecs(const LARGE_INTEGER& start, const LARGE_INTEGER& end);
 double TimeDiffMs(const LARGE_INTEGER& start, const LARGE_INTEGER& end);
 bool IsPEFileSigned(const char* filePath);
 TempStr GetExecutableSignerTemp(const char* exePath);
+
+// Application-owned combo windows (no native ComboBox/ComboLBox).
+const WCHAR* RegisterCustomComboBox();
+bool GetAppComboBoxInfo(HWND hwnd, COMBOBOXINFO* info);

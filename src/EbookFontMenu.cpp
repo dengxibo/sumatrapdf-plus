@@ -25,6 +25,8 @@
 #include "EbookFontConfig.h"
 #include "Theme.h"
 #include "AppDialogTheme.h"
+#include "OverlayScrollbar.h"
+#include "wingui/ComboBoxCustom.h"
 #include "DarkModeSubclass.h"
 #include "Translations.h"
 #include "EbookFontMenu.h"
@@ -161,28 +163,8 @@ static void FontComboClearEditSelection(HWND combo) {
     }
 }
 
-static void FontComboThemeListScrollbar(HWND combo) {
-    COMBOBOXINFO info{sizeof(info)};
-    if (!GetComboBoxInfo(combo, &info) || !info.hwndList) {
-        return;
-    }
-    // Reuse AppDialogThemeScrollBar (Ask AI / InlineTranslate scrollbar-only).
-    if (DynSetWindowTheme) {
-        DynSetWindowTheme(info.hwndList, L" ", L" ");
-    }
-    AppDialogThemeScrollBar(info.hwndList);
-    LONG_PTR style = GetWindowLongPtrW(info.hwndList, GWL_STYLE);
-    if ((style & WS_VSCROLL) == 0) {
-        SetWindowLongPtrW(info.hwndList, GWL_STYLE, style | WS_VSCROLL);
-        SetWindowPos(info.hwndList, nullptr, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    }
-    int count = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
-    int minVis = (int)SendMessageW(combo, CB_GETMINVISIBLE, 0, 0);
-    if (minVis <= 0) {
-        minVis = 10;
-    }
-    ShowScrollBar(info.hwndList, SB_VERT, count > minVis);
+static void FontComboInstallDropdown(HWND combo) {
+    InstallCustomComboDropdown(combo);
 }
 
 static void FontComboFill(HWND combo, EbookFontComboState* state, const char* query) {
@@ -335,7 +317,7 @@ void LayoutEbookFontCombo(HWND combo, HWND heightRef) {
     HWND ref = heightRef && IsWindow(heightRef) ? heightRef : nullptr;
     if (ref) {
         COMBOBOXINFO refInfo{sizeof(refInfo)};
-        if (GetComboBoxInfo(ref, &refInfo)) {
+        if (GetAppComboBoxInfo(ref, &refInfo)) {
             int refFace = std::max(RectDy(refInfo.rcItem), RectDy(refInfo.rcButton));
             if (refFace > 0) {
                 editDy = refFace;
@@ -358,7 +340,7 @@ void LayoutEbookFontCombo(HWND combo, HWND heightRef) {
     SendMessageW(combo, CB_SETMINVISIBLE, 10, 0);
 
     COMBOBOXINFO info{sizeof(info)};
-    if (GetComboBoxInfo(combo, &info) && info.hwndItem) {
+    if (GetAppComboBoxInfo(combo, &info) && info.hwndItem) {
         RECT rc = info.rcItem;
         SetWindowPos(info.hwndItem, nullptr, rc.left, rc.top, RectDx(rc), RectDy(rc), SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -407,10 +389,10 @@ void InitEbookFontCombo(HWND combo) {
     SetPropW(combo, kFontComboState, state);
     SetWindowSubclass(combo, FontComboProc, kEbookFontComboSubclass, (DWORD_PTR)state);
     COMBOBOXINFO info{sizeof(info)};
-    if (GetComboBoxInfo(combo, &info) && info.hwndItem) {
+    if (GetAppComboBoxInfo(combo, &info) && info.hwndItem) {
         SetWindowSubclass(info.hwndItem, FontComboEditProc, kEbookFontComboSubclass, 0);
     }
-    FontComboThemeListScrollbar(combo);
+    FontComboInstallDropdown(combo);
     FontComboClearEditSelection(combo);
 }
 
@@ -527,7 +509,7 @@ void EbookFontComboCommand(HWND combo, int notification) {
         }
         COMBOBOXINFO info{sizeof(info)};
         HWND focus = GetFocus();
-        if (GetComboBoxInfo(combo, &info) && (focus == combo || focus == info.hwndItem || focus == info.hwndList)) {
+        if (GetAppComboBoxInfo(combo, &info) && (focus == combo || focus == info.hwndItem || focus == info.hwndList)) {
             return;
         }
         if (!FontComboCommitExactText(combo, state)) {
@@ -548,7 +530,7 @@ void EbookFontComboCommand(HWND combo, int notification) {
         return;
     }
     if (notification == CBN_DROPDOWN) {
-        FontComboThemeListScrollbar(combo);
+        FontComboInstallDropdown(combo);
         const char* text = HwndGetTextTemp(combo);
         if (str::IsEmptyOrWhiteSpace(text) || str::EqI(text, state->selected)) {
             FontComboFill(combo, state, nullptr);
@@ -595,7 +577,7 @@ void EbookFontComboCommand(HWND combo, int notification) {
     SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
     SendMessageW(combo, CB_SETEDITSEL, 0, selection);
     state->filtering = false;
-    FontComboThemeListScrollbar(combo);
+    FontComboInstallDropdown(combo);
     InvalidateRect(combo, nullptr, FALSE);
 }
 
@@ -889,6 +871,7 @@ struct FontPickerWnd {
     Vec<int> visible; // index into names, or -1 for the separator
     int sel = 0;
     int rowDy = 22;
+    int scrollTop = 0;
     HFONT uiFont = nullptr;
     HFONT uiFontBold = nullptr;
     HBRUSH bgBrush = nullptr;
@@ -978,6 +961,19 @@ static int FontPickerRowsPerPage(FontPickerWnd* p) {
     return listDy / p->rowDy;
 }
 
+static void FontPickerScrollInfo(FontPickerWnd* p, SCROLLINFO* info) {
+    info->nMin = 0;
+    info->nMax = std::max(0, p->visible.Size() - 1);
+    info->nPage = FontPickerRowsPerPage(p);
+    info->nPos = p->scrollTop;
+    info->nTrackPos = p->scrollTop;
+    SidebarScrollbarTrackPosition(p->hwndList, &info->nTrackPos);
+}
+static void FontPickerSetScrollInfo(FontPickerWnd* p, SCROLLINFO* info) {
+    p->scrollTop = std::clamp(info->nPos, 0, std::max(0, p->visible.Size() - FontPickerRowsPerPage(p)));
+    FontPickerScrollInfo(p, info);
+    SidebarScrollbarSetInfo(p->hwndList, *info, DpiScale(p->hwndList, 16));
+}
 static void FontPickerEnsureSelVisible(FontPickerWnd* p) {
     if (!p->hwndList) {
         return;
@@ -986,7 +982,7 @@ static void FontPickerEnsureSelVisible(FontPickerWnd* p) {
     SCROLLINFO si{};
     si.cbSize = sizeof(si);
     si.fMask = SIF_POS;
-    GetScrollInfo(p->hwndList, SB_VERT, &si);
+    FontPickerScrollInfo(p, &si);
     int pos = si.nPos;
     if (p->sel < pos) {
         pos = p->sel;
@@ -1001,7 +997,7 @@ static void FontPickerEnsureSelVisible(FontPickerWnd* p) {
     si.nMax = std::max(0, p->visible.Size() - 1);
     si.nPage = rows;
     si.nPos = pos;
-    SetScrollInfo(p->hwndList, SB_VERT, &si, TRUE);
+    FontPickerSetScrollInfo(p, &si);
 }
 
 static void FontPickerApplySelection(FontPickerWnd* p) {
@@ -1093,19 +1089,7 @@ static void FontPickerApplyControlTheme(FontPickerWnd* p) {
     if (!p->hwndList) {
         return;
     }
-    // The list is our own class, so setDarkWndSafe never themes its bar.
-    // Ask AI recolors only the scrollbar class and leaves the rest alone.
-    if (UseDarkModeLib() && ThemeUsesDarkChrome() && DarkMode::isExperimentalActive()) {
-        if (DynSetWindowTheme) {
-            DynSetWindowTheme(p->hwndList, nullptr, L"DarkMode_Explorer::ScrollBar");
-        }
-    } else if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
-        DarkMode::setDarkScrollBar(p->hwndList);
-    } else if (DynSetWindowTheme) {
-        DynSetWindowTheme(p->hwndList, L"Explorer", nullptr);
-    }
-    SetWindowPos(p->hwndList, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    SidebarScrollbarSync(p->hwndList);
 }
 
 static void FontPickerRecreateThemeBrushes(FontPickerWnd* p) {
@@ -1203,7 +1187,7 @@ static void FontPickerPaintList(FontPickerWnd* p, HDC hdc) {
     SCROLLINFO si{};
     si.cbSize = sizeof(si);
     si.fMask = SIF_POS;
-    GetScrollInfo(p->hwndList, SB_VERT, &si);
+    FontPickerScrollInfo(p, &si);
     int first = si.nPos;
     int rows = FontPickerRowsPerPage(p);
     int padX = MulDiv(6, p->dpi, 96);
@@ -1214,7 +1198,7 @@ static void FontPickerPaintList(FontPickerWnd* p, HDC hdc) {
         if (vis >= p->visible.Size()) {
             break;
         }
-        RECT rr{rc.left + padX, y, rc.right - padX, y + p->rowDy};
+        RECT rr{rc.left + padX, y, rc.right - padX - DpiScale(p->hwndList, 16), y + p->rowDy};
         int nameIdx = p->visible[vis];
         if (nameIdx < 0) {
             if (nameIdx == -2) {
@@ -1305,7 +1289,7 @@ static void FontPickerSelectRow(FontPickerWnd* p, int y, bool apply) {
     SCROLLINFO si{};
     si.cbSize = sizeof(si);
     si.fMask = SIF_POS;
-    GetScrollInfo(p->hwndList, SB_VERT, &si);
+    FontPickerScrollInfo(p, &si);
     int vis = si.nPos + row;
     if (vis < 0 || vis >= p->visible.Size() || p->visible[vis] < 0) {
         return;
@@ -1350,7 +1334,7 @@ static LRESULT CALLBACK WndProcFontPickerList(HWND hwnd, UINT msg, WPARAM wp, LP
             SCROLLINFO si{};
             si.cbSize = sizeof(si);
             si.fMask = SIF_ALL;
-            GetScrollInfo(hwnd, SB_VERT, &si);
+            FontPickerScrollInfo(p, &si);
             int pos = si.nPos;
             switch (LOWORD(wp)) {
                 case SB_LINEUP:
@@ -1378,7 +1362,7 @@ static LRESULT CALLBACK WndProcFontPickerList(HWND hwnd, UINT msg, WPARAM wp, LP
             }
             si.fMask = SIF_POS;
             si.nPos = pos;
-            SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
+            FontPickerSetScrollInfo(p, &si);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -1642,9 +1626,9 @@ void ShowEbookFontPicker(HWND owner, bool cjk) {
     p->prevSearchProc = (WNDPROC)SetWindowLongPtrW(p->hwndSearch, GWLP_WNDPROC, (LONG_PTR)FontPickerSearchProc);
     SendMessageW(p->hwndSearch, EM_SETCUEBANNER, TRUE, (LPARAM)ToWStrTemp(_TRA("Search fonts")));
 
-    p->hwndList =
-        CreateWindowExW(0, kFontPickerListClass, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_CLIPCHILDREN,
-                        0, 0, 0, 0, hwnd, nullptr, inst, nullptr);
+    p->hwndList = CreateWindowExW(0, kFontPickerListClass, L"",
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 0, 0,
+                                  hwnd, nullptr, inst, nullptr);
 
     p->hwndOk = CreateWindowExW(0, L"BUTTON", _TRW("OK"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0,
                                 0, 0, hwnd, (HMENU)(INT_PTR)IDOK, inst, nullptr);

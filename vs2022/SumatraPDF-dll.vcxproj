@@ -1222,6 +1222,12 @@ cd ../out/rel64_prefast_asan &amp; ..\..\bin\MakeLZSA.exe InstallerData.dat libm
     <ClInclude Include="..\src\wingui\UIModels.h" />
     <ClInclude Include="..\src\wingui\VirtWnd.h" />
     <ClInclude Include="..\src\wingui\WebView.h" />
+    <ClInclude Include="..\src\wingui\TreeViewCustom.h" />
+    <ClInclude Include="..\src\wingui\ListBoxCustom.h" />
+    <ClInclude Include="..\src\wingui\ComboBoxCustom.h" />
+    <ClInclude Include="..\src\wingui\ImeCustom.h" />
+    <ClInclude Include="..\src\wingui\ListBoxCustomAccessibility.h" />
+    <ClInclude Include="..\src\wingui\TreeViewCustomAccessibility.h" />
     <ClInclude Include="..\src\wingui\WinGui.h" />
   </ItemGroup>
   <ItemGroup>
@@ -1695,6 +1701,9 @@ cd ../out/rel64_prefast_asan &amp; ..\..\bin\MakeLZSA.exe InstallerData.dat libm
     <ClCompile Include="..\src\wingui\Tooltip.cpp" />
     <ClCompile Include="..\src\wingui\Trackbar.cpp" />
     <ClCompile Include="..\src\wingui\TreeView.cpp" />
+    <ClCompile Include="..\src\wingui\TreeViewCustom.cpp" />
+    <ClCompile Include="..\src\wingui\ComboBoxCustom.cpp" />
+    <ClCompile Include="..\src\wingui\ImeCustom.cpp" />
     <ClCompile Include="..\src\wingui\UIModels.cpp" />
     <ClCompile Include="..\src\wingui\VirtWnd.cpp" />
     <ClCompile Include="..\src\wingui\WebView.cpp" />

@@ -13,6 +13,7 @@
 #include "wingui/UIModels.h"
 #include "wingui/Layout.h"
 #include "wingui/WinGui.h"
+#include "wingui/ImeCustom.h"
 
 #include "Settings.h"
 #include "GlobalPrefs.h"
@@ -40,6 +41,7 @@
 
 constexpr UINT_PTR kFindEditSubclassId = 9101;
 constexpr UINT kToolbarFindFitCaret = WM_APP + 0x3f1;
+constexpr UINT_PTR kToolbarFindCaretTimer = 0x3f2;
 
 static TEXTMETRICW ToolbarFindFontMetrics(HWND hwnd, HFONT font) {
     TEXTMETRICW metrics{};
@@ -60,8 +62,16 @@ static int ToolbarFindLineHeight(HWND hwnd, HFONT font) {
 }
 
 static void ToolbarFindFitCaret(HWND hwnd) {
-    if (GetFocus() != hwnd) {
+    if (GetFocus() != hwnd || IsCustomImeComposing(hwnd)) {
         return;
+    }
+    // WM_SETFONT/native first-focus initialization can reset the edit margins
+    // after ToolbarFindLayout set them. Restore the same inset for an empty
+    // field and an active query before checking the caret geometry.
+    int inset = DpiScale(hwnd, 8);
+    if (LOWORD(SendMessageW(hwnd, EM_GETMARGINS, 0, 0)) != inset) {
+        SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN, MAKELONG(inset, 0));
+        SendMessageW(hwnd, EM_SCROLLCARET, 0, 0);
     }
     GUITHREADINFO info{};
     info.cbSize = sizeof(info);
@@ -77,13 +87,13 @@ static void ToolbarFindFitCaret(HWND hwnd) {
     // Derive the height from the edit font, not the previous native caret:
     // IMEs can leave a shorter caret after the first committed character.
     TEXTMETRICW metrics = ToolbarFindFontMetrics(hwnd, GetWindowFont(hwnd));
-    // Internal leading belongs to line spacing, not the insertion mark. Keep
-    // the caret at the font's em height with breathing room inside the field.
-    int fontHeight = metrics.tmHeight - metrics.tmInternalLeading;
+    // Match the complete text line consistently, including fonts whose internal
+    // leading changes between Latin and CJK input.
+    int fontHeight = metrics.tmHeight;
     if (fontHeight <= 0) {
         return;
     }
-    int padding = DpiScale(hwnd, 2);
+    int padding = DpiScale(hwnd, 1);
     int fittedHeight = std::min(fontHeight, std::max(1, height - padding * 2));
     int y = (height - fittedHeight) / 2;
     if (fittedHeight == caretHeight) {
@@ -101,6 +111,12 @@ static void ToolbarFindFitCaret(HWND hwnd) {
 static LRESULT CALLBACK FindEditSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR subclassId,
                                              DWORD_PTR refData) {
     MainWindow* win = (MainWindow*)refData;
+    if (msg == WM_TIMER && wp == kToolbarFindCaretTimer) {
+        ToolbarFindFitCaret(hwnd);
+        return 0;
+    }
+    if (msg == WM_SETFOCUS) SetTimer(hwnd, kToolbarFindCaretTimer, 100, nullptr);
+    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY) KillTimer(hwnd, kToolbarFindCaretTimer);
     if (msg == kToolbarFindFitCaret) {
         ToolbarFindFitCaret(hwnd);
         return 0;
@@ -153,6 +169,8 @@ static LRESULT CALLBACK FindEditSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
             case WM_IME_COMPOSITION:
             case WM_IME_ENDCOMPOSITION:
             case WM_IME_CHAR:
+            case WM_IME_SETCONTEXT:
+            case WM_INPUTLANGCHANGE:
                 ToolbarFindFitCaret(hwnd);
                 // IME processing can move the caret again after a nested
                 // size or character message. Finish alignment after it returns.

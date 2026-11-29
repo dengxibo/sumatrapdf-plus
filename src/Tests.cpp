@@ -12,10 +12,14 @@
 #include "wingui/UIModels.h"
 #include "wingui/Layout.h"
 #include "wingui/WinGui.h"
+#include "wingui/ComboBoxCustom.h"
+#include "wingui/ImeCustom.h"
+#include "wingui/TreeViewCustom.h"
 #include "wingui/LabelWithCloseWnd.h"
 
 #include "Settings.h"
 #include "AppSettings.h"
+#include "AppDialogTheme.h"
 #include "DocProperties.h"
 #include "DocController.h"
 #include "EngineBase.h"
@@ -36,6 +40,8 @@
 #include "ImageSaveCropResize.h"
 #include "MainWindow.h"
 #include "SumatraPDF.h"
+#include "SumatraDialogs.h"
+#include "resource.h"
 #include "Toolbar.h"
 #include "FindBar.h"
 #include "Translations.h"
@@ -58,6 +64,342 @@
 #include "utils/Log.h"
 
 #include <psapi.h>
+#include <oleacc.h>
+#include <msctf.h>
+
+static bool TestDialogListScrollbars() {
+    HWND owner = CreateWindowExW(0, L"STATIC", L"Dropdown regression", WS_OVERLAPPEDWINDOW, 0, 0, 500, 400, nullptr,
+                                 nullptr, GetModuleHandleW(nullptr), nullptr);
+    ShowWindow(owner, SW_SHOWNOACTIVATE);
+    bool ok = owner != nullptr;
+    const DWORD types[] = {CBS_DROPDOWNLIST, CBS_DROPDOWN};
+    for (DWORD type : types) {
+        HWND combo = CreateWindowExW(0, RegisterCustomComboBox(), L"", WS_CHILD | WS_VISIBLE | type, 20, 20, 280, 200,
+                                     owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+        for (int i = 0; i < 80; i++) SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"Choice item");
+        SendMessageW(combo, CB_SETCURSEL, 0, 0);
+        InstallCustomComboDropdown(combo);
+        SetFocus(owner);
+        COMBOBOXINFO button{sizeof(button)};
+        GetAppComboBoxInfo(combo, &button);
+        SendMessageW(combo, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(button.rcButton.left + 1, button.rcButton.top + 1));
+        SendMessageW(combo, WM_LBUTTONUP, 0, MAKELPARAM(button.rcButton.left + 1, button.rcButton.top + 1));
+        HWND popup = GetCustomComboPopup(combo);
+        HWND focus = GetFocus();
+        bool arrowFocus = popup && (focus == popup || focus == combo || IsChild(combo, focus));
+        COMBOBOXINFO info{sizeof(info)};
+        GetAppComboBoxInfo(combo, &info);
+        WCHAR cls[64]{};
+        GetClassNameW(popup, cls, dimof(cls));
+        bool own = popup && str::Eq(cls, L"SumatraList") && (info.hwndList == GetCustomComboPopup(combo)) &&
+                   !(GetWindowLongPtrW(popup, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL));
+        SendMessageW(popup, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+        bool wheel = SendMessageW(popup, LB_GETTOPINDEX, 0, 0) > 0;
+        SendMessageW(popup, WM_VSCROLL, SB_TOP, 0);
+        int row = (int)SendMessageW(popup, LB_GETITEMHEIGHT, 0, 0);
+        SendMessageW(popup, WM_LBUTTONDOWN, 0, MAKELPARAM(10, row * 2 + 1));
+        SendMessageW(popup, WM_LBUTTONUP, 0, MAKELPARAM(10, row * 2 + 1));
+        bool commit = SendMessageW(combo, CB_GETCURSEL, 0, 0) == 2 && !GetCustomComboPopup(combo);
+        SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
+        popup = GetCustomComboPopup(combo);
+        SendMessageW(popup, WM_KEYDOWN, VK_DOWN, 0);
+        SendMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0);
+        bool cancel = SendMessageW(combo, CB_GETCURSEL, 0, 0) == 2 && !GetCustomComboPopup(combo);
+        bool editKey = true;
+        if (type == CBS_DROPDOWN) {
+            SendMessageW(info.hwndItem, WM_KEYDOWN, VK_F4, 0);
+            SendMessageW(info.hwndItem, WM_KEYUP, VK_F4, 0);
+            editKey = GetCustomComboPopup(combo) && GetCustomComboPopup(combo) == info.hwndList;
+            SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
+        }
+        SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
+        popup = GetCustomComboPopup(combo);
+        SendMessageW(combo, WM_SETREDRAW, FALSE, 0);
+        for (int i = 0; i < 50; i++) SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"Filtered choice");
+        SendMessageW(combo, WM_SETREDRAW, TRUE, 0);
+        bool refresh = SendMessageW(popup, LB_GETCOUNT, 0, 0) == 130;
+        bool passed = arrowFocus && editKey && own && wheel && commit && cancel && refresh;
+        printf("Custom dropdown %lu: own=%d wheel=%d commit=%d cancel=%d refresh=%d %s\n", type, own, wheel, commit,
+               cancel, refresh, passed ? "PASS" : "FAIL");
+        fflush(stdout);
+        ok = passed && ok;
+        DestroyWindow(combo);
+    }
+    DestroyWindow(owner);
+    return ok;
+}
+static LRESULT CALLBACK CustomScrollbarControlTestHost(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR,
+                                                       DWORD_PTR data) {
+    if (msg == WM_VSCROLL && lp) {
+        SCROLLINFO info{sizeof(info), SIF_ALL};
+        GetScrollInfo((HWND)lp, SB_CTL, &info);
+        if (LOWORD(wp) == SB_THUMBTRACK || LOWORD(wp) == SB_THUMBPOSITION) {
+            if (info.nTrackPos > 65535) *(bool*)data = true;
+            info.fMask = SIF_POS;
+            info.nPos = info.nTrackPos;
+            SetScrollInfo((HWND)lp, SB_CTL, &info, TRUE);
+        }
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static bool TestCustomLists() {
+    Wnd parent;
+    CreateCustomArgs windowArgs;
+    windowArgs.pos = {0, 0, 500, 400};
+    parent.CreateCustom(windowArgs);
+    bool ok = parent.hwnd != nullptr;
+    {
+        ListBox list;
+        ListBox::CreateArgs args;
+        args.parent = parent.hwnd;
+        list.Create(args);
+        list.SetBounds({0, 0, 300, 160});
+        SendMessageW(list.hwnd, LB_SETITEMHEIGHT, 0, 20);
+        auto check = [&](bool passed, const char* label) {
+            printf("Custom list %s: %s\n", label, passed ? "PASS" : "FAIL");
+            fflush(stdout);
+            ok = passed && ok;
+        };
+        WCHAR cls[64]{};
+        GetClassNameW(list.hwnd, cls, dimof(cls));
+        check(str::Eq(cls, L"SumatraList") && !(GetWindowLongPtrW(list.hwnd, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL)),
+              "uses its own class and never creates native scrollbars");
+        ULONGLONG started = GetTickCount64();
+        SendMessageW(list.hwnd, WM_SETREDRAW, FALSE, 0);
+        for (int i = 0; i < 5000; i++) SendMessageW(list.hwnd, LB_ADDSTRING, 0, (LPARAM)L"Result item");
+        SendMessageW(list.hwnd, WM_SETREDRAW, TRUE, 0);
+        printf("Custom list 5000-item batch: %llu ms\n", GetTickCount64() - started);
+        check(list.GetCount() == 5000, "streamed results");
+        int selections = 0, doubles = 0;
+        list.onSelectionChanged = MkFunc0(+[](int* count) { ++*count; }, &selections);
+        list.onDoubleClick = MkFunc0(+[](int* count) { ++*count; }, &doubles);
+        SendMessageW(list.hwnd, LB_SETCURSEL, 2, 0);
+        check(list.GetCurrentSelection() == 2 && selections == 0, "programmatic selection is silent");
+        SendMessageW(list.hwnd, WM_LBUTTONDOWN, 0, MAKELPARAM(10, 81));
+        check(list.GetCurrentSelection() == 4 && selections == 1, "mouse selection notifies");
+        SendMessageW(list.hwnd, WM_LBUTTONDBLCLK, 0, MAKELPARAM(10, 81));
+        check(doubles == 1, "double click");
+        SendMessageW(list.hwnd, WM_KEYDOWN, VK_END, 0);
+        check(list.GetCurrentSelection() == 4999 && SendMessageW(list.hwnd, LB_GETTOPINDEX, 0, 0) > 4900,
+              "keyboard navigation reveals selection");
+        SendMessageW(list.hwnd, WM_VSCROLL, SB_TOP, 0);
+        SendMessageW(list.hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+        check(SendMessageW(list.hwnd, LB_GETTOPINDEX, 0, 0) > 0, "wheel scrolling");
+        SendMessageW(list.hwnd, WM_VSCROLL, SB_BOTTOM, 0);
+        int bottom = (int)SendMessageW(list.hwnd, LB_GETTOPINDEX, 0, 0);
+        check(bottom == 5000 - ClientRect(list.hwnd).dy / 20, "scroll range");
+        SendMessageW(list.hwnd, LB_SETTOPINDEX, 70000, 0);
+        check(SendMessageW(list.hwnd, LB_GETTOPINDEX, 0, 0) == bottom, "clamps scrolling");
+        SendMessageW(list.hwnd, LB_SETITEMDATA, 10, 12345);
+        check(SendMessageW(list.hwnd, LB_GETITEMDATA, 10, 0) == 12345, "row data");
+        SendMessageW(list.hwnd, LB_DELETESTRING, 0, 0);
+        check(list.GetCount() == 4999 && list.GetCurrentSelection() == 4998, "deletion adjusts selection");
+        HDC dc = GetDC(list.hwnd);
+        HDC memory = CreateCompatibleDC(dc);
+        HBITMAP bitmap = CreateCompatibleBitmap(dc, 300, 160);
+        HGDIOBJ old = SelectObject(memory, bitmap);
+        SendMessageW(list.hwnd, WM_PRINTCLIENT, (WPARAM)memory, PRF_CLIENT);
+        check(GetPixel(memory, 290, 150) != RGB(255, 255, 255), "buffered paint uses the theme");
+        char* savedTheme = str::Dup(gGlobalPrefs->theme);
+        const char* themes[] = {"Light-Warm", "Light-White", "Dark-Dracula", "Dark-Black", "Light-Custom"};
+        for (const char* theme : themes) {
+            SetTheme(theme);
+            SendMessageW(list.hwnd, WM_PRINTCLIENT, (WPARAM)memory, PRF_CLIENT);
+            check(GetPixel(memory, 290, 150) == ThemeSidebarBackgroundColor(), theme);
+        }
+        SetTheme(savedTheme ? savedTheme : "Light-Warm");
+        free(savedTheme);
+        SelectObject(memory, old);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(list.hwnd, dc);
+        IAccessible* accessible = nullptr;
+        HRESULT accResult =
+            AccessibleObjectFromWindow(list.hwnd, (DWORD)OBJID_CLIENT, IID_IAccessible, (void**)&accessible);
+        LONG children = 0;
+        if (accessible) accessible->get_accChildCount(&children);
+        check(SUCCEEDED(accResult) && children == 4999, "accessibility exposes rows");
+        if (accessible) {
+            VARIANT child{};
+            child.vt = VT_I4;
+            child.lVal = 10;
+            accessible->accSelect(SELFLAG_TAKESELECTION, child);
+            check(list.GetCurrentSelection() == 9, "accessibility selection");
+            accessible->Release();
+        }
+        SendMessageW(list.hwnd, LB_RESETCONTENT, 0, 0);
+        check(list.GetCount() == 0 && list.GetCurrentSelection() == -1 &&
+                  SendMessageW(list.hwnd, LB_GETTOPINDEX, 0, 0) == 0,
+              "filter/reset clears state");
+    }
+    bool fullTrack = false;
+    SetWindowSubclass(parent.hwnd, CustomScrollbarControlTestHost, 2, (DWORD_PTR)&fullTrack);
+    HWND control = CreateWindowExW(0, RegisterCustomScrollbar(), L"", WS_CHILD | WS_VISIBLE | SBS_VERT, 310, 0, 16, 200,
+                                   parent.hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SCROLLINFO range{sizeof(range), SIF_RANGE | SIF_PAGE | SIF_POS};
+    range.nMax = 200000;
+    range.nPage = 100;
+    range.nPos = 80000;
+    SetScrollInfo(control, SB_CTL, &range, TRUE);
+    SCROLLINFO read{sizeof(read), SIF_ALL};
+    bool controlRange = GetScrollInfo(control, SB_CTL, &read) && read.nPos == 80000 && read.nMax == 200000;
+    SetScrollPos(control, SB_CTL, 0, TRUE);
+    SendMessageW(control, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(8, 2));
+    SendMessageW(control, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(8, 170));
+    SendMessageW(control, WM_LBUTTONUP, 0, MAKELPARAM(8, 170));
+    printf("Custom standalone scrollbar: range=%d 32-bit-drag=%d %s\n", controlRange, fullTrack,
+           controlRange && fullTrack ? "PASS" : "FAIL");
+    ok = controlRange && fullTrack && ok;
+    DestroyWindow(control);
+    RemoveWindowSubclass(parent.hwnd, CustomScrollbarControlTestHost, 2);
+    HWND input = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL, 0, 0, 300, 80,
+                                 parent.hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(input, WM_SETFONT, (WPARAM)GetDefaultGuiFont(), 0);
+    StrBuilder longText;
+    for (int i = 0; i < 30; i++) longText.Append("Editable line\r\n");
+    HwndSetText(input, longText.Get());
+    UpdateTextScrollbar(input);
+    SendMessageW(input, EM_SETSEL, 3, 8);
+    SendMessageW(input, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+    DWORD selStart = 0, selEnd = 0;
+    SendMessageW(input, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    bool inputScroll = TextScrollbarNeedsScrolling(input) && SendMessageW(input, EM_GETFIRSTVISIBLELINE, 0, 0) > 0 &&
+                       selStart == 3 && selEnd == 8 && !(GetWindowLongPtrW(input, GWL_STYLE) & WS_VSCROLL);
+    SetWindowPos(input, nullptr, 0, 0, 300, 1000, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    bool inputFits = !TextScrollbarNeedsScrolling(input);
+    printf("Custom text scrollbar: scroll=%d selection-preserved=%d fits=%d %s\n", inputScroll,
+           selStart == 3 && selEnd == 8, inputFits, inputScroll && inputFits ? "PASS" : "FAIL");
+    ok = inputScroll && inputFits && ok;
+    DestroyWindow(input);
+    DestroyWindow(parent.hwnd);
+    const int dialogs[] = {IDD_DIALOG_AI_MODEL_PICK, IDD_DIALOG_CHANGE_LANGUAGE, IDD_DIALOG_SETTINGS};
+    for (int id : dialogs) {
+        INT_PTR result = CreateAppDialogBox(
+            id, nullptr,
+            [](HWND dialog, UINT msg, WPARAM, LPARAM) -> INT_PTR {
+                if (msg != WM_INITDIALOG) return FALSE;
+                HWND list = GetDlgItem(dialog, IDC_AI_MODEL_LIST);
+                if (!list) list = GetDlgItem(dialog, IDC_CHANGE_LANG_LANG_LIST);
+                if (!list) list = GetDlgItem(dialog, IDC_SETTINGS_CATEGORY);
+                WCHAR cls[64]{};
+                GetClassNameW(list, cls, dimof(cls));
+                bool passed = list && str::Eq(cls, L"SumatraList") &&
+                              !(GetWindowLongPtrW(list, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL));
+                const WCHAR* label = L"界面设置 Reading";
+                SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)label);
+                WCHAR text[64]{};
+                int length = (int)SendMessageW(list, LB_GETTEXT, 0, (LPARAM)text);
+                passed = passed && length == (int)wcslen(label) && wcscmp(text, label) == 0;
+                EndDialog(dialog, passed ? IDOK : IDCANCEL);
+                return TRUE;
+            },
+            0);
+        printf("Custom list resource dialog %d: %s\n", id, result == IDOK ? "PASS" : "FAIL");
+        ok = result == IDOK && ok;
+    }
+    fflush(stdout);
+    return ok;
+}
+
+static bool TestCanvasScrollbarModeChanges(const Flags& flags) {
+    if (flags.fileNames.IsEmpty()) return false;
+    LoadArgs args(flags.fileNames[0], nullptr);
+    args.syncLoad = true;
+    args.showWin = true;
+    args.noSavePrefs = true;
+    MainWindow* win = LoadDocument(&args);
+    if (!win || !win->AsFixed()) return false;
+    SetWindowPos(win->hwndFrame, nullptr, 0, 0, 1000, 700, SWP_NOZORDER | SWP_NOACTIVATE);
+    win->UpdateCanvasSize();
+    DisplayModel* dm = win->AsFixed();
+    dm->SetDisplayMode(DisplayMode::Continuous);
+    dm->SetZoomVirtual(300, nullptr);
+    bool ok = true;
+    const char* modes[] = {"hidden", "windows", "hidden", "smart", "windows", "overlay", "windows"};
+    for (const char* mode : modes) {
+        str::ReplaceWithCopy(&gGlobalPrefs->scrollbars, mode);
+        UpdateFixedPageScrollbarsVisibility();
+        RECT rc{};
+        GetClientRect(win->hwndFrame, &rc);
+        SendMessageW(win->hwndFrame, WM_SIZE, SIZE_RESTORED, MAKELPARAM(rc.right, rc.bottom));
+        bool expected = !str::Eq(mode, "hidden");
+        bool h = win->overlayScrollH && IsOverlayScrollbarVisible(win->overlayScrollH) &&
+                 IsWindowVisible(win->overlayScrollH->hwnd);
+        bool v = win->overlayScrollV && IsOverlayScrollbarVisible(win->overlayScrollV) &&
+                 IsWindowVisible(win->overlayScrollV->hwnd);
+        Size canvas = dm->GetCanvasSize();
+        Rect view = dm->GetViewPort();
+        bool passed = h == expected && v == expected;
+        printf("Canvas mode %s: view=%dx%d canvas=%dx%d horizontal=%d vertical=%d %s\n", mode, view.dx, view.dy,
+               canvas.dx, canvas.dy, h, v, passed ? "PASS" : "FAIL");
+        ok = passed && ok;
+    }
+    Size standardView = dm->GetViewPort().Size();
+    str::ReplaceWithCopy(&gGlobalPrefs->scrollbars, "smart");
+    UpdateFixedPageScrollbarsVisibility();
+    Rect beforeIdle = dm->GetViewPort();
+    SendMessageW(win->overlayScrollV->hwnd, WM_TIMER, OverlayScrollbar::kTimerAutoHide, 0);
+    SendMessageW(win->overlayScrollH->hwnd, WM_TIMER, OverlayScrollbar::kTimerAutoHide, 0);
+    bool idleStable = !IsOverlayScrollbarVisible(win->overlayScrollV) &&
+                      !IsOverlayScrollbarVisible(win->overlayScrollH) &&
+                      IsOverlayScrollbarActive(win->overlayScrollV) && dm->GetViewPort() == beforeIdle &&
+                      beforeIdle.Size() == standardView;
+    printf("Canvas auto-hide idle: stable viewport=%d %s\n", idleStable, idleStable ? "PASS" : "FAIL");
+    ok = idleStable && ok;
+    SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_PAGEDOWN, 0);
+    bool revealed = IsOverlayScrollbarVisible(win->overlayScrollV);
+    printf("Canvas auto-hide scroll: revealed=%d %s\n", revealed, revealed ? "PASS" : "FAIL");
+    ok = revealed && ok;
+    const DisplayMode views[] = {DisplayMode::SinglePage, DisplayMode::Facing, DisplayMode::BookView};
+    gGlobalPrefs->scrollbarInSinglePage = false;
+    str::ReplaceWithCopy(&gGlobalPrefs->scrollbars, "windows");
+    for (DisplayMode mode : views) {
+        dm->SetDisplayMode(mode);
+        dm->SetZoomVirtual(kZoomFitPage, nullptr);
+        UpdateFixedPageScrollbarsVisibility();
+        auto* vertical = win->overlayScrollV;
+        bool shown = vertical && IsOverlayScrollbarVisible(vertical) && IsWindowVisible(vertical->hwnd);
+        bool pageRange = vertical && vertical->nPage == 1 && vertical->nMax == dm->PageCount() - 1;
+        bool horizontalHidden = !IsOverlayScrollbarVisible(win->overlayScrollH);
+        SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_BOTTOM, 0);
+        bool bottom = dm->CurrentPageNo() >= dm->PageCount() - 1;
+        SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_TOP, 0);
+        bool top = dm->CurrentPageNo() == 1;
+        int target = dm->PageCount() / 2;
+        vertical->isDragging = true;
+        vertical->nTrackPos = target - 1;
+        SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_THUMBTRACK, 0);
+        vertical->isDragging = false;
+        bool tracked = abs(dm->CurrentPageNo() - target) <= 1;
+        bool passed = shown && pageRange && horizontalHidden && bottom && top && tracked;
+        printf("Canvas fit-page %s: shown=%d page-range=%d horizontal-hidden=%d bottom=%d top=%d track=%d %s\n",
+               DisplayModeToString(mode), shown, pageRange, horizontalHidden, bottom, top, tracked,
+               passed ? "PASS" : "FAIL");
+        ok = passed && ok;
+    }
+    // A visible child scrollbar clips WM_PAINT to the document viewport.
+    // Completion must not wait forever for the scrollbar's pixels to paint.
+    WindowTab* tab = win->CurrentTab();
+    tab->fontReloadProgressPending = true;
+    tab->fontReloadProgress = 0;
+    InvalidateRect(win->hwndCanvas, nullptr, FALSE);
+    ULONGLONG deadline = GetTickCount64() + 10000;
+    while (tab->fontReloadProgressPending && GetTickCount64() < deadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(10);
+    }
+    bool finished = !tab->fontReloadProgressPending;
+    printf("Canvas font progress with child scrollbar: %s\n", finished ? "PASS" : "FAIL");
+    ok = finished && ok;
+    fflush(stdout);
+    return ok;
+}
 
 static void PrintBitmapLuminanceStats(RenderedBitmap* bmp, Vec<Rect>* skipRects) {
     Size size = bmp->GetSize();
@@ -1261,6 +1603,57 @@ void TestRenderPage(const Flags& i) {
         printf("Menu fonts after settings reload: %s\n", ok ? "PASS" : "FAIL");
         fflush(stdout);
         ExitProcess(ok ? 0 : 1);
+    }
+    if (getenv("SUMATRA_TEST_CUSTOM_TOC")) {
+        ExitProcess(TestCustomTreeView() ? 0 : 1);
+    }
+    if (getenv("SUMATRA_TEST_CANVAS_SCROLLBARS")) {
+        ExitProcess(TestCanvasScrollbars() ? 0 : 1);
+    }
+    if (getenv("SUMATRA_TEST_DIALOG_LISTS")) {
+        ExitProcess(TestDialogListScrollbars() ? 0 : 1);
+    }
+    if (getenv("SUMATRA_TEST_CUSTOM_IME")) {
+        ExitProcess(TestCustomImeComposition() ? 0 : 1);
+    }
+    if (getenv("SUMATRA_TEST_IME_UI")) {
+        if (getenv("SUMATRA_TEST_IME_WUBI")) {
+            // Test-process-only activation of the already-installed profile.
+            ActivateKeyboardLayout(LoadKeyboardLayoutW(L"00000804", KLF_NOTELLSHELL), 0);
+            ITfInputProcessorProfileMgr* profiles = nullptr;
+            HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                                          IID_ITfInputProcessorProfileMgr, (void**)&profiles);
+            if (SUCCEEDED(hr)) {
+                CLSID service{};
+                GUID profile{};
+                CLSIDFromString(L"{6A498709-E00B-4C45-A018-8F9E4081AE40}", &service);
+                CLSIDFromString(L"{82590C13-F4DD-44F4-BA1D-8667246FDF8E}", &profile);
+                hr = profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, 0x0804, service, profile, nullptr,
+                                               TF_IPPMF_FORPROCESS);
+                profiles->Release();
+            }
+            printf("CustomIme Wubi test profile activation=%08lx\n", hr);
+            fflush(stdout);
+        }
+        Dialog_ChangeLanguge(nullptr, "en");
+        ExitProcess(0);
+    }
+    if (getenv("SUMATRA_TEST_CUSTOM_LISTS")) {
+        ExitProcess(TestCustomLists() ? 0 : 1);
+    }
+    if (getenv("SUMATRA_TEST_CUSTOM_LIST_UI")) {
+        Dialog_Settings(nullptr, gGlobalPrefs);
+        ExitProcess(0);
+    }
+    if (getenv("SUMATRA_TEST_MESSAGE_BOX")) {
+        InitAppMessageBoxTheme();
+        ExitProcess(
+            AppMessageBoxW(nullptr, L"文本生成: 通过\n图片识别: 通过", L"AI 目录", MB_OK | MB_ICONINFORMATION) == IDOK
+                ? 0
+                : 1);
+    }
+    if (getenv("SUMATRA_TEST_CANVAS_MODES")) {
+        ExitProcess(TestCanvasScrollbarModeChanges(i) ? 0 : 1);
     }
     if (getenv("SUMATRA_TEST_AI_CHAT")) {
         bool ok = TestAskAiChatLayout();

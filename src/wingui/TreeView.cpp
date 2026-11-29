@@ -14,8 +14,11 @@
 #include "wingui/WinGui.h"
 
 #include "Theme.h"
+#include "Translations.h"
+#include "OverlayScrollbar.h"
 
 #include "utils/Log.h"
+#include "wingui/TreeViewCustom.h"
 
 //--- TreeView
 
@@ -44,13 +47,13 @@ TreeView::~TreeView() {}
 
 HWND TreeView::Create(const CreateArgs& args) {
     CreateControlArgs cargs;
-    cargs.className = WC_TREEVIEWW;
+    cargs.className = args.custom ? RegisterCustomTreeView() : WC_TREEVIEWW;
     cargs.parent = args.parent;
     cargs.font = args.font;
     cargs.style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS;
     cargs.style |= TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS;
     cargs.style |= TVS_TRACKSELECT | TVS_NOHSCROLL | TVS_INFOTIP;
-    cargs.exStyle = args.exStyle | TVS_EX_DOUBLEBUFFER;
+    cargs.exStyle = args.exStyle;
     cargs.isRtl = args.isRtl;
 
     idealSize = {48, 120}; // arbitrary
@@ -70,10 +73,10 @@ HWND TreeView::Create(const CreateArgs& args) {
 
     Wnd::CreateControl(cargs);
 
-    if (IsWindowsVistaOrGreater()) {
+    if (!args.custom && IsWindowsVistaOrGreater()) {
         SendMessageW(hwnd, TVM_SETEXTENDEDSTYLE, TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
     }
-    if (DynSetWindowTheme) {
+    if (!args.custom && DynSetWindowTheme) {
         DynSetWindowTheme(hwnd, L"Explorer", nullptr);
     }
     if (args.font) {
@@ -330,6 +333,7 @@ static void CancelInProgressInteraction(HWND hwnd) {
     if (!hwnd) {
         return;
     }
+    SidebarScrollbarCancelTracking(hwnd);
     HWND cap = GetCapture();
     if (!cap) {
         return;

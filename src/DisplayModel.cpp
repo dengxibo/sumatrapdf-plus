@@ -1912,6 +1912,13 @@ void DisplayModel::Relayout(float newZoomVirtual, int newRotation) {
     bool needHScroll = false;
     bool needVScroll = false;
     viewPort = Rect(viewPort.TL(), totalViewPortSize);
+    // A fitted non-continuous view still has a vertical page navigator.
+    // Reserve its standard gutter before calculating fit-page zoom.
+    if (nPages > 1 && !inPresentation && !ScrollbarsAreHidden() &&
+        UsesPageScrollbar(GetDisplayMode(), newZoomVirtual, gGlobalPrefs->scrollbarInSinglePage)) {
+        needVScroll = true;
+        viewPort.dx = std::max(1, viewPort.dx - GetSystemMetrics(SM_CXVSCROLL));
+    }
 
 RestartLayout:
     int currPosY = windowMargin.top;
@@ -1935,7 +1942,8 @@ RestartLayout:
     int pageInARow = 0;
     int rowMaxPageDy = 0;
     bool hideScrollbars = ScrollbarsAreHidden();
-    bool useOverlayScrollbar = ScrollbarsUseOverlay();
+    // Standard and auto-hide both reserve the same stable gutter.
+
     for (int pageNo = 1; pageNo <= nPages; ++pageNo) {
         PageInfo* pi = GetPageInfo(pageNo);
         if (!pi->isShown) {
@@ -1960,7 +1968,7 @@ RestartLayout:
         // restart the layout if we detect we need to show scrollbars, skip if
         //   scrollbars are being hidden or if `needVScroll` has already been
         //   set to true (i.e., the block has been processed)
-        if ((!hideScrollbars && !useOverlayScrollbar) && (!needVScroll) && viewPort.dy < currPosY + rowMaxPageDy) {
+        if (!hideScrollbars && (!needVScroll) && viewPort.dy < currPosY + rowMaxPageDy) {
             needVScroll = true;
             viewPort.dx -= GetSystemMetrics(SM_CXVSCROLL);
             goto RestartLayout;
@@ -1977,7 +1985,7 @@ RestartLayout:
         // restart the layout if we detect we need to show scrollbars, skip if
         //   scrollbars are being hidden or if `needHScroll` has already been
         //   set to true (i.e., the block has been processed)
-        if ((!hideScrollbars && !useOverlayScrollbar) && (!needHScroll) &&
+        if (!hideScrollbars && (!needHScroll) &&
             viewPort.dx <
                 em.left + columnMaxWidth[0] + (columns == 2 ? pageSpacing.dx + columnMaxWidth[1] : 0) + em.right) {
             needHScroll = true;
@@ -2004,7 +2012,7 @@ RestartLayout:
     // restart the layout if we detect we need to show scrollbars
     // (there are some edge cases we can't catch in the above loop)
     int canvasDy = currPosY + windowMargin.bottom - pageSpacing.dy;
-    if ((!hideScrollbars && !useOverlayScrollbar) && (!needVScroll) && canvasDy > viewPort.dy) {
+    if (!hideScrollbars && (!needVScroll) && canvasDy > viewPort.dy) {
         needVScroll = true;
         viewPort.dx -= GetSystemMetrics(SM_CXVSCROLL);
         goto RestartLayout;
@@ -2022,7 +2030,7 @@ RestartLayout:
     // restart the layout if we detect we need to show scrollbars
     // (there are some edge cases we can't catch in the above loop)
     int canvasDx = em.left + columnMaxWidth[0] + (columns == 2 ? pageSpacing.dx + columnMaxWidth[1] : 0) + em.right;
-    if ((!hideScrollbars && !useOverlayScrollbar) && (!needHScroll) && canvasDx > viewPort.dx) {
+    if (!hideScrollbars && (!needHScroll) && canvasDx > viewPort.dx) {
         needHScroll = true;
         viewPort.dy -= GetSystemMetrics(SM_CYHSCROLL);
         goto RestartLayout;

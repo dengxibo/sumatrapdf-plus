@@ -1742,9 +1742,7 @@ bool CommandPaletteWnd::Create(MainWindow* win, const char* prefix, int smartTab
         FilterStringsForQuery(prefix, m->strings);
         c->SetModel(m);
         listBox = c;
-        if (UseDarkModeLib()) {
-            DarkMode::setDarkScrollBar(listBox->hwnd);
-        }
+        listBox->UpdateScrollbar();
         vbox->AddChild(c, 1);
     }
 

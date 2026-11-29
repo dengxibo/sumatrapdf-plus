@@ -3104,12 +3104,7 @@ int FindPositionGutterWidth(const MainWindow* win) {
     if (!IsFindUIVisible(const_cast<MainWindow*>(win))) {
         return 0;
     }
-    int width = DpiScale(win->hwndCanvas, 12);
-    if (ScrollbarsUseOverlay()) {
-        int scrollWidth = GetSystemMetrics(SM_CXVSCROLL);
-        width += scrollWidth > 0 ? scrollWidth : DpiScale(win->hwndCanvas, 16);
-    }
-    return width;
+    return DpiScale(win->hwndCanvas, 12);
 }
 
 // Draw in a gutter beside the scrollbar, outside the document viewport.
@@ -3122,6 +3117,12 @@ void PaintFindPositionMarks(MainWindow* win, HDC hdc) {
     Rect gutter = win->canvasRc;
     gutter.x += std::max(0, gutter.dx - gutterWidth);
     gutter.dx = std::min(gutter.dx, gutterWidth);
+    // Standard scrollbars now live inside the canvas. Their space is already
+    // reserved by DisplayModel, so move the marks beside (not under) the bar.
+    int standardInset = IsOverlayScrollbarActive(win->overlayScrollV) ? GetSystemMetrics(SM_CXVSCROLL) : 0;
+    int standardBottom = IsOverlayScrollbarActive(win->overlayScrollH) ? GetSystemMetrics(SM_CYHSCROLL) : 0;
+    gutter.x -= standardInset;
+    gutter.dy = std::max(0, gutter.dy - standardBottom);
     AutoDeleteBrush bg = CreateSolidBrush(ThemeControlBackgroundColor());
     RECT gutterRc = ToRECT(gutter);
     FillRect(hdc, &gutterRc, bg);
@@ -3136,19 +3137,11 @@ void PaintFindPositionMarks(MainWindow* win, HDC hdc) {
         return;
     }
     // Ticks meet the client edge. The scrollbar's own border stays; covering it flickers when the thumb resizes.
-    int inset = 0;
+    int inset = standardInset;
     int margin = 0;
-    if (ScrollbarsUseOverlay()) {
-        int scrollWidth = GetSystemMetrics(SM_CXVSCROLL);
-        inset += scrollWidth > 0 ? scrollWidth : DpiScale(win->hwndCanvas, 16);
-    } else {
-        // Classic scrollbar arrows sit outside the thumb's travel.
-        int arrow = GetSystemMetrics(SM_CYVSCROLL);
-        margin = arrow > 0 ? arrow : DpiScale(win->hwndCanvas, 16);
-    }
     int width = DpiScale(win->hwndCanvas, 6);
     Rect track(win->canvasRc.x + win->canvasRc.dx - inset - width, win->canvasRc.y + margin, width,
-               win->canvasRc.dy - 2 * margin);
+               win->canvasRc.dy - 2 * margin - standardBottom);
     if (track.dy <= 0 || track.x < win->canvasRc.x) {
         return;
     }

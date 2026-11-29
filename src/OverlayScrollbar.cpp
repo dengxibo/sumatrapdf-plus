@@ -8,6 +8,7 @@
 
 #include "OverlayScrollbar.h"
 #include "Theme.h"
+#include <richedit.h>
 
 #define OVERLAY_SCROLLBAR_CLASS L"SUMATRA_OVERLAY_SCROLLBAR"
 
@@ -28,17 +29,19 @@ static constexpr int kMouseTrackIntervalMs = 50;
 
 // Derive scrollbar colors from current theme
 static COLORREF ThemeTrackColor() {
-    COLORREF bg = ThemeControlBackgroundColor();
-    return bg;
+    if (ThemeUsesDarkChrome() && !ThemeUsesBlackChrome()) {
+        return ThemeWindowBackgroundColor();
+    }
+    return ThemeControlBackgroundColor();
 }
 
 static COLORREF ThemeThumbColor() {
-    COLORREF bg = ThemeControlBackgroundColor();
+    COLORREF bg = ThemeTrackColor();
     return AccentColor(bg, 100);
 }
 
 static COLORREF ThemeThumbHoverColor() {
-    COLORREF bg = ThemeControlBackgroundColor();
+    COLORREF bg = ThemeTrackColor();
     return AccentColor(bg, 140);
 }
 
@@ -52,6 +55,7 @@ static constexpr BYTE kAlphaThick = 220;
 using State = OverlayScrollbar::State;
 
 static bool IsThick(OverlayScrollbar* sb) {
+    if (sb->mode == OverlayScrollbar::Mode::AutoHide) return true;
     return sb->state == State::SmartThick || sb->state == State::AlwaysThick;
 }
 
@@ -72,10 +76,30 @@ static bool IsVert(OverlayScrollbar* sb) {
     return sb->type == OverlayScrollbar::Type::Vert;
 }
 
+static bool IsStandard(OverlayScrollbar* sb) {
+    return sb->mode == OverlayScrollbar::Mode::Standard || sb->mode == OverlayScrollbar::Mode::AutoHide;
+}
+
+static bool IsAutoHide(OverlayScrollbar* sb) {
+    return sb->mode == OverlayScrollbar::Mode::AutoHide;
+}
+
+static int StandardHorizontalInset(OverlayScrollbar* sb) {
+    if (!IsStandard(sb) || !IsVert(sb)) return 0;
+    for (auto* other : gAllScrollbars) {
+        if (other != sb && other->hwndOwner == sb->hwndOwner && IsStandard(other) && !IsVert(other) && IsActive(other))
+            return other->thickWidth;
+    }
+    return 0;
+}
+
 // Get the track rect in client coords of the scrollbar window
 static Rect GetTrackRect(OverlayScrollbar* sb) {
     RECT rc;
     GetClientRect(sb->hwnd, &rc);
+    if (IsStandard(sb)) {
+        return Rect(0, 0, rc.right, std::max(0L, rc.bottom - StandardHorizontalInset(sb)));
+    }
     int arrowSize = 0;
     int gap = 0;
     if (IsThick(sb)) {
@@ -102,6 +126,7 @@ static Rect GetThumbRect(OverlayScrollbar* sb) {
     if (thumbLen < DpiScale(sb->hwndOwner, kMinThumbSize)) {
         thumbLen = DpiScale(sb->hwndOwner, kMinThumbSize);
     }
+    thumbLen = std::min(thumbLen, trackLen);
 
     int scrollableTrack = trackLen - thumbLen;
     int scrollableRange = range - (int)sb->nPage;
@@ -194,8 +219,37 @@ static bool IsOrIsParentOf(HWND hwnd, HWND child) {
     return false;
 }
 
-// Update the layered window with the current appearance
+static void PaintStandardScrollbar(OverlayScrollbar* sb, HDC dc) {
+    RECT rc{};
+    GetClientRect(sb->hwnd, &rc);
+    HBRUSH bg = CreateSolidBrush(ThemeTrackColor());
+    FillRect(dc, &rc, bg);
+    DeleteObject(bg);
+    if (!IsVisible(sb)) return;
+    Rect thumb = GetThumbRect(sb);
+    int width = DpiScale(sb->hwndOwner, 4);
+    if (IsVert(sb)) {
+        thumb.x = (thumb.dx - width) / 2;
+        thumb.dx = width;
+    } else {
+        thumb.y = (thumb.dy - width) / 2;
+        thumb.dy = width;
+    }
+    HBRUSH brush = CreateSolidBrush(sb->mouseOverThumb || sb->isDragging ? ThemeThumbHoverColor() : ThemeThumbColor());
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, thumb.x, thumb.y, thumb.x + thumb.dx, thumb.y + thumb.dy, width, width);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(brush);
+}
+
+// Standard bars paint as opaque children; smart/overlay bars use layered windows.
 static void PaintScrollbar(OverlayScrollbar* sb) {
+    if (IsStandard(sb)) {
+        InvalidateRect(sb->hwnd, nullptr, FALSE);
+        return;
+    }
     if (!sb->hwnd || !IsWindowVisible(sb->hwnd)) {
         return;
     }
@@ -419,21 +473,40 @@ static void SetState(OverlayScrollbar* sb, State newState) {
         // Make fully transparent instead of ShowWindow(SW_HIDE) because
         // SW_HIDE can trigger Z-order changes that hide other popups
         sb->mouseOverThumb = false;
-        MakeLayeredWindowTransparent(sb->hwnd);
+        if (IsStandard(sb)) {
+            ShowWindow(sb->hwnd, SW_HIDE);
+            // Reveal the canvas background without changing its viewport. The
+            // global edge tracker can reveal the hidden scrollbar again.
+            InvalidateRect(sb->hwndOwner, nullptr, FALSE);
+        } else
+            MakeLayeredWindowTransparent(sb->hwnd);
     }
 
     KillTimer(sb->hwnd, OverlayScrollbar::kTimerAutoHide);
     if (newState == State::SmartThin) {
         SetTimer(sb->hwnd, OverlayScrollbar::kTimerAutoHide, sb->showAfterScrollMs, nullptr);
     }
+    if (IsStandard(sb)) {
+        for (auto* other : gAllScrollbars) {
+            if (other != sb && other->hwndOwner == sb->hwndOwner && IsStandard(other)) {
+                OverlayScrollbarUpdatePos(other);
+                PaintScrollbar(other);
+            }
+        }
+    }
 }
 
 static void ShowScrollbarWindow(OverlayScrollbar* sb, bool thick) {
+    if (IsAutoHide(sb)) {
+        SetState(sb, State::AlwaysThick);
+        SetTimer(sb->hwnd, OverlayScrollbar::kTimerAutoHide, 1500, nullptr);
+        return;
+    }
     // Don't revert to thin while user is dragging the thumb
     if (sb->isDragging && !thick) {
         return;
     }
-    if (sb->mode == OverlayScrollbar::Mode::Thick) {
+    if (sb->mode != OverlayScrollbar::Mode::Smart) {
         SetState(sb, State::AlwaysThick);
     } else {
         SetState(sb, thick ? State::SmartThick : State::SmartThin);
@@ -445,7 +518,7 @@ static void HideScrollbarWindow(OverlayScrollbar* sb) {
     if (sb->isDragging) {
         return;
     }
-    if (sb->mode == OverlayScrollbar::Mode::Thick) {
+    if (sb->mode != OverlayScrollbar::Mode::Smart && !IsAutoHide(sb)) {
         return; // never hide in Thick mode
     }
     SetState(sb, State::SmartInvisible);
@@ -463,6 +536,16 @@ static void CALLBACK MouseTrackTimerProc(HWND, UINT, UINT_PTR, DWORD) {
     HWND hwndForeground = GetForegroundWindow();
 
     for (auto* sb : gAllScrollbars) {
+        if (IsAutoHide(sb)) {
+            if (IsActive(sb) && IsWindowVisible(sb->hwndOwner)) {
+                RECT owner{};
+                GetWindowRect(sb->hwndOwner, &owner);
+                if (PtInRect(&owner, pt) && DistToRect(pt, GetScrollbarScreenRect(sb)) <= DpiScale(sb->hwndOwner, 8))
+                    ShowScrollbarWindow(sb, false);
+            }
+            continue;
+        }
+        if (IsStandard(sb)) continue; // child windows track hover locally
         if (!sb->hwnd || !sb->hwndOwner) {
             continue;
         }
@@ -565,6 +648,31 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
     }
 
     switch (msg) {
+        case WM_ERASEBKGND:
+            if (IsStandard(sb)) return TRUE;
+            break;
+        case WM_PAINT:
+            if (IsStandard(sb)) {
+                PAINTSTRUCT ps{};
+                HDC dc = BeginPaint(hwnd, &ps);
+                PaintStandardScrollbar(sb, dc);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            break;
+        case WM_PRINTCLIENT:
+            if (IsStandard(sb)) {
+                PaintStandardScrollbar(sb, (HDC)wp);
+                return 0;
+            }
+            break;
+        case WM_MOUSELEAVE:
+            if (IsStandard(sb)) {
+                sb->mouseOverThumb = false;
+                PaintScrollbar(sb);
+                return 0;
+            }
+            break;
         case WM_TIMER:
             if (wp == OverlayScrollbar::kTimerAutoHide) {
                 if (!sb->isDragging) {
@@ -595,6 +703,11 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
         case WM_MOUSEMOVE: {
             int mx = GET_X_LPARAM(lp);
             int my = GET_Y_LPARAM(lp);
+            if (IsStandard(sb)) {
+                if (IsAutoHide(sb) && IsActive(sb)) ShowScrollbarWindow(sb, false);
+                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&track);
+            }
 
             if (sb->isDragging) {
                 int ptInTrack = IsVert(sb) ? my : mx;
@@ -606,6 +719,7 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
                     thumbLen = minThumb;
                 }
                 int trackLen = IsVert(sb) ? track.dy : track.dx;
+                thumbLen = std::min(thumbLen, trackLen);
                 int scrollableTrack = trackLen - thumbLen;
                 int scrollableRange = range - (int)sb->nPage;
 
@@ -637,9 +751,10 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
         case WM_LBUTTONDOWN: {
             int mx = GET_X_LPARAM(lp);
             int my = GET_Y_LPARAM(lp);
+            if (IsAutoHide(sb) && IsActive(sb)) ShowScrollbarWindow(sb, false);
             SetCapture(hwnd);
 
-            if (IsThick(sb)) {
+            if (IsThick(sb) && !IsStandard(sb)) {
                 Rect arrowTop = GetArrowTopRect(sb);
                 Rect arrowBot = GetArrowBottomRect(sb);
                 Point pt(mx, my);
@@ -678,6 +793,7 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
                 if (thumbLen < minThumb) {
                     thumbLen = minThumb;
                 }
+                thumbLen = std::min(thumbLen, trackLen);
                 int scrollableTrack = trackLen - thumbLen;
                 int scrollableRange = range - (int)sb->nPage;
                 int clickInTrack = (IsVert(sb) ? my : mx) - (IsVert(sb) ? track.y : track.x);
@@ -739,6 +855,7 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
                 SendScrollMsg(sb, ScrollMsgForType(sb), MAKEWPARAM(SB_THUMBPOSITION, sb->nPos));
             }
             ReleaseCapture();
+            if (IsAutoHide(sb) && IsActive(sb)) ShowScrollbarWindow(sb, false);
             return 0;
 
         case WM_CAPTURECHANGED:
@@ -757,7 +874,7 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
             return 0;
 
         case WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE;
+            return IsStandard(sb) ? MA_ACTIVATE : MA_NOACTIVATE;
 
         case WM_NCHITTEST: {
             // pass through rightmost 2px of vertical scrollbar for frame resize
@@ -795,6 +912,16 @@ static void RegisterScrollbarClass() {
     gScrollbarClassRegistered = true;
 }
 
+static HWND CreateScrollbarWindow(OverlayScrollbar* sb) {
+    DWORD exStyle = IsStandard(sb) ? 0 : WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+    DWORD style = IsStandard(sb) ? WS_CHILD | WS_CLIPSIBLINGS : WS_POPUP;
+    HWND parent = IsStandard(sb) ? sb->hwndOwner : GetAncestor(sb->hwndOwner, GA_ROOT);
+    HWND hwnd = CreateWindowExW(exStyle, OVERLAY_SCROLLBAR_CLASS, nullptr, style, 0, 0, 1, 1, parent, nullptr,
+                                GetModuleHandleW(nullptr), nullptr);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)sb);
+    return hwnd;
+}
+
 OverlayScrollbar* OverlayScrollbarCreate(HWND hwndOwner, OverlayScrollbar::Type type, OverlayScrollbar::Mode mode) {
     RegisterScrollbarClass();
 
@@ -808,15 +935,7 @@ OverlayScrollbar* OverlayScrollbarCreate(HWND hwndOwner, OverlayScrollbar::Type 
     if (sysWidth > 0) {
         sb->thickWidth = sysWidth;
     }
-    DWORD exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
-    DWORD style = WS_POPUP;
-
-    // use the top-level ancestor as owner so the scrollbar stays above its
-    // own window but doesn't cover other application windows
-    HWND hwndTopLevel = GetAncestor(hwndOwner, GA_ROOT);
-    sb->hwnd = CreateWindowExW(exStyle, OVERLAY_SCROLLBAR_CLASS, nullptr, style, 0, 0, 1, 1, hwndTopLevel, nullptr,
-                               GetModuleHandleW(nullptr), nullptr);
-    SetWindowLongPtrW(sb->hwnd, GWLP_USERDATA, (LONG_PTR)sb);
+    sb->hwnd = CreateScrollbarWindow(sb);
 
     // Register for global mouse tracking
     gAllScrollbars.Append(sb);
@@ -868,7 +987,21 @@ void OverlayScrollbarSetInfo(OverlayScrollbar* sb, const SCROLLINFO* si, bool re
         sb->nPos = si->nPos;
     }
 
+    // Match SetScrollInfo's range/page normalization without a native bar.
+    int range = std::max(0, sb->nMax - sb->nMin + 1);
+    uint page = std::min(sb->nPage, (uint)range);
+    int pos = std::clamp(sb->nPos, sb->nMin, std::max(sb->nMin, sb->nMax - (int)std::max(1u, page) + 1));
+    changed = changed || page != sb->nPage || pos != sb->nPos;
+    sb->nPage = page;
+    sb->nPos = pos;
+    if (!sb->isDragging) sb->nTrackPos = pos;
+
     if (redraw && changed) {
+        if (IsAutoHide(sb) && IsActive(sb)) {
+            ShowScrollbarWindow(sb, false);
+            PaintScrollbar(sb);
+            return;
+        }
         if (IsVisible(sb)) {
             PaintScrollbar(sb);
         } else {
@@ -902,7 +1035,10 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb) {
     }
 
     RECT ownerRc;
-    GetWindowRect(sb->hwndOwner, &ownerRc);
+    if (IsStandard(sb))
+        GetClientRect(sb->hwndOwner, &ownerRc);
+    else
+        GetWindowRect(sb->hwndOwner, &ownerRc);
 
     int scrollW = ScaledWidth(sb, IsThick(sb));
     int x, y, w, h;
@@ -910,7 +1046,7 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb) {
     // Check if the sibling scrollbar (other orientation, same owner) is thick
     bool siblingThick = false;
     for (auto* other : gAllScrollbars) {
-        if (other != sb && other->hwndOwner == sb->hwndOwner && IsThick(other)) {
+        if (other != sb && other->hwndOwner == sb->hwndOwner && IsThick(other) && IsActive(other)) {
             siblingThick = true;
             break;
         }
@@ -924,7 +1060,7 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb) {
         x = ownerRc.right - scrollW;
         y = ownerRc.top;
         w = scrollW;
-        h = ownerRc.bottom - ownerRc.top - siblingInset;
+        h = ownerRc.bottom - ownerRc.top - (IsStandard(sb) ? 0 : siblingInset);
     } else {
         x = ownerRc.left;
         y = ownerRc.bottom - scrollW;
@@ -934,7 +1070,7 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb) {
 
     LONG_PTR oldExStyle = GetWindowLongPtrW(sb->hwnd, GWL_EXSTYLE);
     LONG_PTR exStyle = oldExStyle;
-    if (IsVisible(sb)) {
+    if (IsStandard(sb) || IsVisible(sb)) {
         exStyle &= ~WS_EX_TRANSPARENT;
     } else {
         exStyle |= WS_EX_TRANSPARENT;
@@ -958,6 +1094,7 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb) {
     }
     RECT current{};
     GetWindowRect(sb->hwnd, &current);
+    if (IsStandard(sb)) MapWindowPoints(HWND_DESKTOP, sb->hwndOwner, (POINT*)&current, 2);
     bool resized = current.right - current.left != w || current.bottom - current.top != h;
     if (current.left == x && current.top == y) swpFlags |= SWP_NOMOVE;
     if (!resized) swpFlags |= SWP_NOSIZE;
@@ -1012,12 +1149,27 @@ void OverlayScrollbarSetMode(OverlayScrollbar* sb, OverlayScrollbar::Mode mode) 
     if (!sb || sb->mode == mode) {
         return;
     }
+    bool recreate =
+        IsStandard(sb) != (mode == OverlayScrollbar::Mode::Standard || mode == OverlayScrollbar::Mode::AutoHide);
+    bool active = IsActive(sb);
+    if (recreate) {
+        if (GetCapture() == sb->hwnd) ReleaseCapture();
+        DestroyWindow(sb->hwnd);
+    }
     sb->mode = mode;
+    if (recreate) {
+        sb->hwnd = CreateScrollbarWindow(sb);
+        sb->state = State::Hidden;
+        if (active) ShowScrollbarWindow(sb, false);
+        return;
+    }
     if (!IsActive(sb)) {
         return;
     }
     // transition to the appropriate state for the new mode
-    if (mode == OverlayScrollbar::Mode::Thick) {
+    if (mode == OverlayScrollbar::Mode::AutoHide) {
+        ShowScrollbarWindow(sb, false);
+    } else if (mode != OverlayScrollbar::Mode::Smart) {
         SetState(sb, State::AlwaysThick);
     } else {
         // Smart mode: start as thin, will auto-hide
@@ -1026,7 +1178,7 @@ void OverlayScrollbarSetMode(OverlayScrollbar* sb, OverlayScrollbar::Mode mode) 
 }
 
 void OverlayScrollbarRedraw(OverlayScrollbar* sb) {
-    if (!sb || !IsVisible(sb)) {
+    if (!sb || (!IsVisible(sb) && !(IsAutoHide(sb) && IsActive(sb)))) {
         return;
     }
     PaintScrollbar(sb);
@@ -1034,4 +1186,677 @@ void OverlayScrollbarRedraw(OverlayScrollbar* sb) {
 
 bool IsOverlayScrollbarVisible(OverlayScrollbar* sb) {
     return sb && IsVisible(sb);
+}
+
+bool IsOverlayScrollbarActive(OverlayScrollbar* sb) {
+    return sb && IsActive(sb);
+}
+
+// Unlike the canvas overlay, sidebar scrollbars are ordinary opaque children.
+// WS_CLIPSIBLINGS excludes their complete rectangle from native painting, so
+// there is no alpha blend or second thumb visible underneath.
+static constexpr WCHAR kSidebarScrollbarProp[] = L"SumatraSidebarScrollbar";
+static constexpr UINT_PTR kSidebarScrollbarSubclass = 0x534253;
+static bool SidebarScrollbarIsChildOfHost(HWND hwnd) {
+    WCHAR cls[32]{};
+    GetClassNameW(hwnd, cls, dimof(cls));
+    return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_POPUP) || str::EqI(cls, L"SumatraTocTree");
+}
+struct SidebarScrollbar {
+    HWND host = nullptr;
+    HWND hwnd = nullptr;
+    SCROLLINFO info{};
+    COLORREF bg = CLR_INVALID;
+    bool syncing = false;
+    bool redrawDisabled = false;
+    bool standalone = false;
+    bool dragging = false;
+    bool hot = false;
+    int anchor = 0;
+    int anchorPos = 0;
+    int trackPos = 0;
+    UINT repeat = SB_ENDSCROLL;
+    int clientWidth = 0;
+};
+
+static RECT SidebarThumbRect(SidebarScrollbar* sb) {
+    RECT rc{};
+    GetClientRect(sb->hwnd, &rc);
+    int range = std::max(1, sb->info.nMax - sb->info.nMin + 1);
+    int length = std::clamp(MulDiv(rc.bottom, sb->info.nPage, range), std::min((int)rc.bottom, DpiScale(sb->host, 24)),
+                            (int)rc.bottom);
+    int maxPos = std::max(1, range - (int)sb->info.nPage);
+    int pos = sb->dragging ? sb->trackPos : sb->info.nPos;
+    int top = MulDiv(std::clamp(pos - sb->info.nMin, 0, maxPos), rc.bottom - length, maxPos);
+    int width = std::min((int)rc.right, DpiScale(sb->host, sb->hot || sb->dragging ? 6 : 4));
+    int left = (rc.right - width) / 2;
+    return {left, top, left + width, top + length};
+}
+
+bool SidebarScrollbarTrackPosition(HWND host, int* pos) {
+    auto* sb = (SidebarScrollbar*)GetPropW(host, kSidebarScrollbarProp);
+    if (!sb || !sb->dragging) return false;
+    *pos = sb->trackPos;
+    return true;
+}
+
+void SidebarScrollbarCancelTracking(HWND host) {
+    auto* sb = (SidebarScrollbar*)GetPropW(host, kSidebarScrollbarProp);
+    if (sb && GetCapture() == sb->hwnd) ReleaseCapture();
+}
+
+static void SidebarSendScroll(SidebarScrollbar* sb, UINT code) {
+    if (sb->standalone) {
+        SendMessageW(GetParent(sb->hwnd), WM_VSCROLL, MAKEWPARAM(code, sb->trackPos), (LPARAM)sb->hwnd);
+        InvalidateRect(sb->hwnd, nullptr, FALSE);
+        return;
+    }
+    SendMessageW(sb->host, WM_VSCROLL, MAKEWPARAM(code, sb->trackPos), 0);
+    SidebarScrollbarSync(sb->host);
+}
+
+static LRESULT CALLBACK SidebarScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* sb = (SidebarScrollbar*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        sb = (SidebarScrollbar*)((CREATESTRUCTW*)lp)->lpCreateParams;
+        sb->hwnd = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)sb);
+    }
+    if (!sb) return DefWindowProcW(hwnd, msg, wp, lp);
+    if (msg == WM_MOUSEWHEEL) return SendMessageW(sb->standalone ? GetParent(hwnd) : sb->host, msg, wp, lp);
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return TRUE;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            COLORREF trackBg = GetPropW(sb->host, L"SumatraComboOwner") ? ThemeWindowControlBackgroundColor()
+                                                                        : ThemeSidebarBackgroundColor();
+            HBRUSH bg = CreateSolidBrush(trackBg);
+            FillRect(dc, &rc, bg);
+            DeleteObject(bg);
+            RECT thumb = SidebarThumbRect(sb);
+            HBRUSH brush = CreateSolidBrush(AccentColor(trackBg, sb->hot ? 125 : 95));
+            HGDIOBJ oldBrush = SelectObject(dc, brush);
+            HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+            RoundRect(dc, thumb.left, thumb.top, thumb.right, thumb.bottom, thumb.right - thumb.left,
+                      thumb.right - thumb.left);
+            SelectObject(dc, oldPen);
+            SelectObject(dc, oldBrush);
+            DeleteObject(brush);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            SetCapture(hwnd);
+            RECT thumb = SidebarThumbRect(sb);
+            int y = GET_Y_LPARAM(lp);
+            if (y >= thumb.top && y < thumb.bottom) {
+                sb->dragging = true;
+                sb->anchor = y;
+                sb->anchorPos = sb->info.nPos;
+                sb->trackPos = sb->info.nPos;
+            } else {
+                sb->repeat = y < thumb.top ? SB_PAGEUP : SB_PAGEDOWN;
+                SidebarSendScroll(sb, sb->repeat);
+                SetTimer(hwnd, 2, 350, nullptr);
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!sb->hot) {
+                sb->hot = true;
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            if (sb->dragging) {
+                RECT rc{}, thumb = SidebarThumbRect(sb);
+                GetClientRect(hwnd, &rc);
+                int travel = rc.bottom - (thumb.bottom - thumb.top);
+                int maxPos = std::max(sb->info.nMin, sb->info.nMax - (int)sb->info.nPage + 1);
+                sb->trackPos = std::clamp(
+                    sb->anchorPos + MulDiv(GET_Y_LPARAM(lp) - sb->anchor, maxPos - sb->info.nMin, std::max(1, travel)),
+                    sb->info.nMin, maxPos);
+                SidebarSendScroll(sb, SB_THUMBTRACK);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP:
+            if (sb->dragging) SidebarSendScroll(sb, SB_THUMBPOSITION);
+            ReleaseCapture();
+            return 0;
+        case WM_CAPTURECHANGED:
+            sb->dragging = false;
+            sb->repeat = SB_ENDSCROLL;
+            KillTimer(hwnd, 2);
+            SidebarSendScroll(sb, SB_ENDSCROLL);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_CANCELMODE:
+            if (GetCapture() == hwnd) ReleaseCapture();
+            return 0;
+        case WM_MOUSELEAVE:
+            sb->hot = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_MOUSEWHEEL:
+            return SendMessageW(sb->host, msg, wp, lp);
+        case WM_TIMER:
+            if (wp == 2 && sb->repeat != SB_ENDSCROLL) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                RECT thumb = SidebarThumbRect(sb);
+                if ((sb->repeat == SB_PAGEUP && pt.y < thumb.top) ||
+                    (sb->repeat == SB_PAGEDOWN && pt.y >= thumb.bottom))
+                    SidebarSendScroll(sb, sb->repeat);
+                SetTimer(hwnd, 2, 60, nullptr);
+            } else if (wp == 1)
+                SidebarScrollbarSync(sb->host);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK SidebarScrollbarHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+    auto* sb = (SidebarScrollbar*)data;
+    if (msg == WM_SETREDRAW) sb->redrawDisabled = !wp;
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, SidebarScrollbarHostProc, kSidebarScrollbarSubclass);
+        RemovePropW(hwnd, kSidebarScrollbarProp);
+        DestroyWindow(sb->hwnd);
+        delete sb;
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    // Custom hosts publish their range explicitly. Only geometry/visibility
+    // changes need observation here; no native painting or tree messages.
+    if (msg == WM_SIZE || msg == WM_WINDOWPOSCHANGED || msg == WM_SHOWWINDOW || msg == WM_THEMECHANGED)
+        SidebarScrollbarSync(hwnd);
+    return result;
+}
+
+void SidebarScrollbarSync(HWND host) {
+    if (!host) return;
+    WCHAR hostClass[32]{};
+    GetClassNameW(host, hostClass, dimof(hostClass));
+    if (str::Eq(hostClass, L"SumatraScrollbar")) {
+        InvalidateRect(host, nullptr, FALSE);
+        return;
+    }
+    auto* sb = (SidebarScrollbar*)GetPropW(host, kSidebarScrollbarProp);
+    if (!sb) {
+        static ATOM atom = 0;
+        if (!atom) {
+            WNDCLASSW cls{};
+            cls.lpfnWndProc = SidebarScrollbarProc;
+            cls.hInstance = GetModuleHandleW(nullptr);
+            cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            cls.lpszClassName = L"SumatraSidebarScrollbar";
+            atom = RegisterClassW(&cls);
+        }
+        if (!atom) return;
+        sb = new SidebarScrollbar();
+        sb->host = host;
+        HWND scrollParent = SidebarScrollbarIsChildOfHost(host) ? host : GetParent(host);
+        if (scrollParent == host) {
+            SetWindowLongPtrW(host, GWL_STYLE, GetWindowLongPtrW(host, GWL_STYLE) | WS_CLIPCHILDREN);
+        }
+        sb->hwnd =
+            CreateWindowExW(WS_EX_NOINHERITLAYOUT, L"SumatraSidebarScrollbar", nullptr, WS_CHILD | WS_CLIPSIBLINGS, 0,
+                            0, 0, 0, scrollParent, nullptr, GetModuleHandleW(nullptr), sb);
+        if (!sb->hwnd) {
+            delete sb;
+            return;
+        }
+        SetPropW(host, kSidebarScrollbarProp, sb);
+        SetWindowSubclass(host, SidebarScrollbarHostProc, kSidebarScrollbarSubclass, (DWORD_PTR)sb);
+        SetWindowLongPtrW(host, GWL_STYLE, GetWindowLongPtrW(host, GWL_STYLE) | WS_CLIPSIBLINGS);
+        SetTimer(sb->hwnd, 1, 100, nullptr);
+    }
+    if (sb->syncing || sb->redrawDisabled) return;
+    sb->syncing = true;
+    SCROLLINFO info{sizeof(info), SIF_ALL};
+    SCROLLBARINFO bar{};
+    bar.cbSize = sizeof(bar);
+    bool visible;
+    if (sb->clientWidth) {
+        info = sb->info;
+        GetClientRect(host, &bar.rcScrollBar);
+        bar.rcScrollBar.left = std::max(bar.rcScrollBar.left, bar.rcScrollBar.right - sb->clientWidth);
+        visible = IsWindowVisible(host) && info.nMax - info.nMin + 1 > (int)info.nPage;
+    } else {
+        visible = false;
+    }
+    HWND parent = SidebarScrollbarIsChildOfHost(host) ? host : GetParent(host);
+    if (GetParent(sb->hwnd) != parent) SetParent(sb->hwnd, parent);
+    if (visible) {
+        RECT rc = bar.rcScrollBar;
+        if (parent != host) MapWindowPoints(host, parent, (POINT*)&rc, 2);
+        RECT old{};
+        GetWindowRect(sb->hwnd, &old);
+        MapWindowPoints(HWND_DESKTOP, parent, (POINT*)&old, 2);
+        if (!EqualRect(&rc, &old) || !(GetWindowLongPtrW(sb->hwnd, GWL_STYLE) & WS_VISIBLE) ||
+            GetWindow(sb->hwnd, GW_HWNDPREV)) {
+            SetWindowPos(sb->hwnd, HWND_TOP, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
+        }
+    } else if (GetWindowLongPtrW(sb->hwnd, GWL_STYLE) & WS_VISIBLE)
+        ShowWindow(sb->hwnd, SW_HIDE);
+    COLORREF bg = ThemeSidebarBackgroundColor();
+    bool changed = info.nMin != sb->info.nMin || info.nMax != sb->info.nMax || info.nPage != sb->info.nPage ||
+                   info.nPos != sb->info.nPos || bg != sb->bg;
+    sb->info = info;
+    sb->bg = bg;
+    if (visible && changed) InvalidateRect(sb->hwnd, nullptr, FALSE);
+    sb->syncing = false;
+}
+
+void SidebarScrollbarSetInfo(HWND host, const SCROLLINFO& info, int width) {
+    auto* sb = (SidebarScrollbar*)GetPropW(host, kSidebarScrollbarProp);
+    if (!sb) {
+        SidebarScrollbarSync(host);
+        sb = (SidebarScrollbar*)GetPropW(host, kSidebarScrollbarProp);
+    }
+    if (!sb) return;
+    bool changed = sb->info.nMin != info.nMin || sb->info.nMax != info.nMax || sb->info.nPage != info.nPage ||
+                   sb->info.nPos != info.nPos;
+    sb->clientWidth = width;
+    sb->info = info;
+    SidebarScrollbarSync(host);
+    if (changed) InvalidateRect(sb->hwnd, nullptr, FALSE);
+}
+
+static LRESULT CALLBACK StandaloneScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* sb = (SidebarScrollbar*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        sb = new SidebarScrollbar();
+        sb->hwnd = hwnd;
+        sb->host = hwnd;
+        sb->standalone = true;
+        sb->info.cbSize = sizeof(SCROLLINFO);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)sb);
+        return TRUE;
+    }
+    if (!sb) return DefWindowProcW(hwnd, msg, wp, lp);
+    if (msg == SBM_SETSCROLLINFO) {
+        const auto* info = (const SCROLLINFO*)lp;
+        if (!info) return 0;
+        if (info->fMask & SIF_RANGE) {
+            sb->info.nMin = info->nMin;
+            sb->info.nMax = info->nMax;
+        }
+        if (info->fMask & SIF_PAGE) sb->info.nPage = info->nPage;
+        if (info->fMask & SIF_POS) sb->info.nPos = info->nPos;
+        sb->info.nMax = std::max(sb->info.nMin, sb->info.nMax);
+        int range = sb->info.nMax - sb->info.nMin + 1;
+        sb->info.nPage = std::min(sb->info.nPage, (UINT)range);
+        int maxPos = std::max(sb->info.nMin, sb->info.nMax - (int)sb->info.nPage + 1);
+        sb->info.nPos = std::clamp(sb->info.nPos, sb->info.nMin, maxPos);
+        if (!sb->dragging) sb->trackPos = sb->info.nPos;
+        if (wp) InvalidateRect(hwnd, nullptr, FALSE);
+        return sb->info.nPos;
+    }
+    if (msg == SBM_GETSCROLLINFO) {
+        auto* info = (SCROLLINFO*)lp;
+        if (!info) return FALSE;
+        if (info->fMask & SIF_RANGE) {
+            info->nMin = sb->info.nMin;
+            info->nMax = sb->info.nMax;
+        }
+        if (info->fMask & SIF_PAGE) info->nPage = sb->info.nPage;
+        if (info->fMask & SIF_POS) info->nPos = sb->info.nPos;
+        if (info->fMask & SIF_TRACKPOS) info->nTrackPos = sb->dragging ? sb->trackPos : sb->info.nPos;
+        return TRUE;
+    }
+    if (msg == SBM_GETPOS) return sb->info.nPos;
+    if (msg == SBM_SETPOS) {
+        int previous = sb->info.nPos;
+        SCROLLINFO info{sizeof(info), SIF_POS};
+        info.nPos = (int)wp;
+        SendMessageW(hwnd, SBM_SETSCROLLINFO, lp, (LPARAM)&info);
+        return previous;
+    }
+    if (msg == SBM_SETRANGE || msg == SBM_SETRANGEREDRAW) {
+        SCROLLINFO info{sizeof(info), SIF_RANGE};
+        info.nMin = (int)wp;
+        info.nMax = (int)lp;
+        return SendMessageW(hwnd, SBM_SETSCROLLINFO, msg == SBM_SETRANGEREDRAW, (LPARAM)&info);
+    }
+    if (msg == SBM_GETRANGE) {
+        if (wp) *(int*)wp = sb->info.nMin;
+        if (lp) *(int*)lp = sb->info.nMax;
+        return 0;
+    }
+    if (msg == WM_SIZE || msg == WM_THEMECHANGED) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        delete sb;
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    return SidebarScrollbarProc(hwnd, msg, wp, lp);
+}
+
+const WCHAR* RegisterCustomScrollbar() {
+    static ATOM atom = 0;
+    if (!atom) {
+        WNDCLASSW cls{};
+        cls.lpfnWndProc = StandaloneScrollbarProc;
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        cls.lpszClassName = L"SumatraScrollbar";
+        atom = RegisterClassW(&cls);
+    }
+    return atom ? L"SumatraScrollbar" : nullptr;
+}
+
+static constexpr WCHAR kTextScrollbarState[] = L"SumatraTextScrollbar";
+static constexpr UINT_PTR kTextScrollbarSubclass = 0x545342;
+struct TextScrollbarState {
+    HWND hwnd = nullptr;
+    bool rich = false;
+    bool updating = false;
+    int contentHeight = -1;
+    int viewportHeight = -1;
+    int width = 0;
+    int height = 0;
+    int wheel = 0;
+};
+
+static void SyncTextScrollbar(TextScrollbarState* s) {
+    if (s->updating) return;
+    s->updating = true;
+    Rect client = ClientRect(s->hwnd);
+    if (client.dx > 16 && client.dy > 0) {
+        RECT text{};
+        SendMessageW(s->hwnd, EM_GETRECT, 0, (LPARAM)&text);
+        int right = std::max((int)text.left + 1, client.dx - DpiScale(s->hwnd, 16));
+        if (text.right > right || s->width != client.dx || s->height != client.dy) {
+            text.right = right;
+            if (s->height != client.dy) text.bottom = client.dy;
+            SendMessageW(s->hwnd, EM_SETRECTNP, 0, (LPARAM)&text);
+        }
+        s->width = client.dx;
+        s->height = client.dy;
+    }
+    HDC dc = GetDC(s->hwnd);
+    HFONT font = (HFONT)SendMessageW(s->hwnd, WM_GETFONT, 0, 0);
+    HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(dc, &metrics);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(s->hwnd, dc);
+    int lineHeight = std::max(1, (int)metrics.tmHeight);
+    int lines = std::max(1, (int)SendMessageW(s->hwnd, EM_GETLINECOUNT, 0, 0));
+    SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS};
+    if (s->rich) {
+        POINT pos{};
+        SendMessageW(s->hwnd, EM_GETSCROLLPOS, 0, (LPARAM)&pos);
+        int total = s->contentHeight >= 0 ? s->contentHeight : lines * lineHeight;
+        int page = s->viewportHeight >= 0 ? s->viewportHeight : client.dy;
+        info.nMax = std::max(0, total - 1);
+        info.nPage = std::max(1, page);
+        info.nPos = pos.y;
+    } else {
+        info.nMax = lines - 1;
+        info.nPage = std::max(1, client.dy / lineHeight);
+        info.nPos = (int)SendMessageW(s->hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+    }
+    SidebarScrollbarSetInfo(s->hwnd, info, DpiScale(s->hwnd, 16));
+    s->updating = false;
+}
+
+static LRESULT CALLBACK TextScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    auto* s = (TextScrollbarState*)data;
+    if (msg == WM_NCDESTROY) {
+        RemovePropW(hwnd, kTextScrollbarState);
+        RemoveWindowSubclass(hwnd, TextScrollbarProc, id);
+        delete s;
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (!s->updating && (msg == WM_VSCROLL || msg == WM_MOUSEWHEEL)) {
+        auto* bar = (SidebarScrollbar*)GetPropW(hwnd, kSidebarScrollbarProp);
+        if (bar) {
+            int pos = bar->info.nPos;
+            int line = 1;
+            if (s->rich) {
+                HDC dc = GetDC(hwnd);
+                HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+                HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+                TEXTMETRICW metrics{};
+                GetTextMetricsW(dc, &metrics);
+                if (old) SelectObject(dc, old);
+                ReleaseDC(hwnd, dc);
+                line = std::max(1, (int)metrics.tmHeight);
+            }
+            if (msg == WM_MOUSEWHEEL) {
+                s->wheel += GET_WHEEL_DELTA_WPARAM(wp);
+                int steps = s->wheel / WHEEL_DELTA;
+                s->wheel %= WHEEL_DELTA;
+                UINT lines = 3;
+                SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+                pos -= steps * (lines == WHEEL_PAGESCROLL ? (int)bar->info.nPage : (int)lines * line);
+            } else {
+                switch (LOWORD(wp)) {
+                    case SB_LINEUP:
+                        pos -= line;
+                        break;
+                    case SB_LINEDOWN:
+                        pos += line;
+                        break;
+                    case SB_PAGEUP:
+                        pos -= (int)bar->info.nPage;
+                        break;
+                    case SB_PAGEDOWN:
+                        pos += (int)bar->info.nPage;
+                        break;
+                    case SB_TOP:
+                        pos = 0;
+                        break;
+                    case SB_BOTTOM:
+                        pos = bar->info.nMax;
+                        break;
+                    case SB_THUMBTRACK:
+                    case SB_THUMBPOSITION:
+                        if (!SidebarScrollbarTrackPosition(hwnd, &pos)) pos = HIWORD(wp);
+                        break;
+                }
+            }
+            pos = std::clamp(pos, 0, std::max(0, bar->info.nMax - (int)bar->info.nPage + 1));
+            s->updating = true;
+            if (s->rich) {
+                POINT point{};
+                SendMessageW(hwnd, EM_GETSCROLLPOS, 0, (LPARAM)&point);
+                point.y = pos;
+                SendMessageW(hwnd, EM_SETSCROLLPOS, 0, (LPARAM)&point);
+            } else {
+                int first = (int)SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+                SendMessageW(hwnd, EM_LINESCROLL, 0, pos - first);
+            }
+            s->updating = false;
+            SyncTextScrollbar(s);
+            return 0;
+        }
+    }
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (IsWindow(hwnd) && GetPropW(hwnd, kTextScrollbarState) == s &&
+        (msg == WM_SIZE || msg == WM_SHOWWINDOW || msg == WM_KEYDOWN || msg == WM_CHAR || msg == WM_SETTEXT ||
+         msg == WM_PASTE || msg == WM_CUT || msg == WM_CLEAR || msg == WM_LBUTTONUP || msg == WM_IME_COMPOSITION ||
+         msg == EM_REPLACESEL || msg == EM_STREAMIN || msg == EM_SETTEXTEX || (msg == WM_SETREDRAW && wp) ||
+         msg == EM_SCROLLCARET || msg == EM_LINESCROLL || msg == EM_SETSCROLLPOS || msg == EM_SETRECT ||
+         msg == EM_SETRECTNP || msg == WM_SETFONT))
+        SyncTextScrollbar(s);
+    return result;
+}
+
+void UpdateTextScrollbar(HWND edit, int contentHeight, int viewportHeight) {
+    if (!edit) return;
+    auto* s = (TextScrollbarState*)GetPropW(edit, kTextScrollbarState);
+    if (!s) {
+        if (!(GetWindowLongPtrW(edit, GWL_STYLE) & ES_MULTILINE)) return;
+        s = new TextScrollbarState();
+        s->hwnd = edit;
+        WCHAR cls[64]{};
+        GetClassNameW(edit, cls, dimof(cls));
+        s->rich = !str::EqI(cls, L"Edit");
+        SetPropW(edit, kTextScrollbarState, s);
+        SetWindowSubclass(edit, TextScrollbarProc, kTextScrollbarSubclass, (DWORD_PTR)s);
+        // Remove native bars once. Scrolling thereafter uses the editor's
+        // documented text APIs, with no non-client paint interception.
+        SetWindowLongPtrW(edit, GWL_STYLE, GetWindowLongPtrW(edit, GWL_STYLE) & ~(WS_VSCROLL | WS_HSCROLL));
+        if (s->rich) {
+            SendMessageW(edit, EM_SHOWSCROLLBAR, SB_VERT, FALSE);
+            SendMessageW(edit, EM_SHOWSCROLLBAR, SB_HORZ, FALSE);
+        }
+        SetWindowPos(edit, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    if (contentHeight >= 0) s->contentHeight = contentHeight;
+    if (viewportHeight >= 0) s->viewportHeight = viewportHeight;
+    SyncTextScrollbar(s);
+}
+bool TextScrollbarNeedsScrolling(HWND edit) {
+    auto* bar = (SidebarScrollbar*)GetPropW(edit, kSidebarScrollbarProp);
+    return bar && bar->info.nMax - bar->info.nMin + 1 > (int)bar->info.nPage;
+}
+
+struct CanvasScrollbarTestState {
+    OverlayScrollbar* vertical = nullptr;
+    OverlayScrollbar* horizontal = nullptr;
+    int trackMessages = 0;
+};
+static LRESULT CALLBACK CanvasScrollbarTestHost(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+    auto* test = (CanvasScrollbarTestState*)data;
+    if (msg == WM_VSCROLL || msg == WM_HSCROLL) {
+        if (LOWORD(wp) == SB_THUMBTRACK) {
+            auto* bar = msg == WM_VSCROLL ? test->vertical : test->horizontal;
+            SCROLLINFO si{sizeof(si), SIF_POS};
+            si.nPos = bar->nTrackPos;
+            OverlayScrollbarSetInfo(bar, &si, true);
+            test->trackMessages++;
+        }
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+bool TestCanvasScrollbars() {
+    HWND owner = CreateWindowExW(0, WC_STATICW, L"Canvas scrollbar test", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 0, 0,
+                                 600, 400, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CanvasScrollbarTestState test;
+    test.vertical = OverlayScrollbarCreate(owner, OverlayScrollbar::Type::Vert, OverlayScrollbar::Mode::Standard);
+    test.horizontal = OverlayScrollbarCreate(owner, OverlayScrollbar::Type::Horz, OverlayScrollbar::Mode::Standard);
+    SetWindowSubclass(owner, CanvasScrollbarTestHost, 1, (DWORD_PTR)&test);
+    bool ok = true;
+    auto check = [&](bool pass, const char* name) {
+        printf("Canvas scrollbars %s: %s\n", name, pass ? "PASS" : "FAIL");
+        ok = pass && ok;
+    };
+    SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS};
+    info.nMax = 200000;
+    info.nPage = 50000;
+    OverlayScrollbarSetInfo(test.vertical, &info, false);
+    OverlayScrollbarSetInfo(test.horizontal, &info, false);
+    OverlayScrollbarShow(test.vertical, true);
+    OverlayScrollbarShow(test.horizontal, true);
+    check(GetParent(test.vertical->hwnd) == owner && GetParent(test.horizontal->hwnd) == owner &&
+              !(GetWindowLongPtrW(test.vertical->hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) &&
+              !(GetWindowLongPtrW(owner, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL)),
+          "opaque children without native scrollbars");
+    RECT host{}, v{}, h{};
+    GetClientRect(owner, &host);
+    GetWindowRect(test.vertical->hwnd, &v);
+    GetWindowRect(test.horizontal->hwnd, &h);
+    MapWindowPoints(HWND_DESKTOP, owner, (POINT*)&v, 2);
+    MapWindowPoints(HWND_DESKTOP, owner, (POINT*)&h, 2);
+    check(v.right == host.right && v.bottom == host.bottom && h.right == v.left && h.bottom == host.bottom,
+          "both axes meet without overlap");
+    Rect track = GetTrackRect(test.vertical);
+    check(track.dy == h.top, "vertical thumb excludes bottom corner");
+    OverlayScrollbar* testBars[] = {test.vertical, test.horizontal};
+    for (auto* sb : testBars) {
+        Rect thumb = GetThumbRect(sb);
+        int x = thumb.x + thumb.dx / 2;
+        int y = thumb.y + thumb.dy / 2;
+        SendMessageW(sb->hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        int delta = IsVert(sb) ? track.dy / 2 : host.right / 2;
+        SendMessageW(sb->hwnd, WM_MOUSEMOVE, MK_LBUTTON,
+                     MAKELPARAM(x + (IsVert(sb) ? 0 : delta), y + (IsVert(sb) ? delta : 0)));
+        check(sb->isDragging && sb->nTrackPos > 65535 && sb->nPos == sb->nTrackPos,
+              IsVert(sb) ? "vertical 32-bit thumb tracking" : "horizontal 32-bit thumb tracking");
+        SendMessageW(sb->hwnd, WM_LBUTTONUP, 0, 0);
+        check(!sb->isDragging && GetCapture() != sb->hwnd, "release thumb capture");
+    }
+    check(test.trackMessages == 2, "track messages reach document owner");
+    info.fMask = SIF_POS;
+    info.nPos = 999999;
+    OverlayScrollbarSetInfo(test.vertical, &info, false);
+    check(test.vertical->nPos == 150001, "position clamps to range and page");
+    info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    info.nMax = 99;
+    info.nPage = 500;
+    info.nPos = 80;
+    OverlayScrollbarSetInfo(test.vertical, &info, false);
+    check(test.vertical->nPage == 100 && test.vertical->nPos == 0, "page clamps when document fits");
+    OverlayScrollbarShow(test.horizontal, false);
+    check(!(GetWindowLongPtrW(test.horizontal->hwnd, GWL_STYLE) & WS_VISIBLE) &&
+              GetTrackRect(test.vertical).dy == host.bottom,
+          "hiding horizontal bar restores vertical track");
+    info.nMax = 200000;
+    info.nPage = 50000;
+    info.nPos = 70000;
+    OverlayScrollbarSetInfo(test.vertical, &info, false);
+    OverlayScrollbarSetMode(test.vertical, OverlayScrollbar::Mode::Smart);
+    check((GetWindowLongPtrW(test.vertical->hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) && test.vertical->nPos == 70000,
+          "switch to smart mode preserves scroll state");
+    OverlayScrollbarSetMode(test.vertical, OverlayScrollbar::Mode::Standard);
+    check(GetParent(test.vertical->hwnd) == owner && test.vertical->nPos == 70000, "switch back restores opaque child");
+    OverlayScrollbarShow(test.vertical, true);
+    HDC dc = GetDC(owner);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, test.vertical->thickWidth, host.bottom);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    SendMessageW(test.vertical->hwnd, WM_PRINTCLIENT, (WPARAM)mem, PRF_CLIENT);
+    check(GetPixel(mem, 0, host.bottom - 1) == ThemeTrackColor(), "track and corner use current theme color");
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    ReleaseDC(owner, dc);
+    RECT beforeHide{}, afterHide{};
+    GetWindowRect(test.vertical->hwnd, &beforeHide);
+    OverlayScrollbarSetMode(test.vertical, OverlayScrollbar::Mode::AutoHide);
+    check(GetParent(test.vertical->hwnd) == owner &&
+              !(GetWindowLongPtrW(test.vertical->hwnd, GWL_EXSTYLE) & WS_EX_LAYERED),
+          "auto-hide uses the same opaque child");
+    SendMessageW(test.vertical->hwnd, WM_TIMER, OverlayScrollbar::kTimerAutoHide, 0);
+    GetWindowRect(test.vertical->hwnd, &afterHide);
+    check(!IsVisible(test.vertical) && IsActive(test.vertical) && EqualRect(&beforeHide, &afterHide) &&
+              !(GetWindowLongPtrW(test.vertical->hwnd, GWL_STYLE) & WS_VISIBLE),
+          "idle hides the whole scrollbar and retains viewport space");
+    info.fMask = SIF_POS;
+    info.nPos = 71000;
+    OverlayScrollbarSetInfo(test.vertical, &info, true);
+    check(IsVisible(test.vertical) && test.vertical->nPos == 71000, "scrolling reveals auto-hidden thumb");
+    SendMessageW(test.vertical->hwnd, WM_TIMER, OverlayScrollbar::kTimerAutoHide, 0);
+    Rect autoThumb = GetThumbRect(test.vertical);
+    SendMessageW(test.vertical->hwnd, WM_MOUSEMOVE, 0,
+                 MAKELPARAM(autoThumb.x + autoThumb.dx / 2, autoThumb.y + autoThumb.dy / 2));
+    GetWindowRect(test.vertical->hwnd, &afterHide);
+    check(IsVisible(test.vertical) && EqualRect(&beforeHide, &afterHide), "edge hover reveals without resizing");
+    OverlayScrollbarShow(test.vertical, false);
+    check(!IsActive(test.vertical) && !(GetWindowLongPtrW(test.vertical->hwnd, GWL_STYLE) & WS_VISIBLE),
+          "no-scroll mode removes auto-hide target");
+    OverlayScrollbarDestroy(test.vertical);
+    OverlayScrollbarDestroy(test.horizontal);
+    DestroyWindow(owner);
+    fflush(stdout);
+    return ok;
 }

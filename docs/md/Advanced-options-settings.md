@@ -75,12 +75,12 @@ NoHomeTab = false
 ; count. If false, shows most recently opened first
 HomePageSortByFrequentlyRead = false
 
-; Valid values: thumbnails, covers, list. The Home view button cycles these layouts.
+; Valid values: thumbnails, list (introduced in version 3.7)
 HomePageViewMode = thumbnails
 
 ; preferred home page thumbnail width in pixels; layout grows or shrinks
-; slightly so the grid fills the window. In either grid view, use Ctrl+mouse wheel
-; to change this value. Valid range: 160-280 (introduced in version 3.7)
+; slightly so the grid fills the window. List view is unchanged. Valid range:
+; 160-280 (introduced in version 3.7)
 HomePageThumbnailDx = 212
 
 ; if true, a document will be reloaded automatically whenever it's changed
@@ -178,13 +178,13 @@ AiTocApiProfiles =
 AiChatApiProfile = -1
 
 ; default chat model; empty inherits the selected API model
-AiChatModel =
+AiChatModel = 
 
 ; maximum simultaneous AI table of contents requests (1-8)
 AiTocApiConcurrency = 4
 
 ; last chosen body TOC AI method: api/web; empty asks on first use
-AiTocBodyProvider =
+AiTocBodyProvider = 
 
 ; deprecated: use AiChatProvider instead; if true and AiChatProvider is not in
 ; settings, migrates to deepseek (introduced in version 3.7)
@@ -229,9 +229,9 @@ ShowStartPage = true
 ; width of favorites/bookmarks sidebar (if shown)
 SidebarDx = 0
 
-; scrollbar mode: windows (standard Windows scrollbar), smart (overlay scrollbar
-; with auto-hide), overlay (always visible overlay scrollbar), hidden (no
-; scrollbars) (introduced in version 3.7)
+; scrollbar mode: windows (standard self-drawn scrollbars), smart (auto-hiding
+; self-drawn scrollbars), hidden (no scrollbars); legacy overlay is treated as
+; windows (introduced in version 3.7)
 Scrollbars = windows
 
 ; if true, we show scrollbar in single page mode (introduced in version 3.6)
@@ -263,11 +263,17 @@ TabFontSize = 0
 ; (introduced in version 3.8)
 TabBarHeight = 0
 
-; Light-Warm color intensity from 0 to 100
+; Light-Warm color intensity from 0 to 100; 20 is the default warm yellow
 LightWarmIntensity = 20
 
 ; internal version of the Light-Warm intensity scale
 LightWarmIntensityScale = 2
+
+; Light-Warm interface and paper brightness from 65 to 100
+LightWarmBrightness = 100
+
+; base color for the custom light theme, stored as a Windows COLORREF
+LightCustomColor = 12949088
 
 ; Valid themes: Light-Warm, Light-White, System, Dark-Dracula, Dark-Black
 ; (introduced in version 3.5)
@@ -565,11 +571,11 @@ Annotations [
     FreeTextHeight = 0
 
     ; up to three recently chosen free text fonts, newest first, separated by |
-    FreeTextRecentFonts =
+    FreeTextRecentFonts = 
 
     ; last drawn style of each annotation type, used the next time that type is
     ; drawn
-    LastDrawStyle =
+    LastDrawStyle = 
 ]
 
 ; list of additional external viewers for various file types. See docs for more information (https://www.sumatrapdfreader.org/docs/Customize-external-viewers)

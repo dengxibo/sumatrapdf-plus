@@ -51,7 +51,6 @@ void AppDialogComboClosedFaceRect(HWND combo, RECT* rect);
 // Theme only the vertical scrollbar (Ask AI / InlineTranslate pattern). Keeps a
 // blank or custom list face for Warm cream CTLCOLOR while adapting White /
 // Warm / Dracula / Dark bars via Explorer::ScrollBar / DarkMode_Explorer::ScrollBar.
-void AppDialogThemeScrollBar(HWND hwnd);
 
 // For WM_CTLCOLOR*: sets text/bk colors and returns the brush to use, or null.
 HBRUSH AppDialogCtlColorBrush(UINT msg, WPARAM wp, LPARAM lp, HBRUSH bgBrush, HBRUSH ctrlBrush = nullptr,

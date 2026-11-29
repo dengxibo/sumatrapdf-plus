@@ -375,6 +375,20 @@ static TempStr FavCompactReadableNameTemp(FileState* fav, Favorite* fn, bool isC
     return str::FormatTemp("%s : %s", fp, rn);
 }
 
+static TempWStr FavoriteMenuLabelTemp(const char* text) {
+    TempWStr label = ToWStrTemp(MenuToSafeStringTemp(text));
+    // A single favorite can include both a long filename and a chapter title.
+    // Native popup menus otherwise grow beyond the monitor width.
+    constexpr int maxChars = 56;
+    if (wcslen(label) > maxChars) {
+        int end = maxChars - 1;
+        if (label[end - 1] >= 0xd800 && label[end - 1] <= 0xdbff) --end;
+        label[end] = L'\x2026';
+        label[end + 1] = 0;
+    }
+    return label;
+}
+
 static void AppendFavMenuItems(HMENU m, FileState* f, int& idx, bool combined, bool isCurrent) {
     ReportIf(!f);
     if (!f) {
@@ -397,8 +411,7 @@ static void AppendFavMenuItems(HMENU m, FileState* f, int& idx, bool combined, b
         } else {
             s = FavReadableNameTemp(fn);
         }
-        auto safeStr = MenuToSafeStringTemp(s);
-        TempWStr ws = ToWStrTemp(safeStr);
+        TempWStr ws = FavoriteMenuLabelTemp(s);
         AppendMenuW(m, MF_STRING, (UINT_PTR)fn->menuId, ws);
     }
 }
@@ -490,7 +503,7 @@ static void AppendFavMenus(HMENU m, const char* currFilePath) {
             if (f != currFileFav) {
                 s = MenuToSafeStringTemp(path::GetBaseNameTemp(filePath));
             }
-            AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sub, ToWStrTemp(s));
+            AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)sub, FavoriteMenuLabelTemp(s));
         }
     }
 }
@@ -1487,6 +1500,7 @@ void ReCreateFavTreeView(MainWindow* win, HFONT font, int dpi) {
 
     auto treeView = new TreeView();
     TreeView::CreateArgs args;
+    args.custom = true;
     args.parent = win->hwndFavBox;
     args.font = font;
     args.fullRowSelect = true;
@@ -1543,6 +1557,7 @@ void CreateFavorites(MainWindow* win) {
 
     auto treeView = new TreeView();
     TreeView::CreateArgs args;
+    args.custom = true;
     args.parent = win->hwndFavBox;
     args.font = GetAppTreeFontForHwnd(win->hwndFrame);
     args.fullRowSelect = true;

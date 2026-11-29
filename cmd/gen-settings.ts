@@ -1109,7 +1109,7 @@ const globalPrefs: Field[] = [
       "Scrollbars",
       Str,
       "windows",
-      "scrollbar mode: windows (standard Windows scrollbar), smart (overlay scrollbar with auto-hide), overlay (always visible overlay scrollbar), hidden (no scrollbars)",
+      "scrollbar mode: windows (standard self-drawn scrollbars), smart (auto-hiding self-drawn scrollbars), hidden (no scrollbars); legacy overlay is treated as windows",
     ),
     "3.7",
   ),
@@ -1147,6 +1147,8 @@ const globalPrefs: Field[] = [
   ),
   mkField("LightWarmIntensity", Int, 20, "Light-Warm color intensity from 0 to 100; 20 is the default warm yellow"),
   mkField("LightWarmIntensityScale", Int, 2, "internal version of the Light-Warm intensity scale"),
+  mkField("LightWarmBrightness", Int, 100, "Light-Warm interface and paper brightness from 65 to 100"),
+  mkField("LightCustomColor", Int, 12949088, "base color for the custom light theme, stored as a Windows COLORREF"),
   setDoc(
     setVersion(mkField("Theme", Str, "", "the name of the theme to use"), "3.5"),
     "Valid themes: Light-Warm, Light-White, System, Dark-Dracula, Dark-Black",

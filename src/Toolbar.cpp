@@ -1293,6 +1293,15 @@ static bool GetVisibleNeighborItemRect(HWND hwnd, int startIdx, int delta, RECT*
     return true;
 }
 
+static bool ToolbarArrowHovered(HWND toolbar, const RECT& item) {
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(toolbar, &pt);
+    RECT arrow = item;
+    arrow.left = std::max(arrow.left, arrow.right - DpiScale(toolbar, 13));
+    return PtInRect(&arrow, pt) != 0;
+}
+
 // suppress default white/light-blue pressed and checked fills; use theme colors instead
 LRESULT PrepaintFlatToolbarItem(NMTBCUSTOMDRAW* custDraw, COLORREF bgCol) {
     UINT itemState = custDraw->nmcd.uItemState;
@@ -1321,6 +1330,10 @@ LRESULT PrepaintFlatToolbarItem(NMTBCUSTOMDRAW* custDraw, COLORREF bgCol) {
     SendMessageW(hwndToolbar, TB_GETBUTTONINFOW, idx, (LPARAM)&tbi);
     bool isChecked = (tbi.fsState & TBSTATE_CHECKED) != 0;
     bool isDropdown = (tbi.fsStyle & BTNS_DROPDOWN) != 0;
+    if (isDropdown && ToolbarArrowHovered(hwndToolbar, custDraw->nmcd.rc)) {
+        isHot = false;
+        isSelected = false;
+    }
 
     COLORREF fillCol = ToolbarButtonFillColor(bgCol, isChecked, isSelected, isHot);
     RECT itemRc = custDraw->nmcd.rc;
@@ -1378,6 +1391,11 @@ static void PostpaintToolbarButtonIcon(NMTBCUSTOMDRAW* draw) {
     COLORREF bgCol = ThemeChromeBackgroundColor();
     COLORREF fillCol = ToolbarButtonFillColor(bgCol, checked, pressed, hot);
     bool isDropdown = (info.fsStyle & BTNS_DROPDOWN) != 0;
+    if (isDropdown && ToolbarArrowHovered(toolbar, draw->nmcd.rc)) {
+        hot = false;
+        pressed = false;
+        fillCol = ToolbarButtonFillColor(bgCol, checked, pressed, hot);
+    }
     // Always keep the glyph in the icon half of a split button.
     RECT slotRc = ToolbarButtonIconSlot(toolbar, draw->nmcd.rc, isDropdown);
     RECT centerRc = (fillCol != bgCol) ? ToolbarButtonWellRect(toolbar, slotRc) : slotRc;
@@ -1404,11 +1422,6 @@ static void PostpaintToolbarDropdown(NMTBCUSTOMDRAW* draw) {
     RECT arrow = draw->nmcd.rc;
     arrow.left = std::max(arrow.left, arrow.right - DpiScale(toolbar, 13));
     COLORREF bg = ThemeChromeBackgroundColor();
-    bool checked = (info.fsState & TBSTATE_CHECKED) != 0;
-    if (!checked) {
-        bg = ToolbarButtonFillColor(bg, false, (info.fsState & TBSTATE_PRESSED) != 0,
-                                    (draw->nmcd.uItemState & CDIS_HOT) != 0);
-    }
     HBRUSH brush = CreateSolidBrush(bg);
     // The native split-button bevel can extend just left of the arrow gutter.
     RECT cover = arrow;
@@ -1418,12 +1431,14 @@ static void PostpaintToolbarDropdown(NMTBCUSTOMDRAW* draw) {
     COLORREF ink = (info.fsState & TBSTATE_ENABLED) ? ThemeWindowTextColor() : ThemeWindowTextDisabledColor();
     Gdiplus::Graphics graphics(draw->nmcd.hdc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::Pen pen(Gdiplus::Color(165, GetRValue(ink), GetGValue(ink), GetBValue(ink)), (float)DpiScale(toolbar, 1));
+    bool hot = (info.fsState & TBSTATE_ENABLED) && ToolbarArrowHovered(toolbar, draw->nmcd.rc);
+    Gdiplus::Pen pen(Gdiplus::Color(hot ? 255 : 165, GetRValue(ink), GetGValue(ink), GetBValue(ink)),
+                     (hot ? 1.2f : 1.f) * DpiGet(toolbar) / 96.f);
     pen.SetStartCap(Gdiplus::LineCapRound);
     pen.SetEndCap(Gdiplus::LineCapRound);
     float x = (arrow.left + arrow.right) / 2.f;
     float y = (arrow.top + arrow.bottom) / 2.f;
-    float half = (float)DpiScale(toolbar, 3);
+    float half = 3.f * DpiGet(toolbar) / 96.f;
     graphics.DrawLine(&pen, x - half, y - half / 2.f, x, y + half / 2.f);
     graphics.DrawLine(&pen, x, y + half / 2.f, x + half, y - half / 2.f);
 }

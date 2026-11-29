@@ -20,6 +20,8 @@ struct OverlayScrollbar {
     enum class Mode {
         Smart,
         Thick,
+        Standard, // opaque child, permanently reserved document gutter
+        AutoHide, // same opaque child and gutter, only the thumb auto-hides
     };
 
     enum class State {
@@ -84,4 +86,18 @@ void OverlayScrollbarHide(OverlayScrollbar* sb);
 void OverlayScrollbarSetMode(OverlayScrollbar* sb, OverlayScrollbar::Mode mode);
 // returns true if scrollbar is visible (thin, thick, or always thick)
 bool IsOverlayScrollbarVisible(OverlayScrollbar* sb);
+bool IsOverlayScrollbarActive(OverlayScrollbar* sb);
 void OverlayScrollbarRedraw(OverlayScrollbar* sb);
+
+// Self-drawn scrollbar in a gutter reserved by a custom host. The host owns
+// its scroll range and never creates a native non-client scrollbar.
+void SidebarScrollbarSync(HWND host);
+bool SidebarScrollbarTrackPosition(HWND host, int* pos);
+// Self-drawn hosts reserve this width inside their client area and never
+// create a native non-client scrollbar.
+void SidebarScrollbarSetInfo(HWND host, const SCROLLINFO& info, int width);
+void SidebarScrollbarCancelTracking(HWND host);
+const WCHAR* RegisterCustomScrollbar();
+void UpdateTextScrollbar(HWND edit, int contentHeight = -1, int viewportHeight = -1);
+bool TextScrollbarNeedsScrolling(HWND edit);
+bool TestCanvasScrollbars();

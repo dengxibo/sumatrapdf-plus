@@ -14,6 +14,7 @@
 #include "wingui/WinGui.h"
 
 #include "Theme.h"
+#include "wingui/ComboBoxCustom.h"
 
 #include "utils/Log.h"
 
@@ -52,7 +53,7 @@ HWND DropDown::Create(const CreateArgs& args) {
     cargs.parent = args.parent;
     cargs.isRtl = args.isRtl;
     cargs.style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST;
-    cargs.className = WC_COMBOBOX;
+    cargs.className = RegisterCustomComboBox();
     cargs.font = args.font;
 
     Wnd::CreateControl(cargs);
@@ -64,6 +65,7 @@ HWND DropDown::Create(const CreateArgs& args) {
     SetCurrentSelection(-1);
 
     SizeToIdealSize(this);
+    InstallCustomComboDropdown(hwnd);
     return hwnd;
 }
 

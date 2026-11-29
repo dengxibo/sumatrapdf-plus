@@ -30,6 +30,7 @@
 #include "CommandPalette.h"
 #include "FileThumbnails.h"
 #include "HomePage.h"
+#include "Canvas.h"
 #include "Translations.h"
 #include "WindowTab.h"
 #include "Version.h"
@@ -2768,29 +2769,11 @@ static bool HomePageIsThumbFileLink(MainWindow* win, const char* target) {
 }
 
 static void HomePageUpdateScrollPos(MainWindow* win, int pos) {
-    if (!win) {
-        return;
-    }
-    if (ScrollbarsUseOverlay()) {
-        if (win->overlayScrollV && win->homePageMaxScrollY > 0) {
-            SCROLLINFO si{};
-            si.cbSize = sizeof(si);
-            si.fMask = SIF_POS;
-            si.nPos = pos;
-            OverlayScrollbarSetInfo(win->overlayScrollV, &si, TRUE);
-        }
-        return;
-    }
-    if (ScrollbarsAreHidden()) {
-        return;
-    }
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_POS;
+    if (!win || !win->overlayScrollV) return;
+    SCROLLINFO si{sizeof(si), SIF_POS};
     si.nPos = pos;
-    SetScrollInfo(win->hwndCanvas, SB_VERT, &si, TRUE);
+    CanvasSetScrollInfo(win, SB_VERT, &si, !ScrollbarsAreHidden());
 }
-
 static void HomePageOffsetThumbLinks(MainWindow* win, int dy) {
     const Rect& ta = win->homePageThumbsArea;
     for (int i = win->staticLinks.Size() - 1; i >= 0; i--) {
@@ -3417,39 +3400,17 @@ void DrawHomePage(MainWindow* win, HDC hdc) {
 }
 
 void HomePageUpdateScrollbar(MainWindow* win, bool forHomePage) {
-    if (!win || !win->hwndCanvas) {
-        return;
-    }
+    if (!win || !win->hwndCanvas) return;
     bool needVScroll = forHomePage && win->homePageMaxScrollY > 0 && !ScrollbarsAreHidden();
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_ALL;
+    SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
     si.nMin = 0;
     si.nMax = needVScroll ? win->homePageMaxScrollY + win->homePageThumbsVisibleDy - 1 : 0;
     si.nPage = needVScroll ? (UINT)win->homePageThumbsVisibleDy : 1;
     si.nPos = win->homePageScrollY;
-
-    if (ScrollbarsUseOverlay()) {
-        if (!win->overlayScrollV) {
-            win->overlayScrollV =
-                OverlayScrollbarCreate(win->hwndCanvas, OverlayScrollbar::Type::Vert, ScrollbarsOverlayMode());
-        } else {
-            OverlayScrollbarSetMode(win->overlayScrollV, ScrollbarsOverlayMode());
-        }
-        if (needVScroll) {
-            OverlayScrollbarShow(win->overlayScrollV, true);
-            OverlayScrollbarSetInfo(win->overlayScrollV, &si, TRUE);
-        } else {
-            OverlayScrollbarShow(win->overlayScrollV, false);
-        }
-        ShowScrollBar(win->hwndCanvas, SB_VERT, FALSE);
-    } else {
-        OverlayScrollbarShow(win->overlayScrollV, false);
-        SetScrollInfo(win->hwndCanvas, SB_VERT, &si, TRUE);
-        ShowScrollBar(win->hwndCanvas, SB_VERT, needVScroll);
-    }
+    CanvasSetScrollInfo(win, SB_VERT, &si, needVScroll);
+    OverlayScrollbarShow(win->overlayScrollV, needVScroll);
+    OverlayScrollbarShow(win->overlayScrollH, false);
 }
-
 void HomePageOnVScroll(MainWindow* win, WPARAM wp) {
     USHORT msg = LOWORD(wp);
     int lineDy = win->homePageRowDy;
@@ -3476,13 +3437,13 @@ void HomePageOnVScroll(MainWindow* win, WPARAM wp) {
         case SB_THUMBTRACK:
         case SB_THUMBPOSITION: {
             int pos = 0;
-            if (ScrollbarsUseOverlay() && win->overlayScrollV) {
+            if (win->overlayScrollV) {
                 pos = win->overlayScrollV->nTrackPos;
             } else {
                 SCROLLINFO trackSi{};
                 trackSi.cbSize = sizeof(trackSi);
                 trackSi.fMask = SIF_TRACKPOS;
-                GetScrollInfo(win->hwndCanvas, SB_VERT, &trackSi);
+                CanvasGetScrollInfo(win, SB_VERT, &trackSi);
                 pos = trackSi.nTrackPos;
             }
             newScrollY = pos;

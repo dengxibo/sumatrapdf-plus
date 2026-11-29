@@ -92,7 +92,7 @@ HWND Splitter::Create(const CreateArgs& args) {
     type = args.type;
     auto bgCol = args.backgroundColor;
     if (bgCol == kColorUnset) {
-        bgCol = GetSysColor(COLOR_BTNFACE);
+        bgCol = ThemeSidebarBackgroundColor();
     }
     SetColors(kColorUnset, bgCol);
 
@@ -110,21 +110,28 @@ HWND Splitter::Create(const CreateArgs& args) {
     cargs.style = WS_CHILDWINDOW | WS_CLIPSIBLINGS;
     cargs.exStyle = 0;
     CreateCustom(cargs);
-    if (hwnd && isLive && type == SplitterType::Vert) {
-        // Keep the one-pixel divider on its own surface as adjacent client
-        // windows change size. Its painted pixels travel with its HWND.
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);
-        if (!SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)) {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_LAYERED);
-        }
-    }
 
     return hwnd;
 }
 
 LRESULT Splitter::WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     if (WM_ERASEBKGND == msg) {
-        // TODO: should this be FALSE?
+        // The initial layered surface can be exposed before WM_PAINT runs.
+        // Initialize it with the same palette instead of claiming that an
+        // untouched (white) surface has already been erased.
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        AutoDeleteBrush bg = CreateSolidBrush(ThemeSidebarBackgroundColor());
+        FillRect((HDC)wparam, &rc, bg);
+        if (type == SplitterType::Vert) {
+            rc.right = rc.left + 1;
+        } else {
+            int size = DpiScale(hwnd, 1);
+            rc.top += ((rc.bottom - rc.top) - size) / 2;
+            rc.bottom = rc.top + size;
+        }
+        AutoDeleteBrush line = CreateSolidBrush(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal));
+        FillRect((HDC)wparam, &rc, line);
         return TRUE;
     }
 

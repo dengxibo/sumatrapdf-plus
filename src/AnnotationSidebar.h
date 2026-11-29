@@ -18,7 +18,7 @@ inline void PlaceAnnotResetButton(HWND button) {
             continue;
         }
         WCHAR cls[32]{};
-        if (GetClassNameW(child, cls, 32) <= 0 || wcscmp(cls, L"ComboBox") != 0) {
+        if (GetClassNameW(child, cls, 32) <= 0 || wcscmp(cls, L"SumatraCombo") != 0) {
             continue;
         }
         RECT rc{};
@@ -34,7 +34,7 @@ inline void PlaceAnnotResetButton(HWND button) {
     }
     COMBOBOXINFO info{};
     info.cbSize = sizeof(info);
-    if (!GetComboBoxInfo(combo, &info)) {
+    if (!GetAppComboBoxInfo(combo, &info)) {
         return;
     }
     POINT center{(info.rcButton.left + info.rcButton.right) / 2, 0};
@@ -341,12 +341,16 @@ struct AnnotHeadingLine : Wnd {
     }
 };
 
+#include "OverlayScrollbar.h"
+
 struct AnnotSidebarList : ListBox {
     Func1<int> onDelete;
     int pressedAction = -1;
     int hotAction = -1;
     Tooltip deleteTooltip;
     bool paintingBuffered = false;
+
+    void SyncScrollbar() { UpdateScrollbar(); }
 
     void InvalidateAction(int idx) {
         if (idx < 0) return;
@@ -364,11 +368,7 @@ struct AnnotSidebarList : ListBox {
     }
 
     static RECT ActionRect(HWND hwnd, RECT row) {
-        // The native client width already excludes a visible scrollbar. Keep
-        // the same gutter when it is hidden so the action column never moves.
-        if (!(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VSCROLL)) {
-            row.right = std::max(row.left, row.right - GetSystemMetrics(SM_CXVSCROLL));
-        }
+        row.right = std::max(row.left, row.right - DpiScale(hwnd, 16));
         row.left = std::max(row.left, row.right - DpiScale(hwnd, 26));
         return row;
     }
@@ -390,6 +390,7 @@ struct AnnotSidebarList : ListBox {
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) override {
         if (msg == WM_ERASEBKGND) return 1;
         if (msg == WM_PAINT) {
+            SyncScrollbar();
             RECT client{};
             GetClientRect(hwnd, &client);
             if (client.right > 0 && client.bottom > 0) {
@@ -514,6 +515,7 @@ struct AnnotSidebarList : ListBox {
         Rect client = ClientRect(GetParent(hwnd));
         bounds.dx = std::max(0, client.dx - bounds.x);
         ListBox::SetBounds(bounds);
+        SyncScrollbar();
     }
 };
 
@@ -529,7 +531,7 @@ struct AnnotNoteEdit : Edit {
         return size;
     }
 
-    void HideNoteScrollbar() {
+    void SyncNoteScrollbar() {
         if (!hwnd) {
             return;
         }
@@ -537,16 +539,17 @@ struct AnnotNoteEdit : Edit {
         if ((style & ES_AUTOVSCROLL) == 0) {
             SetWindowLongPtrW(hwnd, GWL_STYLE, style | ES_AUTOVSCROLL);
         }
-        ShowScrollBarIfChanged(hwnd, SB_VERT, FALSE);
+        UpdateTextScrollbar(hwnd);
     }
 
     void OnSize(UINT msg, UINT type, SIZE size) override {
         Edit::OnSize(msg, type, size);
-        HideNoteScrollbar();
+        SyncNoteScrollbar();
     }
 
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) override {
         bool lightEdge = sunkenEdge && !ThemeUsesDarkChrome();
+        bool darkEdge = ThemeUsesDarkChrome();
         if (msg == WM_NCCALCSIZE) {
             // Sunken edge on the top, left and bottom. No scrollbar column.
             RECT* rc = wp ? &((NCCALCSIZE_PARAMS*)lp)->rgrc[0] : (RECT*)lp;
@@ -557,10 +560,15 @@ struct AnnotNoteEdit : Edit {
             }
             int windowRight = rc->right;
             LRESULT res = Edit::WndProc(hwnd, msg, wp, lp);
-            rc->right = windowRight;
+            rc->right = windowRight - (darkEdge ? 1 : 0);
+            if (darkEdge) {
+                rc->left++;
+                rc->top++;
+                rc->bottom--;
+            }
             return res;
         }
-        if (msg == WM_NCPAINT && lightEdge) {
+        if (msg == WM_NCPAINT && (lightEdge || darkEdge)) {
             LRESULT res = Edit::WndProc(hwnd, msg, wp, lp);
             PaintSunkenNoteEdge();
             return res;
@@ -582,7 +590,7 @@ struct AnnotNoteEdit : Edit {
         }
         LRESULT res = Edit::WndProc(hwnd, msg, wp, lp);
         if (msg == WM_PAINT || msg == WM_VSCROLL) {
-            HideNoteScrollbar();
+            SyncNoteScrollbar();
         }
         return res;
     }
@@ -599,6 +607,13 @@ struct AnnotNoteEdit : Edit {
         }
         HDC hdc = GetWindowDC(hwnd);
         if (!hdc) {
+            return;
+        }
+        if (ThemeUsesDarkChrome()) {
+            RECT border{0, 0, w, h};
+            ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(ThemeMenuColors().border));
+            FrameRect(hdc, &border, brush);
+            ReleaseDC(hwnd, hdc);
             return;
         }
         // Light from the top-left: shadow on the top and left, highlight on the bottom.
@@ -753,7 +768,7 @@ struct AnnotColorDropDown : DropDown {
         control.parent = args.parent;
         control.font = args.font;
         control.isRtl = args.isRtl;
-        control.className = WC_COMBOBOX;
+        control.className = RegisterCustomComboBox();
         control.style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
         Wnd::CreateControl(control);
         if (hwnd) {
@@ -966,10 +981,10 @@ inline void UpdateAnnotationContentsEditChrome(Edit* edit, AnnotNoteEdit* note =
         note->sunkenEdge = !ThemeUsesDarkChrome();
     }
     if (ThemeUsesDarkChrome()) {
-        // Options-dialog edit chrome: DarkModeLib border + control fill.
+        if (note) DarkMode::removeCustomBorderForListBoxOrEditCtrlSubclass(edit->hwnd);
         SetWindowExStyle(edit->hwnd, WS_EX_CLIENTEDGE, false);
         SetWindowPos(edit->hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-        if (UseDarkModeLib()) {
+        if (!note && UseDarkModeLib()) {
             DarkMode::setCustomBorderForListBoxOrEditCtrlSubclass(edit->hwnd);
         }
         return;

@@ -90,8 +90,8 @@ static void PaintSunkenPadEdge(HDC hdc, HWND hwnd, const RECT& paper) {
     } else {
         shadow = AccentColor(face, 32);
         innerShadow = AccentColor(face, 16);
-        highlight = AccentColor(face, -24);
-        innerHi = AccentColor(face, -10);
+        highlight = AccentColor(face, ThemeUsesEyeCareChrome() ? -7 : -24);
+        innerHi = AccentColor(face, ThemeUsesEyeCareChrome() ? -3 : -10);
     }
     auto fill = [&](int x, int y, int dx, int dy, COLORREF c) {
         if (dx <= 0 || dy <= 0) {

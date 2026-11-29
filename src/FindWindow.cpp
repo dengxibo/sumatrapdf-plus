@@ -29,6 +29,7 @@
 #include "SearchAndDDE.h"
 #include "FindBar.h"
 #include "AppSettings.h"
+#include "AppDialogTheme.h"
 #include "FindWindow.h"
 #include "CommandPalette.h" // DrawMaybeHighlightedText
 #include "Translations.h"
@@ -279,111 +280,15 @@ static void InvalidateFindResultRow(HWND hwnd, int idx) {
     }
 }
 
-static bool FindResultsHideNativeScroll() {
-    return ScrollbarsAreHidden() || ScrollbarsUseOverlay();
-}
-
-// List-box scroll info is in items. When the native bar is hidden, Windows
-// sometimes reports an empty range, so fall back to the top index.
-static void FindListScrollInfo(HWND hwnd, SCROLLINFO* si) {
-    si->cbSize = sizeof(*si);
-    si->fMask = SIF_POS | SIF_RANGE | SIF_PAGE;
-    si->nMin = 0;
-    si->nMax = 0;
-    si->nPage = 1;
-    si->nPos = 0;
-    int count = (int)SendMessageW(hwnd, LB_GETCOUNT, 0, 0);
-    if (count < 0) {
-        count = 0;
-    }
-    int itemH = (int)SendMessageW(hwnd, LB_GETITEMHEIGHT, 0, 0);
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    int page = 1;
-    if (itemH > 0) {
-        page = std::max(1, (int)(rc.bottom - rc.top) / itemH);
-    }
-    int top = (int)SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0);
-    if (top < 0) {
-        top = 0;
-    }
-    if (count > 0 && top > count - 1) {
-        top = count - 1;
-    }
-    si->nMin = 0;
-    si->nMax = std::max(0, count - 1);
-    si->nPage = (UINT)page;
-    si->nPos = top;
-}
-
 static void SyncFindResultsScrollbar(FindWindowWnd* w) {
-    if (!w || !w->results || !w->results->hwnd) {
-        return;
-    }
-    // ShowScrollBar posts a size back into this list. Don't re-enter.
-    static bool syncing = false;
-    if (syncing) {
-        return;
-    }
-    syncing = true;
-    HWND hwnd = w->results->hwnd;
-    bool hide = ScrollbarsAreHidden();
-    bool overlay = ScrollbarsUseOverlay() && !hide;
-    if (overlay || hide) {
-        ShowScrollBar(hwnd, SB_VERT, FALSE);
-    }
-
-    SCROLLINFO si{};
-    FindListScrollInfo(hwnd, &si);
-    int range = si.nMax - si.nMin + 1;
-    bool canScroll = range > 1 && (int)si.nPage < range;
-
-    if (overlay) {
-        if (!w->resultsScroll) {
-            w->resultsScroll = OverlayScrollbarCreate(hwnd, OverlayScrollbar::Type::Vert, ScrollbarsOverlayMode());
-        } else {
-            OverlayScrollbarSetMode(w->resultsScroll, ScrollbarsOverlayMode());
-        }
-        if (canScroll) {
-            OverlayScrollbarShow(w->resultsScroll, true);
-            OverlayScrollbarSetInfo(w->resultsScroll, &si, TRUE);
-            OverlayScrollbarUpdatePos(w->resultsScroll);
-        } else {
-            OverlayScrollbarShow(w->resultsScroll, false);
-        }
-    } else {
-        OverlayScrollbarShow(w->resultsScroll, false);
-        if (!hide && canScroll) {
-            if (UseDarkModeLib()) {
-                if (ThemeUsesDarkChrome()) {
-                    DarkMode::setDarkScrollBar(hwnd);
-                } else {
-                    SetWindowTheme(hwnd, nullptr, nullptr);
-                    SendMessageW(hwnd, WM_THEMECHANGED, 0, 0);
-                }
-            }
-            ShowScrollBar(hwnd, SB_VERT, TRUE);
-        } else {
-            ShowScrollBar(hwnd, SB_VERT, FALSE);
-        }
-    }
-    syncing = false;
+    if (!w || !w->results || !w->results->hwnd) return;
+    OverlayScrollbarShow(w->resultsScroll, false);
+    w->results->UpdateScrollbar();
 }
-
 static LRESULT CALLBACK FindResultsSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
     auto* w = (FindWindowWnd*)ref;
     if (!w) {
         return DefSubclassProc(hwnd, msg, wp, lp);
-    }
-    // The document canvas hides its window scrollbar and draws OverlayScrollbar.
-    // Swallow the list's non-client bar so it cannot flash a second style.
-    if (FindResultsHideNativeScroll()) {
-        if (msg == WM_NCCALCSIZE && wp) {
-            return 0;
-        }
-        if (msg == WM_NCPAINT) {
-            return 0;
-        }
     }
     if (msg == WM_VSCROLL || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL || msg == WM_KEYDOWN) {
         LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
@@ -916,19 +821,21 @@ void FindWindowWnd::RefreshResults(bool allowNavigation) {
         displayedSnippetBudget = snippetBudget;
         displayedTextCacheGen = win->findCountTextCacheGeneration;
     } else if (oldCount < newCount) {
-        // Streamed results are append-only within one count epoch. Do not
-        // WM_SETREDRAW + full InvalidateRect: that repaints every visible row
-        // (~75 ms) and the yellow highlights flicker even when the top rows
-        // have not changed.
+        // Batch streamed appends so the range and native list layout are not
+        // recalculated for every item. Repaint only newly visible rows below.
+        SendMessageW(results->hwnd, WM_SETREDRAW, FALSE, 0);
         for (int i = oldCount; i < newCount; i++) {
             TempWStr ws = ToWStrTemp(results->model->Item(i));
             ListBox_AddString(results->hwnd, ws);
         }
+        SendMessageW(results->hwnd, WM_SETREDRAW, TRUE, 0);
         int top = (int)SendMessageW(results->hwnd, LB_GETTOPINDEX, 0, 0);
         if (oldTop >= 0 && oldTop < newCount && top != oldTop) {
             SendMessageW(results->hwnd, LB_SETTOPINDEX, (WPARAM)oldTop, 0);
         }
-        for (int i = oldCount; i < newCount; i++) {
+        int itemHeight = std::max(1, (int)SendMessageW(results->hwnd, LB_GETITEMHEIGHT, 0, 0));
+        int visibleEnd = std::min(newCount, top + ClientRect(results->hwnd).dy / itemHeight + 2);
+        for (int i = std::max(oldCount, top); i < visibleEnd; i++) {
             RECT ir{};
             if (ListBox_GetItemRect(results->hwnd, i, &ir) != LB_ERR) {
                 InvalidateRect(results->hwnd, &ir, FALSE);
@@ -1009,7 +916,7 @@ void FindWindowWnd::DrawResultItem(ListBox::DrawItemEvent* ev) {
     int pad = MulDiv(6, dpi, 96);
     RECT rcText = rc;
     rcText.left += pad;
-    rcText.right -= pad;
+    rcText.right -= pad + DpiScale(results->hwnd, 16);
 
     // page number in a fixed right column so it can't overlap the snippet while
     // the window is being resized (issue #5692)

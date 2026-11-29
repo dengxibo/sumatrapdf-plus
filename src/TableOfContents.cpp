@@ -691,6 +691,7 @@ void ClearTocBox(MainWindow* win, bool preserveFilter) {
     // EN_CHANGE synchronously which calls ApplyTocFilter() re-entrantly
     // and we need it to bail out early
     win->tocLoaded = false;
+    win->tocLastSyncedPageNo = 0;
 
     WindowTab* tab = win->CurrentTab();
     if (tab) {
@@ -719,6 +720,7 @@ void ClearTocBoxForTabSwitch(MainWindow* win) {
     }
 
     win->tocLoaded = false;
+    win->tocLastSyncedPageNo = 0;
     win->tocLabelEditItem = nullptr;
     win->tocLabelEditFromF2 = false;
 
@@ -949,12 +951,18 @@ void UpdateTocSelection(MainWindow* win, int currPageNo) {
     if (dm && dm->ShouldSkipTocSelectionUpdate()) {
         return;
     }
+    // Layout, theme and focus updates can request synchronization repeatedly
+    // without a page turn. Leave a manually browsed directory where it is.
+    if (win->tocLastSyncedPageNo == currPageNo) {
+        return;
+    }
+    win->tocLastSyncedPageNo = currPageNo;
 
     auto item = TreeItemForPageNo(treeView, currPageNo);
     // only select the items that are visible i.e. are top nodes or
     // children of expanded node
     TreeItem toSelect = (TreeItem)FindVisibleParentTreeItem(treeView, item);
-    if (treeView->GetSelection() != toSelect) {
+    if (toSelect != TreeModel::kNullItem) {
         // Native selection can paint/scroll the tree synchronously. During
         // document scrolling let the normal paint pass update the sidebar,
         // rather than delaying the document frame at each page boundary.
@@ -2594,6 +2602,8 @@ void LoadTocTree(MainWindow* win) {
 
     treeView->SetTreeModel(tocTree);
 
+    win->tocLastSyncedPageNo = 0;
+
     treeView->onCustomDraw = MkFunc1Void(OnTocCustomDraw);
     // Apply dark scrollbar theme after the model is set. Scrollbars are created
     // when content appears; theming before SetTreeModel leaves them light.
@@ -2661,6 +2671,8 @@ void RestoreTocTreeForTab(MainWindow* win) {
     AutoExpandTopLevelItems(tocTree->root->child);
 
     treeView->SetTreeModel(tocTree);
+
+    win->tocLastSyncedPageNo = 0;
 
     treeView->onCustomDraw = MkFunc1Void(OnTocCustomDraw);
     UpdateControlsColors(win);
@@ -2739,6 +2751,7 @@ static int TocGetItemLabelLeft(HWND hwnd, HTREEITEM hItem) {
 // Scrollbar mask is a sibling of the tree. Its left edge in the tree's client
 // coordinates is the last pixel the tree can still show while the mask is up.
 static int TocVisibleClientRight(HWND hwnd, int clientRight) {
+    if (IsCustomTreeView(hwnd)) return std::min(clientRight, CustomTreeViewContentRight(hwnd));
     MainWindow* win = FindMainWindowByHwnd(hwnd);
     if (!win || clientRight <= 8) {
         return clientRight;
@@ -5406,6 +5419,7 @@ void ReCreateTocTreeView(MainWindow* win, HFONT font, int dpi) {
     args.exStyle = 0;
     args.isRtl = IsUIRtl();
     args.editLabels = true;
+    args.custom = true;
     InitTocTreeViewHandlers(treeView);
 
     treeView->Create(args);
@@ -5414,6 +5428,7 @@ void ReCreateTocTreeView(MainWindow* win, HFONT font, int dpi) {
 
     if (model && IsKnownTocTreeModel(win, model)) {
         treeView->SetTreeModel(model);
+        win->tocLastSyncedPageNo = 0;
         treeView->onCustomDraw = MkFunc1Void(OnTocCustomDraw);
         if (selected != TreeModel::kNullItem) {
             treeView->SelectItem(selected);
@@ -5543,6 +5558,7 @@ static void ApplyTocFilter(MainWindow* win, const char* filter) {
         // restore original tree
         SetInitialExpandState(origTree->root, tab->tocState);
         treeView->SetTreeModel(origTree);
+        win->tocLastSyncedPageNo = 0;
         return;
     }
 
@@ -5554,6 +5570,7 @@ static void ApplyTocFilter(MainWindow* win, const char* filter) {
     auto* filteredTree = new TocTree(filteredRoot);
     win->tocFilteredTree = filteredTree;
     treeView->SetTreeModel(filteredTree);
+    win->tocLastSyncedPageNo = 0;
 }
 
 void TocFilterChanged(MainWindow* win) {
@@ -5653,10 +5670,6 @@ static void CollapseAllToc(MainWindow* win) {
     if (win && win->tocTreeView) {
         win->tocTreeView->CollapseAll();
     }
-}
-
-static void TocHeaderLocate(MainWindow* win) {
-    HwndSendCommand(win->hwndFrame, CmdTocLocateCurrentChapter);
 }
 
 static void ExpandAllToc(MainWindow* win) {
@@ -5909,7 +5922,6 @@ void CreateToc(MainWindow* win) {
 
     l->SetHeaderActions(MkFunc0(ExpandAllToc, win), _TRN("Expand All"), MkFunc0(CollapseAllToc, win),
                         _TRN("Collapse All"));
-    l->SetLocateAction(MkFunc0(TocHeaderLocate, win), _TRN("Locate Current Chapter"));
 
     auto treeView = new TreeView();
     TreeView::CreateArgs args;
@@ -5920,6 +5932,7 @@ void CreateToc(MainWindow* win) {
     args.exStyle = 0;
     args.isRtl = IsUIRtl();
     args.editLabels = true;
+    args.custom = true;
 
     InitTocTreeViewHandlers(treeView);
 

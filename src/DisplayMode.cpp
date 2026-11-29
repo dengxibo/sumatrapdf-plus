@@ -14,6 +14,10 @@ bool IsSingle(DisplayMode mode) {
     return DisplayMode::SinglePage == mode || DisplayMode::Continuous == mode;
 }
 
+bool UsesPageScrollbar(DisplayMode mode, float zoom, bool singlePageEnabled) {
+    return (singlePageEnabled && mode == DisplayMode::SinglePage) || (!IsContinuous(mode) && zoom == kZoomFitPage);
+}
+
 bool IsContinuous(DisplayMode mode) {
     switch (mode) {
         case DisplayMode::Continuous:

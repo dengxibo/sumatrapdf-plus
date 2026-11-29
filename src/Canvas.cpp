@@ -76,6 +76,34 @@
 
 #include "utils/Log.h"
 
+void CanvasGetScrollInfo(const MainWindow* win, int bar, SCROLLINFO* info) {
+    auto* sb = bar == SB_HORZ ? win->overlayScrollH : win->overlayScrollV;
+    if (sb) {
+        OverlayScrollbarGetInfo(sb, info);
+        return;
+    }
+    if (info->fMask & SIF_RANGE) info->nMin = info->nMax = 0;
+    if (info->fMask & SIF_PAGE) info->nPage = 1;
+    if (info->fMask & SIF_POS) info->nPos = 0;
+    if (info->fMask & SIF_TRACKPOS) info->nTrackPos = 0;
+}
+
+int CanvasGetScrollPos(const MainWindow* win, int bar) {
+    SCROLLINFO info{sizeof(info), SIF_POS};
+    CanvasGetScrollInfo(win, bar, &info);
+    return info.nPos;
+}
+
+void CanvasSetScrollInfo(MainWindow* win, int bar, const SCROLLINFO* info, bool redraw) {
+    auto*& sb = bar == SB_HORZ ? win->overlayScrollH : win->overlayScrollV;
+    auto type = bar == SB_HORZ ? OverlayScrollbar::Type::Horz : OverlayScrollbar::Type::Vert;
+    if (!sb)
+        sb = OverlayScrollbarCreate(win->hwndCanvas, type, ScrollbarsOverlayMode());
+    else
+        OverlayScrollbarSetMode(sb, ScrollbarsOverlayMode());
+    OverlayScrollbarSetInfo(sb, info, redraw && sb->state != OverlayScrollbar::State::Hidden);
+}
+
 // if set instead of trying to render pages we don't have, we simply do nothing
 // this reduces the flickering when going quickly through pages but creates
 // impression of lag
@@ -533,23 +561,15 @@ static void TurnPageAtScrollEdge(MainWindow* win, bool goPrev) {
 static void OnVScroll(MainWindow* win, WPARAM wp) {
     ReportIf(!win->AsFixed());
 
-    bool useOverlay = ScrollbarsUseOverlay() && IsOverlayScrollbarVisible(win->overlayScrollV);
     SCROLLINFO si{};
     si.cbSize = sizeof(si);
     si.fMask = SIF_ALL;
-    if (useOverlay) {
-        OverlayScrollbarGetInfo(win->overlayScrollV, &si);
-    } else {
-        GetScrollInfo(win->hwndCanvas, SB_VERT, &si);
-    }
+    CanvasGetScrollInfo(win, SB_VERT, &si);
 
     USHORT msg = LOWORD(wp);
     auto* ctrl = win->ctrl;
-    bool dmIsSinglePage = (ctrl->GetDisplayMode() == DisplayMode::SinglePage);
-    // scrollbarInSinglePage is false by default
-    // if true, we show scrollbar in single page mode and make its position correspond to page number, so user can
-    // scroll through pages using scrollbar even in single page mode
-    bool singlePageWithScrollbar = gGlobalPrefs->scrollbarInSinglePage && dmIsSinglePage;
+    bool pageScrollbar =
+        UsesPageScrollbar(ctrl->GetDisplayMode(), ctrl->GetZoomVirtual(), gGlobalPrefs->scrollbarInSinglePage);
 
     int lineHeight = DpiScale(win->hwndCanvas, 16);
     bool isFitPage = (kZoomFitPage == ctrl->GetZoomVirtual());
@@ -560,9 +580,10 @@ static void OnVScroll(MainWindow* win, WPARAM wp) {
     // singlePageWithScrollbar: %d\n", scrollMsgStr(msg), si.nMin,
     //      si.nMax, si.nPage, si.nPos, isFitPage ? 1 : 0, lineHeight, singlePageWithScrollbar);
 
-    if (singlePageWithScrollbar) {
-        // In SinglePage mode, scrollbar position directly corresponds to page number
+    if (pageScrollbar) {
+        // Fitted single-page / facing / book views navigate by page number.
         int targetPage = ctrl->CurrentPageNo();
+        int step = IsSingle(ctrl->GetDisplayMode()) ? 1 : 2;
 
         switch (msg) {
             case SB_TOP:
@@ -572,24 +593,25 @@ static void OnVScroll(MainWindow* win, WPARAM wp) {
                 targetPage = ctrl->PageCount();
                 break;
             case SB_LINEUP:
-                targetPage = std::max(1, targetPage - 1);
+                targetPage = std::max(1, targetPage - step);
                 break;
             case SB_LINEDOWN:
-                targetPage = std::min(ctrl->PageCount(), targetPage + 1);
+                targetPage = std::min(ctrl->PageCount(), targetPage + step);
                 break;
             case SB_HALF_PAGEUP:
-                targetPage = std::max(1, targetPage - 1);
+                targetPage = std::max(1, targetPage - step);
                 break;
             case SB_HALF_PAGEDOWN:
-                targetPage = std::min(ctrl->PageCount(), targetPage + 1);
+                targetPage = std::min(ctrl->PageCount(), targetPage + step);
                 break;
             case SB_PAGEUP:
-                targetPage = std::max(1, targetPage - 1);
+                targetPage = std::max(1, targetPage - step);
                 break;
             case SB_PAGEDOWN:
-                targetPage = std::min(ctrl->PageCount(), targetPage + 1);
+                targetPage = std::min(ctrl->PageCount(), targetPage + step);
                 break;
             case SB_THUMBTRACK:
+            case SB_THUMBPOSITION:
                 targetPage = si.nTrackPos + 1;
                 break;
         }
@@ -637,15 +659,10 @@ static void OnVScroll(MainWindow* win, WPARAM wp) {
     }
     // logf("OnVScroll: nPos: %d\n", si.nPos);
 
-    // Set the position and then retrieve it.  Due to adjustments
-    // by Windows it may not be the same as the value set.
+    // Clamp through the shared self-drawn scrollbar state.
     si.fMask = SIF_POS;
-    bool showScrollbar = !ScrollbarsAreHidden();
-    BOOL showWinScrollbar = showScrollbar && !useOverlay;
-    BOOL showOverScrollbar = showScrollbar && useOverlay;
-    SetScrollInfo(win->hwndCanvas, SB_VERT, &si, showWinScrollbar);
-    GetScrollInfo(win->hwndCanvas, SB_VERT, &si);
-    OverlayScrollbarSetInfo(win->overlayScrollV, &si, showOverScrollbar);
+    CanvasSetScrollInfo(win, SB_VERT, &si, !ScrollbarsAreHidden());
+    CanvasGetScrollInfo(win, SB_VERT, &si);
 
     // If the position has changed or we're dealing with a touchpad scroll event,
     // scroll the window and update it
@@ -669,15 +686,10 @@ static void OnVScroll(MainWindow* win, WPARAM wp) {
 static void OnHScroll(MainWindow* win, WPARAM wp) {
     ReportIf(!win->AsFixed());
 
-    bool useOverlay = ScrollbarsUseOverlay() && IsOverlayScrollbarVisible(win->overlayScrollH);
     SCROLLINFO si{};
     si.cbSize = sizeof(si);
     si.fMask = SIF_ALL;
-    if (useOverlay) {
-        OverlayScrollbarGetInfo(win->overlayScrollH, &si);
-    } else {
-        GetScrollInfo(win->hwndCanvas, SB_HORZ, &si);
-    }
+    CanvasGetScrollInfo(win, SB_HORZ, &si);
 
     int currPos = si.nPos;
     USHORT msg = LOWORD(wp);
@@ -705,14 +717,10 @@ static void OnHScroll(MainWindow* win, WPARAM wp) {
             break;
     }
 
-    // Set the position and then retrieve it.  Due to adjustments
-    // by Windows it may not be the same as the value set.
+    // Clamp through the shared self-drawn scrollbar state.
     si.fMask = SIF_POS;
-    SetScrollInfo(win->hwndCanvas, SB_HORZ, &si, !useOverlay);
-    GetScrollInfo(win->hwndCanvas, SB_HORZ, &si);
-    if (useOverlay) {
-        OverlayScrollbarSetInfo(win->overlayScrollH, &si, TRUE);
-    }
+    CanvasSetScrollInfo(win, SB_HORZ, &si, !ScrollbarsAreHidden());
+    CanvasGetScrollInfo(win, SB_HORZ, &si);
 
     // If the position has changed or we're dealing with a touchpad scroll event,
     // scroll the window and update it
@@ -4023,52 +4031,6 @@ static void OnPaintDocument(MainWindow* win) {
         return;
     }
 
-    if (IsSidebarSplitterLiveDrag()) {
-        // The canvas window follows the splitter, while its expensive model
-        // layout and DoubleBuffer resize are intentionally deferred. Do not
-        // call DrawDocument with those two different geometries: it writes
-        // overlapping old/new page positions into the buffer and creates
-        // content trails. Present the last complete frame unchanged and fill
-        // only any newly exposed area. The stale buffer is anchored to the
-        // canvas edge that does not move (the right one, in frame coords), so
-        // the page stays visually fixed instead of sliding with the splitter.
-        // Blit first and as one call: CopyBits already keeps the moved window
-        // pixels screen-stationary, so a full-canvas background fill before
-        // the blit would only open a window for DWM to present a blank frame
-        // (seen as violent flicker during real mouse drags).
-        if (win->buffer && win->buffer->HasBitmap() && !win->canvasRc.IsEmpty()) {
-            Point origin;
-            origin.x = ClientRect(win->hwndCanvas).dx - win->canvasRc.dx;
-            origin.y = 0;
-            RECT bufDst{origin.x, origin.y, origin.x + win->canvasRc.dx, origin.y + win->canvasRc.dy};
-            RECT dst;
-            if (IntersectRect(&dst, &ps.rcPaint, &bufDst)) {
-                win->buffer->Flush(hdc, &dst, origin);
-            }
-            // fill only the strips the frame blit does not cover (the left
-            // strip while the canvas grows past the stale buffer width)
-            if (ps.rcPaint.left < bufDst.left || ps.rcPaint.right > bufDst.right) {
-                AutoDeleteBrush bg = CreateSolidBrush(ThemeMainWindowBackgroundColor());
-                RECT fillRc;
-                if (ps.rcPaint.left < bufDst.left) {
-                    fillRc = {ps.rcPaint.left, ps.rcPaint.top, std::min(ps.rcPaint.right, bufDst.left),
-                              ps.rcPaint.bottom};
-                    FillRect(hdc, &fillRc, bg);
-                }
-                if (ps.rcPaint.right > bufDst.right) {
-                    fillRc = {std::max(ps.rcPaint.left, bufDst.right), ps.rcPaint.top, ps.rcPaint.right,
-                              ps.rcPaint.bottom};
-                    FillRect(hdc, &fillRc, bg);
-                }
-            }
-        } else {
-            AutoDeleteBrush bg = CreateSolidBrush(ThemeMainWindowBackgroundColor());
-            FillRect(hdc, &ps.rcPaint, bg);
-        }
-        EndPaint(win->hwndCanvas, &ps);
-        return;
-    }
-
     HDC buffer = win->buffer->GetDC();
     bool shouldPaint = true;
     if (win->presentation == PM_BLACK_SCREEN || win->presentation == PM_WHITE_SCREEN) {
@@ -4087,7 +4049,9 @@ static void OnPaintDocument(MainWindow* win) {
     }
 
     EndPaint(win->hwndCanvas, &ps);
-    Rect canvas = ClientRect(win->hwndCanvas);
+    // Child scrollbars are excluded from the paint region. Only the document
+    // viewport needs to have been presented before finishing a font reload.
+    Rect canvas = win->AsFixed() ? Rect(Point(), win->AsFixed()->GetViewPort().Size()) : ClientRect(win->hwndCanvas);
     bool fullPaint =
         ps.rcPaint.left <= 0 && ps.rcPaint.top <= 0 && ps.rcPaint.right >= canvas.dx && ps.rcPaint.bottom >= canvas.dy;
     NotifyEbookFontViewportPainted(win, viewportRendered && fullPaint, viewportFailed);
@@ -4557,7 +4521,7 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
         // fit content/page: one wheel click = one page; otherwise 3 clicks
         int pageFlipDelta = flipPage ? WHEEL_DELTA : WHEEL_DELTA * 3;
 
-        // int scrolLPos = GetScrollPos(win->hwndCanvas, SB_VERT);
+        // int scrolLPos = CanvasGetScrollPos(win, SB_VERT);
         //  Note: pre 3.6 didn't care about horizontallScroll and kZoomFitPage was handled below
         if (flipPage) {
             win->wheelAccumDelta += delta;
@@ -4605,7 +4569,7 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
         SCROLLINFO si{};
         si.cbSize = sizeof(si);
         si.fMask = SIF_PAGE;
-        GetScrollInfo(win->hwndCanvas, hScroll ? SB_HORZ : SB_VERT, &si);
+        CanvasGetScrollInfo(win, hScroll ? SB_HORZ : SB_VERT, &si);
         int scrollBy = -MulDiv(si.nPage, delta, WHEEL_DELTA);
         // on sensitive touchpads delta can be very small
         if (scrollBy == 0) return 0;
@@ -4663,7 +4627,7 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
     }
 
     win->wheelAccumDelta += delta * lineMultiplier;
-    int prevScrollPos = GetScrollPos(win->hwndCanvas, SB_VERT);
+    int prevScrollPos = CanvasGetScrollPos(win, SB_VERT);
 
     UINT scrollMsg = hScroll ? WM_HSCROLL : WM_VSCROLL;
     bool didScrollByLine = false;
@@ -4693,7 +4657,7 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
         return 0;
     }
 
-    int currScrollPos = GetScrollPos(win->hwndCanvas, SB_VERT);
+    int currScrollPos = CanvasGetScrollPos(win, SB_VERT);
     bool didScroll = (currScrollPos != prevScrollPos);
     if (didScroll) {
         // we don't flip a page if we did scroll by line
@@ -4731,7 +4695,7 @@ static LRESULT CanvasOnMouseHWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM 
         SCROLLINFO si{};
         si.cbSize = sizeof(si);
         si.fMask = SIF_PAGE;
-        GetScrollInfo(win->hwndCanvas, SB_HORZ, &si);
+        CanvasGetScrollInfo(win, SB_HORZ, &si);
         int scrollBy = MulDiv(si.nPage, delta, WHEEL_DELTA);
         if (scrollBy != 0) {
             DisplayModel* dm = win->AsFixed();
@@ -4816,7 +4780,7 @@ static LRESULT OnGesture(MainWindow* win, UINT msg, WPARAM wp, LPARAM lp) {
             if (gi.dwFlags == GF_BEGIN) {
                 touchState.panStarted = true;
                 touchState.panPos = gi.ptsLocation;
-                touchState.panScrollOrigX = GetScrollPos(win->hwndCanvas, SB_HORZ);
+                touchState.panScrollOrigX = CanvasGetScrollPos(win, SB_HORZ);
                 // logf("OnGesture: GID_PAN, GF_BEGIN, scrollX: %d\n", touchState.panScrollOrigX);
             } else if (touchState.panStarted) {
                 int deltaX = touchState.panPos.x - gi.ptsLocation.x;
@@ -5773,21 +5737,6 @@ void RevokeCanvasDropTarget(HWND hwndCanvas) {
 LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     // messages that don't require win
 
-    if (msg == WM_NCCALCSIZE && wp == TRUE) {
-        // When overlay/hidden scrollbars are active, SetScrollInfo still adds
-        // WS_VSCROLL/WS_HSCROLL styles. Handle WM_NCCALCSIZE to prevent Windows
-        // from reserving non-client space for native scrollbars.
-        if (ScrollbarsAreHidden() || ScrollbarsUseOverlay()) {
-            // strip scroll styles that SetScrollInfo may have added
-            DWORD style = GetWindowLong(hwnd, GWL_STYLE);
-            if (style & (WS_VSCROLL | WS_HSCROLL)) {
-                SetWindowLong(hwnd, GWL_STYLE, style & ~(WS_VSCROLL | WS_HSCROLL));
-            }
-            // let DefWindowProc calculate NC size without scroll styles
-            return DefWindowProc(hwnd, msg, wp, lp);
-        }
-    }
-
     MainWindow* win = FindMainWindowByHwnd(hwnd);
     switch (msg) {
         case WM_DROPFILES:
@@ -5864,15 +5813,7 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     GetClientRect(hwnd, &rc);
                     logf("redraw: WM_SIZE hwnd=0x%p (canvas) size=(%d,%d)\n", hwnd, rc.right, rc.bottom);
                 }
-                if (IsSidebarSplitterLiveDrag()) {
-                    // Resizing a large fixed document walks its page layout;
-                    // resizing a reflowable EPUB can repaginate the whole
-                    // book. Keep the canvas window following the splitter but
-                    // defer that model/buffer work until mouse-up, where the
-                    // splitter finalization calls UpdateCanvasSize once.
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
+
                 win->UpdateCanvasSize();
                 // fully invalidate since layout depends on size
                 // (replaces CS_HREDRAW | CS_VREDRAW which caused transparent flash)
