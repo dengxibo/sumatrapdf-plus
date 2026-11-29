@@ -488,6 +488,9 @@ static COLORREF WarmComboPageColor(HWND hwnd) {
     if (!parent) {
         return page;
     }
+    if (GetPropW(parent, L"SumatraAppDialogPanel")) {
+        return AppDialogPanelBackgroundColor();
+    }
     WCHAR cls[64]{};
     if (GetClassNameW(parent, cls, dimof(cls)) > 0 && str::EqI(cls, WC_TREEVIEWW)) {
         return ThemeSidebarBackgroundColor();
@@ -1156,6 +1159,58 @@ static LRESULT CALLBACK WarmCheckboxProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return result;
 }
 
+static LRESULT CALLBACK WarmGroupboxProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, WarmGroupboxProc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (ThemeUsesEyeCareChrome() && msg == WM_ERASEBKGND) return 1;
+    if (ThemeUsesEyeCareChrome() && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        PAINTSTRUCT ps{};
+        HDC dc = msg == WM_PAINT ? BeginPaint(hwnd, &ps) : (HDC)wp;
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        ScopedSelectObject font(dc, GetWindowFont(hwnd));
+        TEXTMETRICW metrics{};
+        GetTextMetricsW(dc, &metrics);
+        RECT border = client;
+        border.top += metrics.tmHeight / 2;
+        border.right--;
+        border.bottom--;
+        COLORREF panel = AppDialogPanelBackgroundColor();
+        ScopedGdiObj<HBRUSH> background(CreateSolidBrush(panel));
+        // Clear only the rim and caption band, leaving sibling controls intact.
+        RECT top = client;
+        top.bottom = std::min(client.bottom, metrics.tmHeight + 2);
+        FillRect(dc, &top, background);
+        RECT left{client.left, top.bottom, client.left + 3, client.bottom};
+        RECT right{client.right - 3, top.bottom, client.right, client.bottom};
+        RECT bottom{client.left, client.bottom - 3, client.right, client.bottom};
+        FillRect(dc, &left, background);
+        FillRect(dc, &right, background);
+        FillRect(dc, &bottom, background);
+        ScopedGdiObj<HPEN> pen(CreatePen(PS_SOLID, 1, AccentColor(panel, 18)));
+        {
+            ScopedSelectObject selectPen(dc, pen);
+            ScopedSelectObject selectBrush(dc, GetStockObject(NULL_BRUSH));
+            Rectangle(dc, border.left, border.top, border.right, border.bottom);
+        }
+        WCHAR text[256]{};
+        GetWindowTextW(hwnd, text, dimof(text));
+        RECT label{DpiScale(hwnd, 6), 0, client.right, metrics.tmHeight};
+        DrawTextW(dc, text, -1, &label, DT_CALCRECT | DT_SINGLELINE);
+        label.right += DpiScale(hwnd, 4);
+        FillRect(dc, &label, background);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, IsWindowEnabled(hwnd) ? ThemeWindowTextColor() : ThemeWindowTextDisabledColor());
+        UINT flags = DT_SINGLELINE;
+        if (SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEACCEL) flags |= DT_HIDEPREFIX;
+        DrawTextW(dc, text, -1, &label, flags);
+        if (msg == WM_PAINT) EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
 void AppDialogSyncWarmPushButtons(HWND hwnd) {
     if (!hwnd) {
         return;
@@ -1170,6 +1225,14 @@ void AppDialogSyncWarmPushButtons(HWND hwnd) {
             WCHAR cls[32]{};
             if (GetClassNameW(child, cls, dimof(cls)) <= 0 || !str::EqI(cls, L"Button")) return TRUE;
             UINT type = (UINT)GetWindowLongPtrW(child, GWL_STYLE) & BS_TYPEMASK;
+            if (type == BS_GROUPBOX) {
+                if (ThemeUsesEyeCareChrome())
+                    SetWindowSubclass(child, WarmGroupboxProc, 0xA124, 0);
+                else
+                    RemoveWindowSubclass(child, WarmGroupboxProc, 0xA124);
+                InvalidateRect(child, nullptr, FALSE);
+                return TRUE;
+            }
             if (type != BS_CHECKBOX && type != BS_AUTOCHECKBOX && type != BS_3STATE && type != BS_AUTO3STATE &&
                 type != BS_RADIOBUTTON && type != BS_AUTORADIOBUTTON)
                 return TRUE;

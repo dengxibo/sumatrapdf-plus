@@ -3094,11 +3094,13 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
         case WM_COMMAND:
             switch (LOWORD(wp)) {
                 case IDC_LIGHT_WARM_RESET:
-                    SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETPOS, TRUE, 50);
+                    SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETPOS, TRUE, 20);
                     ApplyWarmSliderPreview(hDlg);
                     return TRUE;
                 case IDC_THEME:
                     if (HIWORD(wp) == CBN_SELCHANGE) {
+                        int index = (int)SendDlgItemMessage(hDlg, IDC_THEME, CB_GETCURSEL, 0, 0);
+                        if (const char* name = GetThemeName(index)) SetTheme(name);
                         UpdateWarmIntensityAvailability(hDlg);
                         return TRUE;
                     }
@@ -3497,6 +3499,17 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
     }
 
     int warmIntensityBefore = prefs->lightWarmIntensity;
+    char* themeBefore = str::Dup(prefs->theme);
+    char* lightBefore = str::Dup(prefs->lastLightTheme);
+    char* darkBefore = str::Dup(prefs->lastDarkTheme);
+    bool dontSaveBefore = gDontSaveSettings;
+    gDontSaveSettings = true; // Never persist temporary theme/strength previews.
+    defer {
+        gDontSaveSettings = dontSaveBefore;
+        str::Free(themeBefore);
+        str::Free(lightBefore);
+        str::Free(darkBefore);
+    };
     gSettingsDialogResult = IDCANCEL;
     // Modeless create + local pump: keep the owner enabled so the toolbar
     // light/dark theme toggle stays clickable while Options is open.
@@ -3537,9 +3550,17 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
         SetCurrentModelessDialog(nullptr);
     }
     gSettingsDialogHwnd = nullptr;
-    if (gSettingsDialogResult != IDOK && gGlobalPrefs->lightWarmIntensity != warmIntensityBefore) {
+    if (gSettingsDialogResult != IDOK) {
+        bool changed =
+            gGlobalPrefs->lightWarmIntensity != warmIntensityBefore || !str::Eq(gGlobalPrefs->theme, themeBefore);
         gGlobalPrefs->lightWarmIntensity = warmIntensityBefore;
-        SetCurrentThemeFromSettings();
+        str::ReplaceWithCopy(&gGlobalPrefs->theme, themeBefore);
+        str::ReplaceWithCopy(&gGlobalPrefs->lastLightTheme, lightBefore);
+        str::ReplaceWithCopy(&gGlobalPrefs->lastDarkTheme, darkBefore);
+        if (changed) SetCurrentThemeFromSettings();
+        // Resolving the restored theme also updates remembered light/dark names.
+        str::ReplaceWithCopy(&gGlobalPrefs->lastLightTheme, lightBefore);
+        str::ReplaceWithCopy(&gGlobalPrefs->lastDarkTheme, darkBefore);
     }
     return gSettingsDialogResult;
 }

@@ -1145,7 +1145,8 @@ const globalPrefs: Field[] = [
     ),
     "3.8",
   ),
-  mkField("LightWarmIntensity", Int, 50, "Light-Warm color intensity from 0 to 100"),
+  mkField("LightWarmIntensity", Int, 20, "Light-Warm color intensity from 0 to 100; 20 is the default warm yellow"),
+  mkField("LightWarmIntensityScale", Int, 2, "internal version of the Light-Warm intensity scale"),
   setDoc(
     setVersion(mkField("Theme", Str, "", "the name of the theme to use"), "3.5"),
     "Valid themes: Light-Warm, Light-White, System, Dark-Dracula, Dark-Black",

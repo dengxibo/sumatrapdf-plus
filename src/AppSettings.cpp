@@ -305,6 +305,23 @@ static void MigrateDocumentColorMode(const char* settingsRaw) {
     SetPdfDocumentColorMode(GetPdfDocumentColorMode());
 }
 
+static void MigrateLightWarmIntensity(const char* settingsRaw) {
+    if (!gGlobalPrefs || !settingsRaw) return;
+    SquareTreeNode* root = ParseSquareTree(settingsRaw);
+    if (!root) return;
+    // Missing scale version identifies the old slider, whose default was 50.
+    // Old 25..50 becomes 0..20; old 50..100 becomes 20..100. Very pale old
+    // values clamp to the new minimum, since that part of the range was removed.
+    bool oldScale = !root->GetValue("LightWarmIntensityScale") || gGlobalPrefs->lightWarmIntensityScale < 2;
+    if (oldScale && root->GetValue("LightWarmIntensity")) {
+        int old = limitValue(gGlobalPrefs->lightWarmIntensity, 0, 100);
+        gGlobalPrefs->lightWarmIntensity =
+            old <= 50 ? limitValue(((old - 25) * 20 + 12) / 25, 0, 20) : 20 + ((old - 50) * 80 + 25) / 50;
+    }
+    logf("Light-Warm scale: version=%d, intensity=%d\n", 2, gGlobalPrefs->lightWarmIntensity);
+    gGlobalPrefs->lightWarmIntensityScale = 2;
+    delete root;
+}
 // SumatraPDF.cpp
 extern void RememberDefaultWindowPosition(MainWindow* win);
 
@@ -524,6 +541,7 @@ bool LoadSettings() {
     AiTocApiUnprotectPrefsSecrets(gprefs);
     InlineTranslateUnprotectPrefsSecrets(gprefs);
     MigrateDocumentColorMode(settingsRaw.Get());
+    MigrateLightWarmIntensity(settingsRaw.Get());
 
     if (trans::ValidateLangCode(gprefs->uiLanguage)) {
         SetCurrentLang(gprefs->uiLanguage);

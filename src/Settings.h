@@ -695,8 +695,11 @@ struct GlobalPrefs {
     // height of the tab bar in DIPs. 0 means automatic from font size
     // (default ~24)
     int tabBarHeight;
-    // Light-Warm color intensity from 0 to 100
+    // Light-Warm color intensity from 0 to 100; 20 is the default warm
+    // yellow
     int lightWarmIntensity;
+    // internal version of the Light-Warm intensity scale
+    int lightWarmIntensityScale;
     // the name of the theme to use
     char* theme;
     // the dark theme to use when toggling from light mode
@@ -1215,8 +1218,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-123.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-123.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-124.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-124.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},
@@ -1294,7 +1297,8 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, tabWidth), SettingType::Int, 300, "单个标签最大宽度"},
     {offsetof(GlobalPrefs, tabFontSize), SettingType::Int, 0, "标签栏字号（0=自动）"},
     {offsetof(GlobalPrefs, tabBarHeight), SettingType::Int, 0, "标签栏高度（0=自动）"},
-    {offsetof(GlobalPrefs, lightWarmIntensity), SettingType::Int, 50, nullptr},
+    {offsetof(GlobalPrefs, lightWarmIntensity), SettingType::Int, 20, nullptr},
+    {offsetof(GlobalPrefs, lightWarmIntensityScale), SettingType::Int, 2, nullptr},
     {offsetof(GlobalPrefs, theme), SettingType::String, (intptr_t)"", "当前主题"},
     {offsetof(GlobalPrefs, lastDarkTheme), SettingType::String, (intptr_t)"Dark-Dracula", "切换到深色模式时的主题"},
     {offsetof(GlobalPrefs, lastLightTheme), SettingType::String, (intptr_t)"Light-Warm", "切换到浅色模式时的主题"},
@@ -1390,7 +1394,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 151, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 152, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0HomePage"
     "ViewMode\0HomePageThumbnailDx\0ReloadModifiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSess"
@@ -1401,17 +1405,17 @@ static const StructInfo gGlobalPrefsInfo = {
     "dOfDoubao\0EnableAskAI\0EnableInlineTranslate\0TranslateVolcAccessKey\0TranslateVolcSecretKey\0TranslateTargetMode"
     "\0ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0Scrollbars\0ScrollbarInSinglePage\0SmoothScroll\0Wh"
     "eelScrollLines\0FastScrollOverScrollbar\0PreventSleepInFullscreen\0TabWidth\0TabFontSize\0TabBarHeight\0LightWarmI"
-    "ntensity\0Theme\0LastDarkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrategy\0TocDy\0ToolbarSize\0"
-    "TreeFontName\0TreeFontSize\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDrawingEnhance\0UseSysColors"
-    "\0UseTabs\0TabsMru\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0ImageOpenAfterS"
-    "ave\0PageImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch"
-    "\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAloudSystemVoice"
-    "Id\0ReadAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0ReadAloudSpeakin"
-    "gRate\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn\0ReadAloudSm"
-    "artOnlineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoF"
-    "ollow\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0\0\0DefaultPasswords\0UiLanguage\0Ve"
-    "rsionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck"
-    "\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
+    "ntensity\0LightWarmIntensityScale\0Theme\0LastDarkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrat"
+    "egy\0TocDy\0ToolbarSize\0TreeFontName\0TreeFontSize\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDraw"
+    "ingEnhance\0UseSysColors\0UseTabs\0TabsMru\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0"
+    "ImageUI\0ImageOpenAfterSave\0PageImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalV"
+    "iewers\0\0ForwardSearch\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups"
+    "\0\0ReadAloudSystemVoiceId\0ReadAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudV"
+    "oiceId\0ReadAloudSpeakingRate\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudS"
+    "martVoiceEn\0ReadAloudSmartOnlineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighli"
+    "ghtColor\0ReadAloudAutoFollow\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0\0\0DefaultP"
+    "asswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0ReopenOnc"
+    "e\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)"", "主题名称"},
     {offsetof(Theme, textColor), SettingType::Color, (intptr_t)"", "文字颜色"},

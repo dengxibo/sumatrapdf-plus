@@ -2512,8 +2512,9 @@ static LRESULT PdfRotatePagesColorControl(PdfRotatePagesDialog* dlg, HDC dc, HWN
         text = ThemeWindowTextDisabledColor();
     }
     SetTextColor(dc, text);
-    SetBkColor(dc, edit ? ThemeWindowControlBackgroundColor() : AppDialogPanelBackgroundColor());
-    return (LRESULT)(edit ? dlg->ctrlBrush : dlg->bgBrush);
+    bool controlFill = edit && IsWindowEnabled(control);
+    SetBkColor(dc, controlFill ? ThemeWindowControlBackgroundColor() : AppDialogPanelBackgroundColor());
+    return (LRESULT)(controlFill ? dlg->ctrlBrush : dlg->bgBrush);
 }
 
 static void PdfRotatePreviewZoom(PdfRotatePagesDialog* dlg, float factor, POINT anchor) {
@@ -3785,6 +3786,8 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
         CreateWindowExW(WS_EX_CONTROLPARENT, WC_STATICW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                         0, 0, 0, 0, hwnd, nullptr, h, nullptr);
     SetWindowSubclass(dlg->hwndSidebarPanel, PdfRotateSidebarProc, 1, (DWORD_PTR)dlg);
+    SetPropW(dlg->hwndSidebarPanel, L"SumatraAppDialogPanel", (HANDLE)1);
+    SetPropW(hwnd, L"SumatraAppDialogPanel", (HANDLE)1);
     HWND sidebarControls[] = {dlg->hwndGridTitle,     dlg->hwndShowGrid,  dlg->hwndGridMode,     dlg->hwndGridDensity,
                               dlg->hwndRotationTitle, dlg->hwndLeft90,    dlg->hwndRight90,      dlg->hwnd180,
                               dlg->hwndFlipTitle,     dlg->hwndFlipH,     dlg->hwndFlipV,        dlg->hwndAutoCrop,

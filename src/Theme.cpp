@@ -201,18 +201,101 @@ constexpr COLORREF kRedColor = RgbToCOLORREF(0xff0000);
 // warm eye-care palette for light mode (paper-like, less glare than pure white)
 constexpr COLORREF kColEyeCareWindowBg = RgbToCOLORREF(0xebe6da);
 constexpr COLORREF kColEyeCareControlBg = RgbToCOLORREF(0xf5f1e8);
-static COLORREF WarmColor(COLORREF low, COLORREF medium, COLORREF high) {
-    int strength = gGlobalPrefs ? limitValue(gGlobalPrefs->lightWarmIntensity, 0, 100) : 50;
-    COLORREF from = strength <= 50 ? low : medium;
-    COLORREF to = strength <= 50 ? medium : high;
-    int fraction = strength <= 50 ? strength : strength - 50;
-    auto blend = [fraction](int a, int b) { return (a * (50 - fraction) + b * fraction + 25) / 50; };
-    return RGB(blend(GetRValue(from), GetRValue(to)), blend(GetGValue(from), GetGValue(to)),
-               blend(GetBValue(from), GetBValue(to)));
-}
+// Whitepoint G/B gains from Redshift's corrected color ramp (1200--6500 K).
+// Copyright (c) 2013-2014 Jon Lund Steffensen; (c) 2013 Ingo Thies.
+// GPL-3.0-or-later, compatible with this file. Red is 1 throughout this range.
+// https://github.com/jonls/redshift/blob/master/src/colorramp.c
+// The table is already gamma-corrected: do not apply another gamma exponent.
+static constexpr float kWarmWhitePoints[][2] = {
+    {0.30942099f, 0.00000000f}, // 1200 K
+    {0.35357379f, 0.00000000f}, // 1300 K
+    {0.39091524f, 0.00000000f}, // 1400 K
+    {0.42322816f, 0.00000000f}, // 1500 K
+    {0.45159884f, 0.00000000f}, // 1600 K
+    {0.47675916f, 0.00000000f}, // 1700 K
+    {0.49923747f, 0.00000000f}, // 1800 K
+    {0.51943421f, 0.00000000f}, // 1900 K
+    {0.54360078f, 0.08679949f}, // 2000 K
+    {0.56618736f, 0.14065513f}, // 2100 K
+    {0.58734976f, 0.18362641f}, // 2200 K
+    {0.60724493f, 0.22137978f}, // 2300 K
+    {0.62600248f, 0.25591950f}, // 2400 K
+    {0.64373109f, 0.28819679f}, // 2500 K
+    {0.66052319f, 0.31873863f}, // 2600 K
+    {0.67645822f, 0.34786758f}, // 2700 K
+    {0.69160518f, 0.37579588f}, // 2800 K
+    {0.70602449f, 0.40267128f}, // 2900 K
+    {0.71976951f, 0.42860152f}, // 3000 K
+    {0.73288760f, 0.45366838f}, // 3100 K
+    {0.74542112f, 0.47793608f}, // 3200 K
+    {0.75740814f, 0.50145662f}, // 3300 K
+    {0.76888303f, 0.52427322f}, // 3400 K
+    {0.77987699f, 0.54642268f}, // 3500 K
+    {0.79041843f, 0.56793692f}, // 3600 K
+    {0.80053332f, 0.58884417f}, // 3700 K
+    {0.81024551f, 0.60916971f}, // 3800 K
+    {0.81957693f, 0.62893653f}, // 3900 K
+    {0.82854786f, 0.64816570f}, // 4000 K
+    {0.83717703f, 0.66687674f}, // 4100 K
+    {0.84548188f, 0.68508786f}, // 4200 K
+    {0.85347859f, 0.70281616f}, // 4300 K
+    {0.86118227f, 0.72007777f}, // 4400 K
+    {0.86860704f, 0.73688797f}, // 4500 K
+    {0.87576611f, 0.75326132f}, // 4600 K
+    {0.88267187f, 0.76921169f}, // 4700 K
+    {0.88933596f, 0.78475236f}, // 4800 K
+    {0.89576933f, 0.79989606f}, // 4900 K
+    {0.90198230f, 0.81465502f}, // 5000 K
+    {0.90963069f, 0.82838210f}, // 5100 K
+    {0.91710889f, 0.84190889f}, // 5200 K
+    {0.92441842f, 0.85523742f}, // 5300 K
+    {0.93156127f, 0.86836903f}, // 5400 K
+    {0.93853986f, 0.88130458f}, // 5500 K
+    {0.94535695f, 0.89404470f}, // 5600 K
+    {0.95201559f, 0.90658983f}, // 5700 K
+    {0.95851906f, 0.91894041f}, // 5800 K
+    {0.96487079f, 0.93109690f}, // 5900 K
+    {0.97107439f, 0.94305985f}, // 6000 K
+    {0.97713351f, 0.95482993f}, // 6100 K
+    {0.98305189f, 0.96640795f}, // 6200 K
+    {0.98883326f, 0.97779486f}, // 6300 K
+    {0.99448139f, 0.98899179f}, // 6400 K
+    {1.00000000f, 1.00000000f}, // 6500 K
+};
 
+static COLORREF WarmColor(COLORREF low, COLORREF medium) {
+    int strength = gGlobalPrefs ? limitValue(gGlobalPrefs->lightWarmIntensity, 0, 100) : 20;
+    if (strength <= 20) {
+        // Start halfway from the old light endpoint to the original default yellow.
+        auto blend = [strength](int a, int b) {
+            a = (a + b + 1) / 2;
+            return (a * (20 - strength) + b * strength + 10) / 20;
+        };
+        return RGB(blend(GetRValue(low), GetRValue(medium)), blend(GetGValue(low), GetGValue(medium)),
+                   blend(GetBValue(low), GetBValue(medium)));
+    }
+    // Start from the original default yellow. Apply a shared whitepoint gain
+    // above 20, accelerating toward the red-warm end without a jump at 20.
+    float warmth = (strength - 20) / 80.f;
+    // Follow the temperature curve toward 4000 K; the endpoint is then
+    // calibrated to the photographed warm-paper hue, without its exposure.
+    int kelvin = 6500 - (int)(2500.f * warmth * warmth + 0.5f);
+    int offset = kelvin - 1200;
+    int index = offset / 100;
+    int next = std::min(index + 1, (int)dimof(kWarmWhitePoints) - 1);
+    float fraction = (offset % 100) / 100.f;
+    float green = kWarmWhitePoints[index][0] * (1.f - fraction) + kWarmWhitePoints[next][0] * fraction;
+    float blue = kWarmWhitePoints[index][1] * (1.f - fraction) + kWarmWhitePoints[next][1] * fraction;
+    // Photo reference: normalize the sampled paper hue to the existing red
+    // level, giving RGB(242, 190, 142). Keep the 20 boundary unchanged and
+    // introduce the small per-channel calibration progressively toward 100.
+    constexpr int endIndex = (4000 - 1200) / 100;
+    green += warmth * warmth * (190.f / 235.f - kWarmWhitePoints[endIndex][0]);
+    blue += warmth * warmth * (142.f / 204.f - kWarmWhitePoints[endIndex][1]);
+    return RGB(GetRValue(medium), (int)(GetGValue(medium) * green + 0.5f), (int)(GetBValue(medium) * blue + 0.5f));
+}
 COLORREF ThemeWarmPageBackgroundColor() {
-    return WarmColor(RGB(247, 243, 232), RGB(242, 235, 204), RGB(233, 221, 166));
+    return WarmColor(RGB(247, 243, 232), RGB(242, 235, 204));
 }
 constexpr COLORREF kColEyeCareText = RgbToCOLORREF(0x333333);
 constexpr COLORREF kColReadingText = RgbToCOLORREF(0xe6e1d8);
@@ -500,6 +583,21 @@ int ThemeEpoch() {
 }
 
 MenuThemeColors ThemeMenuColors() {
+    if (ThemeUsesEyeCareChrome()) {
+        COLORREF surface = ThemeChromeBackgroundColor();
+        COLORREF text = ThemeWindowTextColor();
+        return {surface,
+                AccentColor(surface, 24),
+                text,
+                ThemeWindowTextDisabledColor(),
+                ThemeWindowTextDisabledColor(),
+                AccentColor(surface, 14),
+                AccentColor(surface, 18),
+                AccentColor(surface, 24),
+                AccentColor(surface, 24),
+                text,
+                text};
+    }
     if (ThemeUsesBlackChrome()) {
         return {RGB(23, 23, 23),    RGB(51, 51, 51),    RGB(242, 242, 242), RGB(184, 184, 184),
                 RGB(111, 111, 111), RGB(36, 36, 36),    RGB(44, 44, 44),    RGB(52, 52, 52),
@@ -782,7 +880,7 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
             !ThemeUsesDarkChrome() && !ThemeUsesOriginalPageColors() && text == kColBlack && bg == kColWhite;
         if (allowEyeCare && (!respectPdfDocColorMode || docMode == PdfDocumentColorMode::Auto ||
                              docMode == PdfDocumentColorMode::Black)) {
-            text = kColEyeCareText;
+            text = ThemeUsesEyeCareChrome() ? WarmColor(kColEyeCareText, kColEyeCareText) : kColEyeCareText;
             bg = ThemeWarmPageBackgroundColor();
         }
         return text;
@@ -800,7 +898,7 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
 
     // default colors
     if (!ThemeUsesDarkChrome()) {
-        text = kColEyeCareText;
+        text = ThemeUsesEyeCareChrome() ? WarmColor(kColEyeCareText, kColEyeCareText) : kColEyeCareText;
         bg = ThemeWarmPageBackgroundColor();
         return text;
     }
@@ -926,7 +1024,7 @@ COLORREF ThemeMainWindowBackgroundColor() {
 COLORREF ThemeWindowBackgroundColor() {
     Theme* theme = GetResolvedTheme();
     if (theme == gThemeLight) {
-        return WarmColor(kColEyeCareWindowBg, RGB(235, 230, 201), RGB(221, 209, 154));
+        return WarmColor(kColEyeCareWindowBg, RGB(235, 230, 201));
     }
     auto col = GetThemeCol(theme->backgroundColor, kRedColor);
     return col;
@@ -935,6 +1033,7 @@ COLORREF ThemeWindowBackgroundColor() {
 COLORREF ThemeWindowTextColor() {
     Theme* theme = GetResolvedTheme();
     auto col = GetThemeCol(theme->textColor, kRedColor);
+    if (theme == gThemeLight && col == kColEyeCareText) return WarmColor(kColEyeCareText, kColEyeCareText);
     return col;
 }
 
@@ -975,7 +1074,7 @@ COLORREF ThemeReadingTextDisabledColor() {
 COLORREF ThemeWindowControlBackgroundColor() {
     Theme* theme = GetResolvedTheme();
     if (theme == gThemeLight && IsDefaultMainWinColor(GetPrefsColor(gGlobalPrefs->mainWindowBackground))) {
-        return WarmColor(kColEyeCareControlBg, RGB(245, 239, 212), RGB(239, 227, 172));
+        return WarmColor(kColEyeCareControlBg, RGB(245, 239, 212));
     }
     auto col = GetThemeCol(theme->controlBackgroundColor, kRedColor);
     return col;

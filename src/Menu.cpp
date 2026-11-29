@@ -2452,17 +2452,21 @@ void FreeMenuOwnerDrawInfoData(HMENU hmenu, bool recurseSubmenus) {
     };
 }
 
+static bool UseComposedPopupMenus() {
+    return ThemeUsesDarkChrome() || ThemeUsesEyeCareChrome();
+}
+
 bool ShouldOwnerDrawMenus() {
     return ThemeColorizeControls() || ThemeUsesDarkChrome() || ThemeUsesEyeCareChrome();
 }
 
-// Dark popup text must never alternate between native and composed coordinates.
-// Keep the menu bar and both light themes on their existing rendering paths.
+// Warm and dark popups share one buffered painter for text and chevrons.
+// Native HMENU retains layout/input; White retains its native painting path.
 void MarkMenuOwnerDraw(HMENU menu, bool isMenuBar, bool recurseSubmenus) {
-    if (!ThemeUsesDarkChrome() || !menu) return;
+    if (!(ThemeUsesDarkChrome() || ThemeUsesEyeCareChrome()) || !menu) return;
     static HBRUSH background = nullptr;
     static COLORREF backgroundColor = kColorUnset;
-    COLORREF color = ThemeMenuColors().surface;
+    COLORREF color = ThemeUsesDarkChrome() ? ThemeMenuColors().surface : ThemeChromeBackgroundColor();
     if (!background || color != backgroundColor) {
         if (background) DeleteObject(background);
         background = CreateSolidBrush(color);
@@ -2693,7 +2697,7 @@ void MenuCustomDrawMesureItem(HWND hwnd, MEASUREITEMSTRUCT* mis) {
     if (modi->hasSubMenu) {
         dx += DpiScale(hwnd, 16);
     }
-    if (ThemeUsesDarkChrome()) {
+    if (UseComposedPopupMenus()) {
         // Match PaintDarkMenuPopup's fixed check gutter and right inset.
         // Native owner-draw measurement does not add our custom gutters.
         mis->itemWidth = uint(dx + cxMenuCheckMark + DpiScale(hwnd, 12) + padX);
@@ -2959,7 +2963,7 @@ static void RecolorMenuDc(HDC hdc, int x, int y, int w, int h) {
     if (!hdc || w <= 1 || h <= 1 || w > 4096 || h > 4096) {
         return;
     }
-    if (ThemeUsesDarkChrome()) {
+    if (UseComposedPopupMenus()) {
         HWND popup = WindowFromDC(hdc);
         if (popup) {
             PaintDarkMenuPopup(popup, hdc);
@@ -3024,7 +3028,7 @@ static bool MenuDcNeedsWarm(HDC hdc) {
     if (!IsMenuPopupHwnd(popup)) {
         return false;
     }
-    if (ThemeUsesDarkChrome()) {
+    if (UseComposedPopupMenus()) {
         // Dark draws are replaced before the native transfer, not tinted
         // afterwards. Only Warm uses this post-transfer correction path.
         return false;
@@ -3063,12 +3067,12 @@ static LRESULT CALLBACK WarmMenuSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
         RemoveWindowSubclass(hwnd, WarmMenuSubclassProc, id);
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
-    if (ThemeUsesDarkChrome() && msg == WM_ERASEBKGND) {
+    if (UseComposedPopupMenus() && msg == WM_ERASEBKGND) {
         // The buffered paint supplies every pixel; a separate native erase
         // would still expose a blank frame before the composed menu arrives.
         return 1;
     }
-    if (ThemeUsesDarkChrome() && gWarmMenuDrawDepth == 0 && msg == WM_PAINT) {
+    if (UseComposedPopupMenus() && gWarmMenuDrawDepth == 0 && msg == WM_PAINT) {
         // Own the paint pass, rather than showing native pixels first and
         // replacing them asynchronously. Native HMENU still owns layout/input.
         PAINTSTRUCT ps{};
@@ -3084,7 +3088,7 @@ static LRESULT CALLBACK WarmMenuSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
         InvalidateRect(hwnd, nullptr, FALSE);
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
-    if (ThemeUsesDarkChrome() && gWarmMenuDrawDepth == 0 && (msg == WM_PRINT || msg == WM_PRINTCLIENT) && wp) {
+    if (UseComposedPopupMenus() && gWarmMenuDrawDepth == 0 && (msg == WM_PRINT || msg == WM_PRINTCLIENT) && wp) {
         // Windows' menu opening animation uses this off-screen print path.
         gWarmMenuDrawDepth++;
         bool painted = PaintDarkMenuPopup(hwnd, (HDC)wp);
@@ -3095,7 +3099,7 @@ static LRESULT CALLBACK WarmMenuSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
     bool skip = msg == WM_NCHITTEST || msg == WM_SETCURSOR || msg == WM_MOUSEACTIVATE || msg == WM_GETOBJECT;
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
     if (!skip) {
-        if (ThemeUsesDarkChrome()) {
+        if (UseComposedPopupMenus()) {
             // Hover drawing is detected by the GDI hook. Read-only queries,
             // idle notifications and unrelated messages must not repaint.
             constexpr UINT kNativeSelectItem = 0x01E5; // MN_SELECTITEM
@@ -3142,7 +3146,7 @@ static MenuExtTextOutFn gMenuExtTextOut = nullptr;
 static MenuTextOutFn gMenuTextOut = nullptr;
 
 static bool ReplaceDarkMenuTransfer(HDC dc) {
-    if (!ThemeUsesDarkChrome() || gWarmMenuDrawDepth > 0 || gWarmMenuPopups <= 0 || !dc) {
+    if (!UseComposedPopupMenus() || gWarmMenuDrawDepth > 0 || gWarmMenuPopups <= 0 || !dc) {
         return false;
     }
     HWND popup = WindowFromDC(dc);
@@ -3351,7 +3355,7 @@ void MenuCustomDrawItem(HWND hwnd, DRAWITEMSTRUCT* dis) {
     if (ODT_MENU != dis->CtlType) {
         return;
     }
-    if (ThemeUsesDarkChrome()) {
+    if (UseComposedPopupMenus()) {
         HWND popup = WindowFromDC(dis->hDC);
         if (IsMenuPopupHwnd(popup)) {
             // Match WM_PAINT exactly, including its font and fixed gutters.
@@ -3494,7 +3498,7 @@ void MenuCustomDrawItem(HWND hwnd, DRAWITEMSTRUCT* dis) {
             DrawMenuCheckMark(hwnd, hdc, rc, cxCheckMark);
         }
     }
-    if (modi->hasSubMenu) {
+    if (modi->hasSubMenu && UseComposedPopupMenus()) {
         DrawMenuChevron(hwnd, hdc, dis->rcItem, txtCol);
     }
 }

@@ -264,7 +264,10 @@ TabFontSize = 0
 TabBarHeight = 0
 
 ; Light-Warm color intensity from 0 to 100
-LightWarmIntensity = 50
+LightWarmIntensity = 20
+
+; internal version of the Light-Warm intensity scale
+LightWarmIntensityScale = 2
 
 ; Valid themes: Light-Warm, Light-White, System, Dark-Dracula, Dark-Black
 ; (introduced in version 3.5)
