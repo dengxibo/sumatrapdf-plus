@@ -278,7 +278,6 @@ export const commands = [
     "CmdOcrFullDocumentModeAccurate", "Full-document OCR Mode: High Accuracy",
     "CmdOcrReRecognizeAllPages", "Recognize All Scanned Pages (Accurate)",
     "CmdToggleOcrAutoSave", "Toggle Auto-save After OCR",
-    "CmdToggleOcrCopyMerged", "Toggle Paragraph-merged Copy",
     "CmdAiRecognizePdfToc", "AI Recognize Table of Contents",
     "CmdPdfRotatePages", "Manually Adjust Pages...",
     "CmdDeskewPage", "Deskew Page",

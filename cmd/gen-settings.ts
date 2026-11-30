@@ -992,15 +992,6 @@ const globalPrefs: Field[] = [
     "Valid values: fast, accurate",
   ),
   mkField("CopySelectionAsSingleParagraph", Bool, false, "merge copied document text into one paragraph by default"),
-  setVersion(
-    mkField(
-      "OcrCopyMerged",
-      Bool,
-      true,
-      "if true, copy of OCR results merges soft-wrapped lines into coherent paragraphs instead of following the original page layout",
-    ),
-    "3.8",
-  ),
   setDoc(
     setExpert(
       setVersion(

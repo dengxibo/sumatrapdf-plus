@@ -10955,8 +10955,7 @@ static void RunCopyBench(MainWindow* win) {
     OnSelectAll(win);
     bool isTextOnlySelection = false;
     WindowTab* tab = win->CurrentTab();
-    TempStr selText =
-        tab ? GetSelectedTextTemp(tab, "\r\n", isTextOnlySelection, gGlobalPrefs->ocrCopyMerged) : nullptr;
+    TempStr selText = tab ? GetSelectedTextTemp(tab, "\r\n", isTextOnlySelection, true) : nullptr;
     if (selText) {
         file::WriteFile(gCopyBenchOutPath, selText);
         str::Free(selText);
@@ -13239,13 +13238,6 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
         case CmdToggleOcrDeskew:
             if (gGlobalPrefs) {
                 gGlobalPrefs->ocrDeskew = !gGlobalPrefs->ocrDeskew;
-                SaveSettings();
-            }
-            break;
-
-        case CmdToggleOcrCopyMerged:
-            if (gGlobalPrefs) {
-                gGlobalPrefs->ocrCopyMerged = !gGlobalPrefs->ocrCopyMerged;
                 SaveSettings();
             }
             break;
@@ -17966,12 +17958,6 @@ HMENU BuildOcrToolbarMenu(MainWindow* win) {
         autoSaveFlags |= MF_GRAYED;
     }
     AppendMenuW(menu, autoSaveFlags, CmdToggleOcrAutoSave, ToWStrTemp(_TRA("Auto-save")));
-
-    UINT copyMergedFlags = MF_STRING;
-    if (gGlobalPrefs && gGlobalPrefs->ocrCopyMerged) {
-        copyMergedFlags |= MF_CHECKED;
-    }
-    AppendMenuW(menu, copyMergedFlags, CmdToggleOcrCopyMerged, ToWStrTemp(_TRA("Paragraph-merged copy")));
 
     return menu;
 }

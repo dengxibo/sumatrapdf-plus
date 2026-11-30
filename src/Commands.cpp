@@ -288,7 +288,6 @@ static SeqStrings gCommandNames =
     "CmdOcrFullDocumentModeAccurate\0"
     "CmdOcrReRecognizeAllPages\0"
     "CmdToggleOcrAutoSave\0"
-    "CmdToggleOcrCopyMerged\0"
     "CmdAiRecognizePdfToc\0"
     "CmdPdfRotatePages\0"
     "CmdDeskewPage\0"
@@ -598,7 +597,6 @@ static i32 gCommandIds[] = {
     CmdOcrFullDocumentModeAccurate,
     CmdOcrReRecognizeAllPages,
     CmdToggleOcrAutoSave,
-    CmdToggleOcrCopyMerged,
     CmdAiRecognizePdfToc,
     CmdPdfRotatePages,
     CmdDeskewPage,
@@ -908,7 +906,6 @@ SeqStrings gCommandDescriptions =
     "Full-document OCR Mode: High Accuracy\0"
     "Recognize All Scanned Pages (Accurate)\0"
     "Toggle Auto-save After OCR\0"
-    "Toggle Paragraph-merged Copy\0"
     "AI Recognize Table of Contents\0"
     "Manually Adjust Pages...\0"
     "Deskew Page\0"

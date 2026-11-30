@@ -521,8 +521,7 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         return MapForSurface(CommandVisibility::Show, surface);
     }
 
-    if ((cmdId == CmdToggleAutoOcr || cmdId == CmdToggleOcrAutoSave || cmdId == CmdToggleOcrDeskew ||
-         cmdId == CmdToggleOcrCopyMerged) &&
+    if ((cmdId == CmdToggleAutoOcr || cmdId == CmdToggleOcrAutoSave || cmdId == CmdToggleOcrDeskew) &&
         !ctx.isDocLoaded) {
         return CommandVisibility::Disable;
     }
@@ -640,7 +639,7 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
 
     if (cmdId == CmdOcrCurrentPage || cmdId == CmdOcrDocument || cmdId == CmdOcrReRecognizeAllPages ||
         cmdId == CmdToggleAutoOcr || cmdId == CmdToggleOcrAutoSave || cmdId == CmdToggleOcrDeskew ||
-        cmdId == CmdToggleOcrCopyMerged || cmdId == CmdOcrRegion || cmdId == CmdOcrCancel) {
+        cmdId == CmdOcrRegion || cmdId == CmdOcrCancel) {
         if (ctx.engineKind != kindEngineMupdf && ctx.engineKind != kindEngineDjVu &&
             ctx.engineKind != kindEngineImage && ctx.engineKind != kindEngineImageDir &&
             ctx.engineKind != kindEngineComicBooks && ctx.engineKind != kindEnginePostScript) {

@@ -1033,7 +1033,7 @@ void CopySelectionToClipboard(MainWindow* win, bool singleParagraph) {
         args.msg = _TRA("Copying text was denied (copying as image only)");
         ShowNotification(args);
     } else {
-        selText = GetSelectedTextTemp(tab, "\r\n", isTextOnlySelectionOut, gGlobalPrefs->ocrCopyMerged);
+        selText = GetSelectedTextTemp(tab, "\r\n", isTextOnlySelectionOut, true);
     }
 
     if (singleParagraph && !str::IsEmpty(selText)) {
