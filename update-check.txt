@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.124
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.124/SumatraPDF-Plus.exe
-Notes: Adds a custom light theme, independent warm theme brightness, and themed lists and scrollbars. New users can get a complete package from 3.7.117.
-NotesZh: 新增自定义浅色主题，浅色暖调支持独立调节亮度，改进列表和滚动条配色。新用户可先下载 3.7.117 完整包，再替换本版 EXE。
+Latest: 3.7.125
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.125/SumatraPDF-Plus.exe
+Notes: Adds reversible covers for PDF and EPUB and an option to copy selected text as one paragraph. New users can get a complete package from 3.7.117.
+NotesZh: PDF 和 EPUB 新增可临时揭开的遮盖标注，并新增「复制为一段」选项。新用户可先下载 3.7.117 完整包，再替换本版 EXE。
