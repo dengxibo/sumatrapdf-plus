@@ -35,6 +35,7 @@ enum class AnnotationType {
     ThreeD,
     Projection,
     Last = Projection,
+    Cover, // Reader annotation, never passed to the PDF annotation API.
     Unknown = -1
 };
 

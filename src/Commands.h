@@ -310,7 +310,12 @@ enum {
     CmdToggleSingleFacing = 499,
     CmdEpubParagraphLayout = 500,
     CmdCaptureRegionForAskAi = 501,
-    CmdNone = 502,
+    CmdCreateCover = 502,
+    CmdToggleCovers = 503,
+    CmdChangeCoverColor = 504,
+    CmdDeleteCover = 505,
+    CmdCopySelectionAsSingleParagraph = 506,
+    CmdNone = 507,
 
     /* range for file history */
     CmdFileHistoryFirst,

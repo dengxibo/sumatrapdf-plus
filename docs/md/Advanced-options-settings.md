@@ -151,6 +151,9 @@ OcrDeskew = true
 ; Valid values: fast, accurate (introduced in version 3.8)
 OcrFullDocumentMode = fast
 
+; merge copied document text into one paragraph by default
+CopySelectionAsSingleParagraph = false
+
 ; if true, copy of OCR results merges soft-wrapped lines into coherent
 ; paragraphs instead of following the original page layout (introduced in
 ; version 3.8)

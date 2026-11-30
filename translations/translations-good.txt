@@ -48407,3 +48407,21 @@ tw:暗色純黑
 :Brightness:
 cn:亮度：
 tw:亮度：
+:Cover
+cn:遮盖
+:Cover Selection
+cn:遮盖选区
+:Reveal All Covers
+cn:揭开全部遮盖
+:Restore All Covers
+cn:恢复全部遮盖
+:Delete Cover
+cn:删除遮盖
+:Change Cover Color...
+cn:更改遮盖颜色...
+:Copy as One Paragraph
+cn:复制为一段
+:Copy text
+cn:复制文本
+:Copy as one paragraph by default
+cn:默认复制为一段

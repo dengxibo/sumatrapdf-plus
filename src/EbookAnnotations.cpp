@@ -38,6 +38,10 @@
 
 struct EbookAnnotation {
     AnnotationType type = AnnotationType::Highlight;
+    ULONGLONG coverFadeStarted = 0;
+    float coverFadeFrom = 1.f;
+    int fixedFirstPage = 0;
+    int fixedLastPage = 0;
     int chapter = -1;
     int sourceStart = -1;
     int sourceEnd = -1;
@@ -295,7 +299,11 @@ struct EbookAnnotationsJsonVisitor : json::ValueVisitor {
             return false;
         }
         if (type == json::Type::Number) {
-            if (str::Eq(property, "chapter")) {
+            if (str::Eq(property, "fixedFirstPage")) {
+                str::Parse(value, "%d", &annotation->fixedFirstPage);
+            } else if (str::Eq(property, "fixedLastPage")) {
+                str::Parse(value, "%d", &annotation->fixedLastPage);
+            } else if (str::Eq(property, "chapter")) {
                 str::Parse(value, "%d", &annotation->chapter);
             } else if (str::Eq(property, "start")) {
                 str::Parse(value, "%d", &annotation->sourceStart);
@@ -388,7 +396,9 @@ struct EbookAnnotationsJsonVisitor : json::ValueVisitor {
             }
         } else if (type == json::Type::String) {
             if (str::Eq(property, "type")) {
-                if (str::EqI(value, "underline")) {
+                if (str::Eq(value, "cover")) {
+                    annotation->type = AnnotationType::Cover;
+                } else if (str::EqI(value, "underline")) {
                     annotation->type = AnnotationType::Underline;
                 } else if (str::EqI(value, "squiggly")) {
                     annotation->type = AnnotationType::Squiggly;
@@ -484,7 +494,8 @@ static void ForgetEbookSignatureImage(EbookAnnotations* annotations, EbookAnnota
 static void RemoveInvalidAnnotations(EbookAnnotations* annotations) {
     for (int i = (int)annotations->items.size() - 1; i >= 0; i--) {
         EbookAnnotation* annotation = annotations->items.at(i);
-        if (annotation->sourceStart >= 0 && annotation->sourceEnd > annotation->sourceStart) {
+        if (annotation->sourceStart >= 0 && (annotation->sourceEnd > annotation->sourceStart ||
+                                             annotation->fixedLastPage > annotation->fixedFirstPage)) {
             continue;
         }
         annotations->items.RemoveAt(i);
@@ -585,7 +596,9 @@ static bool PersistEbookAnnotations(EbookAnnotations* annotations) {
         EbookAnnotation* annotation = annotations->items.at(i);
         out.Append(i == 0 ? "\n    {" : ",\n    {");
         const char* type = "highlight";
-        if (annotation->type == AnnotationType::Underline) {
+        if (annotation->type == AnnotationType::Cover) {
+            type = "cover";
+        } else if (annotation->type == AnnotationType::Underline) {
             type = "underline";
         } else if (annotation->type == AnnotationType::Squiggly) {
             type = "squiggly";
@@ -612,7 +625,11 @@ static bool PersistEbookAnnotations(EbookAnnotations* annotations) {
         AppendJsonString(out, type);
         out.AppendFmt(",\n      \"chapter\": %d,\n      \"start\": %d,\n      \"end\": %d,\n      \"color\": %u",
                       annotation->chapter, annotation->sourceStart, annotation->sourceEnd, (uint)annotation->color);
-        if (IsEbookPointAnnotationType(annotation->type)) {
+        if (annotation->fixedFirstPage > 0) {
+            out.AppendFmt(",\n      \"fixedFirstPage\": %d,\n      \"fixedLastPage\": %d", annotation->fixedFirstPage,
+                          annotation->fixedLastPage);
+        }
+        if (IsEbookPointAnnotationType(annotation->type) || annotation->type == AnnotationType::Cover) {
             out.AppendFmt(
                 ",\n      \"offsetX\": %.3f,\n      \"offsetY\": %.3f,\n      \"width\": %.3f,\n      "
                 "\"height\": %.3f",
@@ -718,8 +735,17 @@ static bool PersistEbookAnnotations(EbookAnnotations* annotations) {
     return true;
 }
 
+static bool IsCoverPdf(WindowTab* tab) {
+    EngineBase* engine = tab ? tab->GetEngine() : nullptr;
+    return engine && engine->kind == kindEngineMupdf && str::EqI(engine->defaultExt, ".pdf");
+}
+
+bool CoverAnnotationsSupported(WindowTab* tab) {
+    return EbookAnnotationsSupported(tab) || (IsCoverPdf(tab) && tab->filePath && CanAccessDisk());
+}
+
 static EbookAnnotations* EnsureEbookAnnotations(WindowTab* tab) {
-    if (!tab || !EbookAnnotationsSupported(tab)) {
+    if (!CoverAnnotationsSupported(tab)) {
         return nullptr;
     }
     if (!tab->ebookAnnotations) {
@@ -961,9 +987,57 @@ static void TakeEbookDrawStyle(EbookAnnotation* annotation) {
     RememberEbookDrawStyle(annotation);
 }
 
+static int FindGlyphAtPagePoint(EngineBase* engine, int pageNo, PointF pagePoint);
+static bool GetAnchorRangeAtGlyph(EbookAnnotations* annotations, EngineBase* engine, int pageNo, int glyph,
+                                  int* chapterOut, int* sourceStartOut, int* sourceEndOut);
+
+static EbookAnnotation* CreateAreaCover(WindowTab* tab, DisplayModel* dm, EbookAnnotations* annotations,
+                                        COLORREF color) {
+    if (!tab->selectionOnPage || tab->selectionOnPage->size() != 1) return nullptr;
+    const SelectionOnPage& selection = tab->selectionOnPage->at(0);
+    int pageNo = selection.pageNo;
+    RectF rect = selection.rect;
+    if (!dm->ValidPageNo(pageNo) || rect.IsEmpty()) return nullptr;
+    auto annotation = new EbookAnnotation();
+    annotation->type = AnnotationType::Cover;
+    annotation->color = color;
+    annotation->width = rect.dx;
+    annotation->height = rect.dy;
+    annotation->offsetX = rect.x;
+    annotation->offsetY = rect.y;
+    if (IsCoverPdf(tab)) {
+        annotation->fixedFirstPage = pageNo;
+        annotation->fixedLastPage = pageNo;
+        annotation->sourceStart = 0;
+        annotation->sourceEnd = 1;
+    } else {
+        EngineBase* engine = dm->GetEngine();
+        int glyph = FindGlyphAtPagePoint(engine, pageNo, {rect.x, rect.y});
+        int len = 0;
+        Rect* coords = nullptr;
+        engine->GetTextForPage(pageNo, &len, &coords);
+        if (!coords || glyph < 0 || glyph >= len ||
+            !GetAnchorRangeAtGlyph(annotations, engine, pageNo, glyph, &annotation->chapter, &annotation->sourceStart,
+                                   &annotation->sourceEnd)) {
+            delete annotation;
+            return nullptr;
+        }
+        annotation->offsetX -= (float)coords[glyph].x;
+        annotation->offsetY -= (float)coords[glyph].y;
+    }
+    InitEbookAnnotationMetadata(annotation);
+    annotations->items.Append(annotation);
+    if (!SaveEbookAnnotations(annotations)) {
+        annotations->items.RemoveAt(annotations->items.size() - 1);
+        delete annotation;
+        return nullptr;
+    }
+    return annotation;
+}
+
 EbookAnnotation* EbookAnnotationsCreateFromSelection(WindowTab* tab, AnnotationType type, COLORREF color) {
     if (type != AnnotationType::Highlight && type != AnnotationType::Underline && type != AnnotationType::Squiggly &&
-        type != AnnotationType::StrikeOut) {
+        type != AnnotationType::StrikeOut && type != AnnotationType::Cover) {
         return nullptr;
     }
     EbookAnnotations* annotations = EnsureEbookAnnotations(tab);
@@ -976,13 +1050,21 @@ EbookAnnotation* EbookAnnotationsCreateFromSelection(WindowTab* tab, AnnotationT
     ReflowLoadingPauseScope reflowPause(dm->GetEngine());
 
     TextSelection* selection = dm->textSelection;
+    if (type == AnnotationType::Cover && selection->result.len == 0) {
+        return CreateAreaCover(tab, dm, annotations, color);
+    }
     int fromPage = 0, fromGlyph = 0, toPage = 0, toGlyph = 0;
     selection->GetGlyphRange(&fromPage, &fromGlyph, &toPage, &toGlyph);
     int sourceStart = -1;
     int sourceEnd = -1;
     int chapter = -1;
     EngineBase* engine = dm->GetEngine();
-    if (engine->kind == kindEngineMupdf) {
+    bool fixedCover = type == AnnotationType::Cover && IsCoverPdf(tab);
+    if (fixedCover) {
+        if (!dm->ValidPageNo(fromPage) || !dm->ValidPageNo(toPage)) return nullptr;
+        sourceStart = fromGlyph;
+        sourceEnd = toGlyph;
+    } else if (engine->kind == kindEngineMupdf) {
         int endChapter = -1;
         if (!GetMupdfSelectionAnchor(annotations, engine, fromPage, fromGlyph, &chapter, &sourceStart) ||
             !GetMupdfSelectionAnchor(annotations, engine, toPage, toGlyph, &endChapter, &sourceEnd) ||
@@ -1000,8 +1082,8 @@ EbookAnnotation* EbookAnnotationsCreateFromSelection(WindowTab* tab, AnnotationT
     // annotation (toggle), which is handy for quick undo without opening the list.
     for (size_t i = 0; i < annotations->items.size(); i++) {
         EbookAnnotation* existing = annotations->items.at(i);
-        if (existing->type == type && existing->chapter == chapter && existing->sourceStart == sourceStart &&
-            existing->sourceEnd == sourceEnd) {
+        if (type != AnnotationType::Cover && existing->type == type && existing->chapter == chapter &&
+            existing->sourceStart == sourceStart && existing->sourceEnd == sourceEnd) {
             annotations->items.RemoveAt(i);
             delete existing;
             SaveEbookAnnotations(annotations);
@@ -1019,6 +1101,10 @@ EbookAnnotation* EbookAnnotationsCreateFromSelection(WindowTab* tab, AnnotationT
     auto annotation = new EbookAnnotation();
     annotation->type = type;
     annotation->chapter = chapter;
+    if (fixedCover) {
+        annotation->fixedFirstPage = fromPage;
+        annotation->fixedLastPage = toPage;
+    }
     annotation->sourceStart = sourceStart;
     annotation->sourceEnd = sourceEnd;
     annotation->color = color;
@@ -1026,7 +1112,7 @@ EbookAnnotation* EbookAnnotationsCreateFromSelection(WindowTab* tab, AnnotationT
     annotation->prefix = str::Dup(ExtractContextTemp(engine, fromPage, fromGlyph - kContextChars, fromGlyph));
     annotation->suffix = str::Dup(ExtractContextTemp(engine, toPage, toGlyph, toGlyph + kContextChars));
     InitEbookAnnotationMetadata(annotation);
-    TakeEbookDrawStyle(annotation);
+    if (type != AnnotationType::Cover) TakeEbookDrawStyle(annotation);
     annotations->items.Append(annotation);
     if (!SaveEbookAnnotations(annotations)) {
         annotations->items.RemoveAt(annotations->items.size() - 1);
@@ -1455,11 +1541,42 @@ static bool GetMupdfAnnotationPageRects(EbookAnnotations* annotations, EngineBas
 
 static bool GetAnnotationPageRects(EbookAnnotations* annotations, EngineBase* engine, EbookAnnotation* annotation,
                                    int pageNo, Vec<RectF>& rectsOut) {
-    if (annotation->chapter >= 0) {
-        return engine->kind == kindEngineMupdf &&
-               GetMupdfAnnotationPageRects(annotations, engine, annotation, pageNo, rectsOut);
+    if (annotation->fixedFirstPage > 0) {
+        if (annotation->width > 0 && pageNo == annotation->fixedFirstPage) {
+            rectsOut.Append({annotation->offsetX, annotation->offsetY, annotation->width, annotation->height});
+            return true;
+        }
+        if (pageNo < annotation->fixedFirstPage || pageNo > annotation->fixedLastPage) return false;
+        int len = 0;
+        Rect* coords = nullptr;
+        engine->GetTextForPage(pageNo, &len, &coords);
+        if (!coords || len <= 0) return false;
+        int start = pageNo == annotation->fixedFirstPage ? limitValue(annotation->sourceStart, 0, len) : 0;
+        int end = pageNo == annotation->fixedLastPage ? limitValue(annotation->sourceEnd, 0, len) : len;
+        Rect line;
+        for (int i = start; i < end; i++) {
+            Rect glyph = coords[i];
+            if (glyph.IsEmpty() || (!line.IsEmpty() && GlyphJumpsToNextBandLine(line, glyph))) {
+                if (!line.IsEmpty()) rectsOut.Append(ToRectF(line));
+                line = {};
+            }
+            if (!glyph.IsEmpty()) line = line.IsEmpty() ? glyph : line.Union(glyph);
+        }
+        if (!line.IsEmpty()) rectsOut.Append(ToRectF(line));
+        return !rectsOut.empty();
     }
-    return EngineEbookGetSourceRangeRects(engine, pageNo, annotation->sourceStart, annotation->sourceEnd, rectsOut);
+    bool found =
+        annotation->chapter >= 0
+            ? engine->kind == kindEngineMupdf &&
+                  GetMupdfAnnotationPageRects(annotations, engine, annotation, pageNo, rectsOut)
+            : EngineEbookGetSourceRangeRects(engine, pageNo, annotation->sourceStart, annotation->sourceEnd, rectsOut);
+    if (found && !rectsOut.empty() && annotation->type == AnnotationType::Cover && annotation->width > 0) {
+        RectF anchor = rectsOut.at(0);
+        rectsOut.Reset();
+        rectsOut.Append(
+            {anchor.x + annotation->offsetX, anchor.y + annotation->offsetY, annotation->width, annotation->height});
+    }
+    return found;
 }
 
 static bool GetPointAnnotationPageBounds(EbookAnnotations* annotations, EngineBase* engine, EbookAnnotation* annotation,
@@ -1558,7 +1675,7 @@ bool EbookAnnotationSetPageBounds(WindowTab* tab, DisplayModel* dm, EbookAnnotat
     return SaveEbookAnnotations(annotations);
 }
 
-static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasPoint) {
+static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasPoint, bool coversOnly = false) {
     EbookAnnotations* annotations = EnsureEbookAnnotations(tab);
     if (!annotations || !dm) {
         return -1;
@@ -1570,6 +1687,7 @@ static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasP
     EngineBase* engine = dm->GetEngine();
     for (int i = (int)annotations->items.size() - 1; i >= 0; i--) {
         EbookAnnotation* annotation = annotations->items.at(i);
+        if (coversOnly && annotation->type != AnnotationType::Cover) continue;
         if (IsEbookPointAnnotationType(annotation->type)) {
             RectF bounds;
             if (GetPointAnnotationPageBounds(annotations, engine, annotation, pageNo, &bounds) &&
@@ -1583,7 +1701,8 @@ static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasP
             continue;
         }
         for (RectF rect : rects) {
-            rect = ScaleHighlightBandRect(rect, kEbookAnnotationHitBandRatio);
+            if (annotation->type != AnnotationType::Cover)
+                rect = ScaleHighlightBandRect(rect, kEbookAnnotationHitBandRatio);
             Rect hitRect = dm->CvtToScreen(pageNo, rect);
             if (annotation->type == AnnotationType::Underline) {
                 // The EPUB underline is painted just below the text box.
@@ -1595,6 +1714,69 @@ static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasP
         }
     }
     return -1;
+}
+
+bool CoverAnnotationsHitTest(WindowTab* tab, Point point) {
+    return tab && FindEbookAnnotationAt(tab, tab->AsFixed(), point, true) >= 0;
+}
+
+EbookAnnotation* CoverAnnotationsHoverAt(WindowTab* tab, Point point) {
+    if (!tab || tab->hideAnnotations || tab->revealAllCovers) return nullptr;
+    return CoverAnnotationsGetAt(tab, point);
+}
+
+static constexpr ULONGLONG kCoverFadeMs = 120;
+
+static float CoverOpacity(ULONGLONG now, ULONGLONG started, float from, bool revealed) {
+    float target = revealed ? 0.f : 1.f;
+    if (!started || now - started >= kCoverFadeMs) return target;
+    float t = (float)(now - started) / (float)kCoverFadeMs;
+    t = t * t * (3.f - 2.f * t);
+    return from + (target - from) * t;
+}
+
+static ULONGLONG StartCoverAnimation(WindowTab* tab, ULONGLONG now) {
+    BOOL animate = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
+    HWND canvas = tab->win->hwndCanvas;
+    InvalidateRect(canvas, nullptr, FALSE);
+    if (!animate || !SetTimer(canvas, kCoverAnimationTimer, 16, nullptr)) return 0;
+    tab->coverAnimationEnd = now + kCoverFadeMs;
+    return now;
+}
+
+void SetHoveredCover(WindowTab* tab, EbookAnnotation* cover) {
+    if (!tab || tab->hoveredCover == cover) return;
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG started = StartCoverAnimation(tab, now);
+    EbookAnnotation* previous = tab->hoveredCover;
+    if (previous && tab->ebookAnnotations && tab->ebookAnnotations->items.Find(previous) >= 0) {
+        previous->coverFadeFrom = CoverOpacity(now, previous->coverFadeStarted, previous->coverFadeFrom, true);
+        previous->coverFadeStarted = started;
+    }
+    if (cover) {
+        cover->coverFadeFrom = CoverOpacity(now, cover->coverFadeStarted, cover->coverFadeFrom, false);
+        cover->coverFadeStarted = started;
+    }
+    tab->hoveredCover = cover;
+}
+
+void ToggleCoverVisibility(WindowTab* tab) {
+    ULONGLONG now = GetTickCount64();
+    tab->allCoversFadeFrom = CoverOpacity(now, tab->allCoversFadeStarted, tab->allCoversFadeFrom, tab->revealAllCovers);
+    tab->allCoversFadeStarted = StartCoverAnimation(tab, now);
+    tab->revealAllCovers = !tab->revealAllCovers;
+    SetHoveredCover(tab, nullptr);
+}
+
+EbookAnnotation* CoverAnnotationsGetAt(WindowTab* tab, Point point) {
+    int index = FindEbookAnnotationAt(tab, tab ? tab->AsFixed() : nullptr, point, true);
+    return index >= 0 ? tab->ebookAnnotations->items.at(index) : nullptr;
+}
+
+bool CoverAnnotationsDeleteAt(WindowTab* tab, Point point) {
+    EbookAnnotation* cover = CoverAnnotationsGetAt(tab, point);
+    return cover && EbookAnnotationsDelete(tab, cover);
 }
 
 EbookAnnotation* EbookAnnotationsGetAt(WindowTab* tab, DisplayModel* dm, Point canvasPoint) {
@@ -1624,6 +1806,7 @@ bool EbookAnnotationsDeleteAt(WindowTab* tab, DisplayModel* dm, Point canvasPoin
         annotations->items.InsertAt(idx, annotation);
         return false;
     }
+    if (tab->hoveredCover == annotation) SetHoveredCover(tab, nullptr);
     ForgetEbookSignatureImage(annotations, annotation);
     delete annotation;
     return true;
@@ -1644,6 +1827,7 @@ bool EbookAnnotationsDelete(WindowTab* tab, EbookAnnotation* annotation) {
         annotations->items.InsertAt(idx, annotation);
         return false;
     }
+    if (tab->hoveredCover == annotation) SetHoveredCover(tab, nullptr);
     ForgetEbookSignatureImage(annotations, annotation);
     delete annotation;
     return true;
@@ -2044,6 +2228,7 @@ int EbookAnnotationGetPageNo(WindowTab* tab, EbookAnnotation* annotation) {
     if (!annotations || !engine || !annotation || annotations->items.Find(annotation) < 0) {
         return 0;
     }
+    if (annotation->fixedFirstPage > 0) return annotation->fixedFirstPage;
     if (annotation->chapter < 0) {
         return EngineEbookGetSourcePageNo(engine, annotation->sourceStart);
     }
@@ -2998,6 +3183,7 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
 
     EngineBase* engine = dm->GetEngine();
     for (EbookAnnotation* annotation : annotations->items) {
+        if (annotation->type == AnnotationType::Cover) continue;
         Point shift = EbookAnnotDragShift(tab, annotation);
         if (annotation->type == AnnotationType::Ink) {
             if (annotation->inkPoints.len >= 2) {
@@ -3049,5 +3235,40 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
             }
         }
         PaintEbookMarkup(tab, hdc, screenRects, annotation);
+    }
+    ULONGLONG now = GetTickCount64();
+    float allOpacity = CoverOpacity(now, tab->allCoversFadeStarted, tab->allCoversFadeFrom, tab->revealAllCovers);
+    if (allOpacity <= 0.f) return;
+    Gdiplus::Graphics graphics(hdc);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Rect page = dm->CvtToScreen(pageNo, engine->PageMediabox(pageNo));
+    graphics.SetClip(Gdiplus::Rect(page.x, page.y, page.dx, page.dy), Gdiplus::CombineModeIntersect);
+    for (EbookAnnotation* annotation : annotations->items) {
+        if (annotation->type != AnnotationType::Cover) continue;
+        float opacity =
+            CoverOpacity(now, annotation->coverFadeStarted, annotation->coverFadeFrom, annotation == tab->hoveredCover);
+        BYTE alpha = (BYTE)(255.f * allOpacity * opacity + 0.5f);
+        if (!alpha) continue;
+        Vec<RectF> rects;
+        if (!GetAnnotationPageRects(annotations, engine, annotation, pageNo, rects)) continue;
+        COLORREF color = annotation->color;
+        Gdiplus::SolidBrush brush(Gdiplus::Color(alpha, GetRValue(color), GetGValue(color), GetBValue(color)));
+        for (RectF rect : rects) {
+            Rect screen = dm->CvtToScreen(pageNo, rect);
+            if (screen.IsEmpty()) continue;
+            float radius = std::min({5.f, screen.dy * 0.20f, screen.dx * 0.25f});
+            // Text quads need a little padding so rounded corners still cover the glyphs.
+            float pad = annotation->width > 0 ? 0.f : radius * 0.35f + 0.5f;
+            float x = screen.x - pad, y = screen.y - pad;
+            float w = screen.dx + 2.f * pad, h = screen.dy + 2.f * pad;
+            float d = radius * 2.f;
+            Gdiplus::GraphicsPath shape;
+            shape.AddArc(x, y, d, d, 180.f, 90.f);
+            shape.AddArc(x + w - d, y, d, d, 270.f, 90.f);
+            shape.AddArc(x + w - d, y + h - d, d, d, 0.f, 90.f);
+            shape.AddArc(x, y + h - d, d, d, 90.f, 90.f);
+            shape.CloseFigure();
+            graphics.FillPath(&brush, &shape);
+        }
     }
 }

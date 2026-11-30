@@ -707,6 +707,7 @@ static MenuDef menuDefMenubar[] = {
 
 //[ ACCESSKEY_GROUP Context Menu (Create annot from selection)
 static MenuDef menuDefCreateAnnotFromSelection[] = {
+    {_TRN("Cover Selection"), CmdCreateCover},
     {
         _TRN("&Highlight"),
         CmdCreateAnnotHighlight,
@@ -834,6 +835,10 @@ static MenuDef menuDefContext[] = {
         CmdCopySelection,
     },
     {
+        _TRN("Copy as One Paragraph"),
+        CmdCopySelectionAsSingleParagraph,
+    },
+    {
         _TRN("OCR region"),
         CmdOcrRegion,
     },
@@ -901,6 +906,18 @@ static MenuDef menuDefContext[] = {
     {
         kMenuSeparator,
         kMenuSeparatorID,
+    },
+    {
+        _TRN("Reveal All Covers"),
+        CmdToggleCovers,
+    },
+    {
+        _TRN("Change Cover Color..."),
+        CmdChangeCoverColor,
+    },
+    {
+        _TRN("Delete Cover"),
+        CmdDeleteCover,
     },
     {
         _TRN("Edit Annotations"),
@@ -1018,6 +1035,7 @@ static UINT_PTR disableIfDirectoryOrBrokenPDF[] = {
 
 UINT_PTR disableIfNoSelection[] = {
     CmdCopySelection,
+    CmdCopySelectionAsSingleParagraph,
     CmdTranslateSelection,
     CmdAnalyzeSelectionWithDoubao,
     CmdLookupSelection,
@@ -1081,6 +1099,7 @@ UINT_PTR removeIfNoCopyPerms[] = {
     CmdSelectAll,
 
     CmdCopySelection,
+    CmdCopySelectionAsSingleParagraph,
     CmdCopyLinkTarget,
     CmdCopyComment,
     CmdCopyImage,
@@ -1599,6 +1618,7 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, UINT_PTR cmdId) {
     remove |= (!ctx->supportsAnnotations && !isEbookAnnotationCommand && cmdIdInList(removeIfAnnotsNotSupported));
     remove |= !ctx->canSendEmail && (cmdId == CmdSendByEmail);
 
+    remove |= cmdId == CmdCopySelectionAsSingleParagraph && (!ctx->tab || !ctx->tab->AsFixed());
     disable |= (!ctx->hasSelection && cmdIdInList(disableIfNoSelection));
     if (cmdId == CmdLookupSelection) {
         disable |= !ctx->hasSelection || !CanLookupSelectionInTab(ctx->tab);
@@ -1685,14 +1705,26 @@ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
             removeMenu |= !ctx->isCursorOnPage && (subMenuDef == menuDefCreateAnnotUnderCursor);
             removeMenu |= !ctx->hasSelection && (subMenuDef == menuDefCreateAnnotFromSelection);
         }
+        if (ctx && (cmdId == CmdCreateCover || cmdId == CmdToggleCovers || cmdId == CmdDeleteCover ||
+                    cmdId == CmdChangeCoverColor)) {
+            removeMenu |= !CoverAnnotationsSupported(ctx->tab);
+            if (cmdId == CmdCreateCover) removeMenu |= !ctx->hasSelection;
+            if (cmdId == CmdDeleteCover || cmdId == CmdChangeCoverColor) {
+                removeMenu |=
+                    !ctx->tab || !CoverAnnotationsHitTest(ctx->tab, HwndGetCursorPos(ctx->tab->win->hwndCanvas));
+            }
+        }
         if (removeMenu) {
             continue;
         }
 
         bool noTranslate = cmdIdInList(menusNoTranslate);
         const char* title = md.title;
+        if (cmdId == CmdToggleCovers && ctx && ctx->tab && ctx->tab->revealAllCovers) {
+            title = _TRN("Restore All Covers");
+        }
         if (!noTranslate) {
-            title = trans::GetTranslation(md.title);
+            title = trans::GetTranslation(title);
         }
 
         if (isSubMenu) {
@@ -2226,7 +2258,8 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
         MenuSetText(popup, CmdEditAnnotations, s);
     } else if (ctx->ebookAnnotationUnderCursor) {
         TempStr type = AnnotationReadableNameTemp(EbookAnnotationGetType(ctx->ebookAnnotationUnderCursor));
-        MenuSetText(popup, CmdEditAnnotations, str::FormatTemp(_TRA("Edit %s Annotation"), type));
+        MenuSetText(popup, CmdEditAnnotations,
+                    str::FormatTemp(_TRA("Edit %s Annotation"), trans::GetTranslation(type)));
     }
 
     const char* filePath = win->ctrl->GetFilePath();
@@ -2305,6 +2338,8 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
         return;
     }
     switch (cmdId) {
+        case CmdChangeCoverColor:
+        case CmdDeleteCover:
         case CmdEditAnnotations:
         case CmdDeleteAnnotation: {
             HwndSendCommand(win->hwndFrame, cmdId, lpArg);

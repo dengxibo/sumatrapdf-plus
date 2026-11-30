@@ -79,11 +79,15 @@ static void InitButtons(SelectionToolbar* tb, MainWindow* win) {
 
     DisplayModel* dm = win->AsFixed();
     EngineBase* engine = dm ? dm->GetEngine() : nullptr;
-    if ((engine && EngineSupportsAnnotations(engine)) || EbookAnnotationsSupported(win->CurrentTab())) {
+    bool canAnnotate = (engine && EngineSupportsAnnotations(engine)) || EbookAnnotationsSupported(win->CurrentTab());
+    if (canAnnotate) {
         add(CmdCreateAnnotHighlight, "Highlight", true, true);
         add(CmdCreateAnnotUnderline, "Underline", true, false);
         add(CmdCreateAnnotSquiggly, "Squiggly", true, false);
         add(CmdCreateAnnotStrikeOut, "Strike Out", true, false);
+    }
+    if (CoverAnnotationsSupported(win->CurrentTab())) {
+        add(CmdCreateCover, _TRN("Cover"), true, !canAnnotate);
     }
     tb->nButtons = i;
 }

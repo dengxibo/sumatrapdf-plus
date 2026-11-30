@@ -7,6 +7,14 @@ struct EbookAnnotations;
 struct WindowTab;
 enum class AnnotationType;
 
+bool CoverAnnotationsSupported(WindowTab* tab);
+EbookAnnotation* CoverAnnotationsGetAt(WindowTab* tab, Point point);
+bool CoverAnnotationsDeleteAt(WindowTab* tab, Point point);
+bool CoverAnnotationsHitTest(WindowTab* tab, Point point);
+EbookAnnotation* CoverAnnotationsHoverAt(WindowTab* tab, Point point);
+void SetHoveredCover(WindowTab* tab, EbookAnnotation* cover);
+void ToggleCoverVisibility(WindowTab* tab);
+constexpr UINT_PTR kCoverAnimationTimer = 0x434F;
 bool EbookAnnotationsSupported(WindowTab* tab);
 EbookAnnotation* EbookAnnotationsCreateFromSelection(WindowTab* tab, AnnotationType type, COLORREF color);
 EbookAnnotation* EbookAnnotationsCreateAt(WindowTab* tab, DisplayModel* dm, Point canvasPoint, AnnotationType type,

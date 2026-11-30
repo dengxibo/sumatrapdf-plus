@@ -315,6 +315,11 @@ static SeqStrings gCommandNames =
     "CmdToggleSingleFacing\0"
     "CmdEpubParagraphLayout\0"
     "CmdCaptureRegionForAskAi\0"
+    "CmdCreateCover\0"
+    "CmdToggleCovers\0"
+    "CmdChangeCoverColor\0"
+    "CmdDeleteCover\0"
+    "CmdCopySelectionAsSingleParagraph\0"
     "CmdNone\0"
     "\0";
 
@@ -620,6 +625,11 @@ static i32 gCommandIds[] = {
     CmdToggleSingleFacing,
     CmdEpubParagraphLayout,
     CmdCaptureRegionForAskAi,
+    CmdCreateCover,
+    CmdToggleCovers,
+    CmdChangeCoverColor,
+    CmdDeleteCover,
+    CmdCopySelectionAsSingleParagraph,
     CmdNone,
 };
 
@@ -925,6 +935,11 @@ SeqStrings gCommandDescriptions =
     "Toggle Single/Double Page View\0"
     "EPUB Paragraph Layout\0"
     "Add Page Region to AI Chat\0"
+    "Cover selection\0"
+    "Reveal or restore all covers\0"
+    "Change cover color\0"
+    "Delete cover\0"
+    "Copy as One Paragraph\0"
     "Do nothing\0"
     "\0";
 // clang-format on

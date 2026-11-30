@@ -107,7 +107,7 @@ void UpdateTextSelection(MainWindow* win, bool select = true);
 // Rebuild text selection after relayout (e.g. theme/document color change) by
 // re-searching the selected text near the original page.
 void RefreshTextSelectionAfterLayoutChange(WindowTab* tab, MainWindow* win = nullptr);
-void CopySelectionToClipboard(MainWindow* win);
+void CopySelectionToClipboard(MainWindow* win, bool singleParagraph = false);
 void OnSelectAll(MainWindow* win, bool textOnly = false);
 bool NeedsSelectionEdgeAutoscroll(MainWindow* win, int x, int y);
 void OnSelectionEdgeAutoscroll(MainWindow* win, int x, int y);

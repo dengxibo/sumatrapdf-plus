@@ -5006,7 +5006,28 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
             OnPaintDocument(win);
             return 0;
 
+        case WM_MOUSELEAVE:
+            SetHoveredCover(win->CurrentTab(), nullptr);
+            return 0;
+
+        case WM_MOUSEHOVER:
+            if (!wp) {
+                WindowTab* tab = win->CurrentTab();
+                SetHoveredCover(tab, CoverAnnotationsHoverAt(tab, {x, y}));
+            }
+            return 0;
+
         case WM_MOUSEMOVE:
+            if (WindowTab* tab = win->CurrentTab(); tab && tab->ebookAnnotations) {
+                EbookAnnotation* cover = wp ? nullptr : CoverAnnotationsHoverAt(tab, {x, y});
+                if (cover != tab->hoveredCover) {
+                    SetHoveredCover(tab, nullptr);
+                    if (cover) {
+                        TRACKMOUSEEVENT track{sizeof(track), TME_HOVER | TME_LEAVE, hwnd, 85};
+                        TrackMouseEvent(&track);
+                    }
+                }
+            }
             OnMouseMove(win, x, y, wp);
             return 0;
 
@@ -5059,6 +5080,7 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
             return 0;
 
         case WM_MOUSEWHEEL:
+            SetHoveredCover(win->CurrentTab(), nullptr);
             CloseWordLookup(true);
             if (MenuWheelScrollHandleWheel(wp)) {
                 return 0;
@@ -5066,6 +5088,7 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
             return CanvasOnMouseWheel(win, msg, wp, lp);
 
         case WM_MOUSEHWHEEL:
+            SetHoveredCover(win->CurrentTab(), nullptr);
             CloseWordLookup(true);
             return CanvasOnMouseHWheel(win, msg, wp, lp);
 
@@ -5227,6 +5250,12 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
     }
 
     switch (timerId) {
+        case kCoverAnimationTimer: {
+            WindowTab* tab = win->CurrentTab();
+            if (!tab || GetTickCount64() >= tab->coverAnimationEnd) KillTimer(hwnd, kCoverAnimationTimer);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
         case REPAINT_TIMER_ID:
             win->delayedRepaintTimer = 0;
             KillTimer(hwnd, REPAINT_TIMER_ID);

@@ -212,6 +212,8 @@ SizeF GetDefaultStampSize() {
 
 COLORREF FactoryAnnotationColor(AnnotationType type) {
     switch (type) {
+        case AnnotationType::Cover:
+            return RGB(143, 175, 193);
         case AnnotationType::Underline:
             return RGB(0, 255, 0);
         case AnnotationType::Squiggly:
@@ -748,6 +750,7 @@ Annotation::~Annotation() {
 }
 
 TempStr AnnotationReadableNameTemp(AnnotationType tp) {
+    if (tp == AnnotationType::Cover) return (char*)"Cover";
     int n = (int)tp;
     if (n < 0) {
         return (char*)"Unknown";
@@ -2302,11 +2305,10 @@ static AnnotationType supportsBorder[] = {
 };
 
 static AnnotationType supportsColor[] = {
-    AnnotationType::Stamp,     AnnotationType::Text,      AnnotationType::FileAttachment,
-    AnnotationType::Sound,     AnnotationType::Caret,     AnnotationType::FreeText,
-    AnnotationType::Ink,       AnnotationType::Line,      AnnotationType::Square,
-    AnnotationType::Circle,    AnnotationType::Polygon,   AnnotationType::PolyLine,
-    AnnotationType::Highlight, AnnotationType::Underline, AnnotationType::StrikeOut,
+    AnnotationType::Cover,    AnnotationType::Stamp,     AnnotationType::Text,      AnnotationType::FileAttachment,
+    AnnotationType::Sound,    AnnotationType::Caret,     AnnotationType::FreeText,  AnnotationType::Ink,
+    AnnotationType::Line,     AnnotationType::Square,    AnnotationType::Circle,    AnnotationType::Polygon,
+    AnnotationType::PolyLine, AnnotationType::Highlight, AnnotationType::Underline, AnnotationType::StrikeOut,
     AnnotationType::Squiggly,
 };
 

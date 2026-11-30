@@ -305,6 +305,11 @@ export const commands = [
     "CmdToggleSingleFacing", "Toggle Single/Double Page View",
     "CmdEpubParagraphLayout", "EPUB Paragraph Layout",
     "CmdCaptureRegionForAskAi", "Add Page Region to AI Chat",
+    "CmdCreateCover", "Cover selection",
+    "CmdToggleCovers", "Reveal or restore all covers",
+    "CmdChangeCoverColor", "Change cover color",
+    "CmdDeleteCover", "Delete cover",
+    "CmdCopySelectionAsSingleParagraph", "Copy as One Paragraph",
     "CmdNone", "Do nothing",
 ];
 

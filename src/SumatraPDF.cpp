@@ -11627,7 +11627,7 @@ static void AnalyzeSelectionWithDoubao(WindowTab* tab) {
 }
 
 // TODO: rather arbitrary divide of responsibility between this and CopySelectionToClipboard()
-static void CopySelectionInTabToClipboard(WindowTab* tab) {
+static void CopySelectionInTabToClipboard(WindowTab* tab, bool singleParagraph) {
     // Don't break the shortcut for text boxes
     if (!tab || !tab->win) {
         return;
@@ -11644,7 +11644,7 @@ static void CopySelectionInTabToClipboard(WindowTab* tab) {
         return;
     }
     if (tab->selectionOnPage) {
-        CopySelectionToClipboard(tab->win);
+        CopySelectionToClipboard(tab->win, singleParagraph);
         DeleteOldSelectionInfo(tab->win, true);
         ScheduleRepaint(tab->win, 0);
         return;
@@ -13331,7 +13331,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
 
         case CmdCopySelection:
-            CopySelectionInTabToClipboard(tab);
+        case CmdCopySelectionAsSingleParagraph:
+            CopySelectionInTabToClipboard(
+                tab, cmdId == CmdCopySelectionAsSingleParagraph || gGlobalPrefs->copySelectionAsSingleParagraph);
             break;
 
         case CmdSelectAll:
@@ -13759,6 +13761,47 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             DeleteAnnotationAndUpdateUI(tab, annot);
             return 0;
         } break;
+
+        case CmdCreateCover: {
+            if (!CoverAnnotationsSupported(tab)) return 0;
+            auto type = AnnotationType::Cover;
+            EbookAnnotation* cover = EbookAnnotationsCreateFromSelection(tab, type, FactoryAnnotationColor(type));
+            if (cover) {
+                DeleteOldSelectionInfo(win, true);
+                SetHoveredCover(tab, nullptr);
+                UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
+                InvalidateRect(win->hwndCanvas, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case CmdToggleCovers:
+            if (CoverAnnotationsSupported(tab)) {
+                ToggleCoverVisibility(tab);
+            }
+            return 0;
+        case CmdChangeCoverColor: {
+            EbookAnnotation* cover = CoverAnnotationsGetAt(tab, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+            if (!cover) return 0;
+            static COLORREF colors[16]{};
+            CHOOSECOLORW picker{};
+            picker.lStructSize = sizeof(picker);
+            picker.hwndOwner = win->hwndFrame;
+            picker.rgbResult = EbookAnnotationGetColor(cover);
+            picker.lpCustColors = colors;
+            picker.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
+            if (ChooseColorW(&picker) && IsMainWindowValid(win) && win->CurrentTab() == tab &&
+                EbookAnnotationSetColor(tab, cover, picker.rgbResult)) {
+                InvalidateRect(win->hwndCanvas, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case CmdDeleteCover:
+            if (tab && CoverAnnotationsDeleteAt(tab, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) {
+                SetHoveredCover(tab, nullptr);
+                UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
+                InvalidateRect(win->hwndCanvas, nullptr, FALSE);
+            }
+            return 0;
 
         case CmdCreateAnnotHighlight:
             [[fallthrough]];

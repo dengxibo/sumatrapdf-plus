@@ -973,7 +973,46 @@ TempStr GetSelectedTextTemp(WindowTab* tab, const char* lineSep, bool& isTextOnl
     return s;
 }
 
-void CopySelectionToClipboard(MainWindow* win) {
+static bool IsEastAsianCopyChar(int cp) {
+    return (cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0xf900 && cp <= 0xfaff) ||
+           (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0x20000 && cp <= 0x323af);
+}
+
+static TempStr CopyTextAsSingleParagraph(const char* text) {
+    int len = (int)str::Len(text);
+    StrBuilder result;
+    int lineStart = 0;
+    int previous = 0;
+    for (int i = 0; i <= len;) {
+        if (i < len && text[i] != '\r' && text[i] != '\n') {
+            ++i;
+            continue;
+        }
+        int start = lineStart;
+        int end = i;
+        if (lineStart > 0) {
+            while (start < end && (text[start] == ' ' || text[start] == '\t')) ++start;
+        }
+        if (i < len) {
+            while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t')) --end;
+        }
+        if (start < end) {
+            int first = start;
+            int next = Utf8CodepointNext(text, end, first);
+            if (previous && !(IsEastAsianCopyChar(previous) && IsEastAsianCopyChar(next))) {
+                result.AppendChar(' ');
+            }
+            result.Append(text + start, end - start);
+            int last = end - 1;
+            while (last > start && ((u8)text[last] & 0xc0) == 0x80) --last;
+            previous = Utf8CodepointNext(text, end, last);
+        }
+        lineStart = ++i;
+    }
+    return str::DupTemp(result.LendData());
+}
+
+void CopySelectionToClipboard(MainWindow* win, bool singleParagraph) {
     WindowTab* tab = win->CurrentTab();
     ReportIf(tab->selectionOnPage->size() == 0 && win->mouseAction != MouseAction::SelectingText);
 
@@ -997,6 +1036,9 @@ void CopySelectionToClipboard(MainWindow* win) {
         selText = GetSelectedTextTemp(tab, "\r\n", isTextOnlySelectionOut, gGlobalPrefs->ocrCopyMerged);
     }
 
+    if (singleParagraph && !str::IsEmpty(selText)) {
+        selText = CopyTextAsSingleParagraph(selText);
+    }
     if (!str::IsEmpty(selText)) {
         AppendTextToClipboard(selText);
     }

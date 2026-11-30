@@ -120,6 +120,11 @@ struct WindowTab {
     bool didScrollToSelectedAnnotation = false; // only automatically scroll once
 
     bool hideAnnotations = false;
+    bool revealAllCovers = false;
+    EbookAnnotation* hoveredCover = nullptr;
+    ULONGLONG coverAnimationEnd = 0;
+    ULONGLONG allCoversFadeStarted = 0;
+    float allCoversFadeFrom = 1.f;
     // Auto OCR for this tab. Manual only; restored from this document's FileState.
     bool autoOcrOn = false;
     EbookAnnotations* ebookAnnotations = nullptr;

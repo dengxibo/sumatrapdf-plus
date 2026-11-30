@@ -941,11 +941,6 @@ static const int gSettingsReadingControls[] = {IDC_GROUP_DEFAULT_VIEW,
                                                IDC_ENGINEERING_ENHANCE_LABEL,
                                                IDC_ENGINEERING_ENHANCE,
                                                IDC_ENABLE_ANTIALIAS,
-                                               IDC_GROUP_DICTIONARY,
-                                               IDC_ENABLE_WORD_LOOKUP,
-                                               IDC_DICTIONARY_PATH_LABEL,
-                                               IDC_DICTIONARY_PATH,
-                                               IDC_DICTIONARY_BROWSE,
                                                IDC_GROUP_EBOOK_FONTS,
                                                IDC_EBOOK_LATIN_FONT_LABEL,
                                                IDC_EBOOK_LATIN_FONT,
@@ -956,7 +951,9 @@ static const int gSettingsReadingControls[] = {IDC_GROUP_DEFAULT_VIEW,
                                                IDC_EBOOK_FACING_SIZE_LABEL,
                                                IDC_EBOOK_FACING_SIZE,
                                                IDC_GROUP_FULLSCREEN,
-                                               IDC_PREVENT_SLEEP_FULLSCREEN};
+                                               IDC_PREVENT_SLEEP_FULLSCREEN,
+                                               IDC_GROUP_COPY_TEXT,
+                                               IDC_COPY_SINGLE_PARAGRAPH};
 static const int gSettingsReadAloudControls[] = {
     IDC_GROUP_RA_VOICE,           IDC_RA_VOICE_MODE_LABEL,   IDC_RA_VOICE_MODE,
     IDC_RA_VOICE_PICK_LABEL,      IDC_RA_VOICE_PICK,         IDC_RA_PREVIEW,
@@ -1084,10 +1081,10 @@ static void FitSettingsInterfaceLabels(HWND hDlg) {
 }
 
 static void FitSettingsReadingLabels(HWND hDlg) {
-    static const int labelIds[] = {IDC_DEFAULT_LAYOUT_LABEL,   IDC_DEFAULT_ZOOM_LABEL,   IDC_DICTIONARY_PATH_LABEL,
-                                   IDC_EBOOK_LATIN_FONT_LABEL, IDC_EBOOK_CJK_FONT_LABEL, IDC_DEFAULT_AUTHOR_LABEL};
-    static const int fieldIds[] = {IDC_DEFAULT_LAYOUT,   IDC_DEFAULT_ZOOM,   IDC_DICTIONARY_PATH, IDC_DICTIONARY_BROWSE,
-                                   IDC_EBOOK_LATIN_FONT, IDC_EBOOK_CJK_FONT, IDC_DEFAULT_AUTHOR};
+    static const int labelIds[] = {IDC_DEFAULT_LAYOUT_LABEL, IDC_DEFAULT_ZOOM_LABEL, IDC_EBOOK_LATIN_FONT_LABEL,
+                                   IDC_EBOOK_CJK_FONT_LABEL, IDC_DEFAULT_AUTHOR_LABEL};
+    static const int fieldIds[] = {IDC_DEFAULT_LAYOUT, IDC_DEFAULT_ZOOM, IDC_EBOOK_LATIN_FONT, IDC_EBOOK_CJK_FONT,
+                                   IDC_DEFAULT_AUTHOR};
     FitSettingsLabelColumn(hDlg, labelIds, dimof(labelIds), fieldIds, dimof(fieldIds), IDC_DEFAULT_LAYOUT);
 }
 
@@ -1301,11 +1298,11 @@ static void CompactSettingsPage(HWND hwnd) {
 static void WidenSettingsPage(HWND hwnd, int extraWidth) {
     // Keep label columns and compact numeric fields at their original widths.
     // Buttons beside a field follow the right edge; the field fills the space.
-    static const int rightIds[] = {IDC_TREE_FONT_SIZE_LABEL,   IDC_TREE_FONT_SIZE, IDC_DICTIONARY_BROWSE,
-                                   IDC_TRANSLATE_VOLC_TEST,    IDC_AITOC_API_ADD,  IDC_AITOC_API_REMOVE,
-                                   IDC_AITOC_API_FETCH_MODELS, IDC_AITOC_API_TEST, IDC_AI_CHAT_CHOOSE};
-    static const int stretchIds[] = {IDC_DICTIONARY_PATH, IDC_TRANSLATE_VOLC_SK, IDC_AITOC_API_PROFILE,
-                                     IDC_AITOC_API_MODEL, IDC_AI_CHAT_MODEL};
+    static const int rightIds[] = {IDC_TREE_FONT_SIZE_LABEL, IDC_TREE_FONT_SIZE,   IDC_TRANSLATE_VOLC_TEST,
+                                   IDC_AITOC_API_ADD,        IDC_AITOC_API_REMOVE, IDC_AITOC_API_FETCH_MODELS,
+                                   IDC_AITOC_API_TEST,       IDC_AI_CHAT_CHOOSE};
+    static const int stretchIds[] = {IDC_TRANSLATE_VOLC_SK, IDC_AITOC_API_PROFILE, IDC_AITOC_API_MODEL,
+                                     IDC_AI_CHAT_MODEL};
     int right = 0;
     for (const auto& item : gSettingsScrollItems) {
         if (!IsSettingsGroup(item.hwnd)) right = std::max(right, item.rect.Right());
@@ -2008,11 +2005,6 @@ static void UpdateSettingsDependencies(HWND hDlg) {
     bool restoreSession = IsDlgButtonChecked(hDlg, IDC_RESTORE_SESSION) == BST_CHECKED;
     EnableWindow(GetDlgItem(hDlg, IDC_LAZY_LOADING), restoreSession);
 
-    bool wordLookup = IsDlgButtonChecked(hDlg, IDC_ENABLE_WORD_LOOKUP) == BST_CHECKED;
-    EnableWindow(GetDlgItem(hDlg, IDC_DICTIONARY_PATH_LABEL), wordLookup);
-    EnableWindow(GetDlgItem(hDlg, IDC_DICTIONARY_PATH), wordLookup);
-    EnableWindow(GetDlgItem(hDlg, IDC_DICTIONARY_BROWSE), wordLookup);
-
     bool askAi = IsDlgButtonChecked(hDlg, IDC_ENABLE_ASK_AI) == BST_CHECKED;
     EnableWindow(GetDlgItem(hDlg, IDC_AI_PROVIDER), askAi);
 
@@ -2025,22 +2017,6 @@ static void UpdateSettingsDependencies(HWND hDlg) {
     EnableWindow(GetDlgItem(hDlg, IDC_TRANSLATE_VOLC_SK), inlineTr);
     EnableWindow(GetDlgItem(hDlg, IDC_TRANSLATE_VOLC_TEST), inlineTr);
     EnableWindow(GetDlgItem(hDlg, IDC_TRANSLATE_HINT), inlineTr);
-}
-
-static void BrowseForDictionaryFolder(HWND hDlg) {
-    BROWSEINFOW bi{};
-    bi.hwndOwner = hDlg;
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    bi.lpszTitle = ToWStrTemp(_TRA("Choose the offline dictionary folder"));
-    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
-    if (!pidl) {
-        return;
-    }
-    WCHAR path[MAX_PATH]{};
-    if (SHGetPathFromIDListW(pidl, path)) {
-        HwndSetDlgItemText(hDlg, IDC_DICTIONARY_PATH, ToUtf8Temp(path));
-    }
-    CoTaskMemFree(pidl);
 }
 
 static AppDialogBrushes gSettingsDialogBrushes;
@@ -2089,12 +2065,15 @@ static void UpdateWarmIntensityAvailability(HWND hDlg) {
     HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL,
                        custom ? _TRA("Base color:") : _TRA("Light-Warm intensity:"));
     HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_RESET, custom ? _TRA("Color...") : _TRA("Reset"));
-    if (GetWindowLongPtrW(GetDlgItem(hDlg, IDC_THEME), GWL_STYLE) & WS_VISIBLE)
-        ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), custom ? SW_HIDE : SW_SHOWNA);
+    bool appearanceVisible = (GetWindowLongPtrW(GetDlgItem(hDlg, IDC_THEME), GWL_STYLE) & WS_VISIBLE) != 0;
+    if (appearanceVisible) {
+        ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled || custom ? SW_SHOWNA : SW_HIDE);
+        ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), enabled ? SW_SHOWNA : SW_HIDE);
+        ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled || custom ? SW_SHOWNA : SW_HIDE);
+    }
     for (int id : {IDC_LIGHT_WARM_BRIGHTNESS_LABEL, IDC_LIGHT_WARM_BRIGHTNESS}) {
         HWND control = GetDlgItem(hDlg, id);
-        if (GetWindowLongPtrW(GetDlgItem(hDlg, IDC_THEME), GWL_STYLE) & WS_VISIBLE)
-            ShowWindow(control, enabled ? SW_SHOWNA : SW_HIDE);
+        if (appearanceVisible) ShowWindow(control, enabled ? SW_SHOWNA : SW_HIDE);
         EnableWindow(control, enabled);
     }
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled || custom);
@@ -2557,8 +2536,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             CheckDlgButton(hDlg, IDC_FAST_SCROLL_OVER_SCROLLBAR,
                            prefs->fastScrollOverScrollbar ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_ENABLE_ANTIALIAS, !prefs->disableAntiAlias ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(hDlg, IDC_ENABLE_WORD_LOOKUP,
-                           prefs->enableDoubleClickWordLookup ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hDlg, IDC_COPY_SINGLE_PARAGRAPH,
+                           prefs->copySelectionAsSingleParagraph ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_AUTO_OCR, prefs->autoOcrScanPages ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_OCR_AUTO_SAVE, prefs->ocrAutoSave ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_ENABLE_ASK_AI, prefs->enableAskAI ? BST_CHECKED : BST_UNCHECKED);
@@ -2575,7 +2554,6 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             SetDlgItemInt(hDlg, IDC_EBOOK_FONT_SIZE, (int)prefs->eBookUI.singlePageFontSize, FALSE);
             SetDlgItemInt(hDlg, IDC_EBOOK_FACING_SIZE, (int)prefs->eBookUI.facingFontSize, FALSE);
             SetDlgItemInt(hDlg, IDC_CUSTOM_DPI, prefs->customScreenDPI, FALSE);
-            HwndSetDlgItemText(hDlg, IDC_DICTIONARY_PATH, prefs->offlineDictionaryPath);
             HwndSetDlgItemText(hDlg, IDC_DEFAULT_AUTHOR, prefs->annotations.defaultAuthor);
             SendMessageW(GetDlgItem(hDlg, IDC_DEFAULT_AUTHOR), EM_SETCUEBANNER, TRUE,
                          (LPARAM)ToWStrTemp(_TRA("Windows user name")));
@@ -2794,15 +2772,13 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_GROUP_DISPLAY_QUALITY, _TRA("Display quality"));
             HwndSetDlgItemText(hDlg, IDC_ENGINEERING_ENHANCE_LABEL, _TRA("Engineering drawing &enhancement:"));
             HwndSetDlgItemText(hDlg, IDC_ENABLE_ANTIALIAS, _TRA("Enable PDF &anti-aliasing"));
-            HwndSetDlgItemText(hDlg, IDC_GROUP_DICTIONARY, _TRA("Dictionary"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_EBOOK_FONTS, _TRA("Ebook fonts"));
             HwndSetDlgItemText(hDlg, IDC_EBOOK_LATIN_FONT_LABEL, _TRA("&Western body font:"));
             HwndSetDlgItemText(hDlg, IDC_EBOOK_CJK_FONT_LABEL, _TRA("&CJK body font:"));
             HwndSetDlgItemText(hDlg, IDC_EBOOK_FONT_SIZE_LABEL, _TRA("Single (8-32 pt):"));
             HwndSetDlgItemText(hDlg, IDC_EBOOK_FACING_SIZE_LABEL, _TRA("Facing (8-32 pt):"));
-            HwndSetDlgItemText(hDlg, IDC_ENABLE_WORD_LOOKUP, _TRA("Look up words on &double-click"));
-            HwndSetDlgItemText(hDlg, IDC_DICTIONARY_PATH_LABEL, _TRA("Offline dictionary:"));
-            HwndSetDlgItemText(hDlg, IDC_DICTIONARY_BROWSE, _TRA("&Browse..."));
+            HwndSetDlgItemText(hDlg, IDC_GROUP_COPY_TEXT, _TRA("Copy text"));
+            HwndSetDlgItemText(hDlg, IDC_COPY_SINGLE_PARAGRAPH, _TRA("Copy as one paragraph by default"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_FULLSCREEN, _TRA("Fullscreen"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_ANNOT_AUTHOR, _TRA("Annotations"));
             HwndSetDlgItemText(hDlg, IDC_DEFAULT_AUTHOR_LABEL, _TRA("Default &author:"));
@@ -3273,8 +3249,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     prefs->fastScrollOverScrollbar =
                         (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_FAST_SCROLL_OVER_SCROLLBAR));
                     prefs->disableAntiAlias = (BST_CHECKED != IsDlgButtonChecked(hDlg, IDC_ENABLE_ANTIALIAS));
-                    prefs->enableDoubleClickWordLookup =
-                        (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_ENABLE_WORD_LOOKUP));
+                    prefs->copySelectionAsSingleParagraph =
+                        IsDlgButtonChecked(hDlg, IDC_COPY_SINGLE_PARAGRAPH) == BST_CHECKED;
                     prefs->autoOcrScanPages = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_AUTO_OCR));
                     prefs->ocrAutoSave = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_OCR_AUTO_SAVE));
                     prefs->enableAskAI = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_ENABLE_ASK_AI));
@@ -3339,8 +3315,6 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                         str::ReplaceWithCopy(&prefs->treeFontName,
                                              str::IsEmptyOrWhiteSpace(treeFontName) ? "automatic" : treeFontName);
                     }
-                    char* dictionaryPath = HwndGetTextTemp(GetDlgItem(hDlg, IDC_DICTIONARY_PATH));
-                    str::ReplaceWithCopy(&prefs->offlineDictionaryPath, dictionaryPath);
                     char* defaultAuthor = HwndGetTextTemp(GetDlgItem(hDlg, IDC_DEFAULT_AUTHOR));
                     str::TrimWSInPlace(defaultAuthor, str::TrimOpt::Both);
                     str::ReplaceWithCopy(&prefs->annotations.defaultAuthor, defaultAuthor);
@@ -3372,14 +3346,9 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                 case IDC_USE_TABS:
                 case IDC_SHOW_TOOLBAR:
                 case IDC_RESTORE_SESSION:
-                case IDC_ENABLE_WORD_LOOKUP:
                 case IDC_ENABLE_ASK_AI:
                 case IDC_ENABLE_INLINE_TRANSLATE:
                     UpdateSettingsDependencies(hDlg);
-                    return TRUE;
-
-                case IDC_DICTIONARY_BROWSE:
-                    BrowseForDictionaryFolder(hDlg);
                     return TRUE;
 
                 case IDC_AITOC_API_PROFILE:
