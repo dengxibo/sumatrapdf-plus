@@ -441,6 +441,9 @@ void NotificationWnd::OnPaint(HDC hdcIn, PAINTSTRUCT* ps) {
         args.hdc = hdc;
         args.r = rClose;
         args.isHover = rClose.Contains(curPos);
+        args.colX = colTxt;
+        args.colXHover = colTxt;
+        args.colHoverBg = AccentColor(colBg, 18);
         DrawCloseButton(args);
     }
 

@@ -18,6 +18,7 @@ bool TtsSpeakGeneratedUtf8(const char* text, const OfflineVoice* offline, const 
 void TtsPrepareGeneratedPlayback();
 void TtsQueueNextGeneratedUtf8(const char* text);
 bool TtsConsumeSynthesisFailure();
+bool TtsConsumeOfflineFallbackNotice();
 // Queue one following SAPI chunk; the next matching Speak adopts it.
 // Other backends do not queue. TtsStop purges both chunks.
 bool TtsQueueNextUtf8(const char* text);

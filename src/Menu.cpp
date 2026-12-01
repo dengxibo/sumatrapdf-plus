@@ -2239,7 +2239,8 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
     MenuSetChecked(popup, CmdToggleBookmarks, win->tocVisible && CurrentSidebarView(win) == SidebarView::Bookmarks);
     MenuSetEnabled(popup, CmdToggleThumbnails, SidebarViewAvailable(win, SidebarView::Thumbnails));
     MenuSetChecked(popup, CmdToggleThumbnails, win->tocVisible && CurrentSidebarView(win) == SidebarView::Thumbnails);
-    if (win->tocSelectedIds.Size() != 1) {
+    bool canLinkTocPage = !GetCommandIdState(ctx, CmdPdfTocSetCurrentPage).first;
+    if (win->tocSelectedIds.Size() != 1 || !canLinkTocPage) {
         MenuRemove(popup, CmdPdfTocSetCurrentPage);
     } else if (pageNoUnderCursor > 0) {
         TempStr pageLabel = win->ctrl->GetPageLabeTemp(pageNoUnderCursor);
@@ -2250,13 +2251,15 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
     MenuSetEnabled(popup, CmdFavoriteToggle, SidebarViewAvailable(win, SidebarView::Favorites));
     MenuSetChecked(popup, CmdFavoriteToggle, win->tocVisible && CurrentSidebarView(win) == SidebarView::Favorites);
 
-    if (ctx->annotationUnderCursor) {
+    // removed for documents that don't support annotations
+    bool hasEditAnnots = MenuHasItem(popup, CmdEditAnnotations);
+    if (hasEditAnnots && ctx->annotationUnderCursor) {
         // change from generic "Edit Annotations" to more specific
         // "Edit ${annotType} Annotation"
         TempStr t = AnnotationReadableNameTemp(ctx->annotationUnderCursor->type);
         TempStr s = str::FormatTemp(_TRA("Edit %s Annotation"), t);
         MenuSetText(popup, CmdEditAnnotations, s);
-    } else if (ctx->ebookAnnotationUnderCursor) {
+    } else if (hasEditAnnots && ctx->ebookAnnotationUnderCursor) {
         TempStr type = AnnotationReadableNameTemp(EbookAnnotationGetType(ctx->ebookAnnotationUnderCursor));
         MenuSetText(popup, CmdEditAnnotations,
                     str::FormatTemp(_TRA("Edit %s Annotation"), trans::GetTranslation(type)));

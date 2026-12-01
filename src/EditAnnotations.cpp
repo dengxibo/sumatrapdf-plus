@@ -1026,6 +1026,7 @@ struct EditAnnotationsWindow : Wnd {
 
     // those are
     Vec<Annotation*> annotations;
+    Vec<EbookAnnotation*> covers;
     StrVec annotationExcerpts;
     int annotationLocationWidth = 0;
 
@@ -1114,29 +1115,35 @@ void DeleteAnnotationAndUpdateUI(WindowTab* tab, Annotation* annot) {
     MainWindowRerenderAnnotationChange(tab->win, pageNo, nullptr);
 }
 
-static void DeleteSelectedAnnotation(EditAnnotationsWindow* ew) {
-    int idx = ew->listBox->GetCurrentSelection();
-    if (idx < 0) {
-        // can get out of sync e.g. after UpdateAnnotationsList during save/reload
-        ew->tab->selectedAnnotation = nullptr;
-        return;
-    }
-    Annotation* annot = ew->annotations.at(idx);
-    if (ew->tab->selectedAnnotation != annot) {
-        // can get out of sync if e.g. keyboard navigation in listbox
-        // hasn't triggered ListBoxSelectionChanged yet
-        ew->tab->selectedAnnotation = annot;
-    }
-    ew->skipGoToPage = true;
-    DeleteAnnotationAndUpdateUI(ew->tab, annot);
-    ew->skipGoToPage = false;
+static EbookAnnotation* CoverListItem(EditAnnotationsWindow* ew, int idx) {
+    int coverIndex = idx - ew->annotations.Size();
+    return ew->covers.isValidIndex(coverIndex) ? ew->covers.at(coverIndex) : nullptr;
 }
 
 static void DeleteAnnotationListItem(EditAnnotationsWindow* ew, int idx) {
+    if (EbookAnnotation* cover = CoverListItem(ew, idx)) {
+        if (EbookAnnotationsDelete(ew->tab, cover)) {
+            RefreshPdfCoverAnnotationsList(ew->tab);
+            InvalidateRect(ew->tab->win->hwndCanvas, nullptr, FALSE);
+        }
+        return;
+    }
     if (!ew->annotations.isValidIndex(idx)) return;
     ew->skipGoToPage = true;
     DeleteAnnotationAndUpdateUI(ew->tab, ew->annotations.at(idx));
     ew->skipGoToPage = false;
+}
+
+static void DeleteSelectedAnnotation(EditAnnotationsWindow* ew) {
+    int idx = ew->listBox->GetCurrentSelection();
+    if (idx < 0) {
+        ew->tab->selectedAnnotation = nullptr;
+        return;
+    }
+    if (ew->annotations.isValidIndex(idx)) {
+        ew->tab->selectedAnnotation = ew->annotations.at(idx);
+    }
+    DeleteAnnotationListItem(ew, idx);
 }
 
 static NO_INLINE EngineMupdf* GetEngineMupdf(EditAnnotationsWindow* ew) {
@@ -1527,6 +1534,11 @@ static TempStr PdfAnnotationExcerptTemp(DisplayModel* dm, Annotation* annot) {
     return excerpt;
 }
 
+static TempStr PdfCoverExcerptTemp(WindowTab* tab, EbookAnnotation* cover) {
+    const char* note = EbookAnnotationGetNote(cover);
+    return str::IsEmptyOrWhiteSpace(note) ? EbookAnnotationExcerptTemp(tab, cover) : str::DupTemp(note);
+}
+
 static void CacheAnnotationExcerpts(EditAnnotationsWindow* ew) {
     ew->annotationExcerpts.Reset();
     ew->annotationLocationWidth = DpiScale(ew->hwnd, 22);
@@ -1540,9 +1552,26 @@ static void CacheAnnotationExcerpts(EditAnnotationsWindow* ew) {
         if (excerpt) str::NormalizeWSInPlace(excerpt);
         ew->annotationExcerpts.Append(excerpt ? excerpt : "");
     }
+    for (EbookAnnotation* cover : ew->covers) {
+        TempStr location = str::FormatTemp("%d", EbookAnnotationGetPageNo(ew->tab, cover));
+        ew->annotationLocationWidth =
+            std::max(ew->annotationLocationWidth, HwndMeasureText(ew->listBox->hwnd, location, font).dx);
+        TempStr excerpt = PdfCoverExcerptTemp(ew->tab, cover);
+        if (excerpt) str::NormalizeWSInPlace(excerpt);
+        ew->annotationExcerpts.Append(excerpt ? excerpt : "");
+    }
 }
 
+static void ShowPdfCoverInspector(EditAnnotationsWindow* ew, EbookAnnotation* cover);
+
 static void RebuildAnnotationsListBox(EditAnnotationsWindow* ew) {
+    EbookAnnotation* selectedCover = CoverListItem(ew, ew->listBox->GetCurrentSelection());
+    Vec<EbookAnnotation*> sidecar;
+    EbookAnnotationsGetAll(ew->tab, sidecar);
+    ew->covers.Reset();
+    for (EbookAnnotation* item : sidecar) {
+        if (EbookAnnotationGetType(item) == AnnotationType::Cover) ew->covers.Append(item);
+    }
     CacheAnnotationExcerpts(ew);
     auto model = new ListBoxModelStrings();
     int n = 0;
@@ -1562,8 +1591,23 @@ static void RebuildAnnotationsListBox(EditAnnotationsWindow* ew) {
         model->strings.Append(s.Get());
     }
 
+    for (int i = 0; i < ew->covers.Size(); i++) {
+        int page = EbookAnnotationGetPageNo(ew->tab, ew->covers.at(i));
+        const char* name = trans::GetTranslation(AnnotationReadableNameTemp(AnnotationType::Cover));
+        model->strings.Append(str::FormatTemp("%d  %s  %s", page, name, ew->annotationExcerpts.At(n + i)));
+    }
+
     auto topIdx = ListBoxGetTopIndex(ew->listBox->hwnd);
     ew->listBox->SetModel(model);
+    if (selectedCover) {
+        int index = ew->covers.Find(selectedCover);
+        if (index >= 0) {
+            ew->listBox->SetCurrentSelection(n + index);
+            ShowPdfCoverInspector(ew, ew->covers.at(index));
+        } else {
+            UpdateUIForSelectedAnnotation(ew, nullptr, false, EditAnnotFocus::Default);
+        }
+    }
     topIdx = std::min(ew->listBox->GetCount() - 1, topIdx);
     if (topIdx >= 0) {
         ListBoxSetTopIndex(ew->listBox->hwnd, topIdx);
@@ -2112,8 +2156,8 @@ static void FlushContentsFromEdit(EditAnnotationsWindow* ew) {
     EnableSaveIfAnnotationsChanged(ew);
 }
 
-static void DoContents(EditAnnotationsWindow* ew, Annotation* annot) {
-    TempStr s = Contents(annot);
+static void ShowAnnotationContents(EditAnnotationsWindow* ew, const char* text) {
+    TempStr s = text ? str::DupTemp(text) : str::DupTemp("");
     // don't replace if already is "\r\n"
     s = str::ReplaceTemp(s, "\r\n", "\n");
     s = str::ReplaceTemp(s, "\n", "\r\n");
@@ -2123,6 +2167,10 @@ static void DoContents(EditAnnotationsWindow* ew, Annotation* annot) {
     ew->updatingControls = true;
     ew->editContents->SetText(s);
     ew->updatingControls = false;
+}
+
+static void DoContents(EditAnnotationsWindow* ew, Annotation* annot) {
+    ShowAnnotationContents(ew, Contents(annot));
 }
 
 static void DoTextAlignment(EditAnnotationsWindow* ew, Annotation* annot) {
@@ -2262,6 +2310,17 @@ static void ButtonRestoreFreeTextDefaults(EditAnnotationsWindow* ew) {
 }
 
 static void ButtonRestoreAnnotationDefaults(EditAnnotationsWindow* ew) {
+    if (EbookAnnotation* cover = CoverListItem(ew, ew->listBox->GetCurrentSelection())) {
+        COLORREF color = FactoryAnnotationColor(AnnotationType::Cover);
+        if (EbookAnnotationSetColor(ew->tab, cover, color)) {
+            ew->updatingControls = true;
+            FillAnnotationColorDropDown(ew->dropDownColor, color, ew->currCustomColor);
+            ew->updatingControls = false;
+            InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
+            InvalidateRect(ew->tab->win->hwndCanvas, nullptr, FALSE);
+        }
+        return;
+    }
     auto annot = ew->tab ? ew->tab->selectedAnnotation : nullptr;
     if (!annot || !annot->engine) {
         return;
@@ -2563,13 +2622,22 @@ static void ColorSelectionChanged(EditAnnotationsWindow* ew) {
     if (ew->updatingControls) {
         return;
     }
-    auto annot = ew->tab->selectedAnnotation;
-    if (!annot || !annot->engine) {
+    int idx = ew->dropDownColor->GetCurrentSelection();
+    if (idx < 0 || idx >= ew->dropDownColor->items.Size()) return;
+    auto col = GetDropDownColor(ew->dropDownColor->items.At(idx));
+    if (EbookAnnotation* cover = CoverListItem(ew, ew->listBox->GetCurrentSelection())) {
+        if (EbookAnnotationSetColor(ew->tab, cover, ColorRefFromPdfColor(col))) {
+            InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
+            InvalidateRect(ew->tab->win->hwndCanvas, nullptr, FALSE);
+        } else {
+            ew->updatingControls = true;
+            FillAnnotationColorDropDown(ew->dropDownColor, EbookAnnotationGetColor(cover), ew->currCustomColor);
+            ew->updatingControls = false;
+        }
         return;
     }
-    auto idx = ew->dropDownColor->GetCurrentSelection();
-    auto item = ew->dropDownColor->items.At(idx);
-    auto col = GetDropDownColor(item);
+    auto annot = ew->tab->selectedAnnotation;
+    if (!annot || !annot->engine) return;
     SetColor(annot, col);
     RememberPdfDrawStyle(annot);
     RefreshInPlaceFreeTextStyle(annot);
@@ -2882,6 +2950,25 @@ void UpdateAnnotationsList(EditAnnotationsWindow* ew) {
     RebuildAnnotationsListBox(ew);
 }
 
+void RefreshPdfCoverAnnotationsList(WindowTab* tab) {
+    if (tab && tab->editAnnotsWindow) RebuildAnnotationsListBox(tab->editAnnotsWindow);
+}
+
+static void ShowPdfCoverInspector(EditAnnotationsWindow* ew, EbookAnnotation* cover) {
+    InspectorUpdateLock hold(ew->hwnd, ew->inspectorPane ? ew->inspectorPane->hwnd : nullptr);
+    ShowAnnotationContents(ew, EbookAnnotationGetNote(cover));
+    FillAnnotationColorDropDown(ew->dropDownColor, EbookAnnotationGetColor(cover), ew->currCustomColor);
+    ew->staticColor->SetText(_TRA("Color"));
+    ew->staticColor->SetInsetsPt(12, 0, 0, 0);
+    ew->dropDownColor->SetInsetsPt(12, 0, 0, 0);
+    ew->staticColor->SetIsVisible(true);
+    ew->dropDownColor->SetIsVisible(true);
+    ew->buttonRestoreFreeText->SetIsVisible(true);
+    ew->resetAppearanceRow->SetVisibility(Visibility::Visible);
+    hold.erase = true;
+    RelayoutEditAnnotations(ew, false);
+}
+
 static void ListBoxSelectionChanged(EditAnnotationsWindow* ew) {
     ew->ListBoxSelectionChanged();
 }
@@ -2890,6 +2977,15 @@ void EditAnnotationsWindow::ListBoxSelectionChanged() {
     int itemNo = listBox->GetCurrentSelection();
     if (itemNo < 0) {
         // an item has been deselected because e.g. selected annotation was deleted
+        return;
+    }
+    if (EbookAnnotation* cover = CoverListItem(this, itemNo)) {
+        SetSelectedAnnotation(tab, nullptr, false, EditAnnotFocus::List, true);
+        listBox->SetCurrentSelection(itemNo);
+        ShowPdfCoverInspector(this, cover);
+        DisplayModel* dm = tab->AsFixed();
+        int page = EbookAnnotationGetPageNo(tab, cover);
+        if (dm && dm->ValidPageNo(page) && !dm->PageVisible(page)) dm->GoToPage(page, true);
         return;
     }
     if (!annotations.isValidIndex(itemNo)) {
@@ -2912,6 +3008,16 @@ static void AuthorChanged(EditAnnotationsWindow* ew) {
 
 static void ContentsChanged(EditAnnotationsWindow* ew) {
     if (ew->updatingControls) {
+        return;
+    }
+    int index = ew->listBox->GetCurrentSelection();
+    if (EbookAnnotation* cover = CoverListItem(ew, index)) {
+        if (EbookAnnotationSetNote(ew->tab, cover, ew->editContents->GetTextTemp())) {
+            TempStr excerpt = PdfCoverExcerptTemp(ew->tab, cover);
+            if (excerpt) str::NormalizeWSInPlace(excerpt);
+            ew->annotationExcerpts.SetAt(index, excerpt ? excerpt : "");
+            InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
+        }
         return;
     }
     auto a = ew->tab->selectedAnnotation;
@@ -2979,7 +3085,15 @@ void EditAnnotationsWindow::OnSize(UINT msg, UINT, SIZE size) {
 }
 
 static void DrawAnnotListItem(EditAnnotationsWindow* ew, ListBox::DrawItemEvent* ev) {
-    if (!ew || !ev || !ev->hdc || ev->itemIndex < 0 || ev->itemIndex >= ew->annotations.Size()) return;
+    if (!ew || !ev || !ev->hdc || ev->itemIndex < 0) return;
+    if (EbookAnnotation* cover = CoverListItem(ew, ev->itemIndex)) {
+        DrawAnnotationSidebarRow(ew->hwnd, ew->listBox->hwnd, ev, ev->selected, true, EbookAnnotationGetColor(cover),
+                                 str::FormatTemp("%d", EbookAnnotationGetPageNo(ew->tab, cover)),
+                                 trans::GetTranslation(AnnotationReadableNameTemp(AnnotationType::Cover)),
+                                 ew->annotationExcerpts.At(ev->itemIndex), ew->annotationLocationWidth);
+        return;
+    }
+    if (!ew->annotations.isValidIndex(ev->itemIndex)) return;
     Annotation* annot = ew->annotations.at(ev->itemIndex);
     PdfColor color = GetColor(annot);
     bool hasColor = color != 0;
@@ -3161,8 +3275,7 @@ static void CreateMainLayout(EditAnnotationsWindow* ew) {
         row->alignMain = MainAxisAlign::MainEnd;
         row->alignCross = CrossAxisAlign::CrossCenter;
         auto reset = new AnnotResetButton();
-        // Sit on the note's bottom-right corner, just left of its scrollbar.
-        reset->SetInsetsPt(-2, 0, 4, 0);
+        reset->SetInsetsPt(8, 0, 4, 0);
         ReportIf(!reset->Create(parent));
         reset->onClick = MkFunc0(ButtonRestoreAnnotationDefaults, ew);
         row->AddChild(reset);
@@ -3666,7 +3779,67 @@ bool TestPdfAnnotationAppearance(MainWindow* win, const char* outputDir) {
         if (AnnotationSupportsOpacity(type)) SetOpacity(shape, 64);
         shapes.Append(shape);
     }
-    bool ok = markupOk;
+    ShowEditAnnotationsWindow(tab, shapes.at(0), EditAnnotFocus::Default, false);
+    auto* sidebar = tab->editAnnotsWindow;
+    if (!sidebar) return false;
+    int originalCount = sidebar->listBox->GetCount();
+    RectF coverRect(20, 20, 80, 16);
+    tab->selectionOnPage = new Vec<SelectionOnPage>();
+    tab->selectionOnPage->Append(SelectionOnPage(1, &coverRect));
+    win->showSelection = true;
+    SendMessageW(win->hwndFrame, WM_COMMAND, CmdCreateCover, 0);
+    bool coverOk = sidebar->covers.Size() == 1 && sidebar->listBox->GetCount() == originalCount + 1;
+    fprintf(report, "PDF cover rows after creation: %d of %d (initial %d)\n", sidebar->covers.Size(),
+            sidebar->listBox->GetCount(), originalCount);
+    COLORREF testCoverColor = RGB(255, 0, 0);
+    const char* testCoverNote = "PDF cover note";
+    if (coverOk) {
+        SetWindowPos(sidebar->hwnd, nullptr, 0, 0, 360, 900, SWP_NOZORDER | SWP_NOACTIVATE);
+        sidebar->listBox->SetCurrentSelection(sidebar->annotations.Size());
+        sidebar->ListBoxSelectionChanged();
+        RECT firstReset{}, nextReset{}, note{};
+        GetWindowRect(sidebar->buttonRestoreFreeText->hwnd, &firstReset);
+        GetWindowRect(sidebar->editContents->hwnd, &note);
+        sidebar->inspectorPane->RelayoutInner();
+        GetWindowRect(sidebar->buttonRestoreFreeText->hwnd, &nextReset);
+        bool resetLayoutOk = sidebar->buttonRestoreFreeText->IsVisible() && firstReset.top > note.bottom &&
+                             EqualRect(&firstReset, &nextReset);
+        fprintf(report, "PDF cover reset layout: %s (gap %ld, first %ld,%ld, next %ld,%ld, visible %d)\n",
+                resetLayoutOk ? "PASS" : "FAIL", firstReset.top - note.bottom, firstReset.left, firstReset.top,
+                nextReset.left, nextReset.top, sidebar->buttonRestoreFreeText->IsVisible());
+        coverOk = sidebar->editContents->IsVisible() && sidebar->dropDownColor->IsVisible() && resetLayoutOk;
+        sidebar->editContents->SetText(testCoverNote);
+        ContentsChanged(sidebar);
+        sidebar->dropDownColor->SetCurrentSelection(seqstrings::StrToIdx(gColors, "Red"));
+        ColorSelectionChanged(sidebar);
+        sidebar->listBox->SetCurrentSelection(-1);
+    }
+    EbookAnnotationsFree(tab->ebookAnnotations);
+    tab->ebookAnnotations = nullptr;
+    UpdateAnnotationsList(sidebar);
+    coverOk = coverOk && sidebar->covers.Size() == 1 && sidebar->listBox->GetCount() == originalCount + 1 &&
+              EbookAnnotationGetPageNo(tab, sidebar->covers.at(0)) == 1;
+    fprintf(report, "PDF cover rows after reload: %d of %d\n", sidebar->covers.Size(), sidebar->listBox->GetCount());
+    if (!sidebar->covers.empty()) {
+        sidebar->listBox->SetCurrentSelection(sidebar->annotations.Size());
+        sidebar->ListBoxSelectionChanged();
+        EbookAnnotation* cover = CoverListItem(sidebar, sidebar->listBox->GetCurrentSelection());
+        coverOk = coverOk && cover && tab->selectedAnnotation == nullptr &&
+                  str::Eq(EbookAnnotationGetNote(cover), testCoverNote) &&
+                  str::Eq(sidebar->editContents->GetTextTemp(), testCoverNote) &&
+                  EbookAnnotationGetColor(cover) == testCoverColor;
+        ButtonRestoreAnnotationDefaults(sidebar);
+        bool resetColorOk = EbookAnnotationGetColor(cover) == FactoryAnnotationColor(AnnotationType::Cover) &&
+                            str::Eq(EbookAnnotationGetNote(cover), testCoverNote);
+        fprintf(report, "PDF cover reset color and preserve note: %s\n", resetColorOk ? "PASS" : "FAIL");
+        coverOk = coverOk && resetColorOk;
+        DeleteSelectedAnnotation(sidebar);
+    }
+    fprintf(report, "PDF cover rows after deletion: %d of %d\n", sidebar->covers.Size(), sidebar->listBox->GetCount());
+    coverOk = coverOk && sidebar->covers.empty() && sidebar->listBox->GetCount() == originalCount;
+    fprintf(report, "PDF cover creation, note/color editing, reset layout, sidecar reload and deletion: %s\n",
+            coverOk ? "PASS" : "FAIL");
+    bool ok = markupOk && coverOk;
     for (const char* theme : {"Light-Warm", "Light-White", "Dark-Dracula", "Dark-Black"}) {
         SetTheme(theme);
         for (const char* lang : {"cn", "tw", "en", "de", "ar"}) {

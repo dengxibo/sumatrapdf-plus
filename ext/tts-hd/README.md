@@ -8,6 +8,6 @@ One persistent MTA worker owns the selected model and synthesizer. Requests deli
 
 Voice construction temporarily instruments the extension's import slot and restores it immediately. Only the matching Windows speech SDK may be loaded; a conflicting SDK is rejected. DLL directories are scoped to the runtime and the reader's default DLL search policy is not changed. Callback contexts carry unique identities; disconnecting a voice drains active callbacks and rejects queued callbacks for retired identities.
 
-The Windows speech extension versions 2608.11000.0.0 and 2609.28000.0.0 are supported. Runtime DLLs and voice models are not distributed with the reader. The extension is loaded from the Windows SystemApps directory and models are downloaded or imported into `tts` only on user request.
+The reader logs the Windows speech extension version and checks compatibility by activating the required interfaces and synthesizing a short SSML sample. Initialization requires a successful result and a PCM callback before the reader publishes any audio. Runtime DLLs and voice models are not distributed with the reader. The extension is loaded from the Windows SystemApps directory and models are downloaded or imported into `tts` only on user request.
 
 OfflineSpeechInstall.cpp queries Microsoft's Store catalog using WinHTTP and MSXML, verifies the pinned package size and SHA-256, and extracts the selected model. SOAP templates and their license are in ext/tts-store. Downloading and synthesis do not use PowerShell scripts.

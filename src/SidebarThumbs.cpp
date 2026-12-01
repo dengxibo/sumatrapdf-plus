@@ -732,7 +732,7 @@ static AutoFreeStr ChoosePageFile(HWND hwnd, bool extract) {
                               : L"PDF / Images\0*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.webp\0All files\0*.*\0\0";
     ofn.lpstrDefExt = L"pdf";
     ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | (extract ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-    bool ok = extract ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+    bool ok = extract ? AppGetSaveFileNameW(&ofn) : AppGetOpenFileNameW(&ofn);
     return AutoFreeStr(ok ? str::Dup(ToUtf8Temp(path)) : nullptr);
 }
 

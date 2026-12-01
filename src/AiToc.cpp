@@ -3718,9 +3718,10 @@ static LRESULT CALLBACK AiTocThumbPaneProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// Hairline separator color, shared by the footer line and the fallback
-// manual-pages divider.
 static HBRUSH AiTocHairlineBrush() {
+    if (ThemeUsesEyeCareChrome()) {
+        return CreateSolidBrush(ThemeInspectorSeparatorColor());
+    }
     return CreateSolidBrush(ThemeUsesDarkChrome() ? RGB(68, 70, 76) : RGB(206, 208, 214));
 }
 

@@ -793,6 +793,35 @@ static int use_s22pdf_workaround(fz_context *ctx, pdf_obj *dict, pdf_obj *descri
 	return 0;
 }
 
+/* SumatraPDF: does a font name denote a CJK typeface? Producers that split a
+ * CJK font into many 8-bit subsets keep the original family name. */
+static int font_name_looks_cjk(const char *name)
+{
+	static const char *families[] = {
+		"SimSun", "NSimSun", "SimHei", "SimKai", "SimFang", "SimLi", "KaiTi", "FangSong",
+		"STSong", "STKaiti", "STHeiti", "STFangsong", "STZhongsong", "STXihei",
+		"MicrosoftYaHei", "Microsoft YaHei", "MSung", "MHei", "MingLiU", "PMingLiU", "DFKai",
+		"FZ", "SongTi", "HeiTi", "MSMincho", "MSGothic", "Batang", "Gulim",
+		"SourceHan", "Source Han", "NotoSansCJK", "NotoSerifCJK",
+		"NotoSansSC", "NotoSerifSC", "AdobeSong", "AdobeHeiti", "AdobeKaiti", "AdobeFangsong",
+		NULL
+	};
+	const char *p;
+	int i;
+	if (!name)
+		return 0;
+	p = strchr(name, '+');
+	if (p && p - name == 6)
+		name = p + 1;
+	for (p = name; *p; p++)
+		if ((unsigned char)*p >= 0x80)
+			return 1;
+	for (i = 0; families[i]; i++)
+		if (!fz_strncasecmp(name, families[i], strlen(families[i])))
+			return 1;
+	return 0;
+}
+
 static pdf_font_desc *
 pdf_load_simple_font(fz_context *ctx, pdf_document *doc, pdf_obj *dict, pdf_obj *fftype)
 {
@@ -1066,6 +1095,16 @@ pdf_load_simple_font(fz_context *ctx, pdf_document *doc, pdf_obj *dict, pdf_obj 
 			fz_warn(ctx, "cannot load ToUnicode CMap");
 		}
 
+		/* SumatraPDF: an 8-bit subset of a CJK typeface without ToUnicode only
+		 * knows glyphs, so the encoding-derived Unicode is Latin noise. A plain
+		 * standard encoding name is how Word writes real ASCII in SimSun etc. */
+		{
+			pdf_obj *tu = pdf_dict_get(ctx, dict, PDF_NAME(ToUnicode));
+			if (fontdesc->is_embedded && !pdf_is_stream(ctx, tu) && !pdf_is_name(ctx, tu) &&
+				!pdf_is_name(ctx, encoding) && font_name_looks_cjk(basefont))
+				fontdesc->font->flags.unreliable_unicode = 1;
+		}
+
 	skip_encoding:
 
 		/* Widths */
@@ -1299,6 +1338,21 @@ load_cid_font(fz_context *ctx, pdf_document *doc, pdf_obj *dict, pdf_obj *encodi
 		}
 
 		pdf_load_to_unicode(ctx, doc, fontdesc, NULL, collection, to_unicode);
+
+		/* SumatraPDF: with Identity-H/V, no ToUnicode and no CIDToGIDMap stream, an
+		 * embedded TrueType (or name-keyed CFF) font is addressed by glyph id. The
+		 * collection's CID->UCS table above then turns glyph ids into random
+		 * characters. */
+		if (fontdesc->is_embedded && fontdesc->to_unicode && !fontdesc->cid_to_gid &&
+			!pdf_is_stream(ctx, to_unicode) && !pdf_is_name(ctx, to_unicode) &&
+			strstr(fontdesc->encoding->cmap_name, "Identity-"))
+		{
+			int gid_addressed = pdf_name_eq(ctx, fftype, PDF_NAME(FontFile2));
+			if (!gid_addressed && face && !(face->face_flags & FT_FACE_FLAG_CID_KEYED))
+				gid_addressed = 1;
+			if (gid_addressed)
+				fontdesc->font->flags.unreliable_unicode = 1;
+		}
 
 		/* If we have an identity encoding, we're supposed to use the glyph ids directly.
 		 * If we only have a substitute font, that won't work.

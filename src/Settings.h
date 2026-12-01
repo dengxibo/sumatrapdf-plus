@@ -93,12 +93,14 @@ struct EBookUI {
     // legacy ebook body font size in points; 0 uses built-in default; 8-32
     // forces this size for other reflow documents
     float fontSize;
-    // default font size for single-page ebooks, 8-32 pt
+    // default ebook font size for all views, 8-32 pt; 0 uses 14 pt
+    float defaultFontSize;
+    // legacy single-page font size, migrated to DefaultFontSize
     float singlePageFontSize;
-    // default font size for facing and book-view ebooks, 8-32 pt
+    // legacy facing-view font size, migrated to DefaultFontSize
     float facingFontSize;
-    // open new EPUBs in continuous facing view; false uses the global
-    // default layout
+    // open new ebooks (EPUB, MOBI/AZW, FB2, PalmDoc, and TXT) in
+    // continuous facing view; false uses the global default layout
     bool openEpubInContinuousFacing;
     // default EPUB paragraph spacing preset (0-3)
     int defaultEpubParagraphSpacing;
@@ -416,11 +418,11 @@ struct FileState {
     // ebook font size for this file; 0 inherits the reading options
     // default
     float ebookFontSize;
-    // single-page ebook font size for this file; 0 inherits
-    // EBookUI.SinglePageFontSize
+    // legacy single-page font size for this file, migrated to
+    // EbookFontSize
     float ebookSinglePageFontSize;
-    // facing and book-view ebook font size for this file; 0 inherits
-    // EBookUI.FacingFontSize
+    // legacy facing-view font size for this file, migrated to
+    // EbookFontSize
     float ebookFacingFontSize;
     // per-book EPUB paragraph spacing preset
     int epubParagraphSpacing;
@@ -924,8 +926,10 @@ static const StructInfo gFixedPageUIInfo = {
 
 static const FieldInfo gEBookUIFields[] = {
     {offsetof(EBookUI, fontSize), SettingType::Float, (intptr_t)"0", "其他重排文档的旧版字号设置，8–32 pt；0=内置默认"},
-    {offsetof(EBookUI, singlePageFontSize), SettingType::Float, (intptr_t)"11", "电子书单页默认字号，8–32 pt，默认 11"},
-    {offsetof(EBookUI, facingFontSize), SettingType::Float, (intptr_t)"17", "电子书双页默认字号，8–32 pt，默认 17"},
+    {offsetof(EBookUI, defaultFontSize), SettingType::Float, (intptr_t)"0",
+     "电子书各视图共用的默认字号，8–32 pt；0=14 pt"},
+    {offsetof(EBookUI, singlePageFontSize), SettingType::Float, (intptr_t)"0", "旧版单页字号，迁移至 DefaultFontSize"},
+    {offsetof(EBookUI, facingFontSize), SettingType::Float, (intptr_t)"0", "旧版双页字号，迁移至 DefaultFontSize"},
     {offsetof(EBookUI, openEpubInContinuousFacing), SettingType::Bool, true, nullptr},
     {offsetof(EBookUI, defaultEpubParagraphSpacing), SettingType::Int, 0, nullptr},
     {offsetof(EBookUI, defaultEpubLineSpacing), SettingType::Int, 0, nullptr},
@@ -943,10 +947,10 @@ static const FieldInfo gEBookUIFields[] = {
     {offsetof(EBookUI, windowBgCol), SettingType::Color, (intptr_t)"", "电子书画布背景色"},
 };
 static const StructInfo gEBookUIInfo = {
-    sizeof(EBookUI), 18, gEBookUIFields,
-    "FontSize\0SinglePageFontSize\0FacingFontSize\0OpenEpubInContinuousFacing\0DefaultEpubParagraphSpacing\0DefaultEpub"
-    "LineSpacing\0DefaultEpubFirstLineIndent\0DefaultEpubTextAlignment\0FontFamily\0CjkFontFamily\0CjkFontFile\0LayoutD"
-    "x\0LayoutDy\0IgnoreDocumentCSS\0CustomCSS\0EpubProgressiveLoad\0EpubPerfLog\0WindowBgCol"};
+    sizeof(EBookUI), 19, gEBookUIFields,
+    "FontSize\0DefaultFontSize\0SinglePageFontSize\0FacingFontSize\0OpenEpubInContinuousFacing\0DefaultEpubParagraphSpa"
+    "cing\0DefaultEpubLineSpacing\0DefaultEpubFirstLineIndent\0DefaultEpubTextAlignment\0FontFamily\0CjkFontFamily\0Cjk"
+    "FontFile\0LayoutDx\0LayoutDy\0IgnoreDocumentCSS\0CustomCSS\0EpubProgressiveLoad\0EpubPerfLog\0WindowBgCol"};
 
 static const FieldInfo gWindowMargin_1_Fields[] = {
     {offsetof(WindowMargin, top), SettingType::Int, 0, nullptr},

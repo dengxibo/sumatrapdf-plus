@@ -1764,6 +1764,7 @@ void DisplayModel::CalcZoomReal(float newZoomVirtual) {
         float minZoom = (float)HUGE_VAL;
         for (int pageNo = 1; pageNo <= nPages; pageNo++) {
             PageInfo* pi = GetPageInfo(pageNo);
+            if (!pi) break;
             if (pi->isShown) {
                 float zoom = ZoomRealFromVirtualForPage(newZoomVirtual, pageNo);
                 // During progressive ebook loading a page may not have dimensions yet,
@@ -1787,6 +1788,7 @@ void DisplayModel::CalcZoomReal(float newZoomVirtual) {
             // viewPort.x clamp shows the right edge (cover flush right).
             for (int pageNo = 1; pageNo <= nPages; pageNo++) {
                 PageInfo* pi = GetPageInfo(pageNo);
+                if (!pi) break;
                 if (pi->isShown && pi->zoomReal < 0.01f) {
                     pi->zoomReal = minZoom;
                 }
@@ -1815,6 +1817,7 @@ void DisplayModel::CalcZoomReal(float newZoomVirtual) {
         ReportIf(zoomReal < 0.01f);
         for (int pageNo = 1; pageNo <= nPages; pageNo++) {
             PageInfo* pageInfo = GetPageInfo(pageNo);
+            if (!pageInfo) break;
             pageInfo->zoomReal = zoomReal;
         }
     } else {
@@ -1822,6 +1825,7 @@ void DisplayModel::CalcZoomReal(float newZoomVirtual) {
         ReportIf(zoomReal < 0.01f);
         for (int pageNo = 1; pageNo <= nPages; pageNo++) {
             PageInfo* pageInfo = GetPageInfo(pageNo);
+            if (!pageInfo) break;
             pageInfo->zoomReal = zoomReal;
         }
     }
@@ -1946,6 +1950,11 @@ RestartLayout:
 
     for (int pageNo = 1; pageNo <= nPages; ++pageNo) {
         PageInfo* pi = GetPageInfo(pageNo);
+        if (!pi) {
+            // Progressive pagination can change the valid range mid-pass.
+            nPages = pageNo - 1;
+            break;
+        }
         if (!pi->isShown) {
             // ReportIf(0.0 != pageInfo->visibleRatio);
             continue;
@@ -2018,7 +2027,7 @@ RestartLayout:
         goto RestartLayout;
     }
 
-    if (columns == 2 && PageCount() == 1) {
+    if (columns == 2 && nPages == 1) {
         /* don't center a single page over two columns */
         if (IsBookView(GetDisplayMode())) {
             columnMaxWidth[0] = columnMaxWidth[1];
@@ -2047,12 +2056,13 @@ RestartLayout:
     ReportIf(offX < 0);
     pageInARow = 0;
     int pageOffX = offX + em.left;
-    int nPages2 = PageCount();
-    for (int pageNo = 1; pageNo <= nPages2; ++pageNo) {
-        if (!pagesInfo[pageNo - 1].isShown) {
-            continue;
-        }
+    for (int pageNo = 1; pageNo <= nPages; ++pageNo) {
         PageInfo* pageInfo = GetPageInfo(pageNo);
+        if (!pageInfo) {
+            nPages = pageNo - 1;
+            break;
+        }
+        if (!pageInfo->isShown) continue;
         // leave first spot empty in cover page mode
         if (IsBookView(GetDisplayMode()) && pageNo == 1) {
             ReportIf(pageInARow >= dimofi(columnMaxWidth));
@@ -2099,12 +2109,13 @@ RestartLayout:
     if (canvasDy < viewPort.dy) {
         int offY = windowMargin.top + (viewPort.dy - canvasDy) / 2;
         ReportIf(offY < 0.0);
-        for (int pageNo = 1; pageNo <= PageCount(); ++pageNo) {
-            if (!pagesInfo[pageNo - 1].isShown) {
-                continue;
-            }
+        for (int pageNo = 1; pageNo <= nPages; ++pageNo) {
             PageInfo* pageInfo = GetPageInfo(pageNo);
-            pageInfo->pos.y += offY;
+            if (!pageInfo) {
+                nPages = pageNo - 1;
+                break;
+            }
+            if (pageInfo->isShown) pageInfo->pos.y += offY;
         }
     }
 
@@ -2128,7 +2139,7 @@ RestartLayout:
     SyncPageOnScreenFromPos(this);
     // A full relayout positions every page, so the incremental reflow layout can
     // safely resume appending after the last page (reusing this column width).
-    reflowLayoutValidUpto = PageCount();
+    reflowLayoutValidUpto = nPages;
     reflowLayoutColumnWidth = columnMaxWidth[0];
 }
 

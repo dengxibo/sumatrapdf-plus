@@ -44253,9 +44253,9 @@ tw:下一張圖片
 uk:Наступне зображення
 vn:Ảnh tiếp theo
 
-:Single (8-32 pt):
-cn:单页（8–32 磅）：
-tw:單頁（8–32 磅）：
+:Default size (8-32 pt):
+cn:默认字号（8–32 磅）：
+tw:預設字號（8–32 磅）：
 
 :Facing (8-32 pt):
 cn:双页（8–32 磅）：
@@ -44276,9 +44276,9 @@ tw:雙頁顯示（點擊切換為單頁）
 :Single page view (click for double page)
 cn:单页显示（点击切换为双页）
 tw:單頁顯示（點擊切換為雙頁）
-:Open new EPUBs in continuous facing view
-cn:新 EPUB 使用连续双页视图
-tw:新 EPUB 使用連續雙頁檢視
+:Open new ebooks in continuous facing view (EPUB, MOBI, AZW, etc.)
+cn:新打开的电子书默认使用连续双页（EPUB、MOBI、AZW 等）
+tw:新開啟的電子書預設使用連續雙頁（EPUB、MOBI、AZW 等）
 :EPUB Paragraph Layout
 cn:排版
 tw:排版
@@ -44541,3 +44541,138 @@ cn:复制为一段
 cn:复制文本
 :Copy as one paragraph by default
 cn:默认复制为一段
+:OCR needs the Microsoft Visual C++ Redistributable
+cn:OCR 需要安装 Microsoft Visual C++ 运行库
+tw:OCR 需要安裝 Microsoft Visual C++ 執行階段程式庫
+:Text recognition (OCR) needs the Microsoft Visual C++ 2015-2022 Redistributable (%s), which is not installed on this computer.\n\nInstall it, then restart SumatraPDF.
+cn:文字识别（OCR）需要 Microsoft Visual C++ 2015-2022 运行库（%s），这台电脑上没有安装。\n\n请安装后重新启动 SumatraPDF。
+tw:文字辨識（OCR）需要 Microsoft Visual C++ 2015-2022 執行階段程式庫（%s），這台電腦上沒有安裝。\n\n請安裝後重新啟動 SumatraPDF。
+:Text recognition (OCR) needs the Microsoft Visual C++ 2015-2022 Redistributable (%s). The version installed on this computer is too old.\n\nInstall the latest version, then restart SumatraPDF.
+cn:文字识别（OCR）需要 Microsoft Visual C++ 2015-2022 运行库（%s），这台电脑上安装的版本太旧。\n\n请安装最新版本后重新启动 SumatraPDF。
+tw:文字辨識（OCR）需要 Microsoft Visual C++ 2015-2022 執行階段程式庫（%s），這台電腦上安裝的版本太舊。\n\n請安裝最新版本後重新啟動 SumatraPDF。
+:Download Visual C++ Redistributable
+cn:下载 Visual C++ 运行库
+tw:下載 Visual C++ 執行階段程式庫
+:Offline speech failed. Try continuing to retry.
+br:Falha na fala offline. Continue a leitura para tentar novamente.
+cn:离线朗读失败。继续朗读即可重试。
+de:Offline-Sprachausgabe fehlgeschlagen. Setzen Sie das Vorlesen fort, um es erneut zu versuchen.
+es:Error en la voz sin conexión. Continúe la lectura para volver a intentarlo.
+fr:Échec de la synthèse vocale hors ligne. Reprenez la lecture pour réessayer.
+it:Sintesi vocale offline non riuscita. Riprendi la lettura per riprovare.
+ja:オフライン音声の読み上げに失敗しました。読み上げを再開すると再試行します。
+kr:오프라인 음성 낭독에 실패했습니다. 낭독을 계속하면 다시 시도합니다.
+nl:Offline spraak mislukt. Ga verder met voorlezen om het opnieuw te proberen.
+pl:Mowa offline nie powiodła się. Wznów czytanie, aby spróbować ponownie.
+pt:Falha na voz offline. Continue a leitura para tentar novamente.
+ru:Ошибка офлайн-озвучивания. Продолжите чтение, чтобы повторить попытку.
+tr:Çevrimdışı konuşma başarısız oldu. Yeniden denemek için okumaya devam edin.
+tw:離線朗讀失敗。繼續朗讀即可重試。
+uk:Помилка офлайн-озвучення. Продовжте читання, щоб спробувати ще раз.
+vn:Đọc ngoại tuyến thất bại. Hãy tiếp tục đọc để thử lại.
+:Edge online speech failed. Try continuing to retry.
+br:Falha na fala online do Edge. Continue a leitura para tentar novamente.
+cn:Edge 在线朗读失败。继续朗读即可重试。
+de:Edge-Online-Sprachausgabe fehlgeschlagen. Setzen Sie das Vorlesen fort, um es erneut zu versuchen.
+es:Error en la voz en línea de Edge. Continúe la lectura para volver a intentarlo.
+fr:Échec de la synthèse vocale en ligne Edge. Reprenez la lecture pour réessayer.
+it:Sintesi vocale online di Edge non riuscita. Riprendi la lettura per riprovare.
+ja:Edge オンライン音声の読み上げに失敗しました。読み上げを再開すると再試行します。
+kr:Edge 온라인 음성 낭독에 실패했습니다. 낭독을 계속하면 다시 시도합니다.
+nl:Online spraak van Edge mislukt. Ga verder met voorlezen om het opnieuw te proberen.
+pl:Mowa online Edge nie powiodła się. Wznów czytanie, aby spróbować ponownie.
+pt:Falha na voz online do Edge. Continue a leitura para tentar novamente.
+ru:Ошибка онлайн-озвучивания Edge. Продолжите чтение, чтобы повторить попытку.
+tr:Edge çevrimiçi konuşma başarısız oldu. Yeniden denemek için okumaya devam edin.
+tw:Edge 線上朗讀失敗。繼續朗讀即可重試。
+uk:Помилка онлайн-озвучення Edge. Продовжте читання, щоб спробувати ще раз.
+vn:Đọc trực tuyến Edge thất bại. Hãy tiếp tục đọc để thử lại.
+:Offline speech is unavailable. Reading with the default Windows SAPI voice.
+br:A fala offline não está disponível. Lendo com a voz SAPI padrão do Windows.
+cn:离线朗读不可用，正在使用 Windows 默认 SAPI 语音朗读。
+de:Offline-Sprachausgabe ist nicht verfügbar. Es wird mit der Standard-SAPI-Stimme von Windows vorgelesen.
+es:La voz sin conexión no está disponible. Leyendo con la voz SAPI predeterminada de Windows.
+fr:La synthèse vocale hors ligne n'est pas disponible. Lecture avec la voix SAPI par défaut de Windows.
+it:La sintesi vocale offline non è disponibile. Lettura con la voce SAPI predefinita di Windows.
+ja:オフライン音声は利用できません。Windows の既定の SAPI 音声で読み上げます。
+kr:오프라인 음성을 사용할 수 없습니다. Windows 기본 SAPI 음성으로 낭독합니다.
+nl:Offline spraak is niet beschikbaar. Er wordt voorgelezen met de standaard SAPI-stem van Windows.
+pl:Mowa offline jest niedostępna. Czytanie domyślnym głosem SAPI systemu Windows.
+pt:A voz offline não está disponível. A ler com a voz SAPI predefinida do Windows.
+ru:Офлайн-озвучивание недоступно. Используется голос SAPI Windows по умолчанию.
+tr:Çevrimdışı konuşma kullanılamıyor. Varsayılan Windows SAPI sesiyle okunuyor.
+tw:離線朗讀無法使用，正在使用 Windows 預設 SAPI 語音朗讀。
+uk:Офлайн-озвучення недоступне. Використовується типовий голос SAPI Windows.
+vn:Không thể đọc ngoại tuyến. Đang đọc bằng giọng SAPI mặc định của Windows.
+:The offline voice package is missing from the tts folder.
+br:O pacote de voz offline não está na pasta tts.
+cn:tts 文件夹中缺少离线音色包。
+de:Das Offline-Stimmpaket fehlt im Ordner „tts“.
+es:Falta el paquete de voz sin conexión en la carpeta tts.
+fr:Le paquet de voix hors ligne est absent du dossier tts.
+it:Il pacchetto della voce offline non è presente nella cartella tts.
+ja:tts フォルダーにオフライン音声パッケージがありません。
+kr:tts 폴더에 오프라인 음성 패키지가 없습니다.
+nl:Het offline stempakket ontbreekt in de map tts.
+pl:Brak pakietu głosu offline w folderze tts.
+pt:O pacote de voz offline não está na pasta tts.
+ru:В папке tts нет пакета офлайн-голоса.
+tr:tts klasöründe çevrimdışı ses paketi yok.
+tw:tts 資料夾中缺少離線音色包。
+uk:У теці tts немає пакета офлайн-голосу.
+vn:Thư mục tts thiếu gói giọng ngoại tuyến.
+:Internet access is required for Edge online reading.
+br:É necessário acesso à Internet para a leitura online do Edge.
+cn:Edge 在线朗读需要联网。
+de:Für das Online-Vorlesen mit Edge ist ein Internetzugang erforderlich.
+es:La lectura en línea de Edge requiere acceso a Internet.
+fr:La lecture en ligne Edge nécessite un accès à Internet.
+it:La lettura online di Edge richiede l'accesso a Internet.
+ja:Edge のオンライン読み上げにはインターネット接続が必要です。
+kr:Edge 온라인 낭독에는 인터넷 연결이 필요합니다.
+nl:Voor online voorlezen met Edge is internettoegang nodig.
+pl:Czytanie online Edge wymaga dostępu do Internetu.
+pt:A leitura online do Edge requer acesso à Internet.
+ru:Для онлайн-чтения Edge требуется доступ к Интернету.
+tr:Edge çevrimiçi okuma için İnternet erişimi gerekir.
+tw:Edge 線上朗讀需要連線網路。
+uk:Для онлайн-читання Edge потрібен доступ до Інтернету.
+vn:Đọc trực tuyến Edge cần có kết nối Internet.
+:JoyInside speech failed. Check your online speech settings and try again.
+br:Falha na fala do JoyInside. Verifique as configurações de fala online e tente novamente.
+cn:JoyInside 朗读失败。请检查在线语音设置后重试。
+de:JoyInside-Sprachausgabe fehlgeschlagen. Prüfen Sie die Einstellungen für die Online-Sprachausgabe und versuchen Sie es erneut.
+es:Error en la voz de JoyInside. Compruebe la configuración de voz en línea e inténtelo de nuevo.
+fr:Échec de la synthèse vocale JoyInside. Vérifiez les paramètres de synthèse vocale en ligne et réessayez.
+it:Sintesi vocale JoyInside non riuscita. Controlla le impostazioni della sintesi vocale online e riprova.
+ja:JoyInside の読み上げに失敗しました。オンライン音声の設定を確認してから再試行してください。
+kr:JoyInside 낭독에 실패했습니다. 온라인 음성 설정을 확인한 후 다시 시도하세요.
+nl:Spraak van JoyInside mislukt. Controleer de instellingen voor online spraak en probeer het opnieuw.
+pl:Mowa JoyInside nie powiodła się. Sprawdź ustawienia mowy online i spróbuj ponownie.
+pt:Falha na voz do JoyInside. Verifique as definições de voz online e tente novamente.
+ru:Ошибка озвучивания JoyInside. Проверьте настройки онлайн-озвучивания и повторите попытку.
+tr:JoyInside konuşması başarısız oldu. Çevrimiçi konuşma ayarlarınızı kontrol edip yeniden deneyin.
+tw:JoyInside 朗讀失敗。請檢查線上語音設定後重試。
+uk:Помилка озвучення JoyInside. Перевірте налаштування онлайн-озвучення та спробуйте ще раз.
+vn:Đọc bằng JoyInside thất bại. Hãy kiểm tra cài đặt giọng đọc trực tuyến rồi thử lại.
+:Azure speech failed. Check your online speech settings and try again.
+br:Falha na fala do Azure. Verifique as configurações de fala online e tente novamente.
+cn:Azure 朗读失败。请检查在线语音设置后重试。
+de:Azure-Sprachausgabe fehlgeschlagen. Prüfen Sie die Einstellungen für die Online-Sprachausgabe und versuchen Sie es erneut.
+es:Error en la voz de Azure. Compruebe la configuración de voz en línea e inténtelo de nuevo.
+fr:Échec de la synthèse vocale Azure. Vérifiez les paramètres de synthèse vocale en ligne et réessayez.
+it:Sintesi vocale Azure non riuscita. Controlla le impostazioni della sintesi vocale online e riprova.
+ja:Azure の読み上げに失敗しました。オンライン音声の設定を確認してから再試行してください。
+kr:Azure 낭독에 실패했습니다. 온라인 음성 설정을 확인한 후 다시 시도하세요.
+nl:Spraak van Azure mislukt. Controleer de instellingen voor online spraak en probeer het opnieuw.
+pl:Mowa Azure nie powiodła się. Sprawdź ustawienia mowy online i spróbuj ponownie.
+pt:Falha na voz do Azure. Verifique as definições de voz online e tente novamente.
+ru:Ошибка озвучивания Azure. Проверьте настройки онлайн-озвучивания и повторите попытку.
+tr:Azure konuşması başarısız oldu. Çevrimiçi konuşma ayarlarınızı kontrol edip yeniden deneyin.
+tw:Azure 朗讀失敗。請檢查線上語音設定後重試。
+uk:Помилка озвучення Azure. Перевірте налаштування онлайн-озвучення та спробуйте ще раз.
+vn:Đọc bằng Azure thất bại. Hãy kiểm tra cài đặt giọng đọc trực tuyến rồi thử lại.
+
+:Example sentence
+cn:例句
+tw:例句

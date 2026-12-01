@@ -140,12 +140,6 @@ LRESULT Splitter::WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         if (isLive && type == SplitterType::Vert && GetCapture() == hwnd) {
             // The virtual hit target extends outside the divider as well.
             grabOffsetX = GET_X_LPARAM(lparam);
-            HWND parent = GetParent(hwnd);
-            LONG_PTR exStyle = GetWindowLongPtrW(parent, GWL_EXSTYLE);
-            if (!(exStyle & WS_EX_COMPOSITED)) {
-                SetWindowLongPtrW(parent, GWL_EXSTYLE, exStyle | WS_EX_COMPOSITED);
-                addedCompositedStyle = true;
-            }
         }
         // reflect the active (dragging) separator state immediately
         HwndScheduleRepaint(hwnd);
@@ -158,12 +152,9 @@ LRESULT Splitter::WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         return 1;
     }
 
-    if (WM_CAPTURECHANGED == msg && isLive && type == SplitterType::Vert) {
-        if (addedCompositedStyle) {
-            HWND parent = GetParent(hwnd);
-            SetWindowLongPtrW(parent, GWL_EXSTYLE, GetWindowLongPtrW(parent, GWL_EXSTYLE) & ~WS_EX_COMPOSITED);
-            addedCompositedStyle = false;
-        }
+    // SetCapture() on the window that already has the capture still sends
+    // WM_CAPTURECHANGED, with that same window as the new owner.
+    if (WM_CAPTURECHANGED == msg && isLive && type == SplitterType::Vert && (HWND)lparam != hwnd) {
         if (!finishingDrag) {
             MoveEvent arg;
             arg.w = this;

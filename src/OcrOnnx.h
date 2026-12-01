@@ -53,6 +53,13 @@ bool OcrSidecarLooksPresent();
 bool OcrModelsAvailable();
 const char* OcrModelsMissingHint();
 const char* OcrLastError();
+// Why onnxruntime.dll did not load, when the cause is the Visual C++ runtime.
+enum class OcrVcRuntimeProblem {
+    None,
+    Missing,
+    Outdated,
+};
+OcrVcRuntimeProblem OcrVcRuntimeProblemDetected();
 const char* OcrProfileName(OcrProfile profile);
 OcrProfile GetOcrProfileForOperation(OcrOperation op);
 void OcrSetForcedProfile(OcrProfile profile, bool enable);

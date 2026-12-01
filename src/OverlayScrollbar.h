@@ -56,7 +56,11 @@ struct OverlayScrollbar {
     bool isDragging = false; // user is dragging the thumb
     int dragStartY = 0;      // mouse Y (or X for horz) when drag started
     int dragStartPos = 0;    // nPos when drag started
-    bool mouseOverThumb = false;
+    bool mouseOverTrack = false;
+    // thumb color fade: 0 = idle color, 1 = hover color
+    float hoverMix = 0.f;
+    DWORD hoverTick = 0;
+    bool hoverAnimating = false;
 
     // repeat-scroll state (for held arrow/track clicks)
     UINT repeatScrollCode = 0;    // SB_LINEUP, SB_PAGEDOWN, etc.; 0 = not repeating
@@ -65,6 +69,7 @@ struct OverlayScrollbar {
     // timer IDs
     static constexpr UINT_PTR kTimerAutoHide = 1;
     static constexpr UINT_PTR kTimerRepeatScroll = 2;
+    static constexpr UINT_PTR kTimerHoverFade = 3;
 };
 
 OverlayScrollbar* OverlayScrollbarCreate(HWND hwndOwner, OverlayScrollbar::Type type,

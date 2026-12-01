@@ -256,8 +256,9 @@ void MenuRemove(HMENU m, int id);
 // TODO: this doesn't recognize enum Cmd, why?
 // void Remove(HMENU m, enum Cmd id);
 void MenuEmpty(HMENU m);
-void MenuSetText(HMENU m, int id, const WCHAR* s);
-void MenuSetText(HMENU m, int id, const char* s);
+bool MenuHasItem(HMENU m, int id);
+bool MenuSetText(HMENU m, int id, const WCHAR* s);
+bool MenuSetText(HMENU m, int id, const char* s);
 TempStr MenuToSafeStringTemp(const char* s);
 
 struct DoubleBuffer {

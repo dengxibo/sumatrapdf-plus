@@ -195,6 +195,13 @@ HRESULT SetWindowAttribute(HWND hwnd, DWORD dwAttribute, void* pvAttribute, DWOR
     return DynDwmSetWindowAttribute(hwnd, dwAttribute, pvAttribute, cbAttribute);
 }
 
+HRESULT Flush() {
+    if (!DynDwmFlush) {
+        return E_NOTIMPL;
+    }
+    return DynDwmFlush();
+}
+
 void SetWindowBorderColor(HWND hwnd, COLORREF color) {
     SetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color, sizeof(color));
 }

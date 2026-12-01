@@ -1997,7 +1997,7 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
     ScrollState ss(1, -1, -1);
     int rotation = 0;
     const char* path = args->FilePath();
-    if (!fs && !args->tabState && !tab->tabState && UsesEbookDisplayModeFontSizes(path)) {
+    if (!fs && !args->tabState && !tab->tabState && UsesEbookOpeningDefaults(path)) {
         displayMode = GetDefaultEbookDisplayMode(path);
     }
     // Async font reload has already detached win->ctrl. Preserve the live
@@ -2104,7 +2104,7 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
     if (restoreFontView) {
         displayMode = tab->restoreDisplayModeAfterFontReload;
     }
-    if (UsesEbookDisplayModeFontSizes(path) && displayMode == DisplayMode::Automatic) {
+    if (UsesEbookOpeningDefaults(path) && displayMode == DisplayMode::Automatic) {
         displayMode = GetDefaultEbookDisplayMode(path);
     }
 
@@ -4461,7 +4461,7 @@ static void EnsureDisplayModelPagesInfo(MainWindow* win, WindowTab* tab) {
     if (engine && engine->kind == kindEngineImage && gGlobalPrefs->imageUI.defaultZoomFloat != 0) {
         zoomVirtual = gGlobalPrefs->imageUI.defaultZoomFloat;
     }
-    if (UsesEbookDisplayModeFontSizes(tab->filePath) &&
+    if (UsesEbookOpeningDefaults(tab->filePath) &&
         ((!tab->tabState && !gFileHistory.FindByPath(tab->filePath)) || displayMode == DisplayMode::Automatic)) {
         displayMode = GetDefaultEbookDisplayMode(tab->filePath);
     }
@@ -5411,9 +5411,6 @@ void StartLoadDocument(LoadArgs* argsIn) {
     MainWindow* win = argsIn->win;
     bool failEarly = AdjustPathForMaybeMovedFile(argsIn);
     const char* path = argsIn->FilePath();
-    if (argsIn->tabState) {
-        SetEbookFontDisplayMode(path, DisplayModeFromString(argsIn->tabState->displayMode, DisplayMode::Automatic));
-    }
     if (failEarly) {
         ShowFileNotFound(win, path, argsIn->noSavePrefs);
         return;
@@ -5516,9 +5513,6 @@ MainWindow* LoadDocument(LoadArgs* args) {
     if (ShouldLoadDocumentAsync(path, args)) {
         StartLoadDocument(args);
         return args->win;
-    }
-    if (args->tabState) {
-        SetEbookFontDisplayMode(path, DisplayModeFromString(args->tabState->displayMode, DisplayMode::Automatic));
     }
 
     win = MaybeCreateWindowForFileLoad(args);
@@ -6299,32 +6293,32 @@ static void ApplyPendingEbookFontSizeChange() {
 
 static bool SwitchEbookDisplayMode(MainWindow* win, DisplayMode displayMode, bool keepContinuous) {
     WindowTab* tab = win->CurrentTab();
-    if (!tab || !SupportsEbookFontSizeChange(tab) || !UsesEbookDisplayModeFontSizes(tab->filePath)) return false;
+    if (!tab || !SupportsEbookFontSizeChange(tab) || !UsesEbookOpeningDefaults(tab->filePath)) return false;
 
-    // Finish queued size adjustments in the old mode before selecting the new
-    // mode's independent override. Rebuild only once, after the mode is known.
+    // Apply queued font adjustments before switching views. Each book shares one
+    // size across views, so switching alone never requests a font rebuild.
     bool pendingSize = gEbookFontSizeTask.tab == tab && gEbookFontSizeTask.pendingSteps != 0;
-    if (pendingSize) {
-        if (gEbookFontSizeTask.timerHwnd && IsWindow(gEbookFontSizeTask.timerHwnd)) {
-            KillTimer(gEbookFontSizeTask.timerHwnd, kEbookFontSizeDebounceTimerId);
-        }
-        int steps = gEbookFontSizeTask.pendingSteps;
-        while (steps != 0) {
-            int dir = steps > 0 ? 1 : -1;
-            if (!AdjustEbookFontSize(dir, tab->filePath)) break;
-            steps -= dir;
-        }
-        gEbookFontSizeTask = {};
-        gEbookFontSizeTaskPosted = false;
+    if (!pendingSize) {
+        win->ctrl->SetDisplayMode(displayMode, keepContinuous);
+        SaveSettings();
+        return true;
     }
+    if (gEbookFontSizeTask.timerHwnd && IsWindow(gEbookFontSizeTask.timerHwnd)) {
+        KillTimer(gEbookFontSizeTask.timerHwnd, kEbookFontSizeDebounceTimerId);
+    }
+    int steps = gEbookFontSizeTask.pendingSteps;
+    while (steps != 0) {
+        int dir = steps > 0 ? 1 : -1;
+        if (!AdjustEbookFontSize(dir, tab->filePath)) break;
+        steps -= dir;
+    }
+    gEbookFontSizeTask = {};
+    gEbookFontSizeTaskPosted = false;
     FontReloadScrollAnchor anchor = CaptureFontReloadScroll(tab);
-    float oldSize = GetEffectiveEbookFontSizePt(tab->filePath);
     win->ctrl->SetDisplayMode(displayMode, keepContinuous);
     anchor.displayMode = win->ctrl->GetDisplayMode();
-    SetEbookFontDisplayMode(tab->filePath, anchor.displayMode);
-    float newSize = GetEffectiveEbookFontSizePt(tab->filePath);
     SaveSettings();
-    if (pendingSize || oldSize != newSize) ApplyEbookFontSizeChangeToTab(win, tab, &anchor);
+    ApplyEbookFontSizeChangeToTab(win, tab, &anchor);
     return true;
 }
 
@@ -6944,7 +6938,7 @@ bool SaveAnnotationsToMaybeNewPdfFile(WindowTab* tab) {
     ofn.lpstrDefExt = L".pdf";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
 
-    bool ok = GetSaveFileNameW(&ofn);
+    bool ok = AppGetSaveFileNameW(&ofn);
     if (!ok) {
         str::Free(srcFileName);
         return false;
@@ -7481,8 +7475,14 @@ void CloseTab(WindowTab* tab, bool quitIfLast) {
         }
         delete tab;
         if (ctrlToDelete) {
-            auto fn = MkFunc0<DocController>(FastDeleteDocController, ctrlToDelete);
-            RunAsync(fn, "FastDeleteDoc");
+            // The native CHM browser is an apartment-threaded COM control.
+            // Deactivate and release it on the UI thread that created it.
+            if (ctrlToDelete->AsChm()) {
+                FastDeleteDocController(ctrlToDelete);
+            } else {
+                auto fn = MkFunc0<DocController>(FastDeleteDocController, ctrlToDelete);
+                RunAsync(fn, "FastDeleteDoc");
+            }
         }
     }
 
@@ -7886,7 +7886,7 @@ static void SaveCurrentFileAs(MainWindow* win) {
     // picks a reasonable default (in particular, we don't want this
     // in plugin mode, which is likely the main reason for saving as...)
 
-    bool ok = GetSaveFileNameW(&ofn);
+    bool ok = AppGetSaveFileNameW(&ofn);
     if (!ok) {
         return;
     }
@@ -8218,7 +8218,7 @@ static char* PromptSaveLockedCopy(HWND parent, const char* destPath) {
         ofn.lpstrDefExt = ToWStrTemp(defExt);
     }
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
-    if (!GetSaveFileNameW(&ofn)) {
+    if (!AppGetSaveFileNameW(&ofn)) {
         return nullptr;
     }
     return str::Dup(ToUtf8Temp(dstFileName));
@@ -8451,7 +8451,7 @@ static void RenameCurrentFile(MainWindow* win) {
     ofn.lpstrDefExt = defExtW + 1;
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
 
-    ok = GetSaveFileNameW(&ofn);
+    ok = AppGetSaveFileNameW(&ofn);
     if (!ok) {
         return;
     }
@@ -8529,7 +8529,7 @@ static void CreateLnkShortcut(MainWindow* win) {
     ofn.lpstrDefExt = L"lnk";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
 
-    if (!GetSaveFileNameW(&ofn)) {
+    if (!AppGetSaveFileNameW(&ofn)) {
         return;
     }
 
@@ -8786,7 +8786,7 @@ static void OpenFile(MainWindow* win) {
 
     // Thread hook: only window creation on this thread, and only while the dialog is up.
     gOpenFileNameCbt = SetWindowsHookExW(WH_CBT, OpenFileNameCbtProc, nullptr, GetCurrentThreadId());
-    BOOL ok = GetOpenFileNameW(&ofn);
+    BOOL ok = AppGetOpenFileNameW(&ofn);
     if (gOpenFileNameCbt) {
         UnhookWindowsHookEx(gOpenFileNameCbt);
         gOpenFileNameCbt = nullptr;
@@ -9102,8 +9102,9 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
     // paint. The canvas keeps its bits so the page slides with the splitter.
     uint livePosFlags = liveSidebarDrag ? (SWP_NOCOPYBITS | SWP_NOREDRAW) : 0;
 
-    // Avoid a hide/show cycle on every interactive resize step.
-    if (!win->inSizeMove) {
+    // Avoid a hide/show cycle on every interactive resize step. Hiding a child
+    // erases the canvas under it at once, outside the step's single paint.
+    if (!win->inSizeMove && !liveSidebarDrag) {
         OverlayScrollbarHide(win->overlayScrollV);
         OverlayScrollbarHide(win->overlayScrollH);
     }
@@ -9591,8 +9592,7 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
     AutoFreeStr ebookLatinFontBefore(str::Dup(gGlobalPrefs->eBookUI.fontFamily));
     AutoFreeStr ebookCjkFontBefore(str::Dup(gGlobalPrefs->eBookUI.cjkFontFamily));
     float ebookFontSizeBefore = gGlobalPrefs->eBookUI.fontSize;
-    float ebookSingleSizeBefore = gGlobalPrefs->eBookUI.singlePageFontSize;
-    float ebookFacingSizeBefore = gGlobalPrefs->eBookUI.facingFontSize;
+    float ebookDefaultSizeBefore = gGlobalPrefs->eBookUI.defaultFontSize;
     int treeFontSizeBefore = gGlobalPrefs->treeFontSize;
     int tabFontSizeBefore = gGlobalPrefs->tabFontSize;
     int tabBarHeightBefore = gGlobalPrefs->tabBarHeight;
@@ -9638,8 +9638,7 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
         UpdateDocumentColors();
     }
     bool ebookFontChanged = ebookFontSizeBefore != gGlobalPrefs->eBookUI.fontSize ||
-                            ebookSingleSizeBefore != gGlobalPrefs->eBookUI.singlePageFontSize ||
-                            ebookFacingSizeBefore != gGlobalPrefs->eBookUI.facingFontSize ||
+                            ebookDefaultSizeBefore != gGlobalPrefs->eBookUI.defaultFontSize ||
                             !EbookLatinFontFamiliesEquivalent(ebookLatinFontBefore, gGlobalPrefs->eBookUI.fontFamily) ||
                             !EbookCjkFontFamiliesEquivalent(ebookCjkFontBefore, gGlobalPrefs->eBookUI.cjkFontFamily);
     if (ebookFontChanged) {
@@ -9654,15 +9653,16 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
         treeFontSizeBefore != gGlobalPrefs->treeFontSize || !str::EqI(treeFontNameBefore, gGlobalPrefs->treeFontName);
     bool tabChromeChanged =
         tabFontSizeBefore != gGlobalPrefs->tabFontSize || tabBarHeightBefore != gGlobalPrefs->tabBarHeight;
-    if (treeFontChanged || tabFontSizeBefore != gGlobalPrefs->tabFontSize) {
-        InvalidateUiFonts();
-    }
     if (treeFontChanged || gGlobalPrefs->treeWrapLabels != treeWrapLabelsBefore) {
         for (MainWindow* win : gWindows) {
             int frameDpi = win->frameDpi > 0 ? win->frameDpi : DpiGet(win->hwndFrame);
             if (win->tocTreeView && win->tocTreeView->hwnd) {
                 int tocDpi = win->tocSidebarDpi > 0 ? win->tocSidebarDpi : frameDpi;
-                ReCreateTocTreeView(win, GetAppTreeFontForDpi(tocDpi), tocDpi);
+                HFONT font = GetAppTreeFontForDpi(tocDpi);
+                if (treeFontChanged && win->tocFilterEdit) {
+                    ReCreateTocFilterEdit(win, font);
+                }
+                ReCreateTocTreeView(win, font, tocDpi);
             }
             if (win->favTreeView && win->favTreeView->hwnd) {
                 int favDpi = win->favSidebarDpi > 0 ? win->favSidebarDpi : frameDpi;
@@ -10913,6 +10913,13 @@ static void ScheduleSidebarRelayout(MainWindow* win, int sidebarDx) {
     PostMessageW(win->hwndFrame, WM_SIDEBAR_RELAYOUT, 0, 0);
 }
 
+// Frame client area above the sidebar column: caption, tabs and toolbar.
+static Rect SidebarDragChromeRect(MainWindow* win) {
+    Rect frame = ClientRect(win->hwndFrame);
+    Rect toc = MapRectToWindow(WindowRect(win->hwndTocBox), HWND_DESKTOP, win->hwndFrame);
+    return Rect(frame.x, frame.y, frame.dx, std::max(0, toc.y - frame.y));
+}
+
 static void RunScheduledSidebarRelayout(MainWindow* win) {
     if (!win || !win->sidebarRelayoutPending) {
         return;
@@ -10927,16 +10934,43 @@ static void RunScheduledSidebarRelayout(MainWindow* win) {
         return;
     }
     RelayoutFrame(win, false, sidebarDx);
-    // The container's WM_SIZE has already repositioned the header and its
-    // actions. Invalidate its full width so the previous right edge is cleared.
-    if (win->tocLabelWithClose) {
-        InvalidateRect(win->tocLabelWithClose->hwnd, nullptr, FALSE);
+
+    HWND sidebarBoxes[] = {win->hwndTocBox, win->hwndFavBox};
+    Rect area = MapRectToWindow(WindowRect(win->hwndCanvas), HWND_DESKTOP, win->hwndFrame);
+    for (HWND box : sidebarBoxes) {
+        if (box && IsWindowVisible(box)) {
+            area = area.Union(MapRectToWindow(WindowRect(box), HWND_DESKTOP, win->hwndFrame));
+        }
+    }
+    RECT rc = ToRECT(area);
+    RedrawWindow(win->hwndFrame, &rc, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    // The caption, tabs and toolbar keep their geometry; they are repainted
+    // once when the drag finishes instead of on every step. The toolbar
+    // window reaches below the rebar, into the area invalidated above.
+    RECT chrome = ToRECT(SidebarDragChromeRect(win));
+    RedrawWindow(win->hwndFrame, &chrome, nullptr, RDW_VALIDATE | RDW_ALLCHILDREN);
+    if (win->hwndReBar) {
+        RedrawWindow(win->hwndReBar, nullptr, nullptr, RDW_VALIDATE | RDW_ALLCHILDREN);
     }
 
-    // RelayoutFrame has already invalidated the sidebar. Present all the
-    // affected siblings in one composited paint of their common parent.
-    InvalidateRect(win->hwndCanvas, nullptr, FALSE);
-    InvalidateRect(win->sidebarSplitter->hwnd, nullptr, FALSE);
+    // Each child reaches the screen as soon as it has painted, so a composition
+    // can land in the middle of this step. The trees take far longer to draw
+    // than everything else: render them first so that the paint pass below
+    // only copies pixels. Then paint the sidebar, whose header buttons and
+    // scrollbar must stay with the splitter, followed by the splitter and
+    // finally the canvas, starting right after a composition.
+    for (TreeView* tv : {win->tocTreeView, win->favTreeView}) {
+        if (tv && tv->hwnd && IsWindowVisible(tv->hwnd)) {
+            CustomTreeViewPrerender(tv->hwnd);
+        }
+    }
+    dwm::Flush();
+    for (HWND box : sidebarBoxes) {
+        if (box && IsWindowVisible(box)) {
+            RedrawWindow(box, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+        }
+    }
+    UpdateWindow(win->sidebarSplitter->hwnd);
     RedrawWindow(win->hwndFrame, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
@@ -11053,6 +11087,8 @@ static void OnSidebarSplitterMove(Splitter::MoveEvent* ev) {
         RedrawWindow(win->hwndTocBox, nullptr, nullptr,
                      RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
         RedrawWindow(win->sidebarSplitter->hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW);
+        RECT chrome = ToRECT(SidebarDragChromeRect(win));
+        RedrawWindow(win->hwndFrame, &chrome, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
     } else {
         RelayoutFrame(win, false, finalDx);
         // Click without move: still ensure heights match final width.
@@ -13762,6 +13798,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 DeleteOldSelectionInfo(win, true);
                 SetHoveredCover(tab, nullptr);
                 UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
+                RefreshPdfCoverAnnotationsList(tab);
                 InvalidateRect(win->hwndCanvas, nullptr, FALSE);
             }
             return 0;
@@ -13783,6 +13820,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             picker.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
             if (ChooseColorW(&picker) && IsMainWindowValid(win) && win->CurrentTab() == tab &&
                 EbookAnnotationSetColor(tab, cover, picker.rgbResult)) {
+                RefreshPdfCoverAnnotationsList(tab);
                 InvalidateRect(win->hwndCanvas, nullptr, FALSE);
             }
             return 0;
@@ -13791,6 +13829,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (tab && CoverAnnotationsDeleteAt(tab, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) {
                 SetHoveredCover(tab, nullptr);
                 UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
+                RefreshPdfCoverAnnotationsList(tab);
                 InvalidateRect(win->hwndCanvas, nullptr, FALSE);
             }
             return 0;
@@ -15554,7 +15593,12 @@ static void ReadAloudSaveVoicePref(const char* voiceId) {
         str::ReplaceWithCopy(&ReadAloudRememberedVoice(currentSource), ReadAloudVoiceChoice(curPref));
     }
     str::ReplaceWithCopy(&gGlobalPrefs->readAloudVoiceId, newVoiceId);
-    if (FindEdgeReadAloudVoice(gGlobalPrefs->readAloudVoiceId) && HasPermission(Perm::InternetAccess)) {
+    if (const auto* offline = FindOfflineVoice(gGlobalPrefs->readAloudVoiceId)) {
+        if (OfflineSpeechAvailable(*offline)) {
+            TtsPrepareGeneratedPlayback();
+            OfflineSpeechPrepare(*offline);
+        }
+    } else if (FindEdgeReadAloudVoice(gGlobalPrefs->readAloudVoiceId) && HasPermission(Perm::InternetAccess)) {
         TtsPrepareGeneratedPlayback();
         EdgeSpeechPrepare();
     }
@@ -15591,6 +15635,32 @@ static int ReadAloudFindChunkEnd(const char* text, int start, int maxLen) {
         }
     }
     return end;
+}
+
+// English voices pronounce Latin text and digits, and produce nothing for Han text.
+// Skipping that text here avoids a synthesis round trip before the first audible word.
+static bool ReadAloudVoiceSkipsCjk(const OfflineVoice* offline, const EdgeReadAloudVoice* edge) {
+    if (offline) {
+        return !str::StartsWith(offline->locale, "zh") && !str::StartsWith(offline->locale, "ja") &&
+               !str::StartsWith(offline->locale, "ko");
+    }
+    return edge && edge->language == EdgeVoiceLanguage::English;
+}
+
+static int ReadAloudFirstSpeakable(const char* text, int start, int textLen) {
+    const char* p = text + start;
+    const char* stop = text + textLen;
+    while (p < stop && *p) {
+        const char* at = p;
+        char32_t cp = 0;
+        if (!ReadAloudDecodeUtf8One(p, &cp)) {
+            break;
+        }
+        if (ReadAloudIsLatinLetterCp(cp) || (cp >= '0' && cp <= '9')) {
+            return (int)(at - text);
+        }
+    }
+    return textLen;
 }
 
 static int ReadAloudFindGeneratedChunkEnd(const char* text, int start, int maxLen) {
@@ -15881,6 +15951,13 @@ static bool ReadAloudSpeakChunk(WindowTab* tab, const char* errMsg) {
         }
         rateLang = lang;
     } else {
+        if (generated && ReadAloudVoiceSkipsCjk(offline, edge)) {
+            int speakable = ReadAloudFirstSpeakable(tab->readAloudText, start, textLen);
+            if (speakable != start) {
+                logf("Read aloud: skipped %d bytes the voice cannot read\n", speakable - start);
+                start = speakable;
+            }
+        }
         int maxLen = firstGenerated ? kGeneratedReadAloudFirstChunkLen : kGeneratedReadAloudMaxChunkLen;
         if (edge && firstGenerated) {
             maxLen = kOnlineReadAloudFirstChunkLen;
@@ -15909,11 +15986,15 @@ static bool ReadAloudSpeakChunk(WindowTab* tab, const char* errMsg) {
     tab->readAloudChunkStart = start;
     tab->readAloudChunkEnd = end;
     // Bilingual mode can change voice/rate at the next boundary.
-    if (!IsSmartBilingualVoicePref() && end < textLen) {
-        int nextEnd = generated
-                          ? ReadAloudFindGeneratedChunkEnd(tab->readAloudText, end, kGeneratedReadAloudMaxChunkLen)
-                          : ReadAloudFindChunkEnd(tab->readAloudText, end, kReadAloudMaxChunkLen);
-        TempStr nextChunk = str::DupTemp(tab->readAloudText + end, (size_t)(nextEnd - end));
+    int nextStart = end;
+    if (generated && ReadAloudVoiceSkipsCjk(offline, edge)) {
+        nextStart = ReadAloudFirstSpeakable(tab->readAloudText, nextStart, textLen);
+    }
+    if (!IsSmartBilingualVoicePref() && nextStart < textLen) {
+        int nextEnd =
+            generated ? ReadAloudFindGeneratedChunkEnd(tab->readAloudText, nextStart, kGeneratedReadAloudMaxChunkLen)
+                      : ReadAloudFindChunkEnd(tab->readAloudText, nextStart, kReadAloudMaxChunkLen);
+        TempStr nextChunk = str::DupTemp(tab->readAloudText + nextStart, (size_t)(nextEnd - nextStart));
         if (generated) {
             TtsQueueNextGeneratedUtf8(nextChunk);
         } else {
@@ -16385,7 +16466,7 @@ static void StartOfflineVoiceInstall(HWND dialog, OfflineVoiceDialog* state, boo
         ofn.lpstrFile = source;
         ofn.nMaxFile = dimof(source);
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if (!GetOpenFileNameW(&ofn)) {
+        if (!AppGetOpenFileNameW(&ofn)) {
             return;
         }
     }
@@ -18765,6 +18846,10 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         case WM_TTS_EVENT:
             TtsProcessEvents();
 
+            if (gReadAloudSourceTab && TtsConsumeOfflineFallbackNotice()) {
+                ReadAloudShowNotif(gReadAloudSourceTab,
+                                   _TRA("Offline speech is unavailable. Reading with the default Windows SAPI voice."));
+            }
             if (TtsConsumeSynthesisFailure()) {
                 if (WindowTab* raTab = gReadAloudSourceTab) {
                     raTab->readAloudResumePos = raTab->readAloudHighlightBase + raTab->readAloudChunkStart;

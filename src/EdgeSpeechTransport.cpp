@@ -632,7 +632,12 @@ static EdgeSpeechTransportResult SynthesizeAzure(const char* text, float rate, H
         L"X-Microsoft-OutputFormat: audio-24khz-48kbitrate-mono-mp3\r\n"
         L"Ocp-Apim-Subscription-Key: ");
     headers.Append(key);
-    return PostSpeech(host.Get(), L"/cognitiveservices/v1", headers.Get(), body, cancel, response.mp3);
+    auto result = PostSpeech(host.Get(), L"/cognitiveservices/v1", headers.Get(), body, cancel, response.mp3);
+    // An empty 200 response, like the Edge and JoyInside turns without audio.
+    if (result.error == ERROR_INVALID_DATA && result.httpStatus == 200 && response.mp3.IsEmpty()) {
+        result.error = ERROR_NO_DATA;
+    }
+    return result;
 }
 
 struct JoySpeechJson : json::ValueVisitor {

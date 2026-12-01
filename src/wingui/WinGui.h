@@ -574,7 +574,6 @@ struct Splitter : Wnd {
     // parent and restore it when we're done
     bool parentClipsChildren = false;
     int grabOffsetX = 0;
-    bool addedCompositedStyle = false;
     bool finishingDrag = false;
     bool isMouseOver = false;
     bool mouseTracking = false;
@@ -727,6 +726,11 @@ struct TreeView : Wnd {
 TreeItem GetOrSelectTreeItemAtPos(ContextMenuEvent* args, POINT& pt);
 bool IsCustomTreeView(HWND hwnd);
 int CustomTreeViewContentRight(HWND hwnd);
+// Item prepaint result understood only by the custom tree view: the owner
+// draws the label at postpaint, so the default item paint leaves out the text.
+constexpr LRESULT kCustomTreeDrawSkipText = 0x00010000;
+// Renders a pending repaint off-screen so that the next WM_PAINT only copies pixels.
+void CustomTreeViewPrerender(HWND hwnd);
 
 //--- TabsCtrl
 

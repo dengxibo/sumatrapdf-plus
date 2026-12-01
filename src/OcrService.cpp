@@ -36,6 +36,7 @@
 #include "Selection.h"
 #include "SelectionToolbar.h"
 #include "Toolbar.h"
+#include "AppDialogTheme.h"
 
 #include "utils/Log.h"
 #include "utils/Timer.h"
@@ -173,7 +174,7 @@ bool OcrDocumentHasFileTextLayer(EngineBase* engine) {
         }
         int len = 0;
         const WCHAR* text = engine->GetTextForPage(pageNo, &len);
-        if (CountUsableChars(text) >= 20) {
+        if (CountUsableChars(text) >= 20 && !EngineMupdfPageTextIsUnreliable(engine, pageNo)) {
             return true;
         }
     }
@@ -251,7 +252,11 @@ bool OcrPageLooksScanned(EngineBase* engine, int pageNo) {
     }
     int len = 0;
     const WCHAR* text = engine->GetTextForPage(pageNo, &len);
-    return CountUsableChars(text) < 20;
+    if (CountUsableChars(text) < 20) {
+        return true;
+    }
+    // Born-digital but undecodable: glyphs only, no usable Unicode.
+    return EngineMupdfPageTextIsUnreliable(engine, pageNo);
 }
 
 // 1 = Fast/Hybrid, 2 = Balanced. Balanced satisfies Fast.
@@ -321,8 +326,71 @@ static void OcrShowQuietDone(HWND hwnd, const char* msg) {
     ShowOcrStatus(hwnd, msg, kOcrDoneTimeoutMs);
 }
 
+static bool gExplainedVcRuntime = false;
+
+#if defined(_M_ARM64)
+static constexpr const char* kVcRedistArch = "ARM64";
+static constexpr const char* kVcRedistUrl = "https://aka.ms/vs/17/release/vc_redist.arm64.exe";
+#elif defined(_M_IX86)
+static constexpr const char* kVcRedistArch = "x86";
+static constexpr const char* kVcRedistUrl = "https://aka.ms/vs/17/release/vc_redist.x86.exe";
+#else
+static constexpr const char* kVcRedistArch = "x64";
+static constexpr const char* kVcRedistUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
+#endif
+
+// onnxruntime.dll failed to load because the Visual C++ runtime is missing or
+// too old. Says so plainly and offers the download; returns false for any
+// other cause so callers keep their own message.
+static bool OcrExplainVcRuntimeProblem(HWND hwnd, bool always) {
+    OcrVcRuntimeProblem problem = OcrVcRuntimeProblemDetected();
+    if (problem == OcrVcRuntimeProblem::None) {
+        return false;
+    }
+    if (gExplainedVcRuntime && !always) {
+        return true;
+    }
+    gExplainedVcRuntime = true;
+    HWND parent = hwnd && IsWindow(hwnd) ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+    const char* content =
+        problem == OcrVcRuntimeProblem::Missing
+            ? _TRA("Text recognition (OCR) needs the Microsoft Visual C++ 2015-2022 Redistributable (%s), "
+                   "which is not installed on this computer.\n\nInstall it, then restart SumatraPDF.")
+            : _TRA("Text recognition (OCR) needs the Microsoft Visual C++ 2015-2022 Redistributable (%s). "
+                   "The version installed on this computer is too old.\n\nInstall the latest version, then "
+                   "restart SumatraPDF.");
+    TASKDIALOG_BUTTON buttons[2]{};
+    buttons[0].nButtonID = IDYES;
+    buttons[0].pszButtonText = ToWStrTemp(_TRA("Download Visual C++ Redistributable"));
+    buttons[1].nButtonID = IDCANCEL;
+    buttons[1].pszButtonText = ToWStrTemp(_TRA("Close"));
+    DWORD flags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT | TDF_POSITION_RELATIVE_TO_WINDOW;
+    if (trans::IsCurrLangRtl()) {
+        flags |= TDF_RTL_LAYOUT;
+    }
+    TASKDIALOGCONFIG config{};
+    config.cbSize = sizeof(config);
+    config.hwndParent = parent;
+    config.dwFlags = flags;
+    config.pszWindowTitle = L"SumatraPDF";
+    config.pszMainInstruction = ToWStrTemp(_TRA("OCR needs the Microsoft Visual C++ Redistributable"));
+    config.pszContent = ToWStrTemp(str::FormatTemp(content, kVcRedistArch));
+    config.pszMainIcon = TD_WARNING_ICON;
+    config.nDefaultButton = IDYES;
+    config.cButtons = dimof(buttons);
+    config.pButtons = buttons;
+    int pressed = 0;
+    if (AppTaskDialogIndirect(&config, &pressed, nullptr, nullptr) == S_OK && pressed == IDYES) {
+        SumatraLaunchBrowser(kVcRedistUrl);
+    }
+    return true;
+}
+
 void OcrNotifyMissingModels(HWND hwndCanvas, bool always) {
     if (!hwndCanvas) {
+        return;
+    }
+    if (OcrExplainVcRuntimeProblem(hwndCanvas, always)) {
         return;
     }
     if (!always && gWarnedMissingModels) {
@@ -2025,6 +2093,8 @@ static void OcrDumpPageTextCoords(int pageNo, const RectF& pageBox, const PageTe
     OcrWriteUtf8File(coordsPath, sb.Get());
 }
 
+static void PageTextFromUtf8(const PageTextUtf8& u, PageText* pt);
+
 static void BoxesToPageText(const Vec<OcrBox>& boxes, const u8* rgb, int imgW, int imgH, int stride,
                             const RectF& pageBox, PageText* pt, PageTextUtf8* utf8) {
     if (!pt || !utf8 || imgW < 1 || imgH < 1 || pageBox.IsEmpty()) {
@@ -2320,6 +2390,12 @@ static void BoxesToPageText(const Vec<OcrBox>& boxes, const u8* rgb, int imgW, i
     utf8->text = utf.StealData();
     utf8->len = (int)str::Len(utf8->text);
     utf8->coords = utfCoords.StealData();
+    PageTextFromUtf8(*utf8, pt);
+}
+
+static void PageTextFromUtf8(const PageTextUtf8& u, PageText* pt) {
+    const PageTextUtf8* utf8 = &u;
+    *pt = {};
     pt->text = ToWStr(utf8->text);
     pt->len = str::Leni(pt->text);
     if (pt->len > 0) {
@@ -2709,6 +2785,14 @@ bool OcrRecognizeEnginePage(EngineBase* engine, int pageNo, bool forceOcr, OcrOp
                     timing.textLayerMs = TimeSinceInMs(tText);
                     OcrDumpPageTextCoords(pageNo, pageBox, utf8);
                     FreeOcrBoxes(boxes);
+                    PageTextUtf8 merged{};
+                    // A rotated recognition is not in the native text's coordinate frame.
+                    if (usedRot == 0 && EngineMupdfMergeOcrPageText(engine, pageNo, utf8, &merged)) {
+                        FreePageText(&pt);
+                        FreePageTextUtf8(&utf8);
+                        utf8 = merged;
+                        PageTextFromUtf8(utf8, &pt);
+                    }
                     if (pt.text && pt.len > 0) {
                         engine->SetCachedPageText(pageNo, pt, utf8);
                         int storedRot = keepPage ? 0 : usedRot;
@@ -3059,6 +3143,9 @@ static void OcrShowPageFailed(HWND hwnd) {
         return;
     }
     HideOcrStatus(hwnd);
+    if (OcrExplainVcRuntimeProblem(hwnd, false)) {
+        return;
+    }
     const char* err = OcrLastError();
     if (err) {
         ShowWarningNotification(hwnd, str::FormatTemp("%s\n%s", _TRA("Could not recognize text on this page."), err),

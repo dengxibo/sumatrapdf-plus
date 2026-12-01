@@ -128,6 +128,7 @@ typedef struct {
     int skip_leading_ws;
     /* Current paragraph is a space-padded 落款 — right-align, no nbsp padding. */
     int signoff_emit;
+    fz_xml* centered_signoff_date;
     int preserve_roster_spaces;
     /* Extra padding-right (em) so a shorter 落款 line centers under a longer sibling. */
     float signoff_pad_em;
@@ -184,6 +185,8 @@ typedef struct {
     int para_seen_text;
     /* 0-based row while emitting a table cell; -1 outside tables. */
     int table_row;
+    float table_cell_left_pt;
+    float table_cell_right_pt;
     /* Word TOC right-tab leader. 0 = ordinary tab (four spaces). '.' / '-' / '_'. */
     int para_leader;
     float para_tab_pt;    /* right edge of the leader, from the left content edge */
@@ -2177,6 +2180,11 @@ static float word_text_width_pt(const char* s, float font_pt) {
     return w;
 }
 
+static const char* word_skip_signoff_padding(const char* text) {
+    while (*text == ' ' || word_utf8_eq(text, "\xc2\xa0")) text += *text == ' ' ? 1 : 2;
+    return text;
+}
+
 static void show_text(fz_context* ctx, fz_xml* top, doc_info* info) {
     fz_xml* pos = top;
     fz_xml* next;
@@ -2192,6 +2200,7 @@ static void show_text(fz_context* ctx, fz_xml* top, doc_info* info) {
 
     while (pos) {
         const char* text = fz_xml_text(pos);
+        if (text && info && top == info->centered_signoff_date) text = word_skip_signoff_padding(text);
         if (text && info && info->skip_leading_ws) {
             while (*text == ' ' || *text == '\t') text++;
             while (word_utf8_eq(text, "　")) text += 3;
@@ -3332,21 +3341,20 @@ static void emit_run(fz_context* ctx, fz_xml* r, doc_info* info) {
             if (marker && info && info->para_seen_text) fz_write_string(ctx, info->out, "<br/>\n");
 			show_text(ctx, n, info);
             if (info && mk && mk[0]) info->para_seen_text = 1;
-        } else if (fz_xml_is_tag(n, "br") || fz_xml_is_tag(n, "lineBreak")) {
+        } else if (fz_xml_is_tag(n, "br") || fz_xml_is_tag(n, "cr") || fz_xml_is_tag(n, "lineBreak")) {
             /* Soft wrap only. Page/column breaks are Word pagination — MuPDF reflows. */
             const char* bt = fz_xml_att_alt(n, "w:type", "type");
             if (bt && (!strcmp(bt, "page") || !strcmp(bt, "column")))
                 emit_page_break(ctx, info);
             else
-			fz_write_string(ctx, info->out, "<br/>\n");
+                fz_write_string(ctx, info->out, "<br/>\n");
         } else if (fz_xml_is_tag(n, "tab")) {
             if (info && info->para_leader)
                 emit_word_tab(ctx, info, r, n);
             else
                 fz_write_string(ctx, info->out, "&nbsp;&nbsp;&nbsp;&nbsp;");
-        }
-		else if (fz_xml_is_tag(n, "drawing"))
-			emit_drawing(ctx, n, info);
+        } else if (fz_xml_is_tag(n, "drawing"))
+            emit_drawing(ctx, n, info);
         else if (fz_xml_is_tag(n, "pict") || fz_xml_is_tag(n, "object"))
             emit_pict(ctx, n, info);
         else if (fz_xml_is_tag(n, "AlternateContent")) {
@@ -3428,6 +3436,44 @@ static int word_plain_looks_like_date_line(const char* plain) {
     if (strstr(s, "。") || strstr(s, "；") || strstr(s, "，") || strstr(s, "（") || strchr(s, '(')) return 0;
     glyphs = word_plain_glyph_count(s);
     return glyphs >= 4 && glyphs <= 20;
+}
+
+/* An indented signature followed by a manually padded date in the same paragraph. */
+static fz_xml* word_inline_signoff_date(fz_xml* p, float font_pt, float* signature_width) {
+    const char* signature = NULL;
+    fz_xml* date = NULL;
+    int line_break = 0;
+
+    for (fz_xml* r = fz_xml_down(p); r; r = fz_xml_next(r)) {
+        if (fz_xml_is_tag(r, "pPr")) continue;
+        if (!fz_xml_is_tag(r, "r")) return NULL;
+        for (fz_xml* n = fz_xml_down(r); n; n = fz_xml_next(n)) {
+            if (fz_xml_is_tag(n, "rPr")) continue;
+            if (!line_break && signature &&
+                (fz_xml_is_tag(n, "cr") || (fz_xml_is_tag(n, "br") && !fz_xml_att_alt(n, "w:type", "type")))) {
+                line_break = 1;
+                continue;
+            }
+            if (!fz_xml_is_tag(n, "t")) return NULL;
+            const char* text = fz_xml_text(fz_xml_down(n));
+            if (!text) return NULL;
+            if (!line_break) {
+                if (signature) return NULL;
+                signature = text;
+            } else {
+                if (date) return NULL;
+                const char* value = word_skip_signoff_padding(text);
+                size_t len = strlen(value);
+                if (value - text < 8 || *value < '0' || *value > '9' || !word_plain_looks_like_date_line(value) ||
+                    len < strlen("日") || strcmp(value + len - strlen("日"), "日"))
+                    return NULL;
+                date = n;
+            }
+        }
+    }
+    if (!date || word_plain_glyph_count(signature) > 32 || strstr(signature, "。")) return NULL;
+    *signature_width = word_text_width_pt(signature, font_pt);
+    return date;
 }
 
 /* Blank lines before 单位落款 + 日期 push the date onto the next page.
@@ -4029,15 +4075,14 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
         indent_em = 0;
         indent_pt = 0;
         hanging_pt = 0;
-        /* Header labels are optically centered with w:ind left, but a fixed
-         * margin-left does not stay centered once the cell is a percentage of
-         * the page. Center the first two rows (表头) unless jc is right
-         * (diagonal corner label). */
-        if (info->table_row >= 0 && info->table_row < 2 && !align) {
+        /* Some forms center header labels with an explicit left indent. */
+        if (info->table_row >= 0 && info->table_row < 2 && !align && left_pt > 0) {
             align = "center";
             left_pt = 0;
             right_pt = 0;
         }
+        left_pt += info->table_cell_left_pt;
+        right_pt += info->table_cell_right_pt;
     }
 
     if (heading_level >= 1 && heading_level <= 6) {
@@ -4220,6 +4265,21 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
         }
     }
 
+    if (info && !info->in_table && !signoff && align && !strcmp(align, "left") && indent_pt >= 48 && indent_em == 0 &&
+        hanging_pt == 0 && info->run_default_font_pt > 0.5f) {
+        float width = 0;
+        fz_xml* date = word_inline_signoff_date(p, info->run_default_font_pt, &width);
+        float remaining = info->page_content_pt - left_pt - indent_pt - width - right_pt;
+        if (date && width > 0 && remaining >= 0) {
+            /* Keep the midpoint of the indented signature and give both lines room to fit. */
+            float extra = fz_min(remaining, info->run_default_font_pt);
+            left_pt += indent_pt - extra;
+            right_pt += remaining - extra;
+            indent_pt = 0;
+            align = "center";
+            info->centered_signoff_date = date;
+        }
+    }
     style_css[0] = 0;
     style_n = word_rule_css(info, p, style_css, sizeof style_css);
     if (style_n && align && !strcmp(align, "right")) left_pt = 0;
@@ -4240,7 +4300,7 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             style_n += fz_snprintf(style_css + style_n, (int)sizeof style_css - style_n,
                                    "%sfont-size:1em;font-weight:normal", style_n ? ";" : "");
     }
-	if (align)
+        if (align)
         style_n += fz_snprintf(style_css + style_n, (int)sizeof style_css - style_n, "%stext-align:%s",
                                style_n ? ";" : "", align);
     if (signoff && info && info->signoff_pad_em > 0.01f)
@@ -4347,6 +4407,7 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
     word_end_para_leader(info);
     if (info && info->in_paragraph > 0) info->in_paragraph--;
     if (info) {
+        info->centered_signoff_date = NULL;
         info->run_default_font_pt = 0;
         info->force_run_font_pt = 0;
         info->preserve_roster_spaces = 0;
@@ -4666,6 +4727,21 @@ static int word_vmerge_rowspan(fz_xml* start_tr, int col) {
     return span;
 }
 
+/* Cell margins override row exceptions and table defaults, one edge at a time. */
+static float word_cell_margin_pt(fz_xml* cell, fz_xml* row, fz_xml* table, const char* edge, const char* logical_edge) {
+    fz_xml* margins[] = {cell, row, table};
+    for (int i = 0; i < 3; i++) {
+        fz_xml* margin = fz_xml_find_down(margins[i], logical_edge);
+        if (!margin) margin = fz_xml_find_down(margins[i], edge);
+        if (!margin) continue;
+        const char* type = fz_xml_att_alt(margin, "w:type", "type");
+        if (type && !strcmp(type, "nil")) return 0;
+        const char* width = fz_xml_att_alt(margin, "w:w", "w");
+        if (width && (!type || !strcmp(type, "dxa"))) return fz_max(0, word_measure_twips(width)) / 20.0f;
+    }
+    return 0;
+}
+
 static void emit_table_cell(fz_context* ctx, fz_xml* tc, doc_info* info, int rowspan, int colspan, int col, int row_i,
                             int n_rows, int n_cols, const word_tbl_border_set* table_b, const int* grid_w, int ngrid,
                             int grid_sum, float row_min_height_pt) {
@@ -4677,6 +4753,8 @@ static void emit_table_cell(fz_context* ctx, fz_xml* tc, doc_info* info, int row
     int vertical = 0;
     int saved_vertical = 0;
     int saved_row = -1;
+    float saved_left = 0;
+    float saved_right = 0;
     const char* valign = NULL;
     char style_css[448];
     word_border_edge top, right, bottom, left;
@@ -4730,23 +4808,35 @@ static void emit_table_cell(fz_context* ctx, fz_xml* tc, doc_info* info, int row
     if (style_css[0]) fz_write_printf(ctx, info->out, " style=\"%s\"", style_css);
     fz_write_string(ctx, info->out, ">");
     if (info) {
+        fz_xml* tr = fz_xml_up(tc);
+        fz_xml* tbl = fz_xml_up(tr);
+        fz_xml* cell_mar = fz_xml_find_down(tcpr, "tcMar");
+        fz_xml* row_mar = fz_xml_find_down(fz_xml_find_down(tr, "tblPrEx"), "tblCellMar");
+        fz_xml* table_mar = fz_xml_find_down(fz_xml_find_down(tbl, "tblPr"), "tblCellMar");
         saved_vertical = info->emit_vertical_breaks;
         saved_row = info->table_row;
+        saved_left = info->table_cell_left_pt;
+        saved_right = info->table_cell_right_pt;
         info->emit_vertical_breaks = vertical;
         info->table_row = row_i;
+        /* Apply the inset to text without adding it to percentage-based column widths. */
+        info->table_cell_left_pt = word_cell_margin_pt(cell_mar, row_mar, table_mar, "left", "start");
+        info->table_cell_right_pt = word_cell_margin_pt(cell_mar, row_mar, table_mar, "right", "end");
     }
     for (n = fz_xml_down(tc); n; n = fz_xml_next(n)) {
         if (fz_xml_is_tag(n, "tcPr")) continue;
-		if (fz_xml_is_tag(n, "p"))
-			emit_paragraph(ctx, n, info);
-		else if (fz_xml_is_tag(n, "tbl"))
-			emit_table(ctx, n, info);
-	}
+        if (fz_xml_is_tag(n, "p"))
+            emit_paragraph(ctx, n, info);
+        else if (fz_xml_is_tag(n, "tbl"))
+            emit_table(ctx, n, info);
+    }
     if (info) {
         info->emit_vertical_breaks = saved_vertical;
         info->table_row = saved_row;
-	}
-	fz_write_string(ctx, info->out, "</td>");
+        info->table_cell_left_pt = saved_left;
+        info->table_cell_right_pt = saved_right;
+    }
+    fz_write_string(ctx, info->out, "</td>");
 }
 
 /* Word w:trHeight (twips). hRule atLeast/exact → pt floor for the row. */

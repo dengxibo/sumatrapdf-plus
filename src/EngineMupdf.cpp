@@ -1701,6 +1701,107 @@ static char* FzTextPageToUtf8(fz_stext_page* text, Rect** coordsOut, bool glyphB
     return content.StealData();
 }
 
+static bool StextCharIsUnreliable(fz_stext_char* c) {
+    // U+FFFD: the font maps the glyph to nothing at all (e.g. Identity-H
+    // with no ToUnicode and an unknown collection).
+    return c->c == 0xFFFD || (c->font && fz_font_flags(c->font)->unreliable_unicode);
+}
+
+struct OcrRune {
+    int cp;
+    Rect r;
+    bool used;
+};
+
+// Like FzTextPageToUtf8, but every run of undecodable glyphs is replaced by
+// the OCR runes centered inside it. Decodable text (Latin, code, digits) keeps
+// its exact characters, spacing and positions.
+static char* FzTextPageToUtf8WithOcr(fz_stext_page* text, const PageTextUtf8& ocr, Rect** coordsOut) {
+    Vec<OcrRune> runes;
+    for (int idx = 0; idx < ocr.len;) {
+        int before = idx;
+        int cp = Utf8CodepointNext(ocr.text, ocr.len, idx);
+        if (idx <= before) {
+            break;
+        }
+        Rect r = ocr.coords[before];
+        if (cp > 32 && !str::IsWs((WCHAR)cp) && !r.IsEmpty()) {
+            runes.Append({cp, r, false});
+        }
+    }
+
+    StrBuilder content;
+    Vec<Rect> rects;
+    Vec<fz_stext_line*> lines;
+    CollectStextTextLines(text, lines);
+    float gapMed = StextMedianGap(lines);
+    // OCR runes over decodable glyphs duplicate native text ("worldd").
+    for (fz_stext_line* line : lines) {
+        for (fz_stext_char* c = line->first_char; c; c = c->next) {
+            if (StextCharIsUnreliable(c) || RuneIsWhitespace(c->c)) {
+                continue;
+            }
+            Rect r = SelectionRectFromChar(line, c, true);
+            for (OcrRune& o : runes) {
+                if (!o.used && r.Contains(Point(o.r.x + o.r.dx / 2, o.r.y + o.r.dy / 2))) {
+                    o.used = true;
+                }
+            }
+        }
+    }
+    Vec<int> matched;
+    for (size_t i = 0; i < lines.size(); i++) {
+        fz_stext_line* line = lines[i];
+        for (fz_stext_char* c = line->first_char; c;) {
+            if (!StextCharIsUnreliable(c)) {
+                AddCharUtf8(line, c, content, rects, true);
+                c = c->next;
+                continue;
+            }
+            Rect run = SelectionRectFromChar(line, c, true);
+            for (c = c->next; c && StextCharIsUnreliable(c); c = c->next) {
+                run = run.Union(SelectionRectFromChar(line, c, true));
+            }
+            // OCR boxes are calibrated to ink, native boxes to font metrics: the
+            // cross-axis drift is larger than the along-line one.
+            int em = line->wmode ? run.dx : run.dy;
+            if (line->wmode) {
+                run.Inflate(em / 4, em / 8);
+            } else {
+                run.Inflate(em / 8, em / 4);
+            }
+            matched.Reset();
+            for (int k = 0; k < runes.Size(); k++) {
+                OcrRune& o = runes[k];
+                if (!o.used && run.Contains(Point(o.r.x + o.r.dx / 2, o.r.y + o.r.dy / 2))) {
+                    o.used = true;
+                    matched.Append(k);
+                }
+            }
+            std::sort(matched.begin(), matched.end(), [&](int a, int b) {
+                return line->wmode ? runes[a].r.y < runes[b].r.y : runes[a].r.x < runes[b].r.x;
+            });
+            for (int k : matched) {
+                char buf[4];
+                int n = fz_runetochar(buf, runes[k].cp);
+                content.Append(buf, (size_t)n);
+                for (int j = 0; j < n; j++) {
+                    rects.Append(runes[k].r);
+                }
+            }
+        }
+        if (i + 1 < lines.size()) {
+            AddLineSepUtf8(content, rects, StextJoinSepUtf8(line, lines[i + 1], gapMed));
+        }
+    }
+    ReportIf(content.size() != rects.size());
+    AlignVerticalGlyphRects(rects, lines);
+    if (coordsOut) {
+        *coordsOut = rects.StealData();
+    }
+    return content.StealData();
+}
+
 static bool ShouldJoinEpubLayoutLines(fz_stext_line* a, fz_stext_line* b, float gapMed) {
     // Without source information, require two successive rows in the same
     // text column. A table row or a jump to another column must stay separate.
@@ -3960,10 +4061,6 @@ static ByteSlice TxtFileToHTML(const char* path) {
     d.Append(R"(<html>
     <head>
 <style>
-    html, body {
-        background-color: #f7f3e8;
-        color: #333333;
-    }
     pre {
         white-space: pre-wrap;
     }
@@ -8401,7 +8498,7 @@ TocTree* EngineMupdf::GetToc() {
             return nullptr;
         }
         ScopedCritSec docScope(&docLock);
-        if (!pdf_has_permission(Ctx(), pdfdoc, (fz_permission)PDF_PERM_MODIFY)) {
+        if (!pdf_has_permission(Ctx(), pdfdoc, FZ_PERMISSION_EDIT)) {
             return nullptr;
         }
         TocItem* realRoot = new TocItem();
@@ -13080,6 +13177,110 @@ bool EngineMupdfCollectPageLines(EngineBase* engine, int pageNo, Vec<EngineMupdf
     return linesOut.Size() > 0;
 }
 
+static bool StextTextIsUnreliable(fz_stext_page* stext);
+
+bool EngineMupdfPageTextIsUnreliable(EngineBase* engine, int pageNo) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc) {
+        return false;
+    }
+    pageNo = MapJoinDisplayPageNo(e, pageNo);
+    if (pageNo < 1) {
+        return false;
+    }
+    bool reflowLoading = InterlockedCompareExchange(&e->reflowableLoadingInProgress, 0, 0) != 0;
+    ReflowUiDocLock docGuard(e, reflowLoading, true);
+    ReflowRenderLock renderGuard(e, reflowLoading);
+    FzPageInfo* pageInfo = e->GetFzPageInfo(pageNo, true);
+    if (!pageInfo || !pageInfo->page) {
+        return false;
+    }
+    auto ctx = e->Ctx();
+    if (!pageInfo->searchStext) {
+        fz_stext_page* stext = nullptr;
+        fz_var(stext);
+        fz_stext_options opts = NewTextPageOptions();
+        fz_try(ctx) {
+            stext = fz_new_stext_page_from_page(ctx, pageInfo->page, &opts);
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+        }
+        pageInfo->searchStext = stext;
+    }
+    return StextTextIsUnreliable(pageInfo->searchStext);
+}
+
+bool EngineMupdfMergeOcrPageText(EngineBase* engine, int pageNo, const PageTextUtf8& ocr, PageTextUtf8* out) {
+    *out = {};
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc || !ocr.text || !ocr.coords || ocr.len <= 0) {
+        return false;
+    }
+    pageNo = MapJoinDisplayPageNo(e, pageNo);
+    if (pageNo < 1) {
+        return false;
+    }
+    bool reflowLoading = InterlockedCompareExchange(&e->reflowableLoadingInProgress, 0, 0) != 0;
+    ReflowUiDocLock docGuard(e, reflowLoading, true);
+    ReflowRenderLock renderGuard(e, reflowLoading);
+    FzPageInfo* pageInfo = e->GetFzPageInfo(pageNo, true);
+    if (!pageInfo || !pageInfo->page) {
+        return false;
+    }
+    if (!pageInfo->searchStext) {
+        auto ctx = e->Ctx();
+        fz_stext_page* stext = nullptr;
+        fz_var(stext);
+        fz_stext_options opts = NewTextPageOptions();
+        fz_try(ctx) {
+            stext = fz_new_stext_page_from_page(ctx, pageInfo->page, &opts);
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+        }
+        pageInfo->searchStext = stext;
+    }
+    if (!StextTextIsUnreliable(pageInfo->searchStext)) {
+        return false;
+    }
+    out->text = FzTextPageToUtf8WithOcr(pageInfo->searchStext, ocr, &out->coords);
+    out->len = str::Leni(out->text);
+    if (out->len == 0) {
+        FreePageTextUtf8(out);
+        return false;
+    }
+    return true;
+}
+
+static bool StextTextIsUnreliable(fz_stext_page* stext) {
+    if (!stext) {
+        return false;
+    }
+    int nGlyphs = 0;
+    int nUnreliable = 0;
+    for (fz_stext_block* block = stext->first_block; block; block = block->next) {
+        if (block->type != FZ_STEXT_BLOCK_TEXT) {
+            continue;
+        }
+        for (fz_stext_line* line = block->u.t.first_line; line; line = line->next) {
+            for (fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
+                if (ch->c <= 0x20 || ch->c == 0x3000) {
+                    continue;
+                }
+                nGlyphs++;
+                if (StextCharIsUnreliable(ch)) {
+                    nUnreliable++;
+                }
+            }
+        }
+    }
+    // Code listings in a decodable font dilute the ratio: a page with 900 code
+    // chars and 120 undecodable CJK chars still has whole paragraphs that can't
+    // be copied. Stray symbol glyphs in ordinary documents stay well below 1/8.
+    return nUnreliable >= 20 && nUnreliable * 8 >= nGlyphs;
+}
+
 static void pdf_extract_fonts(fz_context* ctx, pdf_obj* res, Vec<pdf_obj*>& fontList, Vec<pdf_obj*>& resList) {
     if (!res || pdf_mark_obj(ctx, res)) {
         return;
@@ -14481,7 +14682,7 @@ bool EngineMupdfCanEditPdfToc(EngineBase* engine) {
         return false;
     }
     ScopedCritSec scope(&e->docLock);
-    return pdf_has_permission(e->Ctx(), e->pdfdoc, (fz_permission)PDF_PERM_MODIFY) != 0;
+    return pdf_has_permission(e->Ctx(), e->pdfdoc, FZ_PERMISSION_EDIT) != 0;
 }
 
 bool EngineMupdfCanEditToc(EngineBase* engine) {
@@ -15599,6 +15800,84 @@ static void StripExistingPdfText(fz_context* ctx, pdf_document* doc, int pageInd
     }
 }
 
+static bool PdfPageTextIsUnreliable(fz_context* ctx, pdf_document* doc, int pageIndex) {
+    pdf_page* page = nullptr;
+    fz_stext_page* text = nullptr;
+    bool res = false;
+    fz_var(page);
+    fz_var(text);
+    fz_try(ctx) {
+        page = pdf_load_page(ctx, doc, pageIndex);
+        auto opts = NewTextPageOptions(0);
+        text = fz_new_stext_page_from_page(ctx, &page->super, &opts);
+        res = StextTextIsUnreliable(text);
+    }
+    fz_always(ctx) {
+        fz_drop_stext_page(ctx, text);
+        fz_drop_page(ctx, page ? &page->super : nullptr);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+    return res;
+}
+
+static pdf_obj* NewContentStream(fz_context* ctx, pdf_document* doc, const char* s) {
+    fz_buffer* buf = fz_new_buffer_from_copied_data(ctx, (const unsigned char*)s, strlen(s));
+    pdf_obj* stm = nullptr;
+    fz_try(ctx) {
+        stm = pdf_add_new_dict(ctx, doc, 0);
+        pdf_update_stream(ctx, doc, stm, buf, 0);
+    }
+    fz_always(ctx) {
+        fz_drop_buffer(ctx, buf);
+    }
+    fz_catch(ctx) {
+        pdf_drop_obj(ctx, stm);
+        fz_rethrow(ctx);
+    }
+    return stm;
+}
+
+// Born-digital pages whose fonts have no usable Unicode: stripping the text
+// would erase the visible glyphs, so keep them painted but give them an empty
+// ActualText. Extractors (MuPDF, Acrobat, pdf.js) then take only the OCR layer.
+static void HidePdfPageText(fz_context* ctx, pdf_document* doc, int pageIndex) {
+    pdf_obj* pageobj = pdf_lookup_page_obj(ctx, doc, pageIndex);
+    pdf_obj* contents = pageobj ? pdf_dict_get(ctx, pageobj, PDF_NAME(Contents)) : nullptr;
+    if (!contents) {
+        return;
+    }
+    pdf_obj* pre = NewContentStream(ctx, doc, "/Span <</ActualText ()>> BDC\nq\n");
+    pdf_obj* post = nullptr;
+    pdf_obj* arr = nullptr;
+    fz_var(post);
+    fz_var(arr);
+    fz_try(ctx) {
+        post = NewContentStream(ctx, doc, "\nQ\nEMC\n");
+        arr = pdf_new_array(ctx, doc, 4);
+        pdf_array_push(ctx, arr, pre);
+        if (pdf_is_array(ctx, contents)) {
+            int n = pdf_array_len(ctx, contents);
+            for (int i = 0; i < n; i++) {
+                pdf_array_push(ctx, arr, pdf_array_get(ctx, contents, i));
+            }
+        } else {
+            pdf_array_push(ctx, arr, contents);
+        }
+        pdf_array_push(ctx, arr, post);
+        pdf_dict_put(ctx, pageobj, PDF_NAME(Contents), arr);
+    }
+    fz_always(ctx) {
+        pdf_drop_obj(ctx, arr);
+        pdf_drop_obj(ctx, post);
+        pdf_drop_obj(ctx, pre);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
 static bool AppendOcrTextLayer(fz_context* ctx, pdf_document* doc, pdf_obj* fontObj, int pageIndex, const char* text,
                                const Rect* coords, int len, bool visible) {
     if (!text || !coords || len <= 0) {
@@ -16682,6 +16961,9 @@ bool EngineMupdfSaveSearchablePdf(EngineBase* engine, const char* destPath, char
                 StripExistingPdfText(ctx, doc, p.pageNo - 1);
             } else if (!PdfPageHasExtractableText(ctx, doc, p.pageNo - 1)) {
                 // A scan can be split across several images or have wide margins.
+                p.writeLayer = true;
+            } else if (PdfPageTextIsUnreliable(ctx, doc, p.pageNo - 1)) {
+                HidePdfPageText(ctx, doc, p.pageNo - 1);
                 p.writeLayer = true;
             }
             anyLayer |= p.writeLayer;

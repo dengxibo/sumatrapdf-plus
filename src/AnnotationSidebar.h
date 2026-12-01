@@ -2,9 +2,9 @@
 
 #include "SvgIcons.h"
 
-// After the inspector lays out, sit the reset button on the dropdown chevron.
+// Align horizontally with the first appearance dropdown after layout.
 inline void PlaceAnnotResetButton(HWND button) {
-    if (!button || !IsWindow(button) || !IsWindowVisible(button)) {
+    if (!button || !IsWindow(button) || !IsWindowStyleSet(button, WS_VISIBLE)) {
         return;
     }
     HWND parent = GetParent(button);
@@ -14,7 +14,7 @@ inline void PlaceAnnotResetButton(HWND button) {
     HWND combo = nullptr;
     int bestY = 0x7fffffff;
     for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
-        if (child == button || !IsWindowVisible(child)) {
+        if (child == button || !IsWindowStyleSet(child, WS_VISIBLE)) {
             continue;
         }
         WCHAR cls[32]{};
@@ -45,11 +45,10 @@ inline void PlaceAnnotResetButton(HWND button) {
     int bw = wr.right - wr.left;
     int bh = wr.bottom - wr.top;
     int x = center.x - bw / 2 - 7;
-    int y = wr.top + 11;
-    if (x != wr.left || y != wr.top) {
+    if (x != wr.left) {
         // The layout pass just parked the button. Move it without copying bits
         // or painting; the inspector redraws once at the final position.
-        SetWindowPos(button, nullptr, x, y, bw, bh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS);
+        SetWindowPos(button, nullptr, x, wr.top, bw, bh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS);
     }
 }
 

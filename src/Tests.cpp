@@ -22,6 +22,7 @@
 #include "AppDialogTheme.h"
 #include "DocProperties.h"
 #include "DocController.h"
+#include "ChmModel.h"
 #include "EngineBase.h"
 #include "EngineAll.h"
 #include "GlobalPrefs.h"
@@ -47,6 +48,7 @@
 #include "Translations.h"
 #include "Commands.h"
 #include "ExtractPdfToc.h"
+#include "OcrOnnx.h"
 #include "OcrService.h"
 #include "PrintedTocModel.h"
 #include "TocCalib.h"
@@ -1466,7 +1468,7 @@ static bool TestOcrImageLinks(const Flags& flags, const char* reportPath) {
     return passed;
 }
 
-static bool TestEbookFontModes(const char* reportPath) {
+static bool TestEbookFontModes(const Flags& flags, const char* reportPath) {
     FILE* report = fopen(reportPath, "w");
     if (!report) return false;
     defer {
@@ -1477,57 +1479,287 @@ static bool TestEbookFontModes(const char* reportPath) {
         fprintf(report, "%s: %s\n", label, condition ? "PASS" : "FAIL");
         ok = condition && ok;
     };
-    const char* book = "C:\\ebook-font-mode-test.epub";
+    const char* book = "C:\\ebook-font-mode-test.mobi";
     FileState* fs = gFileHistory.MarkFileLoaded(book);
     check(GetDefaultEbookDisplayMode(book) == DisplayMode::ContinuousFacing, "new ebook defaults to facing");
-    check(GetEffectiveEbookFontSizePt(book) == 17.f, "new facing default 17 pt");
-    bool epubOverride = gGlobalPrefs->eBookUI.openEpubInContinuousFacing;
+    float configuredSize = gGlobalPrefs->eBookUI.defaultFontSize;
+    float defaultSize = configuredSize > 0.f ? configuredSize : kDefaultEbookReaderFontSizePt;
+    check(GetEffectiveEbookFontSizePt(book) == defaultSize,
+          str::FormatTemp("new ebook uses the shared default %.1f pt", defaultSize));
+    bool facingOverride = gGlobalPrefs->eBookUI.openEpubInContinuousFacing;
     DisplayMode defaultMode = gGlobalPrefs->defaultDisplayModeEnum;
-    gGlobalPrefs->eBookUI.openEpubInContinuousFacing = false;
     gGlobalPrefs->defaultDisplayModeEnum = DisplayMode::SinglePage;
-    check(GetDefaultEbookDisplayMode(book) == DisplayMode::SinglePage, "EPUB can follow the global layout");
-    check(GetEffectiveEbookFontSizePt(book) == 11.f, "new EPUB uses the global layout's single-page font size");
-    check(GetDefaultEbookDisplayMode("example.mobi") == DisplayMode::ContinuousFacing, "MOBI default is unchanged");
+    const char* books[] = {"book.epub", "book.MOBI", "book.azw",  "book.azw1",    "book.azw3", "book.prc", "book.fb2",
+                           "book.fb2z", "book.fbz",  "book.zfb2", "book.fb2.zip", "book.pdb",  "book.txt"};
+    for (const char* path : books) {
+        gGlobalPrefs->eBookUI.openEpubInContinuousFacing = true;
+        check(GetDefaultEbookDisplayMode(path) == DisplayMode::ContinuousFacing,
+              str::FormatTemp("%s opens in continuous facing with the option on", path));
+        gGlobalPrefs->eBookUI.openEpubInContinuousFacing = false;
+        check(GetDefaultEbookDisplayMode(path) == DisplayMode::SinglePage &&
+                  GetEffectiveEbookFontSizePt(path) == defaultSize,
+              str::FormatTemp("%s follows the global layout and keeps the shared size with the option off", path));
+    }
     gGlobalPrefs->defaultDisplayModeEnum = defaultMode;
-    gGlobalPrefs->eBookUI.openEpubInContinuousFacing = epubOverride;
-    SetEbookFontDisplayMode(book, DisplayMode::Continuous);
-    check(GetEffectiveEbookFontSizePt(book) == 11.f, "single default 11 pt");
-    check(AdjustEbookFontSize(1, book) && fs->ebookSinglePageFontSize == 13.f, "single adjustment saved to book");
-    SetEbookFontDisplayMode(book, DisplayMode::Facing);
-    check(GetEffectiveEbookFontSizePt(book) == 17.f, "single adjustment leaves facing default alone");
-    check(AdjustEbookFontSize(1, book) && fs->ebookFacingFontSize == 19.f, "facing adjustment saved to book");
-    SetEbookFontDisplayMode(book, DisplayMode::SinglePage);
-    check(GetEffectiveEbookFontSizePt(book) == 13.f, "switch restores single override");
+    gGlobalPrefs->eBookUI.openEpubInContinuousFacing = facingOverride;
+    int direction = defaultSize < kEbookFontSizeMaxPt ? 1 : -1;
+    float adjustedSize =
+        limitValue(defaultSize + direction * kEbookFontSizeStepPt, kEbookFontSizeMinPt, kEbookFontSizeMaxPt);
+    check(AdjustEbookFontSize(direction, book) && fs->ebookFontSize == adjustedSize, "MOBI stores a shared size");
     str::ReplaceWithCopy(&fs->displayMode, "continuous");
     ApplyEbookFontSettingsFromPrefs();
-    check(GetEffectiveEbookFontSizePt(book) == 13.f, "reload restores single override and mode");
-    SetEbookFontDisplayMode(book, DisplayMode::ContinuousBookView);
-    check(GetEffectiveEbookFontSizePt(book) == 19.f, "book view shares facing override");
-    check(ResetEbookFontSize(book) && GetEffectiveEbookFontSizePt(book) == 17.f, "reset facing to facing default");
-    SetEbookFontDisplayMode(book, DisplayMode::Continuous);
-    check(GetEffectiveEbookFontSizePt(book) == 13.f, "reset facing preserves single override");
+    check(GetEffectiveEbookFontSizePt(book) == adjustedSize,
+          "MOBI retains the shared size when reopened in single view");
     for (int n = 0; n < 30; n++) AdjustEbookFontSize(-1, book);
     check(GetEffectiveEbookFontSizePt(book) == 8.f && !CanDecreaseEbookFontSize(book),
           "minimum 8 pt, including partial step");
     for (int n = 0; n < 30; n++) AdjustEbookFontSize(1, book);
     check(GetEffectiveEbookFontSizePt(book) == 32.f && !CanIncreaseEbookFontSize(book), "maximum 32 pt");
-    check(GetEffectiveEbookFontSizePt("C:\\another-book.epub") == 17.f, "different book keeps defaults");
-    fs->ebookSinglePageFontSize = 0.f;
-    fs->ebookFacingFontSize = 0.f;
-    fs->ebookFontSize = 15.f;
-    str::ReplaceWithCopy(&fs->displayMode, "continuous facing");
-    ApplyEbookFontSettingsFromPrefs();
-    check(GetEffectiveEbookFontSizePt(book) == 15.f && fs->ebookFontSize == 0.f,
-          "legacy override migrates to saved mode");
-    SetEbookFontDisplayMode(book, DisplayMode::Continuous);
-    check(GetEffectiveEbookFontSizePt(book) == 11.f, "legacy facing override leaves single default alone");
+
+    const char* sharedBooks[] = {"C:\\ebook-shared-size-test.epub", "C:\\ebook-shared-size-test.mobi",
+                                 "C:\\ebook-shared-size-test.AZW", "C:\\ebook-shared-size-test.azw3"};
+    for (const char* path : sharedBooks) {
+        FileState* state = gFileHistory.MarkFileLoaded(path);
+        state->ebookFontSize = 0.f;
+        state->ebookFacingFontSize = 18.f;
+        state->ebookSinglePageFontSize = 14.f;
+        state->epubLineSpacing = 2;
+        str::ReplaceWithCopy(&state->displayMode, "single page");
+        ApplyEbookFontSettingsFromPrefs();
+        check(
+            state->ebookFontSize == 14.f && state->ebookFacingFontSize == 0.f && state->ebookSinglePageFontSize == 0.f,
+            str::FormatTemp("%s migrates the remembered size", path));
+        str::ReplaceWithCopy(&state->displayMode, "continuous facing");
+        ApplyEbookFontSettingsFromPrefs();
+        check(GetEffectiveEbookFontSizePt(path) == 14.f && GetEpubParagraphLayout(path).lineSpacing == 2,
+              str::FormatTemp("%s retains its migrated size and paragraph layout after a view change", path));
+        check(ResetEbookFontSize(path), str::FormatTemp("%s resets the shared override", path));
+        ApplyEbookFontSettingsFromPrefs();
+        check(GetEffectiveEbookFontSizePt(path) == defaultSize,
+              str::FormatTemp("%s reset survives reloading preferences", path));
+    }
     SaveSettings();
+    SetTheme("Light-Warm");
+    for (const char* path : flags.fileNames) {
+        for (auto mode : {PdfDocumentColorMode::Auto, PdfDocumentColorMode::Black, PdfDocumentColorMode::Light}) {
+            SetPdfDocumentColorMode(mode);
+            EngineBase* engine = CreateEngineFromFile(path, nullptr, true);
+            COLORREF expected = RGB(255, 255, 255);
+            if (mode != PdfDocumentColorMode::Light) expected = ThemeWarmPageBackgroundColor();
+            COLORREF pixel = CLR_INVALID;
+            if (engine && engine->PageCount() > 0) {
+                DarkModeProfile profile;
+                BuildViewDarkModeProfile(engine, &profile);
+                RenderPageArgs args(1, 1.f, 0);
+                if (profile.mode != PageColorMode::Normal) args.darkProfile = &profile;
+                RenderedBitmap* bitmap = engine->RenderPage(args);
+                if (bitmap) {
+                    // Reflowable MuPDF pages receive their warm tint in the render cache.
+                    if (args.darkProfile && DarkModeProfileUsesLegacyPostProcess(&profile)) {
+                        UpdateBitmapColors(bitmap->GetBitmap(), profile.foreground, profile.pageBackground,
+                                           profile.linkColor);
+                    }
+                    HDC dc = CreateCompatibleDC(nullptr);
+                    HGDIOBJ old = SelectObject(dc, bitmap->GetBitmap());
+                    Size size = bitmap->GetSize();
+                    pixel = GetPixel(dc, size.dx - 3, size.dy - 3);
+                    SelectObject(dc, old);
+                    DeleteDC(dc);
+                    delete bitmap;
+                }
+            }
+            check(pixel == expected,
+                  str::FormatTemp("%s mode %d paper 0x%06x expected 0x%06x (%s)", path, (int)mode, (unsigned)pixel,
+                                  (unsigned)expected, engine ? engine->kind : "no engine"));
+            SafeEngineRelease(&engine);
+        }
+    }
     return ok;
 }
 
+// Born-digital PDFs whose fonts have glyphs but no usable Unicode (no ToUnicode,
+// glyph-id CIDs / 8-bit CJK subsets) must go through Auto OCR like scans do.
+// A "control" file has a correct ToUnicode and must keep its own text.
+static bool TestGlyphOnlyAutoOcr(const Flags& flags, const char* reportPath) {
+    FILE* report = fopen(reportPath, "wb");
+    if (!report) return false;
+    // Probe mode: just report which of the first pages of arbitrary PDFs are
+    // classified unreliable, to catch false positives on ordinary documents.
+    const char* probeEnv = getenv("SUMATRA_TEST_GLYPH_ONLY_PROBE");
+    bool probe = probeEnv != nullptr;
+    int probePages = probe ? std::max(atoi(probeEnv), 5) : 0;
+    const char* pageEnv = getenv("SUMATRA_TEST_GLYPH_ONLY_PAGE");
+    int pageNo = pageEnv ? std::max(atoi(pageEnv), 1) : 1;
+    bool ok = true;
+    for (const char* path : flags.fileNames) {
+        EngineBase* engine = CreateEngineFromFile(path, nullptr, true);
+        if (!engine) {
+            fprintf(report, "FAIL %s: cannot open\n", path);
+            ok = false;
+            continue;
+        }
+        if (probe) {
+            int n = std::min(engine->PageCount(), probePages);
+            fprintf(report, "%s:", path);
+            for (int p = 1; p <= n; p++) {
+                fprintf(report, " %d", EngineMupdfPageTextIsUnreliable(engine, p) ? 1 : 0);
+            }
+            fprintf(report, "\n");
+            SafeEngineRelease(&engine);
+            continue;
+        }
+        bool control = str::ContainsI(path, "control");
+        bool unreliable = EngineMupdfPageTextIsUnreliable(engine, pageNo);
+        bool looksScanned = OcrPageLooksScanned(engine, pageNo);
+        bool ocrRan = false;
+        if (looksScanned && OcrModelsAvailable()) {
+            ocrRan = OcrRecognizeEnginePage(engine, pageNo, false, OcrOperation::Auto);
+        }
+        int len = 0;
+        const WCHAR* text = engine->GetTextForPage(pageNo, &len);
+        if (const char* savePath = getenv("SUMATRA_TEST_GLYPH_ONLY_SAVE"); savePath && ocrRan) {
+            char* err = nullptr;
+            bool saved = EngineMupdfSaveSearchablePdf(engine, savePath, &err);
+            fprintf(report, "  saved=%d err=%s\n", saved, err ? err : "");
+            str::Free(err);
+        }
+        const WCHAR* expect = _wgetenv(L"SUMATRA_TEST_GLYPH_ONLY_EXPECT");
+        bool readable = text && str::Find(text, expect ? expect : L"程序") != nullptr;
+        bool passed = control ? (!unreliable && !looksScanned && readable)
+                              : (unreliable && looksScanned && (!OcrModelsAvailable() || (ocrRan && readable)));
+        ok &= passed;
+        fprintf(report, "%s %s: unreliable=%d looksScanned=%d models=%d ocrRan=%d readable=%d\n",
+                passed ? "PASS" : "FAIL", path, unreliable, looksScanned, OcrModelsAvailable(), ocrRan, readable);
+        if (!OcrModelsAvailable()) {
+            fprintf(report, "  vcRuntime=%d error=%s\n", (int)OcrVcRuntimeProblemDetected(),
+                    OcrLastError() ? OcrLastError() : "");
+        }
+        if (const char* dumpPath = getenv("SUMATRA_TEST_GLYPH_ONLY_DUMP"); dumpPath && text) {
+            TempStr all = ToUtf8Temp(text, len);
+            file::WriteFile(dumpPath, ByteSlice(all));
+        }
+        if (text) {
+            TempStr sample = ToUtf8Temp(text, std::min(len, 60));
+            fprintf(report, "  text: %s\n", sample ? sample : "");
+        }
+        SafeEngineRelease(&engine);
+    }
+    fclose(report);
+    return ok;
+}
+
+static bool TestChmWarmTheme(const Flags& flags, const char* reportPath) {
+    if (flags.fileNames.Size() != 1) return false;
+    auto* chm = ChmModel::Create(flags.fileNames[0]);
+    if (!chm) return false;
+    defer {
+        delete chm;
+    };
+    if (chm->pages.Size() == 0) return false;
+    FILE* report = fopen(reportPath, "w");
+    if (!report) return false;
+    defer {
+        fclose(report);
+    };
+
+    SetPdfDocumentColorMode(PdfDocumentColorMode::Auto);
+    SetTheme("Light-Warm");
+    bool ok = true;
+    COLORREF previous = CLR_INVALID;
+    for (int warmth : {20, 100}) {
+        gGlobalPrefs->lightWarmIntensity = warmth;
+        gGlobalPrefs->lightWarmBrightness = warmth == 20 ? 100 : 85;
+        COLORREF bg = ThemeWarmPageBackgroundColor();
+        TempStr expected = str::FormatTemp("background-color: %s !important", SerializeColorTemp(bg));
+        ByteSlice data = chm->GetDataForUrl(chm->pages.At(0));
+        TempStr html = str::FormatTemp("%.*s", (int)data.size(), (const char*)data.data());
+        bool pass = bg != previous && str::Find(html, "sumatrapdf-chm-light") && str::Find(html, expected);
+        fprintf(report, "Warmth %d, %s: %s\n", warmth, expected, pass ? "PASS" : "FAIL");
+        ok &= pass;
+        previous = bg;
+    }
+    SetPdfDocumentColorMode(PdfDocumentColorMode::Light);
+    ByteSlice original = chm->GetDataForUrl(chm->pages.At(0));
+    TempStr html = str::FormatTemp("%.*s", (int)original.size(), (const char*)original.data());
+    bool pass = !original.empty() && !str::Find(html, "sumatrapdf-chm-light");
+    fprintf(report, "Original document colors: %s\n", pass ? "PASS" : "FAIL");
+    return ok && pass;
+}
+
+static bool TestProgressiveEbookTabLayout(const Flags& flags, const char* reportPath) {
+    FILE* report = fopen(reportPath, "w");
+    if (!report) return false;
+    defer {
+        fclose(report);
+    };
+    if (flags.fileNames.Size() != 2) {
+        fprintf(report, "Expected two documents, got %d\n", flags.fileNames.Size());
+        return false;
+    }
+    LoadArgs ebookArgs(flags.fileNames[0], nullptr);
+    ebookArgs.syncLoad = true;
+    ebookArgs.showWin = false;
+    ebookArgs.noSavePrefs = true;
+    MainWindow* win = LoadDocument(&ebookArgs);
+    if (!win || !win->AsFixed()) {
+        fprintf(report, "Could not open the ebook\n");
+        return false;
+    }
+    WindowTab* ebook = win->CurrentTab();
+    DisplayModel* dm = win->AsFixed();
+    bool wasLoading = EngineIsProgressiveEbookLoading(dm->GetEngine());
+    LoadArgs chmArgs(flags.fileNames[1], win);
+    chmArgs.syncLoad = true;
+    chmArgs.showWin = false;
+    chmArgs.noSavePrefs = true;
+    MainWindow* chmWin = LoadDocument(&chmArgs);
+    if (chmWin != win || win->CurrentTab() == ebook || !win->IsDocLoaded()) {
+        fprintf(report, "Could not open the CHM in a second tab\n");
+        return false;
+    }
+    WindowTab* chm = win->CurrentTab();
+    fprintf(report, "Native CHM view: %s\n", win->AsChm() ? "yes" : "no");
+
+    int switches = 0;
+    for (; switches < 24; switches++) {
+        SelectTabInWindow(ebook);
+        if (win->CurrentTab() != ebook || !win->AsFixed() || !win->AsFixed()->ValidPageNo(win->ctrl->CurrentPageNo()))
+            break;
+        SelectTabInWindow(chm);
+        if (win->CurrentTab() != chm || !win->IsDocLoaded()) break;
+    }
+    fprintf(report, "Progressive loading at open: %s\nCompleted switch pairs: %d\n", wasLoading ? "yes" : "no",
+            switches);
+    fflush(report);
+    if (!wasLoading || switches != 24 || !win->AsChm()) return false;
+    int tabCount = win->TabCount();
+    CloseCurrentTab(win, false);
+    bool closed =
+        IsMainWindowValid(win) && win->TabCount() == tabCount - 1 && win->CurrentTab() == ebook && win->AsFixed();
+    fprintf(report, "Close native CHM and return to ebook: %s\n", closed ? "PASS" : "FAIL");
+    return closed;
+}
+
 void TestRenderPage(const Flags& i) {
+    if (const char* path = getenv("SUMATRA_TEST_WORD_LOOKUP_LAYOUT")) {
+        extern bool TestWordLookupSenseLayout(FILE*);
+        FILE* report = fopen(path, "w");
+        if (!report) ExitProcess(1);
+        bool ok = TestWordLookupSenseLayout(report);
+        fclose(report);
+        ExitProcess(ok ? 0 : 1);
+    }
+    if (const char* report = getenv("SUMATRA_TEST_PROGRESSIVE_EBOOK_TAB_LAYOUT")) {
+        ExitProcess(TestProgressiveEbookTabLayout(i, report) ? 0 : 1);
+    }
+    if (const char* report = getenv("SUMATRA_TEST_CHM_WARM_THEME")) {
+        ExitProcess(TestChmWarmTheme(i, report) ? 0 : 1);
+    }
+    if (const char* report = getenv("SUMATRA_TEST_GLYPH_ONLY_OCR")) {
+        ExitProcess(TestGlyphOnlyAutoOcr(i, report) ? 0 : 1);
+    }
     if (const char* report = getenv("SUMATRA_TEST_EBOOK_FONT_MODES")) {
-        ExitProcess(TestEbookFontModes(report) ? 0 : 1);
+        ExitProcess(TestEbookFontModes(i, report) ? 0 : 1);
     }
     if (const char* report = getenv("SUMATRA_TEST_OCR_IMAGE_LINKS")) {
         ExitProcess(TestOcrImageLinks(i, report) ? 0 : 1);

@@ -15,6 +15,7 @@
 #include "wingui/UIModels.h"
 #include "wingui/Layout.h"
 #include "wingui/WinGui.h"
+#include "wingui/TreeViewCustom.h"
 
 #include "wingui/LabelWithCloseWnd.h"
 
@@ -680,6 +681,18 @@ static void TocCancelDrag(MainWindow* win);
 static void UpdateTocCalibrateHeader(MainWindow* win);
 
 void ClearTocBox(MainWindow* win, bool preserveFilter) {
+    // the selection outlives an unloaded tree and must not carry over to the next document
+    ClearTocMultiSelect(win);
+    // currToc aliases the engine-owned tree. Reload destroys that engine even
+    // when the sidebar never finished loading (tocLoaded is still false), and
+    // the leftover pointer is a use-after-free in CanLocateCurrentTocItem.
+    WindowTab* tab = win->CurrentTab();
+    if (tab) {
+        if (win->tocTreeView && tab->currToc && win->tocTreeView->treeModel == tab->currToc) {
+            win->tocTreeView->treeModel = nullptr;
+        }
+        tab->currToc = nullptr;
+    }
     if (!win->tocLoaded) {
         return;
     }
@@ -693,7 +706,7 @@ void ClearTocBox(MainWindow* win, bool preserveFilter) {
     win->tocLoaded = false;
     win->tocLastSyncedPageNo = 0;
 
-    WindowTab* tab = win->CurrentTab();
+    tab = win->CurrentTab();
     if (tab) {
         tab->currToc = nullptr;
     }
@@ -715,6 +728,7 @@ void ClearTocBox(MainWindow* win, bool preserveFilter) {
 
 void ClearTocBoxForTabSwitch(MainWindow* win) {
     HideTocCalib(win);
+    ClearTocMultiSelect(win);
     if (!win->tocLoaded) {
         return;
     }
@@ -849,13 +863,53 @@ TocItem* TocItemBestMatchForPage(TocItem* item, int pageNo, EngineBase* engine) 
     return TocItemBestMatchForPageImpl(item, pageNo, engine, false);
 }
 
-bool CanLocateCurrentTocItem(MainWindow* win) {
-    if (!win || !win->IsDocLoaded() || !win->ctrl || !win->ctrl->HasToc() || TocCalibIsActive(win) ||
-        win->tocDragging || win->tocDragArmed) {
+// PDF / EPUB / MOBI publish the live tree from PeekCachedToc. currToc is only
+// safe when it is that pointer. Reload and reflow replace the tree without
+// always clearing the alias; walking the old one reads freed memory.
+static bool EnginePublishesTocCache(EngineBase* engine) {
+    if (!engine) {
         return false;
     }
+    Kind kind = engine->kind;
+    return kind == kindEngineMupdf || kind == kindEngineMobi || kind == kindEngineEpub || kind == kindEngineFb2;
+}
+
+static TocTree* LiveTocTree(MainWindow* win) {
+    if (!win) {
+        return nullptr;
+    }
     WindowTab* tab = win->CurrentTab();
-    TocTree* toc = tab && tab->currToc ? tab->currToc : win->ctrl->GetToc();
+    TocTree* toc = tab ? tab->currToc : nullptr;
+    // A loaded sidebar still displays this tree. Reflow may have retired it
+    // without freeing it; keep that alias until ClearTocBox detaches the view.
+    if (!toc || win->tocLoaded) {
+        return toc;
+    }
+    EngineBase* engine = tab->GetEngine();
+    if (!EnginePublishesTocCache(engine)) {
+        return toc;
+    }
+    TocTree* cached = engine->PeekCachedToc();
+    if (toc != cached) {
+        // Sidebar never attached this pointer, and it is not the engine's
+        // current tree. Reload already freed it.
+        tab->currToc = cached;
+        return cached;
+    }
+    return toc;
+}
+
+bool CanLocateCurrentTocItem(MainWindow* win) {
+    if (!win || !win->IsDocLoaded() || !win->ctrl || TocCalibIsActive(win) || win->tocDragging || win->tocDragArmed) {
+        return false;
+    }
+    TocTree* toc = LiveTocTree(win);
+    if (!toc) {
+        if (!win->ctrl->HasToc()) {
+            return false;
+        }
+        toc = win->ctrl->GetToc();
+    }
     // PDFs can advertise a bookmark sidebar even with no outline, to offer TOC
     // extraction. That empty sidebar has nothing for this command to locate.
     return toc && toc->root && toc->root->child;
@@ -1326,7 +1380,10 @@ bool LocateCurrentTocItem(MainWindow* win) {
     if (dm && dm->ShouldSkipTocSelectionUpdate()) {
         return unavailable();
     }
-    TocTree* toc = tab->currToc ? tab->currToc : win->ctrl->GetToc();
+    TocTree* toc = LiveTocTree(win);
+    if (!toc && win->ctrl) {
+        toc = win->ctrl->GetToc();
+    }
     int page = win->ctrl->CurrentPageNo();
     TocItem* target = toc && toc->root ? TocItemBestMatchForPageImpl(toc->root->child, page, engine, true) : nullptr;
     if (!target) {
@@ -3086,50 +3143,23 @@ static void DrawTocExpandGlyph(HDC hdc, HWND hwnd, HTREEITEM hItem, const RECT& 
     }
     bool expanded = (TreeView_GetItemState(hwnd, hItem, TVIS_EXPANDED) & TVIS_EXPANDED) != 0;
     int indent = TreeView_GetIndent(hwnd);
-    if (indent < 10) {
-        indent = 16;
+    int right = rcLabel.left;
+    if (!IsCustomTreeView(hwnd)) {
+        // Clear the native glyph before drawing the same open chevron as the custom tree.
+        indent = std::max(indent, 10);
+        right--;
+        LONG left = std::max<LONG>(rcRow.left, right - indent);
+        LONG height = std::min(right - left, rcRow.bottom - rcRow.top);
+        LONG top = rcRow.top + (rcRow.bottom - rcRow.top - height) / 2;
+        RECT erase{left, top, right, top + height};
+        COLORREF bg = GetPixel(hdc, erase.left, erase.top);
+        ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(bg == CLR_INVALID ? ThemeSidebarBackgroundColor() : bg));
+        FillRect(hdc, &erase, brush);
     }
-    RECT rc;
-    rc.right = rcLabel.left - 1;
-    rc.left = rc.right - indent;
-    if (rc.left < rcRow.left) {
-        rc.left = rcRow.left;
-    }
-    int sz = (rc.right - rc.left);
-    if (sz > indent) {
-        sz = indent;
-    }
-    int midY = (rcRow.top + rcRow.bottom) / 2;
-    rc.top = midY - sz / 2;
-    rc.bottom = rc.top + sz;
-    // Use the same open chevrons in editing and reading modes. Theme glyphs
-    // can switch to boxed +/- controls when dialog chrome changes the tree.
-    COLORREF bg = GetPixel(hdc, rc.left, rc.top);
-    if (bg == CLR_INVALID) {
-        bg = ThemeSidebarBackgroundColor();
-    }
-    ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(bg));
-    FillRect(hdc, &rc, brush);
+    RECT bounds{std::max<LONG>(rcRow.left, right - indent), rcRow.top, std::min<LONG>(rcRow.right, right),
+                rcRow.bottom};
     COLORREF fg = ThemeUsesDarkChrome() ? ThemeReadingTextColor() : ThemeWindowTextColor();
-    u8 r, g, b;
-    UnpackColor(fg, r, g, b);
-    float cx = (rc.left + rc.right) * 0.5f;
-    float cy = (rc.top + rc.bottom) * 0.5f;
-    float half = DpiScale(hwnd, 3);
-    Gdiplus::PointF points[3];
-    if (expanded) {
-        points[0] = {cx - half, cy - half * 0.5f};
-        points[1] = {cx, cy + half * 0.5f};
-        points[2] = {cx + half, cy - half * 0.5f};
-    } else {
-        points[0] = {cx - half * 0.5f, cy - half};
-        points[1] = {cx + half * 0.5f, cy};
-        points[2] = {cx - half * 0.5f, cy + half};
-    }
-    Gdiplus::Graphics graphics(hdc);
-    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::Pen pen(Gdiplus::Color(255, r, g, b), std::max(1.f, DpiScale(hwnd, 10) / 10.f));
-    graphics.DrawLines(&pen, points, 3);
+    DrawTreeExpandChevron(hdc, hwnd, bounds, expanded, fg);
 }
 
 static COLORREF TocSelectedRowFillColor(HWND) {
@@ -3549,6 +3579,11 @@ static DWORD gTocFastScrollTickMs = 0;
 
 static bool TocIsEditingItem(MainWindow* win, HTREEITEM hItem);
 
+// Postpaint draws every label again, so the custom tree's own text pass is wasted.
+static LRESULT TocSkipDefaultText(HWND hwnd) {
+    return IsCustomTreeView(hwnd) ? kCustomTreeDrawSkipText : 0;
+}
+
 void OnTocCustomDraw(TreeView::CustomDrawEvent* ev) {
 #if defined(DISPLAY_TOC_PAGE_NUMBERS)
     if (false) return CDRF_DODEFAULT;
@@ -3615,7 +3650,7 @@ void OnTocCustomDraw(TreeView::CustomDrawEvent* ev) {
             // Every row is custom-drawn so a title that does not fit ends with
             // the same ellipsis. Native TreeView paint only hard-clips, which
             // made the ellipsis appear on the selected row alone.
-            ev->result = CDRF_NOTIFYPOSTPAINT;
+            ev->result = CDRF_NOTIFYPOSTPAINT | TocSkipDefaultText(ev->treeView->hwnd);
             return;
         }
         if (cd->dwDrawStage == CDDS_ITEMPOSTPAINT) {
@@ -3687,7 +3722,7 @@ void OnTocCustomDraw(TreeView::CustomDrawEvent* ev) {
         }
         // Default item paint runs between prepaint and postpaint; selection fill is
         // redrawn over the full row in postpaint before the wrapped label.
-        LRESULT res = CDRF_NOTIFYPOSTPAINT;
+        LRESULT res = CDRF_NOTIFYPOSTPAINT | TocSkipDefaultText(ev->treeView->hwnd);
         if (tocItem->fontFlags != 0) {
             res |= CDRF_NEWFONT;
         }

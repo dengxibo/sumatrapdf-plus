@@ -1401,7 +1401,7 @@ static void PickPhotoFile(SigPad* pad) {
     WCHAR file[MAX_PATH * 4] = {};
     ofn.lpstrFile = file;
     ofn.nMaxFile = dimof(file);
-    if (!GetOpenFileNameW(&ofn)) {
+    if (!AppGetOpenFileNameW(&ofn)) {
         return;
     }
     BeginPhotoFromFile(pad, ToUtf8Temp(file));

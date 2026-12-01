@@ -406,14 +406,17 @@ EBookUI [
     ; forces this size for other reflow documents
     FontSize = 0
 
-    ; default font size for single-page ebooks, 8-32 pt
-    SinglePageFontSize = 11
+    ; default ebook font size for all views, 8-32 pt; 0 uses 14 pt
+    DefaultFontSize = 0
 
-    ; default font size for facing and book-view ebooks, 8-32 pt
-    FacingFontSize = 17
+    ; legacy single-page font size, migrated to DefaultFontSize
+    SinglePageFontSize = 0
 
-    ; open new EPUBs in continuous facing view; false uses the global default
-    ; layout
+    ; legacy facing-view font size, migrated to DefaultFontSize
+    FacingFontSize = 0
+
+    ; open new ebooks (EPUB, MOBI/AZW, FB2, PalmDoc, and TXT) in continuous
+    ; facing view; false uses the global default layout
     OpenEpubInContinuousFacing = true
 
     ; default EPUB paragraph spacing preset (0-3)
@@ -882,12 +885,10 @@ FileStates [
     ; ebook font size for this file; 0 inherits the reading options default
     EbookFontSize = 0
 
-    ; single-page ebook font size for this file; 0 inherits
-    ; EBookUI.SinglePageFontSize
+    ; legacy single-page font size for this file, migrated to EbookFontSize
     EbookSinglePageFontSize = 0
 
-    ; facing and book-view ebook font size for this file; 0 inherits
-    ; EBookUI.FacingFontSize
+    ; legacy facing-view font size for this file, migrated to EbookFontSize
     EbookFacingFontSize = 0
 
     ; per-book EPUB paragraph spacing preset

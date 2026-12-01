@@ -52,13 +52,11 @@ bool UsesNonDefaultEbookReaderFonts();
 constexpr float kEbookFontSizeMinPt = 8.f;
 constexpr float kEbookFontSizeMaxPt = 32.f;
 constexpr float kEbookFontSizeBuiltinPt = 11.f;
-constexpr float kEbookFacingFontSizeBuiltinPt = 17.f;
+constexpr float kDefaultEbookReaderFontSizePt = 14.f;
 constexpr float kEbookFontSizeStepPt = 2.f;
 
-bool UsesEbookDisplayModeFontSizes(const char* filePath);
+bool UsesEbookOpeningDefaults(const char* filePath);
 DisplayMode GetDefaultEbookDisplayMode(const char* filePath);
-// Call on the UI thread when switching layouts, before rebuilding the engine.
-void SetEbookFontDisplayMode(const char* filePath, DisplayMode mode);
 
 float GetEbookReaderFontSizePt(const char* filePath = nullptr);
 float GetEffectiveEbookFontSizePt(const char* filePath = nullptr);

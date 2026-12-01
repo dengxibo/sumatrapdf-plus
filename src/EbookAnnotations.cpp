@@ -103,6 +103,7 @@ struct EbookChapterTextCache {
 };
 
 struct EbookAnnotations {
+    bool pdfCovers = false;
     bool lastSaveFailed = false;
     bool dirty = false;
     char* sourcePath = nullptr;
@@ -503,8 +504,9 @@ static void RemoveInvalidAnnotations(EbookAnnotations* annotations) {
     }
 }
 
-static EbookAnnotations* LoadEbookAnnotations(const char* filePath) {
+static EbookAnnotations* LoadEbookAnnotations(const char* filePath, bool pdfCovers) {
     auto annotations = new EbookAnnotations();
+    annotations->pdfCovers = pdfCovers;
     annotations->sourcePath = str::Dup(filePath);
     annotations->sourceSize = file::GetSize(filePath);
     annotations->storagePath = str::Dup(GetEbookAnnotationsPathTemp(filePath));
@@ -573,8 +575,12 @@ static void AppendJsonString(StrBuilder& out, const char* value) {
 }
 
 // Mutations stay in memory until the user explicitly saves.
+static bool PersistEbookAnnotations(EbookAnnotations* annotations);
+
 static bool SaveEbookAnnotations(EbookAnnotations* annotations) {
     if (!annotations) return false;
+    // PDF's Save command writes native annotations, so persist its covers here.
+    if (annotations->pdfCovers) return PersistEbookAnnotations(annotations);
     annotations->dirty = true;
     return true;
 }
@@ -749,7 +755,7 @@ static EbookAnnotations* EnsureEbookAnnotations(WindowTab* tab) {
         return nullptr;
     }
     if (!tab->ebookAnnotations) {
-        tab->ebookAnnotations = LoadEbookAnnotations(tab->filePath);
+        tab->ebookAnnotations = LoadEbookAnnotations(tab->filePath, IsCoverPdf(tab));
     }
     return tab->ebookAnnotations;
 }

@@ -1459,6 +1459,54 @@ void InitAppMessageBoxTheme() {
     SetNativeMessageBoxHandler(AppMessageBoxW);
 }
 
+constexpr UINT_PTR kFileDialogFlashSubclassId = 0x5A17;
+
+static LRESULT CALLBACK FileDialogFlashProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_WINDOWPOSCHANGED && lp && (((WINDOWPOS*)lp)->flags & SWP_SHOWWINDOW)) {
+        LRESULT res = DefSubclassProc(hwnd, msg, wp, lp);
+        RemoveWindowSubclass(hwnd, FileDialogFlashProc, id);
+        // Paint before DWM's open animation samples the window; cloaking instead
+        // would skip that animation and make the dialog pop in.
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return res;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, FileDialogFlashProc, id);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK FileDialogFlashCbtProc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_CREATEWND) {
+        HWND hwnd = (HWND)wp;
+        auto* created = (CBT_CREATEWNDW*)lp;
+        WCHAR cls[32]{};
+        bool topLevel = created && created->lpcs && !(created->lpcs->style & WS_CHILD);
+        if (topLevel && GetClassNameW(hwnd, cls, dimof(cls)) && str::Eq(cls, L"#32770")) {
+            SetWindowSubclass(hwnd, FileDialogFlashProc, kFileDialogFlashSubclassId, 0);
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+ScopedFileDialogFlashGuard::ScopedFileDialogFlashGuard() {
+    hook = SetWindowsHookExW(WH_CBT, FileDialogFlashCbtProc, nullptr, GetCurrentThreadId());
+}
+
+ScopedFileDialogFlashGuard::~ScopedFileDialogFlashGuard() {
+    if (hook) UnhookWindowsHookEx(hook);
+}
+
+BOOL AppGetOpenFileNameW(OPENFILENAMEW* ofn) {
+    ScopedFileDialogFlashGuard guard;
+    return GetOpenFileNameW(ofn);
+}
+
+BOOL AppGetSaveFileNameW(OPENFILENAMEW* ofn) {
+    ScopedFileDialogFlashGuard guard;
+    return GetSaveFileNameW(ofn);
+}
+
 static LRESULT CALLBACK WarmMessageWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
     if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, WarmMessageWindowProc, id);

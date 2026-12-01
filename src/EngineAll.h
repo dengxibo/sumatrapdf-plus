@@ -144,6 +144,12 @@ void EngineMupdfNavigateUri(EngineBase* engine, const char* uri, int reflowOutli
 bool EngineMupdfTryCompletePendingReflowNav(EngineBase* engine, ILinkHandler* lh);
 bool EngineMupdfHasPendingReflowNav(EngineBase* engine);
 bool EngineMupdfHasOutline(EngineBase* engine);
+// PDF page whose text mostly comes from fonts with undecodable Unicode (glyph
+// subsets without ToUnicode). It renders fine but copies as garbage.
+bool EngineMupdfPageTextIsUnreliable(EngineBase* engine, int pageNo);
+// On such a page, keep the decodable native text and fill only the undecodable
+// runs from OCR. Returns false (out empty) when the page needs no merge.
+bool EngineMupdfMergeOcrPageText(EngineBase* engine, int pageNo, const PageTextUtf8& ocr, PageTextUtf8* out);
 bool EngineMupdfFirstPageLooksFixedLayout(EngineBase* engine);
 bool EngineMupdfIsFixedPageReflow(EngineBase* engine);
 bool EngineMupdfCanEditPdfToc(EngineBase* engine);

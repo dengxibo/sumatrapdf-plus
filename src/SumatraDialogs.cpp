@@ -948,8 +948,6 @@ static const int gSettingsReadingControls[] = {IDC_GROUP_DEFAULT_VIEW,
                                                IDC_EBOOK_CJK_FONT,
                                                IDC_EBOOK_FONT_SIZE_LABEL,
                                                IDC_EBOOK_FONT_SIZE,
-                                               IDC_EBOOK_FACING_SIZE_LABEL,
-                                               IDC_EBOOK_FACING_SIZE,
                                                IDC_GROUP_FULLSCREEN,
                                                IDC_PREVENT_SLEEP_FULLSCREEN,
                                                IDC_GROUP_COPY_TEXT,
@@ -2551,8 +2549,9 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             SetDlgItemInt(hDlg, IDC_TREE_FONT_SIZE, prefs->treeFontSize, FALSE);
             SetDlgItemInt(hDlg, IDC_TAB_FONT_SIZE, prefs->tabFontSize, FALSE);
             SetDlgItemInt(hDlg, IDC_TAB_BAR_HEIGHT, prefs->tabBarHeight, FALSE);
-            SetDlgItemInt(hDlg, IDC_EBOOK_FONT_SIZE, (int)prefs->eBookUI.singlePageFontSize, FALSE);
-            SetDlgItemInt(hDlg, IDC_EBOOK_FACING_SIZE, (int)prefs->eBookUI.facingFontSize, FALSE);
+            float ebookSize = prefs->eBookUI.defaultFontSize;
+            SetDlgItemInt(hDlg, IDC_EBOOK_FONT_SIZE, (int)(ebookSize > 0.f ? ebookSize : kDefaultEbookReaderFontSizePt),
+                          FALSE);
             SetDlgItemInt(hDlg, IDC_CUSTOM_DPI, prefs->customScreenDPI, FALSE);
             HwndSetDlgItemText(hDlg, IDC_DEFAULT_AUTHOR, prefs->annotations.defaultAuthor);
             SendMessageW(GetDlgItem(hDlg, IDC_DEFAULT_AUTHOR), EM_SETCUEBANNER, TRUE,
@@ -2766,7 +2765,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_TREE_FONT_SIZE_LABEL, _TRA("Si&ze (0 = auto, 6-72):"));
             HwndSetDlgItemText(hDlg, IDC_TREE_WRAP_LABELS, _TRA("&Wrap long titles"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_DEFAULT_VIEW, _TRA("Default view"));
-            HwndSetDlgItemText(hDlg, IDC_OPEN_EPUB_CONTINUOUS_FACING, _TRA("Open new EPUBs in continuous facing view"));
+            HwndSetDlgItemText(hDlg, IDC_OPEN_EPUB_CONTINUOUS_FACING,
+                               _TRA("Open new ebooks in continuous facing view (EPUB, MOBI, AZW, etc.)"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_SCROLLING, _TRA("Scrolling"));
             HwndSetDlgItemText(hDlg, IDC_FAST_SCROLL_OVER_SCROLLBAR, _TRA("Fast page scrolling over the scroll&bar"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_DISPLAY_QUALITY, _TRA("Display quality"));
@@ -2775,8 +2775,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_GROUP_EBOOK_FONTS, _TRA("Ebook fonts"));
             HwndSetDlgItemText(hDlg, IDC_EBOOK_LATIN_FONT_LABEL, _TRA("&Western body font:"));
             HwndSetDlgItemText(hDlg, IDC_EBOOK_CJK_FONT_LABEL, _TRA("&CJK body font:"));
-            HwndSetDlgItemText(hDlg, IDC_EBOOK_FONT_SIZE_LABEL, _TRA("Single (8-32 pt):"));
-            HwndSetDlgItemText(hDlg, IDC_EBOOK_FACING_SIZE_LABEL, _TRA("Facing (8-32 pt):"));
+            HwndSetDlgItemText(hDlg, IDC_EBOOK_FONT_SIZE_LABEL, _TRA("Default size (8-32 pt):"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_COPY_TEXT, _TRA("Copy text"));
             HwndSetDlgItemText(hDlg, IDC_COPY_SINGLE_PARAGRAPH, _TRA("Copy as one paragraph by default"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_FULLSCREEN, _TRA("Fullscreen"));
@@ -3172,8 +3171,6 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     int tabBarHeight = (int)GetDlgItemInt(hDlg, IDC_TAB_BAR_HEIGHT, &tabBarHeightOk, FALSE);
                     BOOL ebookFontSizeOk = FALSE;
                     int ebookFontSize = (int)GetDlgItemInt(hDlg, IDC_EBOOK_FONT_SIZE, &ebookFontSizeOk, FALSE);
-                    BOOL ebookFacingSizeOk = FALSE;
-                    int ebookFacingSize = (int)GetDlgItemInt(hDlg, IDC_EBOOK_FACING_SIZE, &ebookFacingSizeOk, FALSE);
                     BOOL dpiOk = FALSE;
                     int customDpi = (int)GetDlgItemInt(hDlg, IDC_CUSTOM_DPI, &dpiOk, FALSE);
                     if (!treeSizeOk || (treeFontSize != 0 && (treeFontSize < 6 || treeFontSize > 72))) {
@@ -3195,8 +3192,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                         return TRUE;
                     }
                     if (!ebookFontSizeOk || ebookFontSize < kEbookFontSizeMinPt ||
-                        ebookFontSize > kEbookFontSizeMaxPt || !ebookFacingSizeOk ||
-                        ebookFacingSize < kEbookFontSizeMinPt || ebookFacingSize > kEbookFontSizeMaxPt) {
+                        ebookFontSize > kEbookFontSizeMaxPt) {
                         MessageBoxWarning(hDlg, _TRA("Ebook font sizes must be between 8 and 32 pt."),
                                           _TRA("Invalid value"));
                         HwndSetFocus(GetDlgItem(hDlg, IDC_EBOOK_FONT_SIZE));
@@ -3275,8 +3271,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     prefs->treeFontSize = treeFontSize;
                     prefs->tabFontSize = tabFontSize;
                     prefs->tabBarHeight = tabBarHeight;
-                    prefs->eBookUI.singlePageFontSize = (float)ebookFontSize;
-                    prefs->eBookUI.facingFontSize = (float)ebookFacingSize;
+                    prefs->eBookUI.defaultFontSize = (float)ebookFontSize;
                     prefs->customScreenDPI = customDpi;
 
                     int themeIdx = (int)SendDlgItemMessage(hDlg, IDC_THEME, CB_GETCURSEL, 0, 0);

@@ -9,8 +9,7 @@
 #include "HdPcmTap.h"
 
 // Experimental ABI recovered from the matching Microsoft public symbols.
-// Only locally verified extension versions are accepted; unknown versions
-// fail explicitly instead of calling an unverified vtable layout.
+// Guard synchronous calls through private vtable slots against ABI faults.
 class HdSpeechRuntime {
     struct DirectoryScope {
         using Add = void*(WINAPI*)(const WCHAR*);
@@ -36,6 +35,25 @@ class HdSpeechRuntime {
     winrt::com_ptr<IInspectable> voice2;
     std::unique_ptr<HdPcmTap> pcm;
     static auto Table(IInspectable* object) { return *reinterpret_cast<void***>(object); }
+    static LONG AbiExceptionFilter(DWORD code) {
+        switch (code) {
+            case EXCEPTION_ACCESS_VIOLATION:
+            case EXCEPTION_IN_PAGE_ERROR:
+            case EXCEPTION_ILLEGAL_INSTRUCTION:
+                return EXCEPTION_EXECUTE_HANDLER;
+            default:
+                return EXCEPTION_CONTINUE_SEARCH;
+        }
+    }
+    template <typename Method, typename... Args>
+    static HRESULT CallSlot(IInspectable* object, unsigned slot, Args... args) {
+        // Keep objects that require C++ unwinding in the caller.
+        __try {
+            return reinterpret_cast<Method>(Table(object)[slot])(object, args...);
+        } __except (AbiExceptionFilter(GetExceptionCode())) {
+            return HRESULT_FROM_NT(GetExceptionCode());
+        }
+    }
     static GUID Id(const wchar_t* text) {
         GUID value{};
         winrt::check_hresult(IIDFromString(text, &value));
@@ -46,19 +64,6 @@ class HdSpeechRuntime {
     HdSpeechRuntime(const std::wstring& root, const std::wstring& model, const std::wstring& name,
                     HdPcmTap::Consumer audio = {}, HdPcmTap::EventConsumer events = {}) {
         const auto file = root + L"\\SpeechSynthesizerExtension.dll";
-        DWORD unused = 0;
-        DWORD length = GetFileVersionInfoSizeW(file.c_str(), &unused);
-        std::unique_ptr<BYTE[]> bytes(new BYTE[length ? length : 1]);
-        if (!length || !GetFileVersionInfoW(file.c_str(), 0, length, bytes.get()))
-            winrt::throw_hresult(HRESULT_FROM_WIN32(GetLastError()));
-        VS_FIXEDFILEINFO* version = nullptr;
-        UINT size = 0;
-        if (!VerQueryValueW(bytes.get(), L"\\", reinterpret_cast<void**>(&version), &size) ||
-            size < sizeof(VS_FIXEDFILEINFO) ||
-            (version->dwFileVersionMS != MAKELONG(11000, 2608) && version->dwFileVersionMS != MAKELONG(28000, 2609)) ||
-            version->dwFileVersionLS != 0)
-            throw winrt::hresult_error(E_NOTIMPL, L"尚未验证此系统语音扩展版本，请更新适配代码。");
-
         // Never bind the extension to an older SDK already loaded by another component.
         const auto sdkPath = root + L"\\SpeechSynthesizer\\Microsoft.CognitiveServices.Speech.core.dll";
         HMODULE sdk = GetModuleHandleW(L"Microsoft.CognitiveServices.Speech.core.dll");
@@ -111,15 +116,15 @@ class HdSpeechRuntime {
         HSTRING path = static_cast<HSTRING>(winrt::get_abi(modelPath));
         winrt::com_ptr<IInspectable> instance;
         using Create = HRESULT(WINAPI*)(IInspectable*, UINT32, HSTRING*, HSTRING, IInspectable**);
-        winrt::check_hresult(reinterpret_cast<Create>(Table(statics.get())[6])(
-            statics.get(), 1, &path, static_cast<HSTRING>(winrt::get_abi(device)), instance.put()));
+        winrt::check_hresult(CallSlot<Create>(statics.get(), 6, 1u, &path, static_cast<HSTRING>(winrt::get_abi(device)),
+                                              instance.put()));
+        if (!instance) winrt::throw_hresult(E_UNEXPECTED);
         winrt::check_hresult(instance->QueryInterface(Id(L"{9BCE424E-5D0E-5A50-B770-F246CF3F5640}"), voice.put_void()));
         winrt::check_hresult(
             instance->QueryInterface(Id(L"{18B03E9F-B9E8-5E71-AE6F-5E652F6914D0}"), voice2.put_void()));
         winrt::hstring voiceName(name);
         using Select = HRESULT(WINAPI*)(IInspectable*, HSTRING);
-        winrt::check_hresult(reinterpret_cast<Select>(Table(voice.get())[6])(
-            voice.get(), static_cast<HSTRING>(winrt::get_abi(voiceName))));
+        winrt::check_hresult(CallSlot<Select>(voice.get(), 6, static_cast<HSTRING>(winrt::get_abi(voiceName))));
         if (pcm) pcm->Connect();
     }
     INT32 Speak(const std::wstring& text, bool& needsUpdate, bool ssml = false) {
@@ -127,8 +132,8 @@ class HdSpeechRuntime {
         winrt::hstring input(text);
         winrt::com_ptr<IInspectable> result;
         using SpeakMethod = HRESULT(WINAPI*)(IInspectable*, HSTRING, IInspectable**);
-        winrt::check_hresult(reinterpret_cast<SpeakMethod>(Table(voice2.get())[ssml ? 6 : 8])(
-            voice2.get(), static_cast<HSTRING>(winrt::get_abi(input)), result.put()));
+        winrt::check_hresult(CallSlot<SpeakMethod>(voice2.get(), ssml ? 6 : 8,
+                                                   static_cast<HSTRING>(winrt::get_abi(input)), result.put()));
         if (!result) winrt::throw_hresult(E_FAIL);
         winrt::com_ptr<IInspectable> typed;
         winrt::check_hresult(result->QueryInterface(Id(L"{76BD7B79-5AF5-57E0-9312-24ACA89C534C}"), typed.put_void()));
@@ -136,8 +141,8 @@ class HdSpeechRuntime {
         BYTE update = 0;
         using GetStatus = HRESULT(WINAPI*)(IInspectable*, INT32*);
         using GetUpdate = HRESULT(WINAPI*)(IInspectable*, BYTE*);
-        winrt::check_hresult(reinterpret_cast<GetStatus>(Table(typed.get())[6])(typed.get(), &status));
-        winrt::check_hresult(reinterpret_cast<GetUpdate>(Table(typed.get())[7])(typed.get(), &update));
+        winrt::check_hresult(CallSlot<GetStatus>(typed.get(), 6, &status));
+        winrt::check_hresult(CallSlot<GetUpdate>(typed.get(), 7, &update));
         needsUpdate = update != 0;
         // The result can become ready before the SDK event dispatcher has
         // drained word/viseme callbacks. Do not reuse the request context early.
@@ -148,7 +153,7 @@ class HdSpeechRuntime {
     void Stop() {
         winrt::com_ptr<IInspectable> action;
         using StopMethod = HRESULT(WINAPI*)(IInspectable*, IInspectable**);
-        winrt::check_hresult(reinterpret_cast<StopMethod>(Table(voice.get())[11])(voice.get(), action.put()));
+        winrt::check_hresult(CallSlot<StopMethod>(voice.get(), 11, action.put()));
         if (action) action.as<winrt::Windows::Foundation::IAsyncAction>().get();
     }
 };

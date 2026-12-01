@@ -64,8 +64,13 @@ struct CustomTree {
     WCHAR tooltip[INFOTIPSIZE + 1]{};
     WCHAR search[128]{};
     DWORD searchTime = 0;
+    // Pixels for the pending repaint, rendered ahead of WM_PAINT by
+    // CustomTreeViewPrerender(). The next WM_PAINT consumes them.
+    HBITMAP prerendered = nullptr;
+    SIZE prerenderedSize{};
     ~CustomTree() {
         for (auto* n : nodes) delete n;
+        if (prerendered) DeleteObject(prerendered);
     }
 };
 
@@ -110,7 +115,9 @@ static TVITEMW CustomTreeNotifyItem(CustomTreeNode* n) {
     }
     return item;
 }
+static void CustomTreeDropPrerendered(CustomTree* t);
 static void CustomTreeInvalidate(CustomTree* t, bool layout = false) {
+    CustomTreeDropPrerendered(t);
     if (layout) t->dirty = true;
     if (t->redraw) InvalidateRect(t->hwnd, nullptr, FALSE);
 }
@@ -157,11 +164,15 @@ int CustomTreeViewContentRight(HWND hwnd) {
     CustomTreeLayout(t);
     return t->contentRight;
 }
+static int CustomTreeLabelLeft(const CustomTree* t, const CustomTreeNode* n) {
+    return (n->depth + 1) * t->indent;
+}
+
 static RECT CustomTreeRect(CustomTree* t, CustomTreeNode* n, bool text) {
     CustomTreeLayout(t);
     if (!n || n->top < 0) return {};
     RECT rc{0, n->top - t->scrollY, t->contentRight, n->top - t->scrollY + t->rowHeight * n->integral};
-    if (text) rc.left = (n->depth + 1) * t->indent;
+    if (text) rc.left = CustomTreeLabelLeft(t, n);
     return rc;
 }
 static CustomTreeNode* CustomTreeHit(CustomTree* t, TVHITTESTINFO* hit) {
@@ -192,7 +203,7 @@ static CustomTreeNode* CustomTreeHit(CustomTree* t, TVHITTESTINFO* hit) {
         if (lo > 0) {
             auto* n = t->rows.At(lo - 1);
             if (y < n->top + t->rowHeight * n->integral) {
-                int left = (n->depth + 1) * t->indent;
+                int left = CustomTreeLabelLeft(t, n);
                 hit->hItem = CustomTreeHandle(n);
                 hit->flags = hit->pt.x >= left                           ? TVHT_ONITEMLABEL
                              : n->child && hit->pt.x >= left - t->indent ? TVHT_ONITEMBUTTON
@@ -373,6 +384,30 @@ static HWND CustomTreeBeginEdit(CustomTree* t, CustomTreeNode* n) {
 
 #include "wingui/TreeViewCustomAccessibility.h"
 
+void DrawTreeExpandChevron(HDC dc, HWND hwnd, const RECT& bounds, bool expanded, COLORREF color) {
+    float stroke = std::max(1.f, DpiScale(hwnd, 10) / 10.f);
+    float half = std::min((float)DpiScale(hwnd, 3),
+                          std::min(bounds.right - bounds.left, bounds.bottom - bounds.top) * 0.5f - stroke);
+    if (half <= 0.f) return;
+
+    float x = (bounds.left + bounds.right) * 0.5f;
+    float y = (bounds.top + bounds.bottom) * 0.5f;
+    Gdiplus::PointF points[3];
+    if (expanded) {
+        points[0] = {x - half, y - half * 0.5f};
+        points[1] = {x, y + half * 0.5f};
+        points[2] = {x + half, y - half * 0.5f};
+    } else {
+        points[0] = {x - half * 0.5f, y - half};
+        points[1] = {x + half * 0.5f, y};
+        points[2] = {x - half * 0.5f, y + half};
+    }
+    Gdiplus::Graphics graphics(dc);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)), stroke);
+    graphics.DrawLines(&pen, points, dimof(points));
+}
+
 static void CustomTreePaint(CustomTree* t, HDC dc, RECT client) {
     CustomTreeLayout(t);
     CustomTreeFill(dc, client, CustomTreeBackground(t));
@@ -410,26 +445,13 @@ static void CustomTreePaint(CustomTree* t, HDC dc, RECT client) {
             label.left += 2;
             label.right -= 2;
             SetTextColor(dc, cd.clrText);
-            if (t->editing != n)
+            if (t->editing != n && !(flags & kCustomTreeDrawSkipText))
                 DrawTextW(dc, n->text ? n->text : L"", -1, &label,
                           DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
             if (n->child) {
-                int x = (n->depth + 1) * t->indent - t->indent / 2;
-                int y = (row.top + row.bottom) / 2;
-                int r = DpiScale(t->hwnd, 3);
-                HPEN pen = CreatePen(PS_SOLID, std::max(1, DpiScale(t->hwnd, 1)), cd.clrText);
-                HGDIOBJ old = SelectObject(dc, pen);
-                if (n->state & TVIS_EXPANDED) {
-                    MoveToEx(dc, x - r, y - r / 2, nullptr);
-                    LineTo(dc, x, y + r / 2);
-                    LineTo(dc, x + r, y - r / 2);
-                } else {
-                    MoveToEx(dc, x - r / 2, y - r, nullptr);
-                    LineTo(dc, x + r / 2, y);
-                    LineTo(dc, x - r / 2, y + r);
-                }
-                SelectObject(dc, old);
-                DeleteObject(pen);
+                int right = CustomTreeLabelLeft(t, n);
+                RECT bounds{right - t->indent, row.top, std::min<LONG>(right, client.right), row.bottom};
+                DrawTreeExpandChevron(dc, t->hwnd, bounds, (n->state & TVIS_EXPANDED) != 0, cd.clrText);
             }
         }
         if (flags & CDRF_NOTIFYPOSTPAINT) {
@@ -443,6 +465,34 @@ static void CustomTreePaint(CustomTree* t, HDC dc, RECT client) {
         CustomTreeNotify(t, &pre.nmcd.hdr, NM_CUSTOMDRAW);
     }
     RestoreDC(dc, saved);
+}
+
+static HBITMAP CustomTreeRender(CustomTree* t, HDC dc, RECT rc) {
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    CustomTreePaint(t, mem, rc);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    return bmp;
+}
+
+static void CustomTreeDropPrerendered(CustomTree* t) {
+    if (t->prerendered) DeleteObject(t->prerendered);
+    t->prerendered = nullptr;
+}
+
+void CustomTreeViewPrerender(HWND hwnd) {
+    auto* t = CustomTreeFor(hwnd);
+    if (!t || !t->redraw || !GetUpdateRect(hwnd, nullptr, FALSE)) return;
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    if (rc.right <= 0 || rc.bottom <= 0) return;
+    CustomTreeDropPrerendered(t);
+    HDC dc = GetDC(hwnd);
+    t->prerendered = CustomTreeRender(t, dc, rc);
+    t->prerenderedSize = {rc.right, rc.bottom};
+    ReleaseDC(hwnd, dc);
 }
 
 static LRESULT CALLBACK CustomTreeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -481,16 +531,21 @@ static LRESULT CALLBACK CustomTreeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             HDC dc = BeginPaint(hwnd, &ps);
             RECT rc{};
             GetClientRect(hwnd, &rc);
+            HBITMAP bmp = t->prerendered;
+            t->prerendered = nullptr;
+            if (bmp && (t->prerenderedSize.cx != rc.right || t->prerenderedSize.cy != rc.bottom)) {
+                DeleteObject(bmp);
+                bmp = nullptr;
+            }
             if (t->redraw && rc.right > 0 && rc.bottom > 0) {
+                if (!bmp) bmp = CustomTreeRender(t, dc, rc);
                 HDC mem = CreateCompatibleDC(dc);
-                HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
                 HGDIOBJ old = SelectObject(mem, bmp);
-                CustomTreePaint(t, mem, rc);
                 BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
                 SelectObject(mem, old);
-                DeleteObject(bmp);
                 DeleteDC(mem);
             }
+            if (bmp) DeleteObject(bmp);
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -1027,6 +1082,14 @@ bool TestCustomTreeView() {
         check(TreeView_GetItemState(hwnd, root, TVIS_EXPANDED) && t->rows.Size() == 121, "reveal expands ancestors");
         SendMessageW(hwnd, WM_KEYDOWN, VK_HOME, 0);
         check(TreeView_GetSelection(hwnd) == root, "keyboard Home");
+        RECT rootLabel{};
+        TreeView_GetItemRect(hwnd, root, &rootLabel, TRUE);
+        int glyphLeft = rootLabel.left - t->indent;
+        int glyphCenter = glyphLeft + t->indent / 2;
+        TVHITTESTINFO glyphHit{};
+        glyphHit.pt = {glyphCenter, (rootLabel.top + rootLabel.bottom) / 2};
+        check(glyphLeft == 0 && TreeView_HitTest(hwnd, &glyphHit) == root && (glyphHit.flags & TVHT_ONITEMBUTTON),
+              "root expander keeps the original indent and remains clickable");
         SendMessageW(hwnd, WM_KEYDOWN, VK_END, 0);
         check(TreeView_GetSelection(hwnd) == last, "keyboard End");
         TVHITTESTINFO hit{};
@@ -1072,6 +1135,22 @@ bool TestCustomTreeView() {
         TreeView_SetBkColor(hwnd, RGB(240, 180, 120));
         SendMessageW(hwnd, WM_PRINTCLIENT, (WPARAM)mem, PRF_CLIENT);
         check(GetPixel(mem, 295, 190) == RGB(240, 180, 120), "paint theme background");
+
+        item.hItem = root;
+        item.iIntegral = 1;
+        TreeView_SetItem(hwnd, &item);
+        CustomTreeScroll(t, 0);
+        TreeView_SetTextColor(hwnd, RGB(0, 0, 0));
+        SendMessageW(hwnd, WM_PRINTCLIENT, (WPARAM)mem, PRF_CLIENT);
+        bool leftWing = false, rightWing = false;
+        for (int y = rootLabel.top; y < rootLabel.bottom; y++) {
+            for (int x = glyphLeft; x < rootLabel.left; x++) {
+                if (GetPixel(mem, x, y) == RGB(240, 180, 120)) continue;
+                leftWing |= x < glyphCenter - 1;
+                rightWing |= x > glyphCenter + 1;
+            }
+        }
+        check(leftWing && rightWing, "paint both wings of expanded root");
         SelectObject(mem, old);
         DeleteObject(bmp);
         DeleteDC(mem);

@@ -5,22 +5,25 @@ Sumatra PDF Plus can recognize **scanned pages** (little or no text layer) so yo
 
 ## Setup · 准备
 
-Keep the `ocr` folder next to `SumatraPDF-Plus.exe` (it is included in the release zip). Typical files:  
-请保留 exe 同目录的 `ocr` 文件夹（发行包已带）。通常包括：
+Keep the `ocr` folder next to `SumatraPDF-Plus.exe` (the standalone GitHub EXE does not include models or the runtime; get the supporting package from the download links in the repository README). Typical files:
+请保留 exe 同目录的 `ocr` 文件夹（GitHub 独立 EXE 不含模型和运行库；首次使用请从项目首页的下载入口获取配套程序包）。通常包括：
 
 - `onnxruntime.dll` (ONNX Runtime **1.20.x** CPU, plus `onnxruntime_providers_shared.dll`)
 - **Fast** (full-document OCR): `PP-OCRv6_det_tiny.onnx` + `PP-OCRv6_rec_tiny.onnx` + `ppocrv6_tiny_dict.txt`
 - **Balanced** (current-page OCR): `PP-OCRv6_det_small.onnx` + `PP-OCRv6_rec_small.onnx` + `ppocrv6_dict.txt`
 - Optional Hybrid: small det + tiny rec + `ppocrv6_tiny_dict.txt`
 
+`onnxruntime.dll` needs the [Microsoft Visual C++ 2015-2022 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) (x64; [x86](https://aka.ms/vs/17/release/vc_redist.x86.exe) / [ARM64](https://aka.ms/vs/17/release/vc_redist.arm64.exe) for those builds). Fresh or upgraded Windows installs often lack it. When it is missing or too old, OCR shows a dialog that says so and opens the download; restart the app after installing. Copying the runtime DLLs into the `ocr` folder is not a substitute.  
+`onnxruntime.dll` 依赖 [Microsoft Visual C++ 2015-2022 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)（x64；x86 / ARM64 版分别装对应版本）。新装或升级后的 Windows 常常没有。缺少或版本太旧时，OCR 会弹窗明确说明并提供下载按钮，安装后重启程序即可。不要只把几个运行库 DLL 拷进 `ocr` 目录，那样往往版本不配套。
+
 The recognition model and its dictionary must match. Generic `rec.onnx` requires `keys.txt` (the engine will not guess a v6 dict).  
 识别模型和字典必须成对；不要混用 tiny / small 字典。通用 `rec.onnx` 必须配 `keys.txt`。
 
-If this folder is missing or incomplete, OCR commands show a hint and do nothing. Do not copy only the exe.  
-缺少模型时命令会提示且不会识别。不要只复制 exe。
+If this folder is missing or incomplete, OCR commands show a hint and do nothing. For first use, include the supporting files. For later updates, close the app and replace only the EXE, keeping the existing ocr folder unless the release notes require updated resources.
+缺少模型时命令会提示且不会识别。首次使用需补齐配套文件。后续更新时退出程序，只替换 EXE 并保留原有 ocr 目录；仅在更新说明要求时更新资源，无需每次重新下载整包。
 
-Models are RapidOCR builds of Baidu Paddle PP-OCR. See `ocr/README.txt` in the zip if you need to replace them.  
-模型来自 RapidOCR 的 PP-OCR ONNX。自行更换时见发行包内 `ocr/README.txt`。
+Models are RapidOCR builds of Baidu Paddle PP-OCR. See `ocr/README.txt` in the resource package if you need to replace them.
+模型来自 RapidOCR 的 PP-OCR ONNX。自行更换时见资源包内 `ocr/README.txt`。
 
 ## How to use · 使用方法
 

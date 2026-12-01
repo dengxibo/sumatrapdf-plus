@@ -331,11 +331,16 @@ struct UiFontsAtDpi {
     int dpi = 0;
     HFONT appFont = nullptr;
     HFONT menuFont = nullptr;
-    HFONT treeFont = nullptr;
-    HFONT tabFont = nullptr;
     HFONT biggerFont = nullptr;
 };
 
+struct TreeMenuFont {
+    int dpi;
+    int size;
+    HFONT font;
+};
+
+static Vec<TreeMenuFont> gTreeMenuFonts;
 static Vec<UiFontsAtDpi> gFontsAtDpi;
 static unsigned gUiFontGeneration = 0;
 
@@ -387,6 +392,10 @@ void InvalidateUiFonts() {
         }
     }
     gFontsAtDpi.Reset();
+    for (const auto& entry : gTreeMenuFonts) {
+        DeleteFont(entry.font);
+    }
+    gTreeMenuFonts.Reset();
     DeleteCreatedFonts();
 }
 
@@ -642,10 +651,18 @@ bool LoadSettings() {
         if (fs != 0.f && (fs < kEbookFontSizeMinPt || fs > kEbookFontSizeMaxPt)) {
             fs = 0.f;
         }
-        float& single = gprefs->eBookUI.singlePageFontSize;
-        float& facing = gprefs->eBookUI.facingFontSize;
-        if (!(single >= kEbookFontSizeMinPt && single <= kEbookFontSizeMaxPt)) single = kEbookFontSizeBuiltinPt;
-        if (!(facing >= kEbookFontSizeMinPt && facing <= kEbookFontSizeMaxPt)) facing = kEbookFacingFontSizeBuiltinPt;
+        auto& ebook = gprefs->eBookUI;
+        auto validSize = [](float size) { return size >= kEbookFontSizeMinPt && size <= kEbookFontSizeMaxPt; };
+        if (!validSize(ebook.defaultFontSize)) {
+            DisplayMode mode =
+                ebook.openEpubInContinuousFacing ? DisplayMode::ContinuousFacing : gprefs->defaultDisplayModeEnum;
+            bool facing = IsFacing(mode) || IsBookView(mode);
+            float preferred = facing ? ebook.facingFontSize : ebook.singlePageFontSize;
+            float other = facing ? ebook.singlePageFontSize : ebook.facingFontSize;
+            ebook.defaultFontSize = validSize(preferred) ? preferred : validSize(other) ? other : 0.f;
+        }
+        ebook.singlePageFontSize = 0.f;
+        ebook.facingFontSize = 0.f;
     }
 
     if (seqstrings::StrToIdxIS(gScrollbarModeNames, gprefs->scrollbars) < 0 ||
@@ -905,8 +922,7 @@ static void ReloadSettings() {
     const char* uiLanguage = str::DupTemp(gGlobalPrefs->uiLanguage);
     bool showToolbar = gGlobalPrefs->showToolbar;
     float oldFontSize = gGlobalPrefs->eBookUI.fontSize;
-    float oldSingleSize = gGlobalPrefs->eBookUI.singlePageFontSize;
-    float oldFacingSize = gGlobalPrefs->eBookUI.facingFontSize;
+    float oldDefaultSize = gGlobalPrefs->eBookUI.defaultFontSize;
     float oldLayoutDx = gGlobalPrefs->eBookUI.layoutDx;
     float oldLayoutDy = gGlobalPrefs->eBookUI.layoutDy;
 
@@ -937,9 +953,8 @@ static void ReloadSettings() {
     }
 
     bool ebookLayoutChanged =
-        oldFontSize != gGlobalPrefs->eBookUI.fontSize || oldSingleSize != gGlobalPrefs->eBookUI.singlePageFontSize ||
-        oldFacingSize != gGlobalPrefs->eBookUI.facingFontSize || oldLayoutDx != gGlobalPrefs->eBookUI.layoutDx ||
-        oldLayoutDy != gGlobalPrefs->eBookUI.layoutDy;
+        oldFontSize != gGlobalPrefs->eBookUI.fontSize || oldDefaultSize != gGlobalPrefs->eBookUI.defaultFontSize ||
+        oldLayoutDx != gGlobalPrefs->eBookUI.layoutDx || oldLayoutDy != gGlobalPrefs->eBookUI.layoutDy;
     if (ebookLayoutChanged) {
         UpdateAfterEbookLayoutChange();
     }
@@ -1103,11 +1118,25 @@ HFONT GetAppMenuFontForHwnd(HWND hwnd) {
     return GetAppMenuFontForDpi(UiFontDpiForHwnd(hwnd));
 }
 
-HFONT GetAppTreeFontForDpi(int dpi) {
-    UiFontsAtDpi* fonts = FindFontsAtDpi(dpi);
-    if (fonts && fonts->treeFont) {
-        return fonts->treeFont;
+static HFONT GetTreeMenuFont(int size, int dpi) {
+    for (const auto& entry : gTreeMenuFonts) {
+        if (entry.dpi == dpi && entry.size == size) {
+            return entry.font;
+        }
     }
+    NONCLIENTMETRICS ncm{};
+    if (!GetNonClientMetricsForDpi(dpi, &ncm)) {
+        return GetUserGuiFont(nullptr, size);
+    }
+    ncm.lfMenuFont.lfHeight = -size;
+    HFONT font = CreateFontIndirectW(&ncm.lfMenuFont);
+    if (font) {
+        gTreeMenuFonts.Append({dpi, size, font});
+    }
+    return font;
+}
+
+HFONT GetAppTreeFontForDpi(int dpi) {
     int fntSize = gGlobalPrefs->treeFontSize;
     if (fntSize < kMinFontSize) {
         fntSize = gGlobalPrefs->uIFontSize;
@@ -1119,29 +1148,9 @@ HFONT GetAppTreeFontForDpi(int dpi) {
         fntSize += 2;
     }
     char* fntNameUser = gGlobalPrefs->treeFontName;
-    HFONT font = nullptr;
     bool automaticFont = !fntNameUser || str::EqI(fntNameUser, "automatic") || str::EqI(fntNameUser, "auto") ||
                          str::Eq(fntNameUser, _TRA("Automatic"));
-    if (!automaticFont) {
-        font = GetUserGuiFontForDpi(fntNameUser, fntSize, dpi);
-    } else {
-        NONCLIENTMETRICS ncm{};
-        if (!GetNonClientMetricsForDpi(dpi, &ncm)) {
-            font = GetUserGuiFont(nullptr, fntSize);
-        } else {
-            ncm.lfMenuFont.lfHeight = -fntSize;
-            font = CreateFontIndirectW(&ncm.lfMenuFont);
-        }
-    }
-    if (!fonts) {
-        UiFontsAtDpi entry{};
-        entry.dpi = dpi;
-        entry.treeFont = font;
-        gFontsAtDpi.Append(entry);
-    } else {
-        fonts->treeFont = font;
-    }
-    return font;
+    return automaticFont ? GetTreeMenuFont(fntSize, dpi) : GetUserGuiFontForDpi(fntNameUser, fntSize, dpi);
 }
 
 HFONT GetAppTreeFontForHwnd(HWND hwnd) {
@@ -1153,25 +1162,12 @@ HFONT GetAppTreeFont() {
 }
 
 HFONT GetAppTabFontForDpi(int dpi) {
-    UiFontsAtDpi* fonts = FindFontsAtDpi(dpi);
-    if (fonts && fonts->tabFont) {
-        return fonts->tabFont;
-    }
     // Dialog allows 6–72; 0 means follow UIFontSize / Windows default.
     int fntSize = gGlobalPrefs->tabFontSize;
     if (fntSize < 6) {
         return GetAppFontForDpi(dpi);
     }
-    HFONT font = GetUserGuiFontForDpi("auto", fntSize, dpi);
-    if (!fonts) {
-        UiFontsAtDpi entry{};
-        entry.dpi = dpi;
-        entry.tabFont = font;
-        gFontsAtDpi.Append(entry);
-    } else {
-        fonts->tabFont = font;
-    }
-    return font;
+    return GetUserGuiFontForDpi("auto", fntSize, dpi);
 }
 
 HFONT GetAppTabFontForHwnd(HWND hwnd) {

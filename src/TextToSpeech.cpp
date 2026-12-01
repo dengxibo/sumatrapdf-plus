@@ -325,12 +325,25 @@ static bool SapiSetVoiceById(const char* voiceId) {
     return true;
 }
 
+static bool gSapiOfflineFallback = false;
+static bool gOfflineFallbackNotice = false;
+static bool gOfflineFallbackNoticeShown = false;
+static bool gSynthesisFailure = false;
+
+bool TtsConsumeOfflineFallbackNotice() {
+    if (!gOfflineFallbackNotice) return false;
+    gOfflineFallbackNotice = false;
+    gOfflineFallbackNoticeShown = true;
+    return true;
+}
+
 static void SapiProcessEvents() {
     SapiSpeechWorker::Event event;
     // Leave following-chunk events buffered until the UI advances its text and
     // pronunciation map. Wakeup messages themselves carry no stream identity.
     while (gSapiStreamNum && gSapiWorker.Pop(gSapiGeneration, gSapiStreamNum, event)) {
         if (event.kind == SPEI_START_INPUT_STREAM) {
+            if (gSapiOfflineFallback && !gOfflineFallbackNoticeShown) gOfflineFallbackNotice = true;
             logf("TTS: SAPI generation=%llu chunk=%lu prepared=%d buffer=0x%08x\n", event.generation, event.chunk,
                  event.prepared, (unsigned)event.bufferStatus);
         } else if (event.kind == SPEI_WORD_BOUNDARY) {
@@ -343,24 +356,31 @@ static void SapiProcessEvents() {
             if (FAILED(event.error)) logf("TTS: SAPI chunk failed: 0x%08x\n", (unsigned)event.error);
             gTtsActive = false;
             gSapiStreamNum = 0;
-            gTtsChunkFinished = true;
+            if (gSapiOfflineFallback && FAILED(event.error)) {
+                gSynthesisFailure = true;
+            } else {
+                gTtsChunkFinished = true;
+            }
+            gSapiOfflineFallback = false;
             break;
         }
     }
 }
 
-static bool SapiSpeak(const WCHAR* textW, bool isXml = false) {
+static bool SapiSpeak(const WCHAR* textW, bool isXml = false, bool offlineFallback = false) {
     if (!SapiInit()) return false;
-    bool adopt = !isXml && !gSapiStreamNum && gSapiQueuedStreamNum && str::Eq(textW, gSapiQueuedText) &&
-                 str::Eq(gSapiQueuedVoice, gTtsVoiceId ? gTtsVoiceId : "") && gSapiQueuedRate == SapiRate();
+    gSapiOfflineFallback = offlineFallback;
+    const char* voiceId = !offlineFallback && gTtsVoiceId ? gTtsVoiceId : "";
+    bool adopt = !offlineFallback && !isXml && !gSapiStreamNum && gSapiQueuedStreamNum &&
+                 str::Eq(textW, gSapiQueuedText) && str::Eq(gSapiQueuedVoice, gTtsVoiceId ? gTtsVoiceId : "") &&
+                 gSapiQueuedRate == SapiRate();
     if (adopt) {
         gSapiStreamNum = gSapiQueuedStreamNum;
         SapiClearQueuedText();
     } else {
         SapiStop();
         ULONG chunk = ++gSapiNextChunk;
-        if (!gSapiWorker.Submit(gSapiGeneration, chunk, textW, ToWStrTemp(gTtsVoiceId ? gTtsVoiceId : ""), SapiRate(),
-                                false, isXml))
+        if (!gSapiWorker.Submit(gSapiGeneration, chunk, textW, ToWStrTemp(voiceId), SapiRate(), false, isXml))
             return false;
         gSapiStreamNum = chunk;
     }
@@ -444,6 +464,7 @@ struct SpeechSynthesisJob {
     LONG done = 0;
     LONG audioMessagePosted = 0;
     LONG streamFailed = 0;
+    HRESULT offlineInitError = S_OK;
     HANDLE cancel = nullptr;
     HANDLE firstAudio = nullptr;
     HANDLE predecessorAudio = nullptr;
@@ -465,7 +486,6 @@ struct SpeechSynthesisJob {
 static SpeechSynthesisJob* gSynthesisJob = nullptr;
 static SpeechSynthesisJob* gNextSynthesisJob = nullptr;
 static SpeechSynthesisJob* gGeneratedPlayback = nullptr;
-static bool gSynthesisFailure = false;
 static void WinTtsStopPlayback();
 static bool GeneratedPcmFormat(const WAVEFORMATEX& format);
 static void ReturnGeneratedOutput(HWAVEOUT output);
@@ -604,11 +624,9 @@ static DWORD WINAPI RunSynthesisJob(void* arg) {
         !job->predecessorAudio || WaitForMultipleObjects(dimof(events), events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
     if (mayStart && job->offline) {
         Vec<OfflineSpeechCue> cues;
-        {
-            OfflineSpeechStream stream{job, AppendGeneratedPcm, AppendGeneratedWord};
-            job->wav = OfflineSpeechSynthesize(*job->offline, job->text, job->rate, job->cancel, &job->wavSize, cues,
-                                               job->firstAudio, &stream);
-        }
+        OfflineSpeechStream stream{job, AppendGeneratedPcm, AppendGeneratedWord};
+        job->wav = OfflineSpeechSynthesize(*job->offline, job->text, job->rate, job->cancel, &job->wavSize, cues,
+                                           job->firstAudio, job->offlineInitError, &stream);
         logf("Offline speech: %lu WAV bytes, %d word cues\n", job->wavSize, job->cues.Size());
     } else if (mayStart) {
         HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -648,6 +666,21 @@ static DWORD WINAPI RunSynthesisJob(void* arg) {
                 }
                 AppendGeneratedPcm(job, pcm + job->earlyPcmBytes, pcmSize - job->earlyPcmBytes);
             }
+        } else if (result.error == ERROR_NO_DATA && WaitForSingleObject(job->cancel, 0) != WAIT_OBJECT_0) {
+            // The service finished the turn without audio: the chunk is only punctuation, or
+            // in a script the voice cannot pronounce (English voices skip Chinese), as system voices do.
+            // Play a short silence so that reading moves on to the next chunk.
+            logf("Edge speech: %s produced no audio for %d text bytes\n", job->edge->shortName, str::Leni(job->text));
+            WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 24000, 48000, 2, 16, 0};
+            {
+                ScopedCritSec guard(&job->lock);
+                job->format = format;
+            }
+            static const char silence[24000 * 2 / 10]{};
+            AppendGeneratedPcm(job, silence, sizeof(silence));
+            StrBuilder pcm;
+            pcm.Append(silence, sizeof(silence));
+            job->wav = MakeOfflineWave(pcm, &job->wavSize);
         } else if (result.error != ERROR_CANCELLED) {
             logf("Edge speech: HTTP %lu, error %lu\n", result.httpStatus, result.error);
         }
@@ -1463,6 +1496,7 @@ static void WinTtsProcessEvents() {
         InterlockedExchange(&job->audioMessagePosted, 0);
         bool failed = InterlockedCompareExchange(&job->streamFailed, 0, 0) != 0;
         bool finished = false;
+        bool useSapi = false;
         {
             ScopedCritSec guard(&job->lock);
             bool done = InterlockedCompareExchange(&job->done, 0, 0) != 0;
@@ -1498,6 +1532,7 @@ static void WinTtsProcessEvents() {
                     }
                 }
             }
+            useSapi = done && FAILED(job->offlineInitError);
             finished = done;
             if (finished) {
                 for (auto* block : job->blocks) {
@@ -1508,6 +1543,15 @@ static void WinTtsProcessEvents() {
                 }
                 failed = failed || job->blocks.IsEmpty() || !job->wav;
             }
+        }
+        if (useSapi) {
+            CancelSynthesisJob(gNextSynthesisJob);
+            gSynthesisJob = nullptr;
+            gTtsActive = gTtsSpokenText && SapiSpeak(gTtsSpokenText, false, true);
+            gTtsActiveBackend = gTtsActive ? TtsBackend::Sapi : TtsBackend::Unknown;
+            gSynthesisFailure = !gTtsActive;
+            ReleaseSynthesisJob(job);
+            return;
         }
         if (failed || finished) {
             WinTtsStopPlayback();
@@ -2060,7 +2104,7 @@ bool TtsSpeakGeneratedUtf8(const char* text, const OfflineVoice* offline, const 
         gNextSynthesisJob->offline == offline && gNextSynthesisJob->edge == edge &&
         str::Eq(text, gNextSynthesisJob->text)) {
         bool ready = InterlockedCompareExchange(&gNextSynthesisJob->done, 0, 0) != 0;
-        if (!ready || gNextSynthesisJob->wav) {
+        if (!ready || gNextSynthesisJob->wav || FAILED(gNextSynthesisJob->offlineInitError)) {
             job = gNextSynthesisJob;
             gNextSynthesisJob = nullptr;
             logf("%s speech: adopted next block, ready=%d\n", offline ? "Offline" : "Edge", (int)ready);
@@ -2198,6 +2242,8 @@ void TtsStop() {
     gTtsActive = false;
     gTtsChunkFinished = false;
     gSynthesisFailure = false;
+    gSapiOfflineFallback = false;
+    gOfflineFallbackNotice = false;
     gTtsActiveBackend = TtsBackend::Unknown;
     gTtsSpeakSourceMap.Reset();
 }

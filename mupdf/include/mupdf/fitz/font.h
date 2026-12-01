@@ -162,6 +162,11 @@ typedef struct
 
 	unsigned int embed : 1;
 	unsigned int never_embed : 1;
+
+	/* SumatraPDF: glyphs render correctly but the derived Unicode is a guess
+	 * that cannot be right (e.g. glyph-id CIDs looked up in a collection
+	 * table). Extracted text from this font should not count as a text layer. */
+	unsigned int unreliable_unicode : 1;
 } fz_font_flags_t;
 
 /**

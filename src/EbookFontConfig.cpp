@@ -167,9 +167,6 @@ bool UsesNonDefaultEbookReaderFonts() {
 struct BookFontSize {
     char* path;
     float size;
-    float singleSize;
-    float facingSize;
-    bool facing;
     EpubParagraphLayout paragraphLayout{};
 };
 static SRWLOCK gBookFontSizeLock = SRWLOCK_INIT;
@@ -203,7 +200,7 @@ void SetEpubParagraphLayout(const char* path, EpubParagraphLayout layout) {
             return;
         }
     }
-    gBookFontSizes.Append({str::Dup(path), 0.f, 0.f, 0.f, true, layout});
+    gBookFontSizes.Append({str::Dup(path), 0.f, layout});
     ReleaseSRWLockExclusive(&gBookFontSizeLock);
 }
 
@@ -236,47 +233,22 @@ TempStr BuildEpubParagraphLayoutCss(const char* path) {
     return css.IsEmpty() ? nullptr : str::DupTemp(css.Get());
 }
 
-bool UsesEbookDisplayModeFontSizes(const char* path) {
+bool UsesEbookOpeningDefaults(const char* path) {
     if (!path) return false;
-    return str::EndsWithI(path, ".epub") || str::EndsWithI(path, ".mobi") || str::EndsWithI(path, ".azw") ||
-           str::EndsWithI(path, ".azw3") || str::EndsWithI(path, ".fb2") || str::EndsWithI(path, ".fb2z") ||
-           str::EndsWithI(path, ".txt");
+    const char* extensions[] = {".epub", ".mobi", ".azw",  ".azw1",    ".azw3", ".prc", ".fb2",
+                                ".fb2z", ".fbz",  ".zfb2", ".fb2.zip", ".pdb",  ".txt"};
+    for (const char* ext : extensions) {
+        if (str::EndsWithI(path, ext)) return true;
+    }
+    return false;
 }
 
 DisplayMode GetDefaultEbookDisplayMode(const char* path) {
-    if (path && str::EndsWithI(path, ".epub") && gGlobalPrefs && !gGlobalPrefs->eBookUI.openEpubInContinuousFacing) {
+    if (!UsesEbookOpeningDefaults(path)) return DisplayMode::Automatic;
+    if (gGlobalPrefs && !gGlobalPrefs->eBookUI.openEpubInContinuousFacing) {
         return gGlobalPrefs->defaultDisplayModeEnum;
     }
-    return UsesEbookDisplayModeFontSizes(path) ? DisplayMode::ContinuousFacing : DisplayMode::Automatic;
-}
-
-void SetEbookFontDisplayMode(const char* path, DisplayMode mode) {
-    if (!UsesEbookDisplayModeFontSizes(path)) return;
-    bool facing = !IsSingle(mode);
-    AcquireSRWLockExclusive(&gBookFontSizeLock);
-    bool found = false;
-    for (auto& book : gBookFontSizes) {
-        if (!str::EqI(book.path, path)) continue;
-        book.facing = facing;
-        found = true;
-        break;
-    }
-    if (!found) gBookFontSizes.Append({str::Dup(path), 0.f, 0.f, 0.f, facing});
-    ReleaseSRWLockExclusive(&gBookFontSizeLock);
-}
-
-static bool BookUsesFacingFontSize(const char* path) {
-    DisplayMode mode = GetDefaultEbookDisplayMode(path);
-    bool facing = IsFacing(mode) || IsBookView(mode);
-    AcquireSRWLockShared(&gBookFontSizeLock);
-    for (auto& book : gBookFontSizes) {
-        if (str::EqI(book.path, path)) {
-            facing = book.facing;
-            break;
-        }
-    }
-    ReleaseSRWLockShared(&gBookFontSizeLock);
-    return facing;
+    return DisplayMode::ContinuousFacing;
 }
 
 static float GetBookFontSize(const char* path) {
@@ -285,7 +257,7 @@ static float GetBookFontSize(const char* path) {
     float size = 0.f;
     for (auto& book : gBookFontSizes) {
         if (str::EqI(book.path, path)) {
-            size = UsesEbookDisplayModeFontSizes(path) ? (book.facing ? book.facingSize : book.singleSize) : book.size;
+            size = book.size;
             break;
         }
     }
@@ -294,34 +266,17 @@ static float GetBookFontSize(const char* path) {
 }
 static bool SetBookFontSize(const char* path, float size) {
     if (!path) return false;
-    FileState* fs = gFileHistory.FindByPath(path);
-    bool modeSizes = UsesEbookDisplayModeFontSizes(path);
-    bool facing = modeSizes && BookUsesFacingFontSize(path);
-    if (fs) {
-        if (!modeSizes)
-            fs->ebookFontSize = size;
-        else if (facing)
-            fs->ebookFacingFontSize = size;
-        else
-            fs->ebookSinglePageFontSize = size;
-    }
+    if (FileState* fs = gFileHistory.FindByPath(path)) fs->ebookFontSize = size;
     AcquireSRWLockExclusive(&gBookFontSizeLock);
     bool found = false;
     for (auto& book : gBookFontSizes) {
         if (str::EqI(book.path, path)) {
-            if (!modeSizes)
-                book.size = size;
-            else if (facing)
-                book.facingSize = size;
-            else
-                book.singleSize = size;
+            book.size = size;
             found = true;
             break;
         }
     }
-    if (!found)
-        gBookFontSizes.Append(
-            {str::Dup(path), modeSizes ? 0.f : size, modeSizes && !facing ? size : 0.f, facing ? size : 0.f, facing});
+    if (!found) gBookFontSizes.Append({str::Dup(path), size});
     ReleaseSRWLockExclusive(&gBookFontSizeLock);
     return true;
 }
@@ -330,11 +285,9 @@ float GetEbookReaderFontSizePt(const char* filePath) {
     float bookSize = GetBookFontSize(filePath);
     if (bookSize >= kEbookFontSizeMinPt && bookSize <= kEbookFontSizeMaxPt) return bookSize;
     auto* ui = GetEBookUI();
-    if (UsesEbookDisplayModeFontSizes(filePath)) {
-        bool facing = BookUsesFacingFontSize(filePath);
-        float defaultSize = facing ? kEbookFacingFontSizeBuiltinPt : kEbookFontSizeBuiltinPt;
-        float size = ui ? (facing ? ui->facingFontSize : ui->singlePageFontSize) : defaultSize;
-        return size >= kEbookFontSizeMinPt && size <= kEbookFontSizeMaxPt ? size : defaultSize;
+    if (UsesEbookOpeningDefaults(filePath)) {
+        float size = ui ? ui->defaultFontSize : 0.f;
+        return size >= kEbookFontSizeMinPt && size <= kEbookFontSizeMaxPt ? size : kDefaultEbookReaderFontSizePt;
     }
     if (!ui || ui->fontSize < kEbookFontSizeMinPt || ui->fontSize > kEbookFontSizeMaxPt) {
         return 0.f;
@@ -389,21 +342,25 @@ void ApplyEbookFontSettingsFromPrefs() {
     gBookFontSizes.Reset();
     if (gFileHistory.states) {
         for (auto* fs : *gFileHistory.states) {
-            bool facing = !IsSingle(DisplayModeFromString(fs->displayMode, DisplayMode::Automatic));
-            if (UsesEbookDisplayModeFontSizes(fs->filePath)) {
-                // Migrate the old single override only to the remembered mode.
-                // The other mode starts with its independent reading default.
-                if (fs->ebookFontSize > 0.f) {
-                    float& size = facing ? fs->ebookFacingFontSize : fs->ebookSinglePageFontSize;
-                    if (size == 0.f) size = limitValue(fs->ebookFontSize, kEbookFontSizeMinPt, kEbookFontSizeMaxPt);
-                    fs->ebookFontSize = 0.f;
+            if (UsesEbookOpeningDefaults(fs->filePath)) {
+                // Keep the override from the remembered view when merging the old view-specific settings.
+                if (fs->ebookFontSize == 0.f) {
+                    DisplayMode openingMode = GetDefaultEbookDisplayMode(fs->filePath);
+                    DisplayMode mode = DisplayModeFromString(fs->displayMode, openingMode);
+                    if (mode == DisplayMode::Automatic) mode = openingMode;
+                    bool facing = IsFacing(mode) || IsBookView(mode);
+                    float preferred = facing ? fs->ebookFacingFontSize : fs->ebookSinglePageFontSize;
+                    float other = facing ? fs->ebookSinglePageFontSize : fs->ebookFacingFontSize;
+                    float size = preferred > 0.f ? preferred : other;
+                    if (size > 0.f) fs->ebookFontSize = limitValue(size, kEbookFontSizeMinPt, kEbookFontSizeMaxPt);
                 }
+                fs->ebookSinglePageFontSize = 0.f;
+                fs->ebookFacingFontSize = 0.f;
                 EpubParagraphLayout layout{fs->epubParagraphSpacing, fs->epubLineSpacing, fs->epubFirstLineIndent,
                                            fs->epubTextAlignment};
-                gBookFontSizes.Append({str::Dup(fs->filePath), 0.f, fs->ebookSinglePageFontSize,
-                                       fs->ebookFacingFontSize, facing, layout});
+                gBookFontSizes.Append({str::Dup(fs->filePath), fs->ebookFontSize, layout});
             } else if (fs->ebookFontSize > 0.f) {
-                gBookFontSizes.Append({str::Dup(fs->filePath), fs->ebookFontSize, 0.f, 0.f, false});
+                gBookFontSizes.Append({str::Dup(fs->filePath), fs->ebookFontSize});
             }
         }
     }

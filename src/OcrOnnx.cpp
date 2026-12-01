@@ -183,6 +183,50 @@ static void SetOcrError(const char* msg) {
     str::BufSet(gLastError, dimof(gLastError), msg ? msg : "");
 }
 
+static OcrVcRuntimeProblem gVcRuntimeProblem = OcrVcRuntimeProblem::None;
+
+OcrVcRuntimeProblem OcrVcRuntimeProblemDetected() {
+    return gVcRuntimeProblem;
+}
+
+// onnxruntime.dll links the Visual C++ runtime dynamically (dumpbin /dependents).
+// Fresh or upgraded Windows installs often lack it; LoadLibrary then only says
+// "module not found", which users cannot act on.
+static bool VcRuntimeDllsLoadable(const char* ortDir) {
+    const char* names[] = {
+        "vcruntime140.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+#if !defined(_M_IX86)
+        "vcruntime140_1.dll",
+#endif
+    };
+    for (const char* name : names) {
+        // Same search onnxruntime.dll gets with LOAD_WITH_ALTERED_SEARCH_PATH:
+        // a copy next to it wins over the system one.
+        TempStr local = path::JoinTemp(ortDir, name);
+        HMODULE m = file::Exists(local) ? LoadLibraryExW(ToWStrTemp(local), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)
+                                        : LoadLibraryW(ToWStrTemp(name));
+        if (!m) {
+            logf("OcrOnnx: Visual C++ runtime %s not loadable %#x\n", name, GetLastError());
+            return false;
+        }
+        FreeLibrary(m);
+    }
+    return true;
+}
+
+static OcrVcRuntimeProblem DiagnoseOrtLoadFailure(const char* ortDir, DWORD err) {
+    if (!VcRuntimeDllsLoadable(ortDir)) {
+        return OcrVcRuntimeProblem::Missing;
+    }
+    // All runtime DLLs load, but onnxruntime needs exports or init from a newer one.
+    if (err == ERROR_PROC_NOT_FOUND || err == ERROR_DLL_INIT_FAILED) {
+        return OcrVcRuntimeProblem::Outdated;
+    }
+    return OcrVcRuntimeProblem::None;
+}
+
 const char* OcrLastError() {
     return gLastError[0] ? gLastError : nullptr;
 }
@@ -901,8 +945,16 @@ static bool EnsureOrtRuntimeLocked() {
 
     gOrtMod = LoadLibraryExW(ToWStrTemp(dllPath), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!gOrtMod) {
-        SetOcrError("LoadLibrary onnxruntime.dll failed");
-        logf("OcrOnnx: LoadLibrary onnxruntime.dll failed %#x\n", GetLastError());
+        DWORD err = GetLastError();
+        logf("OcrOnnx: LoadLibrary onnxruntime.dll failed %#x\n", err);
+        gVcRuntimeProblem = DiagnoseOrtLoadFailure(dir, err);
+        if (gVcRuntimeProblem == OcrVcRuntimeProblem::Missing) {
+            SetOcrError("Microsoft Visual C++ Redistributable is not installed");
+        } else if (gVcRuntimeProblem == OcrVcRuntimeProblem::Outdated) {
+            SetOcrError("Microsoft Visual C++ Redistributable is out of date");
+        } else {
+            SetOcrError(str::FormatTemp("LoadLibrary onnxruntime.dll failed (error %u)", (uint)err));
+        }
         return InitFail("LoadLibrary");
     }
     using FnGetApiBase = const OrtApiBase* (*)(void);

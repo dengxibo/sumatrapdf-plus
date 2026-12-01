@@ -4,3 +4,4 @@
 
 const WCHAR* RegisterCustomTreeView();
 bool TestCustomTreeView();
+void DrawTreeExpandChevron(HDC dc, HWND hwnd, const RECT& bounds, bool expanded, COLORREF color);

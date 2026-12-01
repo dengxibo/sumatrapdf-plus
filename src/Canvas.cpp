@@ -3714,10 +3714,8 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
             PdfDocumentColorMode docMode = GetPdfDocumentColorMode();
             if (docMode == PdfDocumentColorMode::Light) {
                 colDocBg = RgbToCOLORREF(0xFFFFFF);
-            } else if (IsDarkThemeSelected()) {
+            } else if (IsDarkThemeSelected() || ThemeUsesEyeCareChrome()) {
                 ThemePageRenderColors(colDocBg, true);
-            } else if (docMode != PdfDocumentColorMode::Light && !ThemeUsesOriginalPageColors()) {
-                colDocBg = ThemeMainWindowBackgroundColor();
             } else {
                 colDocBg = RgbToCOLORREF(0xFFFFFF);
             }

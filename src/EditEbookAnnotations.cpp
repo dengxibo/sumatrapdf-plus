@@ -1320,7 +1320,7 @@ static void CreateMainLayout(EbookAnnotationsWindow* window) {
         row->alignMain = MainAxisAlign::MainEnd;
         row->alignCross = CrossAxisAlign::CrossCenter;
         auto reset = new AnnotResetButton();
-        reset->SetInsetsPt(-2, 0, 4, 0);
+        reset->SetInsetsPt(8, 0, 4, 0);
         ReportIf(!reset->Create(parent));
         reset->onClick = MkFunc0(RestoreEbookAppearance, window);
         row->AddChild(reset);

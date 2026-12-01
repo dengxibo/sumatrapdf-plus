@@ -66,6 +66,18 @@ int AppMessageBoxW(HWND owner, const WCHAR* text, const WCHAR* caption, UINT fla
 struct _TASKDIALOGCONFIG;
 HRESULT AppTaskDialogIndirect(const _TASKDIALOGCONFIG* config, int* button, int* radio, BOOL* verification);
 
+// A dark system file dialog with an owner shows its list, edits and buttons
+// white for ~100 ms before they turn dark. While alive, top-level dialogs
+// created on this thread paint all their children as soon as they are shown.
+struct ScopedFileDialogFlashGuard {
+    HHOOK hook = nullptr;
+    ScopedFileDialogFlashGuard();
+    ~ScopedFileDialogFlashGuard();
+};
+struct tagOFNW;
+BOOL AppGetOpenFileNameW(tagOFNW* ofn);
+BOOL AppGetSaveFileNameW(tagOFNW* ofn);
+
 // Shared action-button metrics: font-aware height and text-dependent width.
 Size AppDialogButtonSize(HWND button, int dpi);
 

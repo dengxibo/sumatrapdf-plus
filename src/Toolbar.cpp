@@ -2631,12 +2631,7 @@ HBITMAP CreateSvgIconAlphaBitmap(int size, TbIcon icon, COLORREF color) {
     return bitmap;
 }
 
-void DrawSvgIcon(HDC hdc, const Rect& dest, TbIcon icon, COLORREF fgCol, COLORREF bgCol) {
-    if (dest.dx <= 0 || dest.dy <= 0) {
-        return;
-    }
-    int dx = dest.dx;
-    int dy = dest.dy;
+static HBITMAP RasterizeSvgIcon(TbIcon icon, int dx, int dy, COLORREF fgCol, COLORREF bgCol) {
     fz_context* ctx = fz_new_context_windows();
     defer {
         fz_drop_context_windows(ctx);
@@ -2671,24 +2666,66 @@ void DrawSvgIcon(HDC hdc, const Rect& dest, TbIcon icon, COLORREF fgCol, COLORRE
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
-    HDC memDC = CreateCompatibleDC(hdc);
-    defer {
-        DeleteDC(memDC);
-    };
-    HBITMAP hbmp = CreateDIBSection(memDC, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    defer {
-        DeleteObject(hbmp);
-    };
-    SelectObject(memDC, hbmp);
-
+    HBITMAP hbmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!hbmp) {
+        return nullptr;
+    }
     ptrdiff_t dstStride = (ptrdiff_t)dx * 4;
     BlitPixmap((u8*)bits, dstStride, pixmap, 0, 0, bgCol);
+    return hbmp;
+}
 
+// Parsing and rasterizing an SVG takes milliseconds, and sidebar headers
+// repaint all their icons on every step of a width drag.
+struct SvgIconCacheEntry {
+    TbIcon icon;
+    int dx;
+    int dy;
+    COLORREF fg;
+    COLORREF bg;
+    bool dark;
+    HBITMAP bmp;
+};
+static SvgIconCacheEntry gSvgIconCache[64];
+static int gSvgIconCacheNext = 0;
+
+void DrawSvgIcon(HDC hdc, const Rect& dest, TbIcon icon, COLORREF fgCol, COLORREF bgCol) {
+    if (dest.dx <= 0 || dest.dy <= 0) {
+        return;
+    }
+    int dx = dest.dx;
+    int dy = dest.dy;
+    bool dark = ThemeUsesDarkChrome();
+    HBITMAP hbmp = nullptr;
+    for (auto& e : gSvgIconCache) {
+        if (e.bmp && e.icon == icon && e.dx == dx && e.dy == dy && e.fg == fgCol && e.bg == bgCol &&
+            e.dark == dark) {
+            hbmp = e.bmp;
+            break;
+        }
+    }
+    if (!hbmp) {
+        hbmp = RasterizeSvgIcon(icon, dx, dy, fgCol, bgCol);
+        if (!hbmp) {
+            return;
+        }
+        auto& slot = gSvgIconCache[gSvgIconCacheNext];
+        gSvgIconCacheNext = (gSvgIconCacheNext + 1) % (int)dimof(gSvgIconCache);
+        if (slot.bmp) {
+            DeleteObject(slot.bmp);
+        }
+        slot = {icon, dx, dy, fgCol, bgCol, dark, hbmp};
+    }
+
+    HDC memDC = CreateCompatibleDC(hdc);
+    HGDIOBJ prev = SelectObject(memDC, hbmp);
     BLENDFUNCTION bf{};
     bf.BlendOp = AC_SRC_OVER;
     bf.SourceConstantAlpha = 255;
     bf.AlphaFormat = AC_SRC_ALPHA;
     AlphaBlend(hdc, dest.x, dest.y, dx, dy, memDC, 0, 0, dx, dy, bf);
+    SelectObject(memDC, prev);
+    DeleteDC(memDC);
 }
 
 static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol) {

@@ -156,7 +156,7 @@ bool RemoveOfflineSpeech(const OfflineVoice& voice) {
     return !OfflineSpeechInstalled(voice);
 }
 
-static char* MakeOfflineWave(const StrBuilder& pcm, DWORD* waveSize) {
+char* MakeOfflineWave(const StrBuilder& pcm, DWORD* waveSize) {
     if (pcm.IsEmpty() || pcm.Size() % 2) {
         return nullptr;
     }
@@ -225,33 +225,65 @@ struct OfflineSpeechSession {
 };
 static SRWLOCK gOfflineSpeechSessionLock = SRWLOCK_INIT;
 static OfflineSpeechSession gOfflineSpeechSession;
+static HRESULT gOfflineInitErrors[dimof(gOfflineVoices)]{};
+
+static HRESULT* OfflineInitError(const OfflineVoice& voice) {
+    for (size_t i = 0; i < dimof(gOfflineVoices); i++) {
+        if (&voice == &gOfflineVoices[i]) return &gOfflineInitErrors[i];
+    }
+    return nullptr;
+}
+
+static TempStr OfflineRuntimeVersion(const char* dll) {
+    const WCHAR* file = ToWStrTemp(dll);
+    DWORD length = GetFileVersionInfoSizeW(file, nullptr);
+    if (!length) return nullptr;
+    AutoFree data((char*)malloc(length));
+    if (!data.Get() || !GetFileVersionInfoW(file, 0, length, data.Get())) return nullptr;
+    VS_FIXEDFILEINFO* version = nullptr;
+    UINT size = 0;
+    if (!VerQueryValueW(data.Get(), L"\\", (void**)&version, &size) || size < sizeof(*version) ||
+        version->dwSignature != VS_FFI_SIGNATURE)
+        return nullptr;
+    return str::FormatTemp("%u.%u.%u.%u", HIWORD(version->dwFileVersionMS), LOWORD(version->dwFileVersionMS),
+                           HIWORD(version->dwFileVersionLS), LOWORD(version->dwFileVersionLS));
+}
 
 static void ReleaseOfflineSpeechSession(const OfflineVoice& voice) {
     AcquireSRWLockExclusive(&gOfflineSpeechSessionLock);
     if (gOfflineSpeechSession.voice == &voice) gOfflineSpeechSession.Reset();
+    if (auto* cached = OfflineInitError(voice)) *cached = S_OK;
     ReleaseSRWLockExclusive(&gOfflineSpeechSessionLock);
 }
 
-static bool StartOfflineSpeechSession(const OfflineVoice& voice, OfflineSpeechSession& session) {
+static HRESULT StartOfflineSpeechSession(const OfflineVoice& voice, OfflineSpeechSession& session) {
     const char* model = OfflineSpeechModelDir(voice);
-    if (!model) return false;
+    if (!model) return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    HRESULT* cached = OfflineInitError(voice);
+    if (cached && FAILED(*cached)) return *cached;
+
     WCHAR windows[MAX_PATH];
     UINT length = GetSystemWindowsDirectoryW(windows, dimof(windows));
-    if (!length || length >= dimof(windows)) return false;
-    const char* runtime =
-        path::JoinTemp(ToUtf8Temp(windows), "SystemApps", "MicrosoftWindows.Client.Core_cw5n1h2txyewy");
-    if (!file::Exists(path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll"))) return false;
-    HRESULT error = E_FAIL;
+    const char* version = nullptr;
+    HRESULT error = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     ULONGLONG started = GetTickCount64();
-    session.engine = HdInProcessCreate(ToWStrTemp(runtime), ToWStrTemp(model), ToWStrTemp(voice.runtimeName),
-                                       ToWStrTemp(voice.locale), &error);
+    const char* runtime = nullptr;
+    if (length && length < dimof(windows)) {
+        runtime = path::JoinTemp(ToUtf8Temp(windows), "SystemApps", "MicrosoftWindows.Client.Core_cw5n1h2txyewy");
+        session.engine = HdInProcessCreate(ToWStrTemp(runtime), ToWStrTemp(model), ToWStrTemp(voice.runtimeName),
+                                           ToWStrTemp(voice.locale), &error);
+    }
     if (!session.engine) {
-        logf("Offline speech: in-process initialization failed, HRESULT 0x%08lx\n", (DWORD)error);
-        return false;
+        if (cached) *cached = error;
+        version = runtime ? OfflineRuntimeVersion(path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll")) : nullptr;
+        if (!version) version = "unknown";
+        logf("Offline speech: in-process initialization failed for %s, extension version %s, HRESULT 0x%08lx\n",
+             voice.id, version, (DWORD)error);
+        return error;
     }
     session.voice = &voice;
     logf("Offline speech: in-process model ready after %llu ms\n", GetTickCount64() - started);
-    return true;
+    return S_OK;
 }
 
 static DWORD WINAPI PrepareOfflineSpeechWorker(void* context) {
@@ -308,7 +340,8 @@ static void ReceiveOfflineWord(void* context, ULONGLONG ticks, const char* word)
 }
 
 char* OfflineSpeechSynthesize(const OfflineVoice& voice, const char* text, float rate, HANDLE cancel, DWORD* waveSize,
-                              Vec<OfflineSpeechCue>& cues, HANDLE firstAudio, const OfflineSpeechStream* stream) {
+                              Vec<OfflineSpeechCue>& cues, HANDLE firstAudio, HRESULT& initError,
+                              const OfflineSpeechStream* stream) {
     while (!TryAcquireSRWLockExclusive(&gOfflineSpeechSessionLock)) {
         if (WaitForSingleObject(cancel, 5) == WAIT_OBJECT_0) return nullptr;
     }
@@ -318,7 +351,10 @@ char* OfflineSpeechSynthesize(const OfflineVoice& voice, const char* text, float
     if (str::IsEmpty(text) || WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) return nullptr;
     auto& session = gOfflineSpeechSession;
     if (session.voice != &voice) session.Reset();
-    if (!session.engine && !StartOfflineSpeechSession(voice, session)) return nullptr;
+    if (!session.engine) {
+        initError = StartOfflineSpeechSession(voice, session);
+        if (FAILED(initError)) return nullptr;
+    }
     if (WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) return nullptr;
     OfflineSpeechOutput output;
     output.text = output.cursor = text;
@@ -335,5 +371,14 @@ char* OfflineSpeechSynthesize(const OfflineVoice& voice, const char* text, float
         }
         return nullptr;
     }
-    return WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0 ? nullptr : MakeOfflineWave(output.pcm, waveSize);
+    if (WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) return nullptr;
+    if (output.pcm.IsEmpty()) {
+        // The voice succeeded without audio: the chunk is only punctuation, or
+        // in a script the voice cannot pronounce (English voices skip Chinese).
+        // Play a short silence so that reading moves on to the next chunk.
+        logf("Offline speech: %s produced no audio for %d text bytes\n", voice.id, str::Leni(text));
+        BYTE silence[24000 * 2 / 10]{};
+        ReceiveOfflinePcm(&output, silence, sizeof(silence));
+    }
+    return MakeOfflineWave(output.pcm, waveSize);
 }

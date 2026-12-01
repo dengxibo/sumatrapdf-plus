@@ -3,6 +3,7 @@
 #include "utils/BaseUtil.h"
 #include "utils/ScopedWin.h"
 #include "utils/WinUtil.h"
+#include "utils/WinDynCalls.h"
 #include "utils/Dpi.h"
 #include "wingui/UIModels.h"
 #include "wingui/Layout.h"
@@ -167,8 +168,18 @@ static void ComboPopupOpen(ComboPopupState* s) {
     SetWindowPos(s->popup, HWND_TOP, x, y, width, height, SWP_NOACTIVATE);
     s->active = true;
     s->opening = false;
+    // The list skips WM_ERASEBKGND and owner-drawn rows (e.g. font previews) can
+    // take a while to paint, so DWM would briefly show a blank white surface.
+    // Stay cloaked until the first frame has been painted.
+    BOOL cloak = TRUE;
+    bool cloaked = SUCCEEDED(dwm::SetWindowAttribute(s->popup, DWMWA_CLOAK, &cloak, sizeof(cloak)));
     ShowWindow(s->popup, SW_SHOWNOACTIVATE);
     SendMessageW(s->popup, LB_SETCURSEL, SendMessageW(s->combo, CB_GETCURSEL, 0, 0), 0);
+    if (cloaked) {
+        RedrawWindow(s->popup, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        cloak = FALSE;
+        dwm::SetWindowAttribute(s->popup, DWMWA_CLOAK, &cloak, sizeof(cloak));
+    }
     if ((style & CBS_DROPDOWNLIST) == CBS_DROPDOWNLIST) SetFocus(s->popup);
     SetTimer(s->popup, kComboPopupSubclass, 100, nullptr);
     InvalidateRect(s->combo, nullptr, FALSE);

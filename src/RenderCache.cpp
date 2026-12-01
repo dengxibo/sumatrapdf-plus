@@ -1021,6 +1021,10 @@ void RenderCache::WaitForRenderingComplete(DisplayModel* dm) {
             CancelRendering(dm);
             return;
         }
+        // Sleep() does not dispatch cross-thread SendMessage. A render in GDI
+        // can be blocked on this thread, which then waits for that render.
+        MSG msg;
+        PeekMessage(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
         Sleep(1);
     }
 }

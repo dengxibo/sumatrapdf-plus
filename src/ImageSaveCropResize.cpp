@@ -1584,7 +1584,7 @@ static void OnBrowse(ImageEditWindow* ew) {
         L"All Files\0*.*\0";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
 
-    if (GetSaveFileNameW(&ofn)) {
+    if (AppGetSaveFileNameW(&ofn)) {
         SetWindowTextW(ew->hwndDestEdit, dstFileName);
     }
 }
@@ -1806,7 +1806,12 @@ static void BrowsePageImageFolder(HWND hwnd) {
     if (SUCCEEDED(SHCreateItemFromParsingName(ToWStrTemp(current), nullptr, IID_PPV_ARGS(&initial)))) {
         dialog->SetFolder(initial);
     }
-    if (FAILED(dialog->Show(hwnd))) return;
+    HRESULT shown;
+    {
+        ScopedFileDialogFlashGuard guard;
+        shown = dialog->Show(hwnd);
+    }
+    if (FAILED(shown)) return;
     ScopedComPtr<IShellItem> selected;
     if (FAILED(dialog->GetResult(&selected))) return;
     WCHAR* path = nullptr;

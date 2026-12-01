@@ -166,15 +166,15 @@ static void PaintHDC(LabelWithCloseWnd* w, HDC hdc, const PAINTSTRUCT& ps) {
     Point curPos = HwndGetCursorPos(w->hwnd);
     // TODO: hack
     UnmirrorRtl(w->hwnd, curPos);
-    // Chevrons stay on the header ink. The close mark matches the window and
-    // tab X: a 10px caption glyph in the same gray, not a 2px stroke.
     COLORREF iconCol = AccentColor(ThemeWindowTextColor(), ThemeUsesDarkChrome() ? 22 : 36);
     {
         HWND hwnd = w->hwnd;
-        int iconPx = DpiScale(hwnd, 10);
+        bool eyeCare = ThemeUsesEyeCareChrome();
+        int iconPx = DpiScale(hwnd, eyeCare ? 8 : 10);
         const Rect& r = w->closeBtnPos;
         Rect glyph(r.x + (r.dx - iconPx) / 2, r.y + (r.dy - iconPx) / 2, iconPx, iconPx);
-        DrawCaptionSysButtonGlyph(hdc, CaptionSysButtonKind::Close, glyph, kColCloseX, iconPx);
+        COLORREF closeColor = eyeCare ? iconCol : kColCloseX;
+        DrawCaptionSysButtonGlyph(hdc, CaptionSysButtonKind::Close, glyph, closeColor, iconPx);
     }
 
     DrawHeaderAction(hdc, w->firstActionPos, 1, w->firstActionPos.Contains(curPos), w->pressedAction == 1, w->bgColor,

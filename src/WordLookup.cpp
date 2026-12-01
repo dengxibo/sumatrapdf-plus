@@ -68,7 +68,6 @@ constexpr int kSpeakerPlayMinFrames = 48;
 constexpr int kSpeakerWaveCycleFrames = 6;
 constexpr int kLoadingDotCycleFrames = 10;
 constexpr int kPopupGap = 10;
-constexpr int kExampleMaxDy = 78;
 constexpr int kPaintMaxContentDy = 560;
 constexpr int kMaxLookupTabs = 8;
 constexpr int kMaxLookupDefs = 24;
@@ -140,6 +139,8 @@ struct WordLookupWnd : Wnd {
 
     HFONT font = nullptr;
     HFONT headwordFont = nullptr;
+    HFONT englishFont = nullptr;
+    HFONT senseNumberFont = nullptr;
     HFONT posFont = nullptr;
     int dpi = 0;
     bool fontOwned = false;
@@ -237,7 +238,7 @@ static int LookupPx(HWND hwnd, int x) {
     return MulDiv(x, dpi, 96);
 }
 
-static HFONT CreateScaledFontFrom(HFONT base, int pct, int weight = 0) {
+static HFONT CreateScaledFontFrom(HFONT base, int pct, int weight = 0, const WCHAR* face = nullptr) {
     if (!base) {
         return nullptr;
     }
@@ -246,6 +247,10 @@ static HFONT CreateScaledFontFrom(HFONT base, int pct, int weight = 0) {
     lf.lfHeight = MulDiv(lf.lfHeight, pct, 100);
     if (weight > 0) {
         lf.lfWeight = weight;
+    }
+    if (face) {
+        lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+        lf.lfCharSet = DEFAULT_CHARSET;
     }
     return CreateFontIndirectW(&lf);
 }
@@ -259,6 +264,12 @@ static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
     }
     if (wnd->headwordFontOwned && wnd->headwordFont) {
         DeleteObject(wnd->headwordFont);
+    }
+    if (wnd->englishFont) {
+        DeleteObject(wnd->englishFont);
+    }
+    if (wnd->senseNumberFont) {
+        DeleteObject(wnd->senseNumberFont);
     }
     if (wnd->posFont) {
         DeleteObject(wnd->posFont);
@@ -276,12 +287,15 @@ static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
         wnd->font = base;
     }
     HFONT bigger = GetAppBiggerFontForDpi(dpi);
-    wnd->headwordFont = CreateScaledFontFrom(bigger, 115);
+    wnd->headwordFont = CreateScaledFontFrom(bigger, 120);
     wnd->headwordFontOwned = wnd->headwordFont && wnd->headwordFont != bigger;
     if (!wnd->headwordFont) {
         wnd->headwordFont = bigger;
     }
     wnd->posFont = CreateBoldFontFrom(wnd->font);
+    wnd->englishFont = CreateScaledFontFrom(wnd->font, 100, FW_NORMAL, L"Georgia");
+    // Standalone circled digits can fill their em square in the fallback font.
+    wnd->senseNumberFont = CreateScaledFontFrom(wnd->font, 74);
 }
 
 static const char* AbbreviateFl(const char* fl) {
@@ -386,6 +400,12 @@ WordLookupWnd::~WordLookupWnd() {
     }
     if (headwordFontOwned && headwordFont) {
         DeleteObject(headwordFont);
+    }
+    if (englishFont) {
+        DeleteObject(englishFont);
+    }
+    if (senseNumberFont) {
+        DeleteObject(senseNumberFont);
     }
     if (posFont) {
         DeleteObject(posFont);
@@ -519,50 +539,6 @@ static char* UnescapeDictField(const char* s) {
             continue;
         }
         res.AppendChar(*p);
-    }
-    return res.StealData();
-}
-
-static char* BuildDefinitionsText(const DictSense* sense) {
-    StrBuilder res;
-    int n = (int)std::min<size_t>(sense->definitions.size(), kMaxLookupDefs);
-    for (int i = 0; i < n; i++) {
-        if (i > 0) {
-            res.Append("\r\n");
-        }
-        DictDefinition def = sense->definitions.at(i);
-        if (n > 1) {
-            res.AppendFmt("%d. ", i + 1);
-        }
-        if (def.en) {
-            res.Append(def.en);
-        }
-        if (def.zh) {
-            if (def.en) {
-                res.Append(" ");
-            }
-            res.Append(def.zh);
-        }
-        if (!def.en && !def.zh) {
-            res.Append("");
-        }
-    }
-    return res.StealData();
-}
-
-static char* BuildExampleText(const DictSense* sense) {
-    if (!sense || (!sense->exampleEn && !sense->exampleZh)) {
-        return nullptr;
-    }
-    StrBuilder res;
-    if (sense->exampleEn) {
-        res.Append(sense->exampleEn);
-    }
-    if (sense->exampleZh) {
-        if (sense->exampleEn) {
-            res.Append("\r\n");
-        }
-        res.Append(sense->exampleZh);
     }
     return res.StealData();
 }
@@ -1551,6 +1527,169 @@ static int DrawLookupText(HDC hdc, HFONT font, const char* txt, RECT* r, COLORRE
     return RectDy(calc);
 }
 
+static bool HasCircledSenseNumber(const char* value) {
+    if ((u8)*value < 0x80) return false;
+    WCHAR ch = ToWStrTemp(value)[0];
+    return (ch >= 0x2460 && ch <= 0x2473) || (ch >= 0x2776 && ch <= 0x2793) || (ch >= 0x24eb && ch <= 0x24f4);
+}
+
+static const char* CircledSenseNumberAtLineStart(const char* value) {
+    while (*value == ' ' || *value == '\t') value++;
+    return HasCircledSenseNumber(value) ? value : nullptr;
+}
+
+static bool ContainsCircledSenseNumberLine(const char* value) {
+    while (value) {
+        if (CircledSenseNumberAtLineStart(value)) return true;
+        const char* end = strchr(value, '\n');
+        value = end ? end + 1 : nullptr;
+    }
+    return false;
+}
+
+static int LayoutLookupSense(WordLookupWnd* wnd, HDC dc, const DictSense* sense, Rect area,
+                             Vec<LookupFlowHit>* hits = nullptr) {
+    int y = area.y;
+    int right = area.x + area.dx;
+    int bottom = area.y + area.dy;
+    COLORREF text = FloatingPopupTextColor();
+    COLORREF muted = FloatingPopupMutedTextColor();
+    HFONT bodyFont = wnd->font;
+    // Monolingual Chinese dictionaries can store their definitions in the first (en) field.
+    HFONT englishFont = wnd->englishFont && !IsChineseLookupWord(wnd->queryWord) ? wnd->englishFont : bodyFont;
+    COLORREF usage = BlendFloatingPopupColors(text, FloatingPopupAccentColor(), 0.30f);
+    constexpr UINT format = DT_WORDBREAK | DT_EDITCONTROL;
+    auto line = [&](const char* value, HFONT font, COLORREF color, bool lookup = true) {
+        if (str::IsEmpty(value) || y >= bottom) return;
+        if (hits) {
+            RECT r{area.x, y, right, bottom};
+            if (lookup) CollectLookupFlowHits(dc, font, value, area.x, y, right, bottom, hits);
+            y += DrawLookupText(dc, font, value, &r, color, format);
+        } else {
+            y += CalcTextDy(dc, font, value, right - area.x, format);
+        }
+    };
+
+    auto definition = [&](const char* value, HFONT font, bool numbered) {
+        if (!numbered) {
+            line(value, font, text);
+            return;
+        }
+        while (*value && y < bottom) {
+            const char* end = strchr(value, '\n');
+            const char* part = end ? str::FormatTemp("%.*s", (int)(end - value), value) : value;
+            if (const char* number = CircledSenseNumberAtLineStart(part)) {
+                int bytes = utf8RuneLen((const u8*)number);
+                TempStr mark = str::FormatTemp("%.*s", bytes, number);
+                HFONT numberFont = wnd->senseNumberFont ? wnd->senseNumberFont : bodyFont;
+                HFONT oldFont = (HFONT)SelectObject(dc, numberFont);
+                SIZE size{};
+                GetTextExtentPoint32W(dc, ToWStrTemp(mark), 1, &size);
+                SelectObject(dc, oldFont);
+                if (hits) {
+                    int markY = y + (CalcFontLineDy(dc, bodyFont) - CalcFontLineDy(dc, numberFont)) / 2;
+                    RECT r{area.x, markY, right, bottom};
+                    DrawLookupText(dc, numberFont, mark, &r, text, DT_SINGLELINE);
+                }
+                int inset = size.cx + LookupPx(wnd->hwnd, 4);
+                area.x += inset;
+                part = number + bytes;
+                while (*part == ' ' || *part == '\t') part++;
+                line(part, bodyFont, text);
+                area.x -= inset;
+            } else {
+                line(part, font, text);
+            }
+            if (!end) break;
+            value = end + 1;
+        }
+    };
+
+    int count = (int)sense->definitions.size();
+    for (int i = 0; i < count && y < bottom; i++) {
+        const auto& def = sense->definitions.at(i);
+        bool hasChinese = !str::IsEmpty(def.zh);
+        const char* primary = hasChinese ? def.zh : def.en;
+        if (str::IsEmpty(primary)) continue;
+        if (y > area.y) y += LookupPx(wnd->hwnd, 6);
+        bool numbered = ContainsCircledSenseNumberLine(primary);
+        if (count > 1 && !numbered) primary = str::FormatTemp("%d. %s", i + 1, primary);
+        definition(primary, hasChinese ? bodyFont : englishFont, numbered);
+        if (hasChinese && !str::IsEmpty(def.en)) {
+            y += LookupPx(wnd->hwnd, 2);
+            line(def.en, englishFont, muted);
+        }
+    }
+
+    if (!str::IsEmpty(sense->exampleEn) || !str::IsEmpty(sense->exampleZh)) {
+        int gap = LookupPx(wnd->hwnd, 8);
+        int labelGap = LookupPx(wnd->hwnd, 4);
+        HFONT label = bodyFont;
+        HFONT firstExampleFont = str::IsEmpty(sense->exampleEn) ? bodyFont : englishFont;
+        if (y + 2 * gap + labelGap + CalcFontLineDy(dc, label) + CalcFontLineDy(dc, firstExampleFont) <= bottom) {
+            y += gap;
+            if (hits) {
+                HPEN pen = CreatePen(PS_SOLID, 1, FloatingPopupSeparatorColor());
+                HGDIOBJ oldPen = SelectObject(dc, pen);
+                MoveToEx(dc, area.x, y, nullptr);
+                LineTo(dc, right, y);
+                SelectObject(dc, oldPen);
+                DeleteObject(pen);
+            }
+            y += gap;
+            line(_TRA("Example sentence"), label, usage, false);
+            y += labelGap;
+            int usageTop = y;
+            int railX = area.x;
+            area.x += LookupPx(wnd->hwnd, 10);
+            line(sense->exampleEn, englishFont, usage);
+            line(sense->exampleZh, bodyFont, muted);
+            if (hits) {
+                RECT rail{railX, usageTop, railX + LookupPx(wnd->hwnd, 2), std::min(y, bottom)};
+                HBRUSH brush = CreateSolidBrush(BlendFloatingPopupColors(FloatingPopupBg(), usage, 0.32f));
+                FillRect(dc, &rail, brush);
+                DeleteObject(brush);
+            }
+        }
+    }
+    return y - area.y;
+}
+
+bool TestWordLookupSenseLayout(FILE* report) {
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return false;
+    defer {
+        DeleteDC(dc);
+    };
+    WordLookupWnd wnd;
+    ApplyLookupFonts(&wnd, 96);
+    DictSense sense;
+    defer {
+        FreeDictSense(&sense);
+    };
+    sense.definitions.Append({str::Dup("To follow a path."), str::Dup("动\n❶ 沿着路径走。\n ❷ 跟随。")});
+    sense.definitions.Append({str::Dup("A line of travel."), nullptr});
+    sense.exampleEn = str::Dup("Follow the trail down to the river.");
+    sense.exampleZh = str::Dup("沿着小径走到河边。");
+
+    bool ok = true;
+    Rect area(10, 10, 250, 460);
+    for (const char* theme : {"Light-Warm", "Light-White", "Light-Custom", "Dark-Dracula", "Dark-Black", "System"}) {
+        SetTheme(theme);
+        int measured = LayoutLookupSense(&wnd, dc, &sense, area);
+        int painted = LayoutLookupSense(&wnd, dc, &sense, Rect(area.x, area.y, area.dx, measured), &wnd.flowHits);
+        bool hitExample = false;
+        for (const auto& hit : wnd.flowHits) {
+            if (str::EqI(hit.word, "river")) hitExample = true;
+        }
+        bool pass = measured == painted && measured > 0 && measured <= area.dy && hitExample;
+        fprintf(report, "%s: %s\n", theme, pass ? "PASS" : "FAIL");
+        ClearLookupFlowHits(wnd.flowHits);
+        ok &= pass;
+    }
+    return ok;
+}
+
 static int LookupTabCount(WordLookupWnd* wnd) {
     if (!wnd || wnd->isLoading || wnd->nSenses <= 1) {
         return 0;
@@ -1574,7 +1713,7 @@ static void ClearLookupTabRects(WordLookupWnd* wnd) {
 
 static COLORREF LookupTabBgColor(bool selected, bool hover) {
     if (selected) {
-        return ThemeUsesDarkChrome() ? AccentColor(ThemeWindowControlBackgroundColor(), 25) : RGB(168, 182, 198);
+        return BlendFloatingPopupColors(FloatingPopupBg(), FloatingPopupAccentColor(), 0.16f);
     }
     if (hover) {
         return FloatingPopupHoverBg(FloatingPopupBg());
@@ -1584,14 +1723,14 @@ static COLORREF LookupTabBgColor(bool selected, bool hover) {
 
 static COLORREF LookupTabBorderColor(bool selected) {
     if (selected) {
-        return ThemeUsesDarkChrome() ? AccentColor(ThemeWindowLinkColor(), -20) : RGB(148, 162, 178);
+        return BlendFloatingPopupColors(FloatingPopupBg(), FloatingPopupAccentColor(), 0.40f);
     }
     return FloatingPopupSeparatorColor();
 }
 
 static COLORREF LookupTabTextColor(bool selected) {
     if (selected) {
-        return ThemeUsesDarkChrome() ? FloatingPopupAccentColor() : RGB(48, 62, 80);
+        return FloatingPopupTextColor();
     }
     return FloatingPopupMutedTextColor();
 }
@@ -1673,7 +1812,7 @@ static Gdiplus::Color LookupGdipColor(COLORREF col, BYTE alpha = 255) {
 
 static void DrawLookupSpeakerIcon(HWND hwnd, HDC dc, const Rect& rc, bool audioReady, float hoverT, bool playing,
                                   int waveTick) {
-    COLORREF col = audioReady ? FloatingPopupAccentColor() : FloatingPopupMutedTextColor();
+    COLORREF col = audioReady ? FloatingPopupTextColor() : FloatingPopupMutedTextColor();
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPageUnit(Gdiplus::UnitPixel);
@@ -1859,6 +1998,10 @@ static int CalcLookupTitleRowDy(HWND hwnd, HDC hdc, WordLookupWnd* wnd, HFONT ti
     return rowDy + LookupPx(hwnd, 2);
 }
 
+static bool ShowLookupPartOfSpeech(WordLookupWnd* wnd, const DictSense* sense) {
+    return sense && !str::IsEmpty(sense->fl) && LookupTabCount(wnd) == 0 && !IsChineseLookupWord(wnd->queryWord);
+}
+
 static int CalcLookupWindowDy(WordLookupWnd* wnd) {
     HWND hwnd = wnd->hwnd;
     HDC hdc = GetDC(hwnd);
@@ -1880,10 +2023,10 @@ static int CalcLookupWindowDy(WordLookupWnd* wnd) {
     if (tabsDy > 0) {
         dy += tabsDy + LookupPx(hwnd, 6);
     }
-    if (sense && sense->fl && LookupTabCount(wnd) == 0) {
+    if (ShowLookupPartOfSpeech(wnd, sense)) {
         dy += CalcTextDy(hdc, wnd->posFont ? wnd->posFont : wnd->font, AbbreviateFl(sense->fl), contentDx,
                          DT_SINGLELINE) +
-              LookupPx(hwnd, 8);
+              LookupPx(hwnd, 7);
     }
 
     if (wnd->isLoading) {
@@ -1893,16 +2036,8 @@ static int CalcLookupWindowDy(WordLookupWnd* wnd) {
         TempStr noDefText = str::FormatTemp(_TRA("No definition for \"%s\"."), wnd->queryWord);
         dy += CalcTextDy(hdc, wnd->font, noDefText, contentDx, DT_WORDBREAK | DT_EDITCONTROL) + lineDy;
     } else {
-        char* defs = BuildDefinitionsText(sense);
-        dy += CalcTextDy(hdc, wnd->font, defs, contentDx, DT_WORDBREAK | DT_EDITCONTROL) + lineDy;
-        str::Free(defs);
-        char* example = BuildExampleText(sense);
-        if (example) {
-            dy += LookupPx(hwnd, 22);
-            dy += std::min(CalcTextDy(hdc, wnd->font, example, contentDx, DT_WORDBREAK | DT_EDITCONTROL),
-                           LookupPx(hwnd, kExampleMaxDy));
-            str::Free(example);
-        }
+        dy += LayoutLookupSense(wnd, hdc, sense,
+                                Rect(0, dy, contentDx, LookupPx(hwnd, kPaintMaxContentDy) - dy - padBottom));
     }
     dy += padBottom;
     ReleaseDC(hwnd, hdc);
@@ -2153,16 +2288,18 @@ void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
     DeleteObject(outerBr);
 
     FillFloatingPopupRoundedRect(dc, card, radius, colBg);
-    Gdiplus::Graphics borderG(dc);
-    borderG.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::Pen borderPen(LookupGdipColor(borderCol), 1);
-    Gdiplus::GraphicsPath borderPath;
-    borderPath.AddArc(card.x, card.y, radius, radius, 180, 90);
-    borderPath.AddArc(card.x + card.dx - radius - 1, card.y, radius, radius, 270, 90);
-    borderPath.AddArc(card.x + card.dx - radius - 1, card.y + card.dy - radius - 1, radius, radius, 0, 90);
-    borderPath.AddArc(card.x, card.y + card.dy - radius - 1, radius, radius, 90, 90);
-    borderPath.CloseFigure();
-    borderG.DrawPath(&borderPen, &borderPath);
+    {
+        Gdiplus::Graphics borderG(dc);
+        borderG.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Pen borderPen(LookupGdipColor(borderCol), 1);
+        Gdiplus::GraphicsPath borderPath;
+        borderPath.AddArc(card.x, card.y, radius, radius, 180, 90);
+        borderPath.AddArc(card.x + card.dx - radius - 1, card.y, radius, radius, 270, 90);
+        borderPath.AddArc(card.x + card.dx - radius - 1, card.y + card.dy - radius - 1, radius, radius, 0, 90);
+        borderPath.AddArc(card.x, card.y + card.dy - radius - 1, radius, radius, 90, 90);
+        borderPath.CloseFigure();
+        borderG.DrawPath(&borderPen, &borderPath);
+    }
 
     int pad = LookupPx(hwnd, kCardPad);
     int padTop = LookupPx(hwnd, kCardPadTop);
@@ -2220,11 +2357,11 @@ void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
         y += tabsDy + LookupPx(hwnd, 6);
     }
 
-    if (sense && sense->fl && y < bottom && LookupTabCount(this) == 0) {
+    if (y < bottom && ShowLookupPartOfSpeech(this, sense)) {
         RECT r{x, y, right, bottom};
-        y += DrawLookupText(dc, posFont ? posFont : font, AbbreviateFl(sense->fl), &r, FloatingPopupAccentColor(),
+        y += DrawLookupText(dc, posFont ? posFont : font, AbbreviateFl(sense->fl), &r, FloatingPopupMutedTextColor(),
                             DT_SINGLELINE | DT_END_ELLIPSIS) +
-             LookupPx(hwnd, 8);
+             LookupPx(hwnd, 7);
     }
 
     const char* statusText = nullptr;
@@ -2240,29 +2377,7 @@ void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
         RECT r{x, y, right, bottom};
         DrawLookupText(dc, font, statusText, &r, FloatingPopupMutedTextColor(), DT_WORDBREAK | DT_EDITCONTROL);
     } else if (sense && y < bottom) {
-        char* defs = BuildDefinitionsText(sense);
-        if (defs) {
-            RECT r{x, y, right, bottom};
-            CollectLookupFlowHits(dc, font, defs, x, y, right, bottom, &flowHits);
-            y += DrawLookupText(dc, font, defs, &r, FloatingPopupTextColor(), DT_WORDBREAK | DT_EDITCONTROL);
-            str::Free(defs);
-        }
-        char* example = BuildExampleText(sense);
-        if (example && y + LookupPx(hwnd, 28) < bottom) {
-            y += LookupPx(hwnd, 11);
-            HPEN sepPen = CreatePen(PS_SOLID, 1, FloatingPopupSeparatorColor());
-            HGDIOBJ oldSep = SelectObject(dc, sepPen);
-            MoveToEx(dc, x, y, nullptr);
-            LineTo(dc, right, y);
-            SelectObject(dc, oldSep);
-            DeleteObject(sepPen);
-            y += LookupPx(hwnd, 12);
-
-            RECT r{x, y, right, bottom};
-            CollectLookupFlowHits(dc, font, example, x, y, right, bottom, &flowHits);
-            DrawLookupText(dc, font, example, &r, FloatingPopupMutedTextColor(), DT_WORDBREAK | DT_EDITCONTROL);
-        }
-        str::Free(example);
+        LayoutLookupSense(this, dc, sense, Rect(x, y, right - x, bottom - y), &flowHits);
     }
 
     DrawCloseButtonArgs cbArgs;

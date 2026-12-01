@@ -414,6 +414,9 @@ void EngineEbook::ConfigureMobiReaderStyle(const char* filePath, const ByteSlice
 void EngineEbook::AbortEbookLoading() {
     InterlockedExchange(&ebookLoadAbort, 1);
     while (InterlockedCompareExchange(&ebookLoadingInProgress, 0, 0) != 0) {
+        // The formatter can be inside a GDI call that sends to this thread.
+        MSG msg;
+        PeekMessage(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
         Sleep(10);
     }
     EnterCriticalSection(&pagesAccess);
@@ -584,6 +587,8 @@ RenderedBitmap* EngineEbook::RenderPage(RenderPageArgs& args) {
     if (docMode == PdfDocumentColorMode::Light) {
         bgCol = RgbToCOLORREF(0xFFFFFF);
         textCol = RgbToCOLORREF(0x000000);
+    } else if (ThemeUsesEyeCareChrome()) {
+        textCol = ThemePageRenderColors(bgCol, true);
     } else if (readerStyleMobi && darkTheme) {
         ThemePageRenderColors(bgCol, true);
         textCol = RgbToCOLORREF(0xE6E1D8);
@@ -2200,6 +2205,9 @@ class EngineMobi : public EngineEbook {
         // destroy the formatter before deleting doc (formatter reads doc HTML).
         AbortEbookLoading();
         delete tocTree;
+        for (TocTree* retired : retiredTocTrees) {
+            delete retired;
+        }
         delete doc;
     }
     EngineBase* Clone() override {
@@ -2240,6 +2248,9 @@ class EngineMobi : public EngineEbook {
   protected:
     MobiDoc* doc = nullptr;
     TocTree* tocTree = nullptr;
+    // The UI (WindowTab::currToc, filtered tree, tree view items) can still point
+    // into a stale tree when GetToc() rebuilds it, so stale trees live until ~EngineMobi.
+    Vec<TocTree*> retiredTocTrees;
     bool tocTreeStale = false;
     bool tocTreeBuilt = false;
 
@@ -2407,7 +2418,7 @@ void EngineMobi::FinishFormatAsync(EngineMobi* e) {
          path.Get() ? path.Get() : "(null)", (int)exitedByAbort, (int)exitedByNullPage, (int)aborted, e->pageCount);
     if (!aborted) {
         e->ExtractPageAnchors();
-        // Mark stale but keep alive until UI calls ClearTocBox + reloads via GetToc.
+        // GetToc() rebuilds on next call and retires (not frees) the old tree.
         e->tocTreeStale = true;
     }
 
@@ -2560,7 +2571,9 @@ TocTree* EngineMobi::GetToc() {
     if (tocTreeBuilt && !tocTreeStale) {
         return tocTree;
     }
-    delete tocTree;
+    if (tocTree) {
+        retiredTocTrees.Append(tocTree);
+    }
     tocTree = nullptr;
     tocTreeStale = false;
     tocTreeBuilt = true;

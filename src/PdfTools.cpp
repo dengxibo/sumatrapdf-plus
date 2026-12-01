@@ -178,7 +178,7 @@ static void PdfBakeOnBrowse(PdfBakeDialog* dlg) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrDefExt = L"pdf";
 
-    if (GetSaveFileNameW(&ofn)) {
+    if (AppGetSaveFileNameW(&ofn)) {
         SetWindowTextW(dlg->hwndDestEdit, dstFileName);
     }
 }
@@ -393,7 +393,7 @@ static void PdfExtractTextOnBrowse(PdfExtractTextDialog* dlg) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrDefExt = L"txt";
 
-    if (GetSaveFileNameW(&ofn)) {
+    if (AppGetSaveFileNameW(&ofn)) {
         SetWindowTextW(dlg->hwndDestEdit, dstFileName);
     }
 }
@@ -666,7 +666,7 @@ static void PdfCompressOnBrowse(PdfCompressDialog* dlg) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrDefExt = L"pdf";
 
-    if (GetSaveFileNameW(&ofn)) {
+    if (AppGetSaveFileNameW(&ofn)) {
         SetWindowTextW(dlg->hwndDestEdit, dstFileName);
     }
 }
@@ -881,7 +881,7 @@ static void PdfDecompressOnBrowse(PdfDecompressDialog* dlg) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrDefExt = L"pdf";
 
-    if (GetSaveFileNameW(&ofn)) {
+    if (AppGetSaveFileNameW(&ofn)) {
         SetWindowTextW(dlg->hwndDestEdit, dstFileName);
     }
 }
@@ -1252,7 +1252,7 @@ static void PdfDeletePageOnBrowse(PdfDeletePageDialog* dlg) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrDefExt = L"pdf";
 
-    if (GetSaveFileNameW(&ofn)) {
+    if (AppGetSaveFileNameW(&ofn)) {
         SetWindowTextW(dlg->hwndDestEdit, dstFileName);
     }
 }
@@ -3955,7 +3955,7 @@ static void PdfEncryptOnBrowse(PdfEncryptDialog* dlg) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrDefExt = L"pdf";
 
-    if (GetSaveFileNameW(&ofn)) {
+    if (AppGetSaveFileNameW(&ofn)) {
         SetWindowTextW(dlg->hwndDestEdit, dstFileName);
     }
 }
@@ -4203,7 +4203,7 @@ static void PdfDecryptOnBrowse(PdfDecryptDialog* dlg) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrDefExt = L"pdf";
 
-    if (GetSaveFileNameW(&ofn)) {
+    if (AppGetSaveFileNameW(&ofn)) {
         SetWindowTextW(dlg->hwndDestEdit, dstFileName);
     }
 }

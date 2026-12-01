@@ -3423,8 +3423,20 @@ void MenuEmpty(HMENU m) {
     }
 }
 
-void MenuSetText(HMENU m, int id, const WCHAR* s) {
+bool MenuHasItem(HMENU m, int id) {
+    MENUITEMINFOW mii{};
+    mii.cbSize = sizeof(mii);
+    mii.fMask = MIIM_ID;
+    return id >= 0 && GetMenuItemInfoW(m, (UINT)id, FALSE, &mii);
+}
+
+// Menu items are often removed conditionally, so a missing item is not an error.
+bool MenuSetText(HMENU m, int id, const WCHAR* s) {
     ReportIf(id < 0);
+    if (!MenuHasItem(m, id)) {
+        logf("MenuSetText(): no menu item id=%d\n", id);
+        return false;
+    }
     MENUITEMINFOW mii{};
     mii.cbSize = sizeof(mii);
     mii.fMask = MIIM_STRING;
@@ -3436,13 +3448,14 @@ void MenuSetText(HMENU m, int id, const WCHAR* s) {
         const char* tmp = s ? ToUtf8Temp(s) : "(null)";
         logf("MenuSetText(): id=%d, s='%s'\n", id, tmp);
         LogLastError();
-        ReportIf(true);
+        ReportDebugIf(true);
     }
+    return ok;
 }
 
-void MenuSetText(HMENU m, int id, const char* s) {
+bool MenuSetText(HMENU m, int id, const char* s) {
     TempWStr ws = ToWStrTemp(s);
-    MenuSetText(m, id, ws);
+    return MenuSetText(m, id, ws);
 }
 
 /* Make a string safe to be displayed as a menu item

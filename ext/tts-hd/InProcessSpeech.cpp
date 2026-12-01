@@ -56,12 +56,14 @@ struct Engine {
     static DWORD WINAPI Run(void* context) {
         auto& self = *static_cast<Engine*>(context);
         HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        std::atomic<bool> receivedAudio{false};
         try {
             winrt::check_hresult(init);
             self.runtime = std::make_unique<HdSpeechRuntime>(
                 self.root, self.model, self.name,
                 [&](const BYTE* data, size_t size) {
                     std::lock_guard lock(self.callbackLock);
+                    if (!self.active && size) receivedAudio = true;
                     if (self.active && self.callbacks.audio && !self.Cancelled())
                         self.callbacks.audio(self.callbacks.context, data, size);
                 },
@@ -92,7 +94,7 @@ struct Engine {
                           self.locale + L"\"><voice name=\"" + self.name + L"\"><prosody rate=\"+0%\">" + sample +
                           L"</prosody></voice></speak>";
             int status = self.runtime->Speak(warmup, update, true);
-            self.result = status == 0 && !update ? S_OK : E_FAIL;
+            self.result = status == 0 && !update && receivedAudio ? S_OK : E_FAIL;
         } catch (...) {
             self.result = winrt::to_hresult();
         }

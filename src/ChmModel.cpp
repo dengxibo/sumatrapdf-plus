@@ -89,8 +89,8 @@ hr {
 )";
 static const char* gChmLightEyeCareCss = R"(<style type="text/css" id="sumatrapdf-chm-light">
 html, body {
-  background-color: #f7f3e8 !important;
-  color: #333333 !important;
+  background-color: %s !important;
+  color: %s !important;
 }
 </style>
 )";
@@ -149,7 +149,9 @@ static TempStr ChmInjectDarkCssTemp(const ByteSlice& html) {
 }
 
 static TempStr ChmInjectLightEyeCareCssTemp(const ByteSlice& html) {
-    return ChmInjectCssTemp(html, gChmLightEyeCareCss);
+    TempStr background = SerializeColorTemp(ThemeWarmPageBackgroundColor());
+    TempStr text = SerializeColorTemp(ThemeReadingTextColor());
+    return ChmInjectCssTemp(html, str::FormatTemp(gChmLightEyeCareCss, background, text));
 }
 
 static IPageDestination* NewChmNamedDest(const char* url, int pageNo) {
@@ -622,7 +624,7 @@ ByteSlice ChmModel::GetDataForUrl(const char* url) {
         if (docMode != PdfDocumentColorMode::Light) {
             if (ThemeUsesDarkChrome()) {
                 modified = ChmInjectDarkCssTemp(data);
-            } else if (!ThemeUsesOriginalPageColors()) {
+            } else if (ThemeUsesEyeCareChrome()) {
                 modified = ChmInjectLightEyeCareCssTemp(data);
             }
         }

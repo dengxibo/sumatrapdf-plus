@@ -10,6 +10,8 @@
 #include "Theme.h"
 #include <richedit.h>
 
+bool IsSidebarSplitterLiveDrag();
+
 #define OVERLAY_SCROLLBAR_CLASS L"SUMATRA_OVERLAY_SCROLLBAR"
 
 static bool gScrollbarClassRegistered = false;
@@ -27,6 +29,19 @@ static POINT gLastMousePos = {-1, -1};
 static constexpr UINT_PTR kMouseTrackTimerID = 100;
 static constexpr int kMouseTrackIntervalMs = 50;
 
+static COLORREF LerpColor(COLORREF a, COLORREF b, float t) {
+    auto mix = [t](int x, int y) { return (BYTE)(x + (y - x) * t + 0.5f); };
+    return RGB(mix(GetRValue(a), GetRValue(b)), mix(GetGValue(a), GetGValue(b)), mix(GetBValue(a), GetBValue(b)));
+}
+
+static COLORREF ScrollbarThumbColor(COLORREF track, bool hover, int accent) {
+    if (ThemeUsesEyeCareChrome()) {
+        // Keep the current track hue visible across warmth and custom tints.
+        return LerpColor(track, ThemeWindowTextColor(), hover ? 0.62f : 0.44f);
+    }
+    return AccentColor(track, accent);
+}
+
 // Derive scrollbar colors from current theme
 static COLORREF ThemeTrackColor() {
     if (ThemeUsesDarkChrome() && !ThemeUsesBlackChrome()) {
@@ -37,16 +52,30 @@ static COLORREF ThemeTrackColor() {
 
 static COLORREF ThemeThumbColor() {
     COLORREF bg = ThemeTrackColor();
-    return AccentColor(bg, 100);
+    return ScrollbarThumbColor(bg, false, 100);
 }
 
 static COLORREF ThemeThumbHoverColor() {
     COLORREF bg = ThemeTrackColor();
-    return AccentColor(bg, 140);
+    return ScrollbarThumbColor(bg, true, 140);
 }
 
 static COLORREF ThemeArrowColor() {
     return ThemeThumbHoverColor();
+}
+
+static constexpr int kHoverFadeMs = 150;
+static constexpr UINT kHoverFadeFrameMs = 15;
+
+// Advances mix toward target by the elapsed share of kHoverFadeMs.
+// Returns true while the fade is still running.
+static bool StepHoverFade(float& mix, DWORD& tick, bool hot) {
+    DWORD now = GetTickCount();
+    float step = (float)(now - tick) / kHoverFadeMs;
+    tick = now;
+    float target = hot ? 1.f : 0.f;
+    mix = mix < target ? std::min(target, mix + step) : std::max(target, mix - step);
+    return mix != target;
 }
 static constexpr int kMinThumbSize = 20;
 static constexpr BYTE kAlphaThin = 180;
@@ -219,6 +248,19 @@ static bool IsOrIsParentOf(HWND hwnd, HWND child) {
     return false;
 }
 
+static Rect ScrollbarThumbPaintRect(OverlayScrollbar* sb) {
+    Rect thumb = GetThumbRect(sb);
+    int width = std::min(DpiScale(sb->hwndOwner, 4), IsVert(sb) ? thumb.dx : thumb.dy);
+    if (IsVert(sb)) {
+        thumb.x += (thumb.dx - width) / 2;
+        thumb.dx = width;
+    } else {
+        thumb.y += (thumb.dy - width) / 2;
+        thumb.dy = width;
+    }
+    return thumb;
+}
+
 static void PaintStandardScrollbar(OverlayScrollbar* sb, HDC dc) {
     RECT rc{};
     GetClientRect(sb->hwnd, &rc);
@@ -226,16 +268,9 @@ static void PaintStandardScrollbar(OverlayScrollbar* sb, HDC dc) {
     FillRect(dc, &rc, bg);
     DeleteObject(bg);
     if (!IsVisible(sb)) return;
-    Rect thumb = GetThumbRect(sb);
-    int width = DpiScale(sb->hwndOwner, 4);
-    if (IsVert(sb)) {
-        thumb.x = (thumb.dx - width) / 2;
-        thumb.dx = width;
-    } else {
-        thumb.y = (thumb.dy - width) / 2;
-        thumb.dy = width;
-    }
-    HBRUSH brush = CreateSolidBrush(sb->mouseOverThumb || sb->isDragging ? ThemeThumbHoverColor() : ThemeThumbColor());
+    Rect thumb = ScrollbarThumbPaintRect(sb);
+    int width = IsVert(sb) ? thumb.dx : thumb.dy;
+    HBRUSH brush = CreateSolidBrush(LerpColor(ThemeThumbColor(), ThemeThumbHoverColor(), sb->hoverMix));
     HGDIOBJ oldBrush = SelectObject(dc, brush);
     HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
     RoundRect(dc, thumb.x, thumb.y, thumb.x + thumb.dx, thumb.y + thumb.dy, width, width);
@@ -308,19 +343,8 @@ static void PaintScrollbar(OverlayScrollbar* sb) {
         fillRect(Rect(0, 0, w, h), ThemeTrackColor());
     }
 
-    Rect thumbRc = GetThumbRect(sb);
-    COLORREF thumbCol = sb->mouseOverThumb ? ThemeThumbHoverColor() : ThemeThumbColor();
-
-    if (!IsThick(sb)) {
-        int thinW = ScaledWidth(sb, false);
-        if (IsVert(sb)) {
-            thumbRc.x = (w - thinW) / 2;
-            thumbRc.dx = thinW;
-        } else {
-            thumbRc.y = (h - thinW) / 2;
-            thumbRc.dy = thinW;
-        }
-    }
+    Rect thumbRc = ScrollbarThumbPaintRect(sb);
+    COLORREF thumbCol = LerpColor(ThemeThumbColor(), ThemeThumbHoverColor(), sb->hoverMix);
     fillRect(thumbRc, thumbCol);
 
     if (IsThick(sb)) {
@@ -445,6 +469,34 @@ static void PaintScrollbar(OverlayScrollbar* sb) {
     ReleaseDC(nullptr, hdcScreen);
 }
 
+static void StepScrollbarHoverFade(OverlayScrollbar* sb) {
+    sb->hoverAnimating = StepHoverFade(sb->hoverMix, sb->hoverTick, sb->mouseOverTrack || sb->isDragging);
+    if (!sb->hoverAnimating) KillTimer(sb->hwnd, OverlayScrollbar::kTimerHoverFade);
+    PaintScrollbar(sb);
+}
+
+// Fades the thumb color toward the current hover/drag state.
+static void StartScrollbarHoverFade(OverlayScrollbar* sb) {
+    if (sb->hoverAnimating || !sb->hwnd) return;
+    sb->hoverAnimating = true;
+    sb->hoverTick = GetTickCount() - kHoverFadeFrameMs;
+    SetTimer(sb->hwnd, OverlayScrollbar::kTimerHoverFade, kHoverFadeFrameMs, nullptr);
+    StepScrollbarHoverFade(sb);
+}
+
+static void ResetScrollbarHover(OverlayScrollbar* sb) {
+    sb->mouseOverTrack = false;
+    sb->hoverMix = 0.f;
+    sb->hoverAnimating = false;
+    if (sb->hwnd) KillTimer(sb->hwnd, OverlayScrollbar::kTimerHoverFade);
+}
+
+static void SetScrollbarTrackHover(OverlayScrollbar* sb, bool hot) {
+    if (sb->mouseOverTrack == hot) return;
+    sb->mouseOverTrack = hot;
+    StartScrollbarHoverFade(sb);
+}
+
 // Make the layered window fully transparent without hiding it.
 // ShowWindow(SW_HIDE) can steal activation from other windows (e.g. command palette).
 static void MakeLayeredWindowTransparent(HWND hwnd) {
@@ -472,7 +524,7 @@ static void SetState(OverlayScrollbar* sb, State newState) {
     } else {
         // Make fully transparent instead of ShowWindow(SW_HIDE) because
         // SW_HIDE can trigger Z-order changes that hide other popups
-        sb->mouseOverThumb = false;
+        ResetScrollbarHover(sb);
         if (IsStandard(sb)) {
             ShowWindow(sb->hwnd, SW_HIDE);
             // Reveal the canvas background without changing its viewport. The
@@ -591,16 +643,11 @@ static void CALLBACK MouseTrackTimerProc(HWND, UINT, UINT_PTR, DWORD) {
             if (!IsThick(sb)) {
                 ShowScrollbarWindow(sb, true);
             }
-            // Update thumb hover state
-            POINT clientPt = pt;
-            ScreenToClient(sb->hwnd, &clientPt);
-            Rect thumbRc = GetThumbRect(sb);
-            bool wasOver = sb->mouseOverThumb;
-            sb->mouseOverThumb = thumbRc.Contains(Point(clientPt.x, clientPt.y));
-            if (wasOver != sb->mouseOverThumb) {
-                PaintScrollbar(sb);
-            }
-        } else if (closeToScrollbar && overOwner) {
+            SetScrollbarTrackHover(sb, true);
+            continue;
+        }
+        SetScrollbarTrackHover(sb, false);
+        if (closeToScrollbar && overOwner) {
             // Near scrollbar and over owner - show thick
             if (!IsThick(sb)) {
                 ShowScrollbarWindow(sb, true);
@@ -668,12 +715,15 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
             break;
         case WM_MOUSELEAVE:
             if (IsStandard(sb)) {
-                sb->mouseOverThumb = false;
-                PaintScrollbar(sb);
+                SetScrollbarTrackHover(sb, false);
                 return 0;
             }
             break;
         case WM_TIMER:
+            if (wp == OverlayScrollbar::kTimerHoverFade) {
+                StepScrollbarHoverFade(sb);
+                return 0;
+            }
             if (wp == OverlayScrollbar::kTimerAutoHide) {
                 if (!sb->isDragging) {
                     HideScrollbarWindow(sb);
@@ -735,15 +785,8 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
                 return 0;
             }
 
-            // Thumb hover is handled by the global tracker, but also handle here
-            // for responsiveness when already thick
-            if (IsThick(sb)) {
-                Rect thumbRc = GetThumbRect(sb);
-                bool wasOver = sb->mouseOverThumb;
-                sb->mouseOverThumb = thumbRc.Contains(Point(mx, my));
-                if (wasOver != sb->mouseOverThumb) {
-                    PaintScrollbar(sb);
-                }
+            if (IsStandard(sb) || IsThick(sb)) {
+                SetScrollbarTrackHover(sb, true);
             }
             return 0;
         }
@@ -851,6 +894,13 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
             if (sb->isDragging) {
                 sb->isDragging = false;
                 sb->nPos = sb->nTrackPos;
+                {
+                    RECT rc{};
+                    GetClientRect(hwnd, &rc);
+                    POINT up{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                    sb->mouseOverTrack = PtInRect(&rc, up) != FALSE;
+                }
+                StartScrollbarHoverFade(sb);
                 PaintScrollbar(sb);
                 SendScrollMsg(sb, ScrollMsgForType(sb), MAKEWPARAM(SB_THUMBPOSITION, sb->nPos));
             }
@@ -865,6 +915,7 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
             }
             if (sb->isDragging && (HWND)lp != hwnd) {
                 sb->isDragging = false;
+                StartScrollbarHoverFade(sb);
             }
             return 0;
 
@@ -995,7 +1046,6 @@ void OverlayScrollbarSetInfo(OverlayScrollbar* sb, const SCROLLINFO* si, bool re
     sb->nPage = page;
     sb->nPos = pos;
     if (!sb->isDragging) sb->nTrackPos = pos;
-
     if (redraw && changed) {
         if (IsAutoHide(sb) && IsActive(sb)) {
             ShowScrollbarWindow(sb, false);
@@ -1158,6 +1208,7 @@ void OverlayScrollbarSetMode(OverlayScrollbar* sb, OverlayScrollbar::Mode mode) 
     }
     sb->mode = mode;
     if (recreate) {
+        ResetScrollbarHover(sb);
         sb->hwnd = CreateScrollbarWindow(sb);
         sb->state = State::Hidden;
         if (active) ShowScrollbarWindow(sb, false);
@@ -1212,6 +1263,9 @@ struct SidebarScrollbar {
     bool standalone = false;
     bool dragging = false;
     bool hot = false;
+    float hoverMix = 0.f;
+    DWORD hoverTick = 0;
+    bool hoverAnimating = false;
     int anchor = 0;
     int anchorPos = 0;
     int trackPos = 0;
@@ -1228,9 +1282,31 @@ static RECT SidebarThumbRect(SidebarScrollbar* sb) {
     int maxPos = std::max(1, range - (int)sb->info.nPage);
     int pos = sb->dragging ? sb->trackPos : sb->info.nPos;
     int top = MulDiv(std::clamp(pos - sb->info.nMin, 0, maxPos), rc.bottom - length, maxPos);
-    int width = std::min((int)rc.right, DpiScale(sb->host, sb->hot || sb->dragging ? 6 : 4));
+    int width = std::min((int)rc.right, DpiScale(sb->host, 4));
     int left = (rc.right - width) / 2;
     return {left, top, left + width, top + length};
+}
+
+static constexpr UINT_PTR kSidebarTimerHoverFade = 3;
+
+static void StepSidebarHoverFade(SidebarScrollbar* sb) {
+    sb->hoverAnimating = StepHoverFade(sb->hoverMix, sb->hoverTick, sb->hot || sb->dragging);
+    if (!sb->hoverAnimating) KillTimer(sb->hwnd, kSidebarTimerHoverFade);
+    InvalidateRect(sb->hwnd, nullptr, FALSE);
+}
+
+static void StartSidebarHoverFade(SidebarScrollbar* sb) {
+    if (sb->hoverAnimating || !sb->hwnd) return;
+    sb->hoverAnimating = true;
+    sb->hoverTick = GetTickCount() - kHoverFadeFrameMs;
+    SetTimer(sb->hwnd, kSidebarTimerHoverFade, kHoverFadeFrameMs, nullptr);
+    StepSidebarHoverFade(sb);
+}
+
+static void SidebarSetHover(SidebarScrollbar* sb, bool hot) {
+    if (sb->hot == hot) return;
+    sb->hot = hot;
+    StartSidebarHoverFade(sb);
 }
 
 bool SidebarScrollbarTrackPosition(HWND host, int* pos) {
@@ -1278,7 +1354,9 @@ static LRESULT CALLBACK SidebarScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPA
             FillRect(dc, &rc, bg);
             DeleteObject(bg);
             RECT thumb = SidebarThumbRect(sb);
-            HBRUSH brush = CreateSolidBrush(AccentColor(trackBg, sb->hot ? 125 : 95));
+            COLORREF rest = ScrollbarThumbColor(trackBg, false, 95);
+            COLORREF hover = ScrollbarThumbColor(trackBg, true, 125);
+            HBRUSH brush = CreateSolidBrush(LerpColor(rest, hover, sb->hoverMix));
             HGDIOBJ oldBrush = SelectObject(dc, brush);
             HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
             RoundRect(dc, thumb.left, thumb.top, thumb.right, thumb.bottom, thumb.right - thumb.left,
@@ -1308,10 +1386,9 @@ static LRESULT CALLBACK SidebarScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPA
         }
         case WM_MOUSEMOVE: {
             if (!sb->hot) {
-                sb->hot = true;
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
                 TrackMouseEvent(&tme);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                SidebarSetHover(sb, true);
             }
             if (sb->dragging) {
                 RECT rc{}, thumb = SidebarThumbRect(sb);
@@ -1335,14 +1412,14 @@ static LRESULT CALLBACK SidebarScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPA
             sb->repeat = SB_ENDSCROLL;
             KillTimer(hwnd, 2);
             SidebarSendScroll(sb, SB_ENDSCROLL);
+            StartSidebarHoverFade(sb);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_CANCELMODE:
             if (GetCapture() == hwnd) ReleaseCapture();
             return 0;
         case WM_MOUSELEAVE:
-            sb->hot = false;
-            InvalidateRect(hwnd, nullptr, FALSE);
+            SidebarSetHover(sb, false);
             return 0;
         case WM_MOUSEWHEEL:
             return SendMessageW(sb->host, msg, wp, lp);
@@ -1358,6 +1435,8 @@ static LRESULT CALLBACK SidebarScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPA
                 SetTimer(hwnd, 2, 60, nullptr);
             } else if (wp == 1)
                 SidebarScrollbarSync(sb->host);
+            else if (wp == kSidebarTimerHoverFade)
+                StepSidebarHoverFade(sb);
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1443,8 +1522,12 @@ void SidebarScrollbarSync(HWND host) {
         MapWindowPoints(HWND_DESKTOP, parent, (POINT*)&old, 2);
         if (!EqualRect(&rc, &old) || !(GetWindowLongPtrW(sb->hwnd, GWL_STYLE) & WS_VISIBLE) ||
             GetWindow(sb->hwnd, GW_HWNDPREV)) {
-            SetWindowPos(sb->hwnd, HWND_TOP, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
-                         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
+            // A live sidebar drag repaints the whole sidebar in one pass; an
+            // immediate erase here would show a half-updated frame.
+            bool liveDrag = IsSidebarSplitterLiveDrag();
+            UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS | (liveDrag ? SWP_NOREDRAW : 0);
+            SetWindowPos(sb->hwnd, HWND_TOP, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, flags);
+            if (liveDrag) InvalidateRect(sb->hwnd, nullptr, FALSE);
         }
     } else if (GetWindowLongPtrW(sb->hwnd, GWL_STYLE) & WS_VISIBLE)
         ShowWindow(sb->hwnd, SW_HIDE);
@@ -1783,14 +1866,35 @@ bool TestCanvasScrollbars() {
     check(track.dy == h.top, "vertical thumb excludes bottom corner");
     OverlayScrollbar* testBars[] = {test.vertical, test.horizontal};
     for (auto* sb : testBars) {
+        Rect barTrack = GetTrackRect(sb);
         Rect thumb = GetThumbRect(sb);
+        Point emptyTrack(barTrack.x + (IsVert(sb) ? barTrack.dx / 2 : barTrack.dx - 1),
+                         barTrack.y + (IsVert(sb) ? barTrack.dy - 1 : barTrack.dy / 2));
+        auto paintedWidth = [&] {
+            Rect painted = ScrollbarThumbPaintRect(sb);
+            return IsVert(sb) ? painted.dx : painted.dy;
+        };
+        int idleWidth = paintedWidth();
+        SendMessageW(sb->hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(emptyTrack.x, emptyTrack.y));
+        check(!thumb.Contains(emptyTrack) && sb->mouseOverTrack && sb->hoverAnimating && sb->hoverMix < 1.f &&
+                  paintedWidth() == idleWidth,
+              IsVert(sb) ? "vertical track hover starts thumb fade" : "horizontal track hover starts thumb fade");
+        sb->hoverTick -= kHoverFadeMs;
+        SendMessageW(sb->hwnd, WM_TIMER, OverlayScrollbar::kTimerHoverFade, 0);
+        check(sb->hoverMix == 1.f && !sb->hoverAnimating && paintedWidth() == idleWidth,
+              "thumb fade reaches hover color without widening");
+        SendMessageW(sb->hwnd, WM_MOUSELEAVE, 0, 0);
+        sb->hoverTick -= kHoverFadeMs;
+        SendMessageW(sb->hwnd, WM_TIMER, OverlayScrollbar::kTimerHoverFade, 0);
+        check(!sb->mouseOverTrack && sb->hoverMix == 0.f && paintedWidth() == idleWidth,
+              "leaving track fades back to idle color");
         int x = thumb.x + thumb.dx / 2;
         int y = thumb.y + thumb.dy / 2;
         SendMessageW(sb->hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
         int delta = IsVert(sb) ? track.dy / 2 : host.right / 2;
         SendMessageW(sb->hwnd, WM_MOUSEMOVE, MK_LBUTTON,
                      MAKELPARAM(x + (IsVert(sb) ? 0 : delta), y + (IsVert(sb) ? delta : 0)));
-        check(sb->isDragging && sb->nTrackPos > 65535 && sb->nPos == sb->nTrackPos,
+        check(sb->isDragging && sb->nTrackPos > 65535 && sb->nPos == sb->nTrackPos && paintedWidth() == idleWidth,
               IsVert(sb) ? "vertical 32-bit thumb tracking" : "horizontal 32-bit thumb tracking");
         SendMessageW(sb->hwnd, WM_LBUTTONUP, 0, 0);
         check(!sb->isDragging && GetCapture() != sb->hwnd, "release thumb capture");
@@ -1806,6 +1910,16 @@ bool TestCanvasScrollbars() {
     info.nPos = 80;
     OverlayScrollbarSetInfo(test.vertical, &info, false);
     check(test.vertical->nPage == 100 && test.vertical->nPos == 0, "page clamps when document fits");
+    SidebarScrollbar sidebar;
+    sidebar.host = owner;
+    sidebar.hwnd = test.vertical->hwnd;
+    sidebar.info = info;
+    RECT sidebarIdle = SidebarThumbRect(&sidebar);
+    sidebar.hot = true;
+    sidebar.dragging = true;
+    RECT sidebarActive = SidebarThumbRect(&sidebar);
+    check(sidebarIdle.right - sidebarIdle.left == sidebarActive.right - sidebarActive.left,
+          "sidebar hover and drag keep thumb width");
     OverlayScrollbarShow(test.horizontal, false);
     check(!(GetWindowLongPtrW(test.horizontal->hwnd, GWL_STYLE) & WS_VISIBLE) &&
               GetTrackRect(test.vertical).dy == host.bottom,
@@ -1817,6 +1931,10 @@ bool TestCanvasScrollbars() {
     OverlayScrollbarSetMode(test.vertical, OverlayScrollbar::Mode::Smart);
     check((GetWindowLongPtrW(test.vertical->hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) && test.vertical->nPos == 70000,
           "switch to smart mode preserves scroll state");
+    int thinWidth = ScrollbarThumbPaintRect(test.vertical).dx;
+    SetState(test.vertical, State::SmartThick);
+    check(thinWidth > 0 && ScrollbarThumbPaintRect(test.vertical).dx == thinWidth,
+          "smart track expansion keeps thumb width");
     OverlayScrollbarSetMode(test.vertical, OverlayScrollbar::Mode::Standard);
     check(GetParent(test.vertical->hwnd) == owner && test.vertical->nPos == 70000, "switch back restores opaque child");
     OverlayScrollbarShow(test.vertical, true);

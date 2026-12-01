@@ -28,6 +28,7 @@
 #include "EditEbookAnnotations.h"
 #include "TocCalib.h"
 #include "InlineTranslate.h"
+#include "AppDialogTheme.h"
 
 #include "utils/Log.h"
 
@@ -225,7 +226,7 @@ bool SaveDataToFile(HWND hwndParent, char* fileNameA, ByteSlice data) {
     ofn.nFilterIndex = 1;
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
 
-    bool ok = GetSaveFileNameW(&ofn);
+    bool ok = AppGetSaveFileNameW(&ofn);
     if (!ok) {
         return false;
     }
