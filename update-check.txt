@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.125
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.125/SumatraPDF-Plus.exe
-Notes: Adds reversible covers for PDF and EPUB and an option to copy selected text as one paragraph. New users can get a complete package from 3.7.117.
-NotesZh: PDF 和 EPUB 新增可临时揭开的遮盖标注，并新增「复制为一段」选项。新用户可先下载 3.7.117 完整包，再替换本版 EXE。
+Latest: 3.7.126
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.126/SumatraPDF-Plus.exe
+Notes: Shares one ebook font size across page layouts, improves dictionary layout and speech fallbacks, and fixes DOCX, CHM, and AZW3 crashes. New users can get a complete package from 3.7.117.
+NotesZh: 电子书单双页共用字号，改进词典弹窗和朗读回退，并修复 DOCX、CHM 与 AZW3 崩溃。新用户可先下载 3.7.117 完整包，再替换本版 EXE。
