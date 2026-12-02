@@ -439,12 +439,41 @@ static const char* gIconEbookFontSizeIncrease =
   </g>
 </svg>)FONTINC";
 
-// Center the strokes on pixel rows at the default 18 px toolbar size.
 static const char* gIconEpubParagraphLayout =
-    R"EPUBLAYOUT(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.25" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
-  <path d="M8.6 7.333h10.2M5.2 12.667h13.6M5.2 18h13.6"/>
-</svg>)EPUBLAYOUT";
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="24" height="24" stroke="none"/>
+  <path d="M4 5.5h9m-4.5 0v13M15.5 8.5h4.5m-4.5 4.5h4.5m-4.5 4.5h3"/>
+</svg>)SVG";
+
+static const char* gIconEpubParagraphSpacing =
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="24" height="24" stroke="none"/>
+  <path d="M11 5h8m-8 3.5h6m-6 7h8m-8 3.5h6M4 9l2-2 2 2m-4 6 2 2 2-2"/>
+</svg>)SVG";
+
+static const char* gIconEpubLineSpacing =
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="24" height="24" stroke="none"/>
+  <path d="M11 5.5h8m-8 6.5h8m-8 6.5h8M6 5.5v13m-2-11 2-2 2 2m-4 9 2 2 2-2"/>
+</svg>)SVG";
+
+static const char* gIconEpubFirstLineIndent =
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="24" height="24" stroke="none"/>
+  <path d="M4 6h4m-2-2 2 2-2 2m5-2h8M4 11h15M4 15h15M4 19h11"/>
+</svg>)SVG";
+
+static const char* gIconEpubTextAlign =
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="24" height="24" stroke="none"/>
+  <path d="M4.5 5.5h15m-15 4.5h10.5m-10.5 4.5h15m-15 4.5h8"/>
+</svg>)SVG";
+
+static const char* gIconEpubLayoutReset =
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="24" height="24" stroke="none"/>
+  <path d="M5 6v5h5M5 11a7.2 7.2 0 1 1 2.6 6.3"/>
+</svg>)SVG";
 
 static const char* gIconAnnotText =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
@@ -737,6 +766,11 @@ static const char* gIcons[] = {
     gIconLocateToc,
     gIconLayoutFacing,
     gIconEpubParagraphLayout,
+    gIconEpubParagraphSpacing,
+    gIconEpubLineSpacing,
+    gIconEpubFirstLineIndent,
+    gIconEpubTextAlign,
+    gIconEpubLayoutReset,
 };
 // clang-format on
 

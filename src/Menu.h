@@ -14,6 +14,9 @@ constexpr const char* kMenuSeparator = "-----";
 void FreeAllMenuDrawInfos();
 void FreeMenuOwnerDrawInfo(MenuOwnerDrawInfo*);
 void MarkMenuOwnerDraw(HMENU, bool isMenuBar = false, bool recurseSubmenus = true);
+// Icon drawn in the check gutter. Not stored as hbmpItem, because that makes
+// Windows size the row to the bitmap and clip the label.
+bool SetMenuOwnerDrawIcon(HMENU menu, int pos, HBITMAP bmp);
 // Kept as a no-op. Warm menus stay system-drawn; InstallWarmMenuColorHook tints them.
 void ApplyEyeCarePopupMenuTheme();
 void InstallWarmMenuColorHook();

@@ -3,7 +3,7 @@
 
 /* formatting extensions for Mobi */
 
-#include "EbookTypography.h"
+#include "EbookFontConfig.h"
 
 struct MobiDoc;
 
@@ -13,6 +13,8 @@ class MobiFormatter : public HtmlFormatter {
     MobiDoc* doc;
     EbookTypographyKind typographyKind = EbookTypographyKind::Latin;
     bool readerStyle = false;
+    EpubParagraphLayout paragraphLayout{};
+    const EpubParagraphLayout* GetParagraphLayoutOverride(HtmlToken* t, AlignAttr align) override;
 
     size_t tocStartIdx = (size_t)-1;
     bool inTocRegion = false;
@@ -43,7 +45,8 @@ class MobiFormatter : public HtmlFormatter {
     float ExtraParagraphDy() override;
 
   public:
-    MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypographyKind typographyKind, bool readerStyle);
+    MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypographyKind typographyKind, bool readerStyle,
+                  EpubParagraphLayout layout = {});
 };
 
 /* formatting extensions for EPUB */

@@ -79,8 +79,8 @@ static bool ParseKindleEmbedResourceIndex(const char* s, size_t sLen, size_t* in
 static bool MobiHtmlHasEarlyCoverImage(ByteSlice html);
 
 MobiFormatter::MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypographyKind typographyKind,
-                             bool readerStyle)
-    : HtmlFormatter(args), doc(doc), typographyKind(typographyKind), readerStyle(readerStyle) {
+                             bool readerStyle, EpubParagraphLayout layout)
+    : HtmlFormatter(args), doc(doc), typographyKind(typographyKind), readerStyle(readerStyle), paragraphLayout(layout) {
     // MOBI/AZW3 reads better left-aligned; justify widens CJK lines awkwardly
     styleStack.Last().align = AlignAttr::Left;
     nextPageStyle.align = AlignAttr::Left;
@@ -334,6 +334,34 @@ static bool MobiParagraphExplicitNoIndent(HtmlToken* t) {
     return false;
 }
 
+const EpubParagraphLayout* MobiFormatter::GetParagraphLayoutOverride(HtmlToken* t, AlignAttr align) {
+    // KF8 may omit the page-break tag that ends the legacy TOC heuristic.
+    if ((!paragraphLayout.paragraphSpacing && !paragraphLayout.lineSpacing && !paragraphLayout.firstLineIndent &&
+         !paragraphLayout.alignment) ||
+        (InTocLikeRegion() && (!doc || !doc->IsKf8()))) {
+        return nullptr;
+    }
+    if (align == AlignAttr::Center || align == AlignAttr::Right) {
+        return nullptr;
+    }
+    for (HtmlTag tag : tagNesting) {
+        if (tag == Tag_Blockquote || tag == Tag_Center || tag == Tag_Dl || tag == Tag_Li || tag == Tag_Table ||
+            tag == Tag_Pre || tag == Tag_Nav) {
+            return nullptr;
+        }
+    }
+    AttrInfo* classes = t->GetAttrByName("class");
+    if (classes) {
+        const char* excluded[] = {"caption", "title", "subtitle", "poem", "verse", "footnote", "toc"};
+        for (const char* name : excluded) {
+            if (ClassAttrContains(classes->val, classes->valLen, name)) {
+                return nullptr;
+            }
+        }
+    }
+    return &paragraphLayout;
+}
+
 void MobiFormatter::EnsureCjkParagraphIndent(HtmlToken* t) {
     if (!readerStyle || !EbookUsesCjkTypography() || !t->IsStartTag()) {
         return;
@@ -381,7 +409,7 @@ void MobiFormatter::HandleSpacing_Mobi(HtmlToken* t) {
     // the first line of the paragrap is indented by 1em and there's
     // 3pt top padding (the same seems to apply for <blockquote>)
     AttrInfo* attr = t->GetAttrByName("width");
-    if (attr && !inToc) {
+    if (attr && !inToc && (!paragraphLayoutOverride || !paragraphLayoutOverride->firstLineIndent)) {
         float lineIndent = ParseSizeAsPixels(attr->val, attr->valLen, CurrFont()->GetSize());
         // there are files with negative width which produces partially invisible
         // text, so don't allow that
@@ -398,7 +426,7 @@ void MobiFormatter::HandleSpacing_Mobi(HtmlToken* t) {
         }
     }
     attr = t->GetAttrByName("height");
-    if (attr) {
+    if (attr && (!paragraphLayoutOverride || !paragraphLayoutOverride->paragraphSpacing)) {
         // for use it in FlushCurrLine()
         currLineTopPadding = ParseSizeAsPixels(attr->val, attr->valLen, CurrFont()->GetSize());
     }
@@ -568,7 +596,7 @@ void MobiFormatter::HandleHtmlTag(HtmlToken* t) {
         }
         HtmlFormatter::HandleHtmlTag(t);
         HandleSpacing_Mobi(t);
-        if (t->IsStartTag()) {
+        if (t->IsStartTag() && (!paragraphLayoutOverride || !paragraphLayoutOverride->firstLineIndent)) {
             EnsureCjkParagraphIndent(t);
         }
     } else if (Tag_Div == t->tag) {

@@ -3782,6 +3782,39 @@ bool TestPdfAnnotationAppearance(MainWindow* win, const char* outputDir) {
     ShowEditAnnotationsWindow(tab, shapes.at(0), EditAnnotFocus::Default, false);
     auto* sidebar = tab->editAnnotsWindow;
     if (!sidebar) return false;
+    bool footerOk = false;
+    {
+        HWND button = sidebar->buttonExport->hwnd;
+        int textUpdates = 0;
+        static const auto CountFooterUpdates =
+            +[](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) -> LRESULT {
+            if (msg == WM_SETTEXT) {
+                ++*reinterpret_cast<int*>(data);
+            }
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        };
+        if (SetWindowSubclass(button, CountFooterUpdates, 1, reinterpret_cast<DWORD_PTR>(&textUpdates))) {
+            auto layoutFooter = [&](int width) {
+                LayoutAnnotationSidebar(sidebar->hwnd, sidebar->mainLayout, sidebar->listBox, sidebar->inspectorPane,
+                                        sidebar->footerLayout, DpiScale(sidebar->hwnd, width),
+                                        DpiScale(sidebar->hwnd, 700), true);
+            };
+            layoutFooter(600);
+            bool fullLabel = str::Eq(HwndGetTextTemp(button), _TRA("Export Notes"));
+            layoutFooter(130);
+            bool shortLabel = str::Eq(HwndGetTextTemp(button), _TRA("Export"));
+            textUpdates = 0;
+            for (int width : {131, 132, 130, 129}) {
+                layoutFooter(width);
+            }
+            footerOk = fullLabel && shortLabel && textUpdates == 0;
+            RemoveWindowSubclass(button, CountFooterUpdates, 1);
+            Size size = ClientRect(sidebar->hwnd).Size();
+            LayoutAnnotationSidebar(sidebar->hwnd, sidebar->mainLayout, sidebar->listBox, sidebar->inspectorPane,
+                                    sidebar->footerLayout, size.dx, size.dy, false);
+        }
+        fprintf(report, "Annotation footer label stays stable during live resize: %s\n", footerOk ? "PASS" : "FAIL");
+    }
     int originalCount = sidebar->listBox->GetCount();
     RectF coverRect(20, 20, 80, 16);
     tab->selectionOnPage = new Vec<SelectionOnPage>();
@@ -3839,7 +3872,7 @@ bool TestPdfAnnotationAppearance(MainWindow* win, const char* outputDir) {
     coverOk = coverOk && sidebar->covers.empty() && sidebar->listBox->GetCount() == originalCount;
     fprintf(report, "PDF cover creation, note/color editing, reset layout, sidecar reload and deletion: %s\n",
             coverOk ? "PASS" : "FAIL");
-    bool ok = markupOk && coverOk;
+    bool ok = markupOk && coverOk && footerOk;
     for (const char* theme : {"Light-Warm", "Light-White", "Dark-Dracula", "Dark-Black"}) {
         SetTheme(theme);
         for (const char* lang : {"cn", "tw", "en", "de", "ar"}) {

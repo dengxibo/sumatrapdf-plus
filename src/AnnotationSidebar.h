@@ -1003,6 +1003,15 @@ struct AnnotCommandButton : Button {
     const char* tooltipText = nullptr;
     bool reserveSaveWidth = false;
 
+    LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) override {
+        if (msg == WM_SETTEXT && gLayoutSuspendPaint) {
+            // Native push buttons can paint immediately from WM_SETTEXT.
+            // The sidebar repaints the footer after all controls have moved.
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        return Button::WndProc(hwnd, msg, wp, lp);
+    }
+
     Size GetIdealSize() override {
         Size size = Button::GetIdealSize();
         if (reserveSaveWidth) {
@@ -1156,17 +1165,27 @@ struct AnnotCommandBar : HBox {
     static void SetLabel(Button* button, const char* text) {
         if (!str::Eq(HwndGetTextTemp(button->hwnd), text)) HwndSetText(button->hwnd, text);
     }
+    static int WidthWithLabel(Button* button, const char* text) {
+        HWND hwnd = button->hwnd;
+        HFONT font = GetWindowFont(hwnd);
+        int labelWidth = HwndMeasureText(hwnd, text, font).dx;
+        int currentWidth = HwndMeasureText(hwnd, HwndGetTextTemp(hwnd), font).dx;
+        return button->GetIdealSize().dx - currentWidth + labelWidth;
+    }
     Size Layout(Constraints bc) override {
         if (exportButton && copyButton) {
-            SetLabel(exportButton, _TRA("Export Notes"));
-            SetLabel(copyButton, _TRA("Save as…"));
+            const char* exportLabel = _TRA("Export Notes");
+            const char* copyLabel = _TRA("Save as…");
             int gap = DpiScale(exportButton->hwnd, 8);
-            int width = exportButton->GetIdealSize().dx + saveButton->GetIdealSize().dx +
-                        copyButton->GetIdealSize().dx + gap * 2;
-            if (width > bc.max.dx) SetLabel(exportButton, _TRA("Export"));
-            width = exportButton->GetIdealSize().dx + saveButton->GetIdealSize().dx + copyButton->GetIdealSize().dx +
-                    gap * 2;
-            if (width > bc.max.dx) SetLabel(copyButton, "…");
+            int remaining = bc.max.dx - saveButton->GetIdealSize().dx - gap * 2 - WidthWithLabel(copyButton, copyLabel);
+            if (WidthWithLabel(exportButton, exportLabel) > remaining) {
+                exportLabel = _TRA("Export");
+            }
+            if (WidthWithLabel(exportButton, exportLabel) > remaining) {
+                copyLabel = "…";
+            }
+            SetLabel(exportButton, exportLabel);
+            SetLabel(copyButton, copyLabel);
         }
         return HBox::Layout(bc);
     }
@@ -1196,6 +1215,7 @@ inline Button* AddAnnotationFooterAction(HBox* footer, HWND parent, HFONT font, 
     }
     HWND hwnd = button->Create(args);
     ReportIf(!hwnd);
+    SetPropW(hwnd, L"AnnotFooterAction", (HANDLE)1);
     button->SetIsEnabled(enabled);
     button->onClick = onClick;
     footer->AddChild(button);

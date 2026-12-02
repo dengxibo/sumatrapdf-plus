@@ -194,6 +194,7 @@ char* gCopyBenchOutPath = nullptr;
 
 static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sidebarDx = -1);
 static void PaintToolbarContentHairline(MainWindow* win, HDC hdc);
+static Rect GetToolbarContentHairlineRect(MainWindow* win);
 static void SyncSidebarColumnWidth(MainWindow* win);
 static bool gSidebarSplitterWrapSuspended = false;
 static bool gSidebarWidthDragScrollbarsHidden = false;
@@ -683,7 +684,8 @@ static void EbookPagesProgressUI(EbookPagesProgressTask* task) {
             15 + 70 * CalcPerc(std::min(counted, tab->fontReloadChapter + 1), tab->fontReloadChapter + 1) / 100;
         UpdateEbookFontReloadProgress(tab, percent);
     }
-    if (tab->fontReloadAnchor || tab->holdPaintForFontReload) {
+    // The previous controller can still publish pages while its replacement is loading.
+    if (!tab->asyncLoadPending && (tab->fontReloadAnchor || tab->holdPaintForFontReload)) {
         bool wasWaitingForFontPlacement = tab->holdPaintForFontReload;
         FinishFontReloadPlacement(tab->win, tab, dm);
         if (wasWaitingForFontPlacement && !tab->holdPaintForFontReload) {
@@ -2649,7 +2651,7 @@ static bool TryPlaceFontReloadAnchor(WindowTab* tab, DisplayModel* dm) {
 
     int startPage = 1;
     int endPage = dm->PageCount();
-    bool rangeComplete = true;
+    bool rangeComplete = dm->engine->kind != kindEngineMobi || !EngineIsProgressiveEbookLoading(dm->engine);
     if (tab->fontReloadChapter >= 0) {
         int chStart = 0;
         int chEnd = 0;
@@ -3788,7 +3790,7 @@ static bool TabNeedsReflowThemeApply(WindowTab* tab) {
     if (!IsReflowableEbookEngine(tab->GetEngine())) {
         return false;
     }
-    return tab->reflowThemeEpoch != gReflowThemeEpoch;
+    return !EngineMupdfTxtUsesRenderPalette(tab->GetEngine()) && tab->reflowThemeEpoch != gReflowThemeEpoch;
 }
 
 static bool ShouldReloadForThemeChange(WindowTab* tab) {
@@ -4208,7 +4210,7 @@ void UpdateAfterThemeChange() {
                 }
                 continue;
             }
-            if (!ShouldReloadForThemeChange(tab)) {
+            if (!ShouldReloadForThemeChange(tab) || EngineMupdfTxtUsesRenderPalette(tab->GetEngine())) {
                 continue;
             }
             if (tab == currentTab) {
@@ -6025,6 +6027,9 @@ static void ApplyDocumentColorModeChangeToTab(MainWindow* win, WindowTab* tab) {
         return;
     }
     EngineBase* engine = tab->GetEngine();
+    if (EngineMupdfTxtUsesRenderPalette(engine)) {
+        return;
+    }
     if (IsReflowableMupdfForTheme(engine)) {
         ReflowLoadingPauseScope reflowPause(engine);
         DisplayModel* dm = tab->AsFixed();
@@ -6069,7 +6074,8 @@ static void ApplyDocumentColorModeChangeToAllTabs() {
             }
             EngineBase* engine = tab->GetEngine();
             ChmModel* chm = tab->AsChm();
-            if (IsReflowableMupdfForTheme(engine) || (chm && chm->UsesNativeHtmlWindow())) {
+            if ((IsReflowableMupdfForTheme(engine) && !EngineMupdfTxtUsesRenderPalette(engine)) ||
+                (chm && chm->UsesNativeHtmlWindow())) {
                 tab->reloadOnFocus = true;
             }
         }
@@ -6145,8 +6151,16 @@ static void ApplyEbookFontSizeChangeToTab(MainWindow* win, WindowTab* tab, const
 static void ApplyPendingEbookFontSizeChange();
 
 bool SupportsEpubParagraphLayout(WindowTab* tab) {
-    return tab && tab->filePath && str::EndsWithI(tab->filePath, ".epub") &&
-           IsReflowableMupdfForTheme(tab->GetEngine());
+    if (!tab || !tab->filePath) {
+        return false;
+    }
+    EngineBase* engine = tab->GetEngine();
+    if (engine && engine->kind == kindEngineMobi) {
+        return true;
+    }
+    return IsReflowableMupdfForTheme(engine) &&
+           (str::EndsWithI(tab->filePath, ".epub") || str::EqI(engine->defaultExt, ".fb2") ||
+            (str::EqI(engine->defaultExt, ".txt") && str::EndsWithI(tab->filePath, ".txt")));
 }
 
 static void ShowEpubParagraphLayoutMenu(MainWindow* win) {
@@ -6218,6 +6232,44 @@ static void ShowEpubParagraphLayoutMenu(MainWindow* win) {
     bool hasOverrides = layout.paragraphSpacing || layout.lineSpacing || layout.firstLineIndent || layout.alignment;
     AppendMenuW(menu, MF_STRING | (hasOverrides ? MF_ENABLED : MF_GRAYED), kReset,
                 ToWStrTemp(_TRA("Reset paragraph layout")));
+    const TbIcon iconKinds[] = {TbIcon::EpubParagraphSpacing, TbIcon::EpubLineSpacing, TbIcon::EpubFirstLineIndent,
+                                TbIcon::EpubTextAlign, TbIcon::EpubLayoutReset};
+    // Draw the icon from owner-draw data. A system hbmpItem makes Windows size
+    // the row to the bitmap and clip the label.
+    MarkMenuOwnerDraw(menu, false, false);
+    int iconPx = DpiScale(win->hwndFrame, 16);
+    bool themedPopup = ThemeUsesDarkChrome() || ThemeUsesEyeCareChrome();
+    auto colors = ThemeMenuColors();
+    HBITMAP icons[dimofi(iconKinds)]{};
+    defer {
+        for (HBITMAP bmp : icons) {
+            if (bmp) {
+                DeleteObject(bmp);
+            }
+        }
+    };
+    for (int i = 0; i < dimofi(iconKinds); i++) {
+        bool disabled = iconKinds[i] == TbIcon::EpubLayoutReset && !hasOverrides;
+        COLORREF color = themedPopup ? (disabled ? colors.disabledText : colors.text) : GetSysColor(COLOR_MENUTEXT);
+        icons[i] = CreateSvgIconAlphaBitmap(iconPx, iconKinds[i], color);
+    }
+    auto setIcon = [&](int pos, int iconIndex) {
+        if (!icons[iconIndex]) {
+            return;
+        }
+        if (SetMenuOwnerDrawIcon(menu, pos, icons[iconIndex])) {
+            return;
+        }
+        MENUITEMINFOW info{};
+        info.cbSize = sizeof(info);
+        info.fMask = MIIM_BITMAP;
+        info.hbmpItem = icons[iconIndex];
+        SetMenuItemInfoW(menu, (UINT)pos, TRUE, &info);
+    };
+    for (int i = 0; i < dimofi(sections); i++) {
+        setIcon(i, i);
+    }
+    setIcon(dimofi(sections) + 1, dimofi(iconKinds) - 1);
     Rect button = GetToolbarButtonScreenRect(win, CmdEpubParagraphLayout);
     POINT point{button.x, button.y + button.dy};
     if (button.IsEmpty()) {
@@ -6246,7 +6298,7 @@ static void ShowEpubParagraphLayoutMenu(MainWindow* win) {
         }
     }
     SetEpubParagraphLayout(tab->filePath, layout);
-    ApplyEbookFontSizeChangeToTab(win, tab);
+    StartEbookFontAsyncReload(win, tab, CaptureFontReloadScroll(tab), true);
     SaveSettings();
 }
 
@@ -10933,6 +10985,7 @@ static void RunScheduledSidebarRelayout(MainWindow* win) {
     if (sidebarDx == ClientRect(win->hwndTocBox).dx) {
         return;
     }
+    Rect oldHairline = GetToolbarContentHairlineRect(win);
     RelayoutFrame(win, false, sidebarDx);
 
     HWND sidebarBoxes[] = {win->hwndTocBox, win->hwndFavBox};
@@ -10951,6 +11004,13 @@ static void RunScheduledSidebarRelayout(MainWindow* win) {
     RedrawWindow(win->hwndFrame, &chrome, nullptr, RDW_VALIDATE | RDW_ALLCHILDREN);
     if (win->hwndReBar) {
         RedrawWindow(win->hwndReBar, nullptr, nullptr, RDW_VALIDATE | RDW_ALLCHILDREN);
+    }
+    // The frame owns the one-pixel row below the rebar. Invalidate it
+    // after validating the rest of the chrome so the old left edge erases.
+    Rect hairline = oldHairline.Union(GetToolbarContentHairlineRect(win));
+    if (!hairline.IsEmpty()) {
+        RECT line = ToRECT(hairline);
+        InvalidateRect(win->hwndFrame, &line, TRUE);
     }
 
     // Each child reaches the screen as soon as it has painted, so a composition
@@ -18374,17 +18434,16 @@ static COLORREF ToolbarContentHairlineColor() {
     return AccentColor(ThemeChromeBackgroundColor(), 36);
 }
 
-static void PaintToolbarContentHairline(MainWindow* win, HDC hdc) {
-    if (!hdc || !win || !win->isToolbarVisible || !win->hwndReBar || !IsWindowVisible(win->hwndReBar)) {
-        return;
+static Rect GetToolbarContentHairlineRect(MainWindow* win) {
+    if (!win || !win->isToolbarVisible || !win->hwndReBar || !IsWindowVisible(win->hwndReBar)) {
+        return {};
     }
     RECT bar{};
     if (!GetWindowRect(win->hwndReBar, &bar)) {
-        return;
+        return {};
     }
     POINT origin{0, 0};
     ClientToScreen(win->hwndFrame, &origin);
-    int sep = 1;
     RECT client{};
     GetClientRect(win->hwndFrame, &client);
     // Only across the page. The sidebar and the vertical scrollbar stay clear.
@@ -18398,13 +18457,19 @@ static void PaintToolbarContentHairline(MainWindow* win, HDC hdc) {
             lineRight = page.right;
         }
     }
-    RECT line{lineLeft, bar.bottom - origin.y, lineRight, bar.bottom - origin.y + sep};
-    if (line.right <= line.left || line.top < client.top || line.top >= client.bottom) {
+    int y = bar.bottom - origin.y;
+    if (lineRight <= lineLeft || y < client.top || y >= client.bottom) {
+        return {};
+    }
+    return {lineLeft, y, lineRight - lineLeft, 1};
+}
+
+static void PaintToolbarContentHairline(MainWindow* win, HDC hdc) {
+    Rect hairline = GetToolbarContentHairlineRect(win);
+    if (!hdc || hairline.IsEmpty()) {
         return;
     }
-    if (line.bottom > client.bottom) {
-        line.bottom = client.bottom;
-    }
+    RECT line = ToRECT(hairline);
     HBRUSH br = CreateSolidBrush(ToolbarContentHairlineColor());
     FillRect(hdc, &line, br);
     DeleteObject(br);

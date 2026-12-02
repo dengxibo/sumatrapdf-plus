@@ -170,7 +170,7 @@ static void PaintHDC(LabelWithCloseWnd* w, HDC hdc, const PAINTSTRUCT& ps) {
     {
         HWND hwnd = w->hwnd;
         bool eyeCare = ThemeUsesEyeCareChrome();
-        int iconPx = DpiScale(hwnd, eyeCare ? 8 : 10);
+        int iconPx = DpiScale(hwnd, 8);
         const Rect& r = w->closeBtnPos;
         Rect glyph(r.x + (r.dx - iconPx) / 2, r.y + (r.dy - iconPx) / 2, iconPx, iconPx);
         COLORREF closeColor = eyeCare ? iconCol : kColCloseX;

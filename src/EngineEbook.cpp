@@ -2293,7 +2293,8 @@ bool EngineMobi::FinishLoading() {
     args.textRenderMethod = mui::TextRenderMethod::GdiplusQuick;
 
     pages = new Vec<HtmlPage*>();
-    pendingFormatter = new MobiFormatter(&args, doc, typographyKind, readerStyleMobi);
+    pendingFormatter =
+        new MobiFormatter(&args, doc, typographyKind, readerStyleMobi, GetEffectiveEbookParagraphLayout(FilePath()));
 
     if (IsCreateEngineForThumbnail()) {
         delete pages;
@@ -2422,13 +2423,13 @@ void EngineMobi::FinishFormatAsync(EngineMobi* e) {
         e->tocTreeStale = true;
     }
 
-    if (path && !aborted) {
-        NotifyEbookPagesLoadingProgress(path, true);
-    }
     DWORD t1 = GetTickCount();
     logf("EngineMobi::FinishFormatAsync: formatted %d pages in %u ms\n", e->pageCount, t1 - t0);
     e->InvalidateAllPageElements();
     InterlockedExchange(&e->ebookLoadingInProgress, 0);
+    if (path && !aborted) {
+        NotifyEbookPagesLoadingProgress(path, true);
+    }
 }
 
 static int ParseMobiNumericFilePos(const char* name) {

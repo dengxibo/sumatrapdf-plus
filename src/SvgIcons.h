@@ -78,6 +78,11 @@ enum class TbIcon {
     LocateToc,
     LayoutFacing,
     EpubParagraphLayout,
+    EpubParagraphSpacing,
+    EpubLineSpacing,
+    EpubFirstLineIndent,
+    EpubTextAlign,
+    EpubLayoutReset,
     kMax
 };
 

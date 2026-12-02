@@ -286,8 +286,14 @@ EngineBase* CreateEngineFromFile(const char* path, PasswordUI* pwdUI, bool enabl
     if (IsEngineCbxSupportedFileType(kind)) {
         contentHint = GuessFileTypeFromContent(path);
     }
-
-    EngineBase* engine = CreateEngineForKind(kind, contentHint, path, pwdUI, enableChmEngine);
+    EngineBase* engine = nullptr;
+    if (kind == kindFileZip && contentHint == kindFileFb2z) {
+        engine = CreateEngineForKind(contentHint, contentHint, path, pwdUI, enableChmEngine);
+        contentHint = kind;
+    }
+    if (!engine) {
+        engine = CreateEngineForKind(kind, contentHint, path, pwdUI, enableChmEngine);
+    }
     if (engine) {
         engine->disableAntiAlias = gGlobalPrefs->disableAntiAlias;
         return engine;

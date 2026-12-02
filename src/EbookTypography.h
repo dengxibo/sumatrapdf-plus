@@ -22,6 +22,7 @@ bool EbookReaderStyleMobi();
 // true only for pure CJK books (not bilingual).
 bool EbookNeedsCjkTypography(const char* filePath, const char* nameHint);
 bool EbookUsesCjkTypography();
+const char* SkipEbookLeadingIndent(const char* text, const char* end);
 
 // MOBI reader-style CJK: glyph advance ≈ 1.6× font em (pt size), not 1×.
 constexpr float kCjkMobiCharAdvanceEm = 1.6f;

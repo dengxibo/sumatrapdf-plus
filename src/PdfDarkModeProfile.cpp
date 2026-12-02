@@ -210,6 +210,10 @@ void BuildViewDarkModeProfile(EngineBase* engine, DarkModeProfile* profile) {
         ApplyDocumentColorModeToFixedPageProfile(engine, profile, GetPdfDocumentColorMode());
     } else if (IsReflowableMupdfEbookEngine(engine)) {
         ApplyDocumentColorModeToReflowMupdfProfile(profile, GetPdfDocumentColorMode());
+        if (EngineMupdfTxtUsesRenderPalette(engine) && ThemeUsesDarkChrome() &&
+            GetPdfDocumentColorMode() != PdfDocumentColorMode::Light) {
+            profile->mode = PageColorMode::LegacyInvert;
+        }
     }
 
     profile->hash = PdfDarkModeComputeProfileHash(profile);

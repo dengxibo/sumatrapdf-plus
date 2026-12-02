@@ -145,12 +145,24 @@ static LRESULT CALLBACK WarmPushButtonProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC hdc = BeginPaint(hwnd, &ps);
-            PaintWarmPushButton(hwnd, hdc, st && st->hot);
+            if (GetPropW(hwnd, L"AnnotFooterAction")) {
+                DoubleBuffer buffer(hwnd, ToRect(ps.rcPaint));
+                PaintWarmPushButton(hwnd, buffer.GetDC(), st && st->hot);
+                buffer.Flush(hdc);
+            } else {
+                PaintWarmPushButton(hwnd, hdc, st && st->hot);
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }
         case WM_ERASEBKGND:
             return 1;
+        case WM_PRINTCLIENT:
+            if (GetPropW(hwnd, L"AnnotFooterAction")) {
+                PaintWarmPushButton(hwnd, (HDC)wp, st && st->hot);
+                return 0;
+            }
+            break;
         case WM_MOUSEMOVE: {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);

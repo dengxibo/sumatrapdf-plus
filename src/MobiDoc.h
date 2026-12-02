@@ -67,6 +67,7 @@ struct MobiDoc {
     bool ParseToc(EbookTocVisitor* visitor);
     bool ParseNcxToc(EbookTocVisitor* visitor);
     int ResolveKindlePos(const char* url) const;
+    bool IsKf8() const { return mobiFormatVersion >= 8; }
     size_t Kf8FragmentCount() const { return kf8FragInsertPosCount; }
     u32 GetKf8SkelIdx() const { return kf8SkelIdx; }
     u32 GetKf8FragIdx() const { return kf8FragIdx; }

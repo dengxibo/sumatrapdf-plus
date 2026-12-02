@@ -48191,7 +48191,7 @@ tw:單頁顯示（點擊切換為雙頁）
 :Open new ebooks in continuous facing view (EPUB, MOBI, AZW, etc.)
 cn:新打开的电子书默认使用连续双页（EPUB、MOBI、AZW 等）
 tw:新開啟的電子書預設使用連續雙頁（EPUB、MOBI、AZW 等）
-:EPUB Paragraph Layout
+:Paragraph Layout
 cn:排版
 tw:排版
 ja:段落レイアウト

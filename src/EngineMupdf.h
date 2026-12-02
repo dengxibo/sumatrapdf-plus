@@ -257,6 +257,7 @@ class EngineMupdf : public EngineBase {
     volatile LONG reflowPaletteKeepsPageMap = 0;
     // Synthesized HTML for .md/.txt kept for fast theme reparse (styles are baked at parse time).
     ByteSlice reflowHtmlSource;
+    bool txtUsesRenderPalette = false;
     // Temp .docx from Word COM conversion of classic .doc (deleted in destructor).
     char* convertedOfficeTempPath = nullptr;
     // Set when single-chapter HTML reparse discards cached TocItem destinations.
@@ -338,7 +339,7 @@ class EngineMupdf : public EngineBase {
     void ToggleCadEnhanceOverride();
 
     bool Load(const char* filePath, PasswordUI* pwdUI = nullptr);
-    bool Load(IStream* stream, const char* nameHint, PasswordUI* pwdUI = nullptr);
+    bool Load(IStream* stream, const char* nameHint, PasswordUI* pwdUI = nullptr, const char* filePath = nullptr);
     // TODO(port): fz_stream can no-longer be re-opened (fz_clone_stream)
     // bool Load(fz_stream* stm, PasswordUI* pwdUI = nullptr);
     bool LoadFromStream(fz_stream* stm, const char* nameHing, PasswordUI* pwdUI = nullptr);

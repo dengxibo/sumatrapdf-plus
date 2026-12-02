@@ -204,7 +204,7 @@ void SetEpubParagraphLayout(const char* path, EpubParagraphLayout layout) {
     ReleaseSRWLockExclusive(&gBookFontSizeLock);
 }
 
-TempStr BuildEpubParagraphLayoutCss(const char* path) {
+EpubParagraphLayout GetEffectiveEbookParagraphLayout(const char* path) {
     auto layout = GetEpubParagraphLayout(path);
     if (const auto* ui = GetEBookUI()) {
         if (!layout.paragraphSpacing) layout.paragraphSpacing = ui->defaultEpubParagraphSpacing;
@@ -212,23 +212,30 @@ TempStr BuildEpubParagraphLayoutCss(const char* path) {
         if (!layout.firstLineIndent) layout.firstLineIndent = ui->defaultEpubFirstLineIndent;
         if (!layout.alignment) layout.alignment = ui->defaultEpubTextAlignment;
     }
+    if (layout.paragraphSpacing < 0 || layout.paragraphSpacing > 3) layout.paragraphSpacing = 0;
+    if (layout.lineSpacing < 0 || layout.lineSpacing > 3) layout.lineSpacing = 0;
+    if (layout.firstLineIndent < 0 || layout.firstLineIndent > 2) layout.firstLineIndent = 0;
+    if (layout.alignment < 0 || layout.alignment > 2) layout.alignment = 0;
+    return layout;
+}
+
+TempStr BuildEbookParagraphLayoutCss(const char* path, const char* selector) {
+    auto layout = GetEffectiveEbookParagraphLayout(path);
     StrBuilder css;
     if (layout.paragraphSpacing >= 1 && layout.paragraphSpacing <= 3) {
         const char* margins[] = {"0.15em", "0.6em", "1em"};
-        css.AppendFmt("p:sumatra-body-paragraph { margin-top: 0 !important; margin-bottom: %s !important; }\n",
+        css.AppendFmt("%s { margin-top: 0 !important; margin-bottom: %s !important; }\n", selector,
                       margins[layout.paragraphSpacing - 1]);
     }
     if (layout.lineSpacing >= 1 && layout.lineSpacing <= 3) {
         const char* heights[] = {"1.25", "1.55", "1.85"};
-        css.AppendFmt("p:sumatra-body-paragraph { line-height: %s !important; }\n", heights[layout.lineSpacing - 1]);
+        css.AppendFmt("%s { line-height: %s !important; }\n", selector, heights[layout.lineSpacing - 1]);
     }
     if (layout.firstLineIndent == 1 || layout.firstLineIndent == 2) {
-        css.AppendFmt("p:sumatra-body-paragraph { text-indent: %s !important; }\n",
-                      layout.firstLineIndent == 1 ? "0" : "2em");
+        css.AppendFmt("%s { text-indent: %s !important; }\n", selector, layout.firstLineIndent == 1 ? "0" : "2em");
     }
     if (layout.alignment == 1 || layout.alignment == 2) {
-        css.AppendFmt("p:sumatra-body-paragraph { text-align: %s !important; }\n",
-                      layout.alignment == 1 ? "left" : "justify");
+        css.AppendFmt("%s { text-align: %s !important; }\n", selector, layout.alignment == 1 ? "left" : "justify");
     }
     return css.IsEmpty() ? nullptr : str::DupTemp(css.Get());
 }
@@ -356,11 +363,12 @@ void ApplyEbookFontSettingsFromPrefs() {
                 }
                 fs->ebookSinglePageFontSize = 0.f;
                 fs->ebookFacingFontSize = 0.f;
-                EpubParagraphLayout layout{fs->epubParagraphSpacing, fs->epubLineSpacing, fs->epubFirstLineIndent,
-                                           fs->epubTextAlignment};
+            }
+            EpubParagraphLayout layout{fs->epubParagraphSpacing, fs->epubLineSpacing, fs->epubFirstLineIndent,
+                                       fs->epubTextAlignment};
+            if (fs->ebookFontSize > 0.f || layout.paragraphSpacing || layout.lineSpacing || layout.firstLineIndent ||
+                layout.alignment) {
                 gBookFontSizes.Append({str::Dup(fs->filePath), fs->ebookFontSize, layout});
-            } else if (fs->ebookFontSize > 0.f) {
-                gBookFontSizes.Append({str::Dup(fs->filePath), fs->ebookFontSize});
             }
         }
     }

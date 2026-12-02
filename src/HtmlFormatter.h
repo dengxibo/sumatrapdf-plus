@@ -6,6 +6,8 @@
 
 #include "utils/BaseUtil.h"
 
+struct EpubParagraphLayout;
+
 using Gdiplus::ARGB;
 using Gdiplus::Bitmap;
 using Gdiplus::Color;
@@ -183,6 +185,10 @@ class HtmlFormatter {
   protected:
     void HandleTagBr();
     void HandleTagP(HtmlToken* t, bool isDiv = false);
+    virtual const EpubParagraphLayout* GetParagraphLayoutOverride(HtmlToken*, AlignAttr) { return nullptr; }
+    const EpubParagraphLayout* paragraphLayoutOverride = nullptr;
+    bool replaceLeadingParagraphWhitespace = false;
+    bool paragraphHasContent = false;
     void HandleTagFont(HtmlToken* t);
     bool HandleTagA(HtmlToken* t, const char* linkAttr = "href", const char* attrNS = nullptr);
     void HandleTagHx(HtmlToken* t);

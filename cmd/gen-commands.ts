@@ -302,7 +302,7 @@ export const commands = [
     "CmdReadAloudOfflineVoice", "Offline speech",
     "CmdReadAloudEdgeVoice", "Online speech",
     "CmdToggleSingleFacing", "Toggle Single/Double Page View",
-    "CmdEpubParagraphLayout", "EPUB Paragraph Layout",
+    "CmdEpubParagraphLayout", "Paragraph Layout",
     "CmdCaptureRegionForAskAi", "Add Page Region to AI Chat",
     "CmdCreateCover", "Cover selection",
     "CmdToggleCovers", "Reveal or restore all covers",

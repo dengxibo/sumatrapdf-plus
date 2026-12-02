@@ -426,6 +426,11 @@ void HtmlFormatter::RecreateGfxForCurrentThread() {
 }
 
 void HtmlFormatter::AppendInstr(const DrawInstr& di) {
+    if (paragraphLayoutOverride && paragraphLayoutOverride->paragraphSpacing && !paragraphHasContent) {
+        paragraphHasContent = di.type == DrawInstrType::Image ||
+                              ((di.type == DrawInstrType::String || di.type == DrawInstrType::RtlString) &&
+                               SkipEbookLeadingIndent(di.str.s, di.str.s + di.str.len) != di.str.s + di.str.len);
+    }
     currLineInstr.Append(di);
     if (-1 == currLineReparseIdx) {
         currLineReparseIdx = currReparseIdx;
@@ -637,6 +642,13 @@ float HtmlFormatter::CurrLineDx() {
 // return the height of the tallest element on the line
 float HtmlFormatter::CurrLineDy() {
     float dy = lineSpacing;
+    if (paragraphLayoutOverride) {
+        int spacing = paragraphLayoutOverride->lineSpacing;
+        if (spacing >= 1 && spacing <= 3) {
+            const float factors[] = {0.95f, 1.15f, 1.35f};
+            dy *= factors[spacing - 1];
+        }
+    }
     for (DrawInstr& i : currLineInstr) {
         if (IsVisibleDrawInstr(i)) {
             if (i.bbox.dy > dy) {
@@ -717,6 +729,8 @@ void HtmlFormatter::DumpLineDebugInfo() {
 }
 
 // Redistribute extra space in the line equally among the spaces
+static bool HtmlUtf8SliceHasCjk(const char* s, size_t len);
+
 void HtmlFormatter::JustifyLineBoth() {
     float extraSpaceDxTotal = pageDx - currX;
     if (extraSpaceDxTotal <= 0.f) {
@@ -744,6 +758,40 @@ void HtmlFormatter::JustifyLineBoth() {
         spaces--;
     }
     if (0 == spaces) {
+        if (!paragraphLayoutOverride || paragraphLayoutOverride->alignment != 2 || !EbookUsesCjkTypography()) {
+            return;
+        }
+        // Chinese text often has no elastic spaces. Use the measured glyph
+        // positions so both drawing and text selection see the same spacing.
+        auto cjkGaps = [](const DrawInstr& i) {
+            return i.type == DrawInstrType::String && i.charRelXLen > 1 && HtmlUtf8SliceHasCjk(i.str.s, i.str.len)
+                       ? i.charRelXLen - 1
+                       : 0;
+        };
+        int gaps = 0;
+        for (const DrawInstr& i : currLineInstr) {
+            gaps += cjkGaps(i);
+        }
+        if (!gaps) {
+            return;
+        }
+        float space = extraSpaceDxTotal / gaps;
+        float offset = 0.f;
+        for (DrawInstr& i : currLineInstr) {
+            if (IsVisibleDrawInstr(i)) {
+                i.bbox.x += offset;
+            }
+            int count = cjkGaps(i);
+            if (count) {
+                for (int j = 1; j <= count; ++j) {
+                    i.charRelX[j] += j * space;
+                }
+                float added = count * space;
+                i.charRelX[i.charRelXLen] += added;
+                i.bbox.dx += added;
+                offset += added;
+            }
+        }
         return;
     }
     // redistribute extra dx space among elastic spaces
@@ -1316,6 +1364,13 @@ void HtmlFormatter::EmitTextRun(const char* s, const char* end, bool allowScript
         s = tmp;
         end = s + str::Len(s);
     }
+    if (replaceLeadingParagraphWhitespace) {
+        s = SkipEbookLeadingIndent(s, end);
+        if (s == end) {
+            return;
+        }
+        replaceLeadingParagraphWhitespace = false;
+    }
     bool useMixedScript = allowScriptSplit && trackSourcePos && !resolved && EbookUsesCjkTypography();
     if (useMixedScript) {
         EmitMixedScriptTextRun(s, end);
@@ -1466,9 +1521,15 @@ void HtmlFormatter::HandleDirAttr(HtmlToken* t) {
 }
 
 void HtmlFormatter::HandleTagBr() {
+    bool hasGapOverride = paragraphLayoutOverride && paragraphLayoutOverride->paragraphSpacing;
+    if (hasGapOverride && !paragraphHasContent) {
+        return;
+    }
     // make sure to always emit a line
     if (IsCurrLineEmpty()) {
-        EmitEmptyLine(lineSpacing);
+        if (!hasGapOverride) {
+            EmitEmptyLine(lineSpacing);
+        }
     } else {
         FlushCurrLine(true);
     }
@@ -1527,13 +1588,51 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             indent = CjkMobiIndentForChars(CurrFont()->GetSize());
         }
 
+        const auto* layout = isDiv ? nullptr : GetParagraphLayoutOverride(t, align);
+        if (layout) {
+            if (layout->alignment == 1 || layout->alignment == 2) {
+                align = layout->alignment == 1 ? AlignAttr::Left : AlignAttr::Justify;
+            }
+            if (layout->firstLineIndent == 1 || layout->firstLineIndent == 2) {
+                indent = layout->firstLineIndent == 1 ? 0.f : 2.f * CurrFont()->GetSize();
+                if (indent > 0 && EbookUsesCjkTypography()) {
+                    indent = CjkMobiIndentForChars(CurrFont()->GetSize());
+                }
+            }
+        }
         SetAlignment(align);
         BeginParagraphScope(isDiv ? Tag_Div : Tag_P);
         EmitParagraph(indent);
+        paragraphLayoutOverride = layout;
+        replaceLeadingParagraphWhitespace = layout && layout->firstLineIndent != 0;
+        paragraphHasContent = false;
     } else {
+        if (paragraphLayoutOverride && paragraphLayoutOverride->paragraphSpacing && !paragraphHasContent) {
+            // A blank publisher paragraph is a spacer. The selected gap
+            // already supplies that space after the previous paragraph.
+            for (size_t i = currLineInstr.size(); i > 0; --i) {
+                const DrawInstr& instr = currLineInstr.at(i - 1);
+                if (instr.type == DrawInstrType::String || instr.type == DrawInstrType::RtlString ||
+                    instr.type == DrawInstrType::FixedSpace || instr.type == DrawInstrType::ElasticSpace) {
+                    if (i < currLinkIdx) {
+                        --currLinkIdx;
+                    }
+                    currLineInstr.RemoveAt(i - 1);
+                }
+            }
+        }
         FlushCurrLine(true);
+        float em = paragraphLayoutOverride ? CurrFont()->GetSize() : 0.f;
+        int spacing = paragraphLayoutOverride ? paragraphLayoutOverride->paragraphSpacing : 0;
+        paragraphLayoutOverride = nullptr;
+        replaceLeadingParagraphWhitespace = false;
         RevertStyleChange();
-        EmitEmptyLine(ExtraParagraphDy());
+        float gap = ExtraParagraphDy();
+        if (spacing >= 1 && spacing <= 3) {
+            const float margins[] = {0.15f, 0.6f, 1.f};
+            gap = paragraphHasContent ? em * margins[spacing - 1] : 0.f;
+        }
+        EmitEmptyLine(gap);
     }
 }
 
@@ -1966,7 +2065,7 @@ void HtmlFormatter::HandleText(const char* s, size_t sLen) {
         // collapse multiple, consecutive white-spaces into a single space
         currReparseIdx = curr - htmlParser->Start();
         bool skipped = SkipWs(curr, end);
-        if (skipped) {
+        if (skipped && !replaceLeadingParagraphWhitespace) {
             EmitElasticSpace();
         }
 

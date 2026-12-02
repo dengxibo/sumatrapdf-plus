@@ -140,3 +140,18 @@ bool EbookReaderStyleMobi() {
 bool EbookUsesCjkTypography() {
     return gEbookTypographyKind == EbookTypographyKind::Cjk || gEbookTypographyKind == EbookTypographyKind::Bilingual;
 }
+
+const char* SkipEbookLeadingIndent(const char* text, const char* end) {
+    while (text < end) {
+        if (*text == ' ' || *text == '\t') {
+            ++text;
+        } else if (end - text >= 3 && memeq(text, "\xe3\x80\x80", 3)) { // ideographic space
+            text += 3;
+        } else if (end - text >= 2 && memeq(text, "\xc2\xa0", 2)) { // non-breaking space
+            text += 2;
+        } else {
+            break;
+        }
+    }
+    return text;
+}

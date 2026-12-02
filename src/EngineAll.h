@@ -283,6 +283,7 @@ enum class MupdfReflowChangeKind {
 };
 bool EngineMupdfApplyReflowChange(EngineBase* engine, MupdfReflowChangeKind changeKind);
 bool EngineMupdfRelayoutForThemeChange(EngineBase* engine);
+bool EngineMupdfTxtUsesRenderPalette(EngineBase* engine);
 bool EngineMupdfRelayoutForFontChange(EngineBase* engine);
 bool EngineMupdfRelayoutForFontSizeChange(EngineBase* engine);
 // Pause/resume the background reflow chapter loader so a UI-critical operation

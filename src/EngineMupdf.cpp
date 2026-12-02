@@ -4032,6 +4032,10 @@ ByteSlice LoadEmbeddedPDFFile(const char* filePath) {
     return res;
 }
 
+static bool IsTxtParagraphLayoutFile(const char* path) {
+    return path && str::EndsWithI(path, ".txt");
+}
+
 static ByteSlice TxtFileToHTML(const char* path) {
     ByteSlice fd = file::ReadFileWithAllocator(path, GetTempAllocator());
     if (fd.empty()) {
@@ -4058,6 +4062,42 @@ static ByteSlice TxtFileToHTML(const char* path) {
     }
 
     StrBuilder d;
+    if (IsTxtParagraphLayoutFile(path)) {
+        auto layout = GetEffectiveEbookParagraphLayout(path);
+        if (layout.paragraphSpacing || layout.lineSpacing || layout.firstLineIndent || layout.alignment) {
+            if (!d.Append("<html><body>")) {
+                return {};
+            }
+            const char* line = data;
+            while (*line) {
+                const char* end = line;
+                while (*end && *end != '\r' && *end != '\n') {
+                    ++end;
+                }
+                const char* content = SkipEbookLeadingIndent(line, end);
+                bool blank = content == end;
+                const char* text = layout.firstLineIndent != 0 ? content : line;
+                if (!blank || !layout.paragraphSpacing) {
+                    if (!d.Append("<pre class=\"sumatra-txt-paragraph\">") ||
+                        !(blank ? d.Append("&#160;") : d.Append(text, end - text)) || !d.Append("</pre>")) {
+                        return {};
+                    }
+                }
+                line = end;
+                if (*line == '\r') {
+                    ++line;
+                }
+                if (*line == '\n') {
+                    ++line;
+                }
+            }
+            if (!d.Append("</body></html>")) {
+                return {};
+            }
+            size_t sz = d.size();
+            return {(u8*)d.StealData(), sz};
+        }
+    }
     d.Append(R"(<html>
     <head>
 <style>
@@ -4253,7 +4293,7 @@ bool EngineMupdf::Load(const char* path, PasswordUI* pwdUI) {
 }
 
 // TODO: need to do stuff to support .txt etc.
-bool EngineMupdf::Load(IStream* stream, const char* nameHint, PasswordUI* pwdUI) {
+bool EngineMupdf::Load(IStream* stream, const char* nameHint, PasswordUI* pwdUI, const char* filePath) {
     auto ctx = Ctx();
     ReportIf(FilePath() || _doc || !ctx);
     if (!ctx) {
@@ -4274,6 +4314,9 @@ bool EngineMupdf::Load(IStream* stream, const char* nameHint, PasswordUI* pwdUI)
     }
     if (!stm) {
         return false;
+    }
+    if (filePath) {
+        SetFilePath(filePath);
     }
     if (!LoadFromStream(stm, nameHint, pwdUI)) {
         return false;
@@ -4984,8 +5027,20 @@ td.kindle-cn-table-rn1 .kindle-cn-hei {
 }
 )";
 
+static TempStr GetCustomReflowCss() {
+    auto* ui = GetEBookUI();
+    TempStr css = ui ? str::DupTemp(ui->customCSS) : nullptr;
+    if (!css) {
+        return nullptr;
+    }
+    str::TrimWSInPlace(css, str::TrimOpt::Both);
+    // An empty translated setting may be stored as a single description line.
+    bool placeholder = css[0] == '#' && !str::Find(css, "{") && !str::Find(css, "\n") && !str::Find(css, "\r");
+    return str::IsEmpty(css) || placeholder ? nullptr : css;
+}
+
 static TempStr BuildMupdfReflowUserCss(const char* nameHint, const char* filePath, float ldx, float ldy, float lfontDy,
-                                       int displayDpi) {
+                                       int displayDpi, bool txtUsesRenderPalette) {
     ReportIf(IsMarkdownReflowDocument(nameHint, filePath));
     bool isEpub = IsEpubReflowNameHint(nameHint);
     TempStr ext = path::GetExtTemp(nameHint);
@@ -5500,20 +5555,23 @@ li, blockquote {
             TempStr fallbackCss = BuildEbookFallbackFontCss();
             ebookCss = ebookCss ? str::JoinTemp(fallbackCss, "\n", ebookCss) : fallbackCss;
         }
+        bool isFb2 = str::EqI(ext, ".fb2");
+        const char* selector = nullptr;
         if (isEpub) {
-            if (TempStr paragraphCss = BuildEpubParagraphLayoutCss(filePath)) {
+            selector = "p:sumatra-body-paragraph";
+        } else if (isFb2) {
+            selector = "body section > p:sumatra-body-paragraph";
+        } else if (IsTxtParagraphLayoutFile(filePath)) {
+            selector = "pre.sumatra-txt-paragraph";
+            const char* txtCss = "pre.sumatra-txt-paragraph { white-space: pre-wrap; margin: 0; }";
+            ebookCss = ebookCss ? str::JoinTemp(ebookCss, "\n", txtCss) : str::DupTemp(txtCss);
+        }
+        if (selector) {
+            if (TempStr paragraphCss = BuildEbookParagraphLayoutCss(filePath, selector)) {
                 ebookCss = ebookCss ? str::JoinTemp(ebookCss, "\n", paragraphCss) : paragraphCss;
             }
         }
-        // An empty translated String setting can be serialized as a single-line
-        // "# <description>" value. Do not feed that placeholder to MuPDF as CSS.
-        TempStr customCss = str::DupTemp(eBookUI->customCSS);
-        if (customCss) {
-            str::TrimWSInPlace(customCss, str::TrimOpt::Both);
-        }
-        bool commentPlaceholder = customCss && customCss[0] == '#' && !str::Find(customCss, "{") &&
-                                  !str::Find(customCss, "\n") && !str::Find(customCss, "\r");
-        if (customCss && !commentPlaceholder) {
+        if (TempStr customCss = GetCustomReflowCss()) {
             ebookCss = ebookCss ? str::JoinTemp(ebookCss, "\n", customCss) : str::DupTemp(customCss);
         }
     }
@@ -5563,7 +5621,7 @@ p.picture > img, p.picture1 > img {
         ebookCss = str::JoinTemp(ebookCss, "\n", imgFitCss);
         ebookCss = str::JoinTemp(ebookCss, "\n", kEpubCnCompareTableCss);
     }
-    TempStr paletteCss = BuildMupdfReflowPaletteCss(isEpub);
+    TempStr paletteCss = txtUsesRenderPalette ? nullptr : BuildMupdfReflowPaletteCss(isEpub);
     if (paletteCss) {
         ebookCss = ebookCss ? str::JoinTemp(ebookCss, "\n", paletteCss) : str::DupTemp(paletteCss);
     }
@@ -5574,7 +5632,7 @@ p.picture > img, p.picture1 > img {
 // fz_set_user_css / fz_set_use_document_css). Must run after the document is
 // opened and before fz_layout_document / reparse.
 static void StyleMupdfReflowDocument(fz_context* ctx, fz_document* doc, const char* nameHint, const char* filePath,
-                                     float ldx, float ldy, float lfontDy, int displayDpi) {
+                                     float ldx, float ldy, float lfontDy, int displayDpi, bool txtUsesRenderPalette) {
     if (!doc) {
         return;
     }
@@ -5589,7 +5647,7 @@ static void StyleMupdfReflowDocument(fz_context* ctx, fz_document* doc, const ch
         if (eBookUI) {
             usePublisherCss = eBookUI->ignoreDocumentCSS ? 0 : 1;
         }
-        ownedCss = BuildMupdfReflowUserCss(nameHint, filePath, ldx, ldy, lfontDy, displayDpi);
+        ownedCss = BuildMupdfReflowUserCss(nameHint, filePath, ldx, ldy, lfontDy, displayDpi, txtUsesRenderPalette);
         userCss = ownedCss;
     }
     fz_style_document(ctx, doc, usePublisherCss, userCss);
@@ -5619,8 +5677,9 @@ static void LayoutMupdfReflowDocument(fz_context* ctx, fz_document* doc, int dis
 // BuildMupdfReflowUserCss are identical for open and theme when nameHint and layout pt match;
 // only BuildMupdfReflowPaletteCss varies with theme / document color mode.
 static void ApplyMupdfThemeCssOnly(fz_context* ctx, fz_document* doc, const char* nameHint, const char* filePath,
-                                   float ldxPt, float ldyPt, float lfontDyPt, int displayDpi) {
-    StyleMupdfReflowDocument(ctx, doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, displayDpi);
+                                   float ldxPt, float ldyPt, float lfontDyPt, int displayDpi,
+                                   bool txtUsesRenderPalette = false) {
+    StyleMupdfReflowDocument(ctx, doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, displayDpi, txtUsesRenderPalette);
 }
 
 static void WaitForReflowUiDocLock(EngineMupdf* e);
@@ -5866,7 +5925,9 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, const char* nameHint, PasswordU
     fz_var(dy);
     fz_try(ctx) {
         _doc = fz_open_accelerated_document_with_stream(ctx, nameHint, stm, nullptr);
-        StyleMupdfReflowDocument(ctx, _doc, nameHint, FilePath(), ldxPt, ldyPt, lfontDyPt, displayDPI);
+        txtUsesRenderPalette = IsTxtParagraphLayoutFile(FilePath()) && !GetCustomReflowCss();
+        StyleMupdfReflowDocument(ctx, _doc, nameHint, FilePath(), ldxPt, ldyPt, lfontDyPt, displayDPI,
+                                 txtUsesRenderPalette);
         pdfdoc = pdf_specifics(ctx, _doc);
         LayoutMupdfReflowDocument(ctx, _doc, displayDPI, ldxPt, ldyPt, lfontDyPt, &dx, &dy, nameHint);
         reflowLayoutW = dx;
@@ -6416,7 +6477,8 @@ static bool RelayoutSingleChapterReflowHtml(EngineMupdf* e, fz_context* ctx, con
     bool ok = false;
     fz_try(ctx) {
         MaybeReportRelayoutProgress(20);
-        ApplyMupdfThemeCssOnly(ctx, e->_doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, e->displayDPI);
+        ApplyMupdfThemeCssOnly(ctx, e->_doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, e->displayDPI,
+                               e->txtUsesRenderPalette);
         MaybeReportRelayoutProgress(35);
         buf = fz_new_buffer_from_copied_data(ctx, e->reflowHtmlSource.data(), e->reflowHtmlSource.size());
         float em = DpiScale(lfontDyPt, e->displayDPI);
@@ -6654,6 +6716,9 @@ bool EngineMupdfApplyReflowChange(EngineBase* engine, MupdfReflowChangeKind chan
     }
 
     bool paletteOnly = changeKind == MupdfReflowChangeKind::Palette;
+    if (paletteOnly && e->txtUsesRenderPalette) {
+        return true;
+    }
     if (paletteOnly) {
         if (!TryAcquireReflowUiDocLock(e)) {
             return false;
@@ -6670,7 +6735,7 @@ bool EngineMupdfApplyReflowChange(EngineBase* engine, MupdfReflowChangeKind chan
         InterlockedExchange(&e->reflowThemeRecountInProgress, 0);
     };
 
-    const char* nameHint = filePath;
+    const char* nameHint = str::EqI(e->defaultExt, ".fb2") ? "book.fb2" : filePath;
     float ldxPt, ldyPt, lfontDyPt;
     GetMupdfReflowLayoutPt(nameHint, &ldxPt, &ldyPt, &lfontDyPt);
 
@@ -6772,6 +6837,11 @@ bool EngineMupdfApplyReflowChange(EngineBase* engine, MupdfReflowChangeKind chan
 
 bool EngineMupdfRelayoutForThemeChange(EngineBase* engine) {
     return EngineMupdfApplyReflowChange(engine, MupdfReflowChangeKind::Palette);
+}
+
+bool EngineMupdfTxtUsesRenderPalette(EngineBase* engine) {
+    auto* mupdf = AsEngineMupdf(engine);
+    return mupdf && mupdf->txtUsesRenderPalette;
 }
 
 bool EngineMupdfRelayoutForFontChange(EngineBase* engine) {
@@ -17224,11 +17294,11 @@ EngineBase* CreateEngineMupdfFromFile(const char* path, Kind kind, int displayDP
             displayDPI = 96;
         }
         engine->displayDPI = displayDPI;
-        if (!engine->Load(stream, "foo.fb2", pwdUI)) {
+        if (!engine->Load(stream, "book.fb2", pwdUI, path)) {
             SafeEngineRelease(&engine);
             return nullptr;
         }
-        engine->SetFilePath(path);
+        str::ReplaceWithCopy(&engine->defaultExt, ".fb2");
         return engine;
     }
     EngineMupdf* engine = new EngineMupdf();

@@ -95,6 +95,7 @@ struct MenuOwnerDrawInfo {
     HBITMAP hbmpChecked = nullptr;
     HBITMAP hbmpUnchecked = nullptr;
     HBITMAP hbmpItem = nullptr;
+    bool iconUsesItemColor = false;
 };
 
 constexpr UINT kMenuSeparatorID = (UINT)-13;
@@ -2613,9 +2614,15 @@ void MarkMenuOwnerDraw(HMENU hmenu, bool isMenuBar, bool recurseSubmenus) {
 
     for (int i = 0; i < n; i++) {
         buf[0] = 0;
-        mii.fMask = MIIM_BITMAP | MIIM_CHECKMARKS | MIIM_DATA | MIIM_FTYPE | MIIM_STATE | MIIM_SUBMENU | MIIM_STRING;
+        // Ask for the label on its own. Combining MIIM_STRING with MIIM_BITMAP
+        // makes GetMenuItemInfo drop the text, so the row collapses to the icon.
+        mii.fMask = MIIM_STRING;
         mii.dwTypeData = &(buf[0]);
         mii.cch = dimof(buf);
+        GetMenuItemInfoW(hmenu, (uint)i, TRUE /* by position */, &mii);
+        mii.fMask = MIIM_BITMAP | MIIM_CHECKMARKS | MIIM_DATA | MIIM_FTYPE | MIIM_STATE | MIIM_SUBMENU;
+        mii.dwTypeData = nullptr;
+        mii.cch = 0;
         BOOL ok = GetMenuItemInfoW(hmenu, (uint)i, TRUE /* by position */, &mii);
         ReportIf(!ok);
 
@@ -2732,15 +2739,67 @@ void MenuCustomDrawMesureItem(HWND hwnd, MEASUREITEMSTRUCT* mis) {
 
     int cxMenuCheckMark = GetMenuCheckMarkCx(hwnd);
     mis->itemHeight += padY * 2;
+    if (modi->hbmpItem && (UINT_PTR)modi->hbmpItem > 12) {
+        BITMAP bitmap{};
+        if (GetObjectW(modi->hbmpItem, sizeof(bitmap), &bitmap)) {
+            int need = bitmap.bmHeight + padY;
+            if ((int)mis->itemHeight < need) {
+                mis->itemHeight = (UINT)need;
+            }
+        }
+    }
     if (modi->hasSubMenu) {
         dx += DpiScale(hwnd, 16);
+    }
+    int iconSlack = 0;
+    if (modi->hbmpItem && (UINT_PTR)modi->hbmpItem > 12) {
+        // Room between the label and the submenu chevron.
+        iconSlack = DpiScale(hwnd, 12);
     }
     if (UseComposedPopupMenus()) {
         // Match PaintDarkMenuPopup's fixed check gutter and right inset.
         // Native owner-draw measurement does not add our custom gutters.
-        mis->itemWidth = uint(dx + cxMenuCheckMark + DpiScale(hwnd, 12) + padX);
+        mis->itemWidth = uint(dx + cxMenuCheckMark + DpiScale(hwnd, 12) + padX + iconSlack);
     } else {
-        mis->itemWidth = uint(dx + cxMenuCheckMark + (padX * 2));
+        mis->itemWidth = uint(dx + cxMenuCheckMark + (padX * 2) + iconSlack);
+    }
+}
+
+bool SetMenuOwnerDrawIcon(HMENU menu, int pos, HBITMAP bmp) {
+    if (!menu || !bmp) {
+        return false;
+    }
+    MENUITEMINFOW mii{};
+    mii.cbSize = sizeof(mii);
+    mii.fMask = MIIM_DATA | MIIM_FTYPE;
+    if (!GetMenuItemInfoW(menu, (UINT)pos, TRUE, &mii) || !(mii.fType & MFT_OWNERDRAW) || !mii.dwItemData) {
+        return false;
+    }
+    auto* info = (MenuOwnerDrawInfo*)mii.dwItemData;
+    info->hbmpItem = bmp;
+    info->iconUsesItemColor = true;
+    return true;
+}
+
+static void DrawPopupMenuIcon(HDC dc, const RECT& row, int gutter, HBITMAP icon, bool dim) {
+    BITMAP bitmap{};
+    if (!icon || (UINT_PTR)icon <= 12 || !GetObjectW(icon, sizeof(bitmap), &bitmap)) {
+        return;
+    }
+    int x = row.left + (gutter - bitmap.bmWidth) / 2;
+    int y = row.top + (RectDy(row) - bitmap.bmHeight) / 2;
+    if (bitmap.bmBitsPixel != 32) {
+        DrawStateW(dc, nullptr, nullptr, (LPARAM)icon, 0, x, y, bitmap.bmWidth, bitmap.bmHeight,
+                   DST_BITMAP | (dim ? DSS_DISABLED : DSS_NORMAL));
+        return;
+    }
+    HDC mem = CreateCompatibleDC(dc);
+    if (mem) {
+        HGDIOBJ old = SelectObject(mem, icon);
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, (BYTE)(dim ? 110 : 255), AC_SRC_ALPHA};
+        AlphaBlend(dc, x, y, bitmap.bmWidth, bitmap.bmHeight, mem, 0, 0, bitmap.bmWidth, bitmap.bmHeight, blend);
+        SelectObject(mem, old);
+        DeleteDC(mem);
     }
 }
 
@@ -2914,11 +2973,22 @@ static bool PaintDarkMenuPopup(HWND hwnd, HDC targetDc) {
         OffsetRect(&row, -window.left, -window.top);
         WCHAR text[1024]{};
         MENUITEMINFOW item{sizeof(item)};
-        item.fMask = MIIM_STRING | MIIM_STATE | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
-        item.dwTypeData = text;
-        item.cch = dimof(text);
+        item.fMask = MIIM_STATE | MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP | MIIM_DATA;
         if (!GetMenuItemInfoW(menu, i, TRUE, &item)) {
             continue;
+        }
+        UINT itemType = item.fType;
+        ULONG_PTR itemData = item.dwItemData;
+        item.fMask = MIIM_STRING;
+        item.dwTypeData = text;
+        item.cch = dimof(text);
+        GetMenuItemInfoW(menu, i, TRUE, &item);
+        const WCHAR* label = text;
+        if (text[0] == 0 && (itemType & MFT_OWNERDRAW) && itemData) {
+            auto modi = (MenuOwnerDrawInfo*)itemData;
+            if (modi->text && modi->text[0]) {
+                label = ToWStrTemp(modi->text);
+            }
         }
         bool disabled = (item.fState & MFS_DISABLED) != 0;
         bool active = (item.fState & MFS_HILITE) != 0;
@@ -2945,18 +3015,27 @@ static bool PaintDarkMenuPopup(HWND hwnd, HDC targetDc) {
             DeleteObject(pen);
             continue;
         }
-        WCHAR* shortcut = wcschr(text, L'\t');
+        WCHAR* shortcut = label ? wcschr(const_cast<WCHAR*>(label), L'\t') : nullptr;
         if (shortcut) {
             *shortcut++ = 0;
         }
-        RECT label = row;
-        label.left += gutter;
-        label.right -= inset + (item.hSubMenu ? DpiScale(hwnd, 16) : 0);
+        RECT labelRc = row;
+        labelRc.left += gutter;
+        labelRc.right -= inset + (item.hSubMenu ? DpiScale(hwnd, 16) : 0);
         SetTextColor(dc, disabled ? colors.disabledText : colors.text);
-        DrawTextW(dc, text, -1, &label, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        DrawTextW(dc, label ? label : L"", -1, &labelRc, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
         if (shortcut) {
             SetTextColor(dc, disabled ? colors.disabledText : colors.secondaryText);
-            DrawTextW(dc, shortcut, -1, &label, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+            DrawTextW(dc, shortcut, -1, &labelRc, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+        }
+        HBITMAP iconBmp = item.hbmpItem;
+        bool dimIcon = disabled;
+        if ((itemType & MFT_OWNERDRAW) && itemData) {
+            auto* info = (MenuOwnerDrawInfo*)itemData;
+            if (info->hbmpItem) {
+                iconBmp = info->hbmpItem;
+                dimIcon = disabled && !info->iconUsesItemColor;
+            }
         }
         if (item.fState & MFS_CHECKED) {
             RECT check = row;
@@ -2964,13 +3043,8 @@ static bool PaintDarkMenuPopup(HWND hwnd, HDC targetDc) {
             SetTextColor(dc, disabled ? colors.disabledText : colors.check);
             DrawTextW(dc, item.fType & MFT_RADIOCHECK ? L"\x25CF" : L"\x2713", 1, &check,
                       DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
-        } else if (item.hbmpItem && (UINT_PTR)item.hbmpItem > 12) {
-            BITMAP bitmap{};
-            if (GetObjectW(item.hbmpItem, sizeof(bitmap), &bitmap)) {
-                DrawStateW(dc, nullptr, nullptr, (LPARAM)item.hbmpItem, 0, row.left + inset,
-                           row.top + (RectDy(row) - bitmap.bmHeight) / 2, bitmap.bmWidth, bitmap.bmHeight,
-                           DST_BITMAP | (disabled ? DSS_DISABLED : DSS_NORMAL));
-            }
+        } else {
+            DrawPopupMenuIcon(dc, row, gutter, iconBmp, dimIcon);
         }
         if (item.hSubMenu) {
             DrawMenuChevron(hwnd, dc, row, disabled ? colors.disabledText : colors.arrow);
@@ -3535,6 +3609,9 @@ void MenuCustomDrawItem(HWND hwnd, DRAWITEMSTRUCT* dis) {
             // Same system check bitmap as non-owner-draw menus (light mode).
             DrawMenuCheckMark(hwnd, hdc, rc, cxCheckMark);
         }
+    }
+    if (!isChecked && modi->iconUsesItemColor) {
+        DrawPopupMenuIcon(hdc, dis->rcItem, cxCheckMark, modi->hbmpItem, false);
     }
     if (modi->hasSubMenu && UseComposedPopupMenus()) {
         DrawMenuChevron(hwnd, hdc, dis->rcItem, txtCol);

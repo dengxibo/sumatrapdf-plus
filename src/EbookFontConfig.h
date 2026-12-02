@@ -76,7 +76,8 @@ struct EpubParagraphLayout {
 };
 EpubParagraphLayout GetEpubParagraphLayout(const char* path);
 void SetEpubParagraphLayout(const char* path, EpubParagraphLayout layout);
-TempStr BuildEpubParagraphLayoutCss(const char* path);
+EpubParagraphLayout GetEffectiveEbookParagraphLayout(const char* path);
+TempStr BuildEbookParagraphLayoutCss(const char* path, const char* selector);
 
 // CSS fragments for MuPDF user stylesheet.
 TempStr BuildEbookReaderFontCss(EbookTypographyKind typographyKind);

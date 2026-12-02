@@ -930,7 +930,7 @@ SeqStrings gCommandDescriptions =
     "Offline speech\0"
     "Online speech\0"
     "Toggle Single/Double Page View\0"
-    "EPUB Paragraph Layout\0"
+    "Paragraph Layout\0"
     "Add Page Region to AI Chat\0"
     "Cover selection\0"
     "Reveal or restore all covers\0"
