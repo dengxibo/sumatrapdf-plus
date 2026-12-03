@@ -5,6 +5,8 @@
 
 struct Tooltip;
 
+constexpr int kMaxRightHeaderButtons = 4;
+
 struct LabelViewButton {
     TbIcon icon = TbIcon::None;
     const char* tooltip = nullptr; // _TRN key
@@ -64,10 +66,10 @@ struct LabelWithCloseWnd : Wnd {
     LabelViewButton viewBtns[5]{};
     int nViewButtons = 0;
     int viewBtnTooltipId[5]{-1, -1, -1, -1, -1};
-    Rect rightBtnPos[3]{};
-    LabelViewButton rightBtns[3]{};
+    Rect rightBtnPos[kMaxRightHeaderButtons]{};
+    LabelViewButton rightBtns[kMaxRightHeaderButtons]{};
     int nRightButtons = 0;
-    int rightBtnTooltipId[3]{-1, -1, -1};
+    int rightBtnTooltipId[kMaxRightHeaderButtons]{-1, -1, -1, -1};
     bool headerActionsVisible = true;
 
     // in points

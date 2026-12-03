@@ -307,7 +307,7 @@ LRESULT LabelWithCloseWnd::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (idx < nViewButtons && viewBtns[idx].enabled && viewBtnPos[idx].Contains(cursorPos)) {
                 viewBtns[idx].onClick.Call();
             }
-        } else if (action >= 21 && action <= 23) {
+        } else if (action >= 21 && action < 21 + kMaxRightHeaderButtons) {
             int idx = action - 21;
             if (idx < nRightButtons && rightBtns[idx].enabled && rightBtnPos[idx].Contains(cursorPos)) {
                 rightBtns[idx].onClick.Call();
@@ -463,8 +463,8 @@ void LabelWithCloseWnd::SetRightButtons(const LabelViewButton* buttons, int coun
     if (count < 0) {
         count = 0;
     }
-    if (count > 3) {
-        count = 3;
+    if (count > kMaxRightHeaderButtons) {
+        count = kMaxRightHeaderButtons;
     }
     nRightButtons = count;
     for (int i = 0; i < count; i++) {
@@ -483,7 +483,7 @@ void LabelWithCloseWnd::SetRightButtons(const LabelViewButton* buttons, int coun
         actionsTooltip->Create(args);
     }
     if (actionsTooltip) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < kMaxRightHeaderButtons; i++) {
             const char* tip = "";
             if (i < count && rightBtns[i].tooltip) {
                 tip = trans::GetTranslation(rightBtns[i].tooltip);
@@ -538,7 +538,7 @@ void LabelWithCloseWnd::Layout() {
     int viewDy = DpiScale(hwnd, kViewBtnDy);
     int viewGap = DpiScale(hwnd, kViewBtnGapDx);
     int closeGapDx = DpiScale(hwnd, kHeaderCloseGapDx);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < kMaxRightHeaderButtons; i++) {
         rightBtnPos[i] = {};
     }
     // Plain favorites buttons sit in the chevron slots: same size, gap, and
@@ -547,7 +547,7 @@ void LabelWithCloseWnd::Layout() {
     int rbDx = plainRight ? DpiScale(hwnd, kHeaderActionDx) : viewDx;
     int rbDy = plainRight ? DpiScale(hwnd, kHeaderActionDy) : viewDy;
     int rbGap = plainRight ? DpiScale(hwnd, kHeaderActionGapDx) : viewGap;
-    if (nRightButtons == 3 && nViewButtons > 0) {
+    if (nRightButtons >= 3 && nViewButtons > 0) {
         int available = dx - btnDx - closeGapDx - 2 * padXScaled;
         int span = nViewButtons * (viewDx + viewGap) + nRightButtons * rbDx + (nRightButtons - 1) * rbGap;
         if (span > available) {
@@ -582,7 +582,7 @@ void LabelWithCloseWnd::Layout() {
             anchorX = rightBtnPos[0].x;
         }
     }
-    bool mirrorViews = isRtl && nRightButtons == 3;
+    bool mirrorViews = isRtl && nRightButtons >= 3;
     int left = mirrorViews ? dx - padXScaled - viewDx
                : isRtl     ? closeBtnPos.x + closeBtnPos.dx + DpiScale(hwnd, kHeaderActionGapDx)
                            : padXScaled;
@@ -663,7 +663,7 @@ void LabelWithCloseWnd::Layout() {
                                        viewBtnPos[i], false);
             }
         }
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < kMaxRightHeaderButtons; i++) {
             if (rightBtnTooltipId[i] < 0) {
                 continue;
             }

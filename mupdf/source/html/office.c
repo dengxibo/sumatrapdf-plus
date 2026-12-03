@@ -124,10 +124,12 @@ typedef struct {
     int in_table;
     /* >0 while emitting a paragraph/heading — do not inject page <div>s mid-flow. */
     int in_paragraph;
+    int compress_punctuation;
     /* Strip leading spaces/tabs while emitting a right-aligned 落款 paragraph. */
     int skip_leading_ws;
     /* Current paragraph is a space-padded 落款 — right-align, no nbsp padding. */
     int signoff_emit;
+    int centered_signoff_block;
     fz_xml* centered_signoff_date;
     int preserve_roster_spaces;
     /* Extra padding-right (em) so a shorter 落款 line centers under a longer sibling. */
@@ -2070,14 +2072,28 @@ static void emit_printed_toc_nav(fz_context* ctx, doc_info* info) {
     fz_write_string(ctx, info->out, "</nav>\n");
 }
 
-static void doc_escape_ex(fz_context* ctx, fz_output* output, const char* str_, int preserve_space, int roster_space) {
+static void doc_escape_ex(fz_context* ctx, fz_output* output, const char* str_, int preserve_space, int roster_space,
+                          const char* quote_font, int compress_quotes) {
     const unsigned char* str = (const unsigned char*)str_;
     int c;
 
     if (!str) return;
 
     while ((c = *str++) != 0) {
-        if (c == '&') {
+        if ((quote_font || compress_quotes) && c == 0xe2 && str[0] == 0x80 &&
+            (str[1] == 0x98 || str[1] == 0x99 || str[1] == 0x9c || str[1] == 0x9d)) {
+            if (quote_font) {
+                fz_write_string(ctx, output, "<span style='font-family:");
+                word_write_css_font_name(ctx, output, quote_font);
+                fz_write_string(ctx, output, ",serif'>");
+            } else {
+                fz_write_string(ctx, output, "<span style='letter-spacing:-0.20em'>");
+            }
+            fz_write_byte(ctx, output, c);
+            fz_write_data(ctx, output, str, 2);
+            fz_write_string(ctx, output, "</span>");
+            str += 2;
+        } else if (c == '&') {
             fz_write_string(ctx, output, "&amp;");
         } else if (c == '<') {
             fz_write_string(ctx, output, "&lt;");
@@ -2101,7 +2117,7 @@ static void doc_escape_ex(fz_context* ctx, fz_output* output, const char* str_, 
 }
 
 static void doc_escape(fz_context* ctx, fz_output* output, const char* str_) {
-    doc_escape_ex(ctx, output, str_, 0, 0);
+    doc_escape_ex(ctx, output, str_, 0, 0, NULL, 0);
 }
 
 /* Emit UTF-8 text one glyph per line (Word table textDirection vertical). */
@@ -2145,7 +2161,7 @@ static void doc_escape_vertical(fz_context* ctx, fz_output* output, const char* 
         if (n >= (int)sizeof glyph) n = 1;
         memcpy(glyph, s, (size_t)n);
         glyph[n] = 0;
-        doc_escape_ex(ctx, output, glyph, 0, 0);
+        doc_escape_ex(ctx, output, glyph, 0, 0, NULL, 0);
         s += n;
     }
 }
@@ -2185,7 +2201,7 @@ static const char* word_skip_signoff_padding(const char* text) {
     return text;
 }
 
-static void show_text(fz_context* ctx, fz_xml* top, doc_info* info) {
+static void show_text(fz_context* ctx, fz_xml* top, doc_info* info, const char* quote_font, int compress_quotes) {
     fz_xml* pos = top;
     fz_xml* next;
     int preserve = 0;
@@ -2196,7 +2212,7 @@ static void show_text(fz_context* ctx, fz_xml* top, doc_info* info) {
     if (sp && !strcmp(sp, "preserve")) preserve = 1;
     if (info && info->preserve_roster_spaces) preserve = 1;
     /* 落款: strip padding spaces and right-align instead of nbsp-indent. */
-    if (info && info->signoff_emit) preserve = 0;
+    if (info && (info->signoff_emit || info->centered_signoff_block)) preserve = 0;
 
     while (pos) {
         const char* text = fz_xml_text(pos);
@@ -2209,7 +2225,7 @@ static void show_text(fz_context* ctx, fz_xml* top, doc_info* info) {
         if (text && info && info->emit_vertical_breaks)
             doc_escape_vertical(ctx, info->out, text);
         else
-            doc_escape_ex(ctx, info->out, text, preserve, info && info->preserve_roster_spaces);
+            doc_escape_ex(ctx, info->out, text, preserve, info->preserve_roster_spaces, quote_font, compress_quotes);
         if (text && info && info->para_leader) {
             float pt = info->para_font_pt > 0.5f ? info->para_font_pt : 12.0f;
             info->para_advance_pt += word_text_width_pt(text, pt);
@@ -2256,7 +2272,7 @@ static void show_text(fz_context* ctx, fz_xml* top, doc_info* info) {
 				break;
 			}
 		}
-	}
+    }
 }
 
 static void show_footnote(fz_context* ctx, fz_xml* v, doc_info* info) {
@@ -3227,6 +3243,8 @@ static void emit_run(fz_context* ctx, fz_xml* r, doc_info* info) {
     const char* color_hex = NULL;
     const char* east = NULL;
     const char* latin = NULL;
+    const char* quote_font = NULL;
+    int compress_quotes = 0;
     float font_pt = 0;
 
     /* A space run with large negative w:spacing is a tracking shim (附 件 → 附件).
@@ -3264,6 +3282,14 @@ static void emit_run(fz_context* ctx, fz_xml* r, doc_info* info) {
     if (info) {
         if (!east && info->run_default_ea[0]) east = info->run_default_ea;
         if (!latin && info->run_default_latin[0]) latin = info->run_default_latin;
+    }
+    if (east && !word_run_spacing_twips(r)) {
+        fz_xml* fonts = rpr ? fz_xml_find_down(rpr, "rFonts") : NULL;
+        const char* hint = fonts ? fz_xml_att_alt(fonts, "w:hint", "hint") : NULL;
+        // Word uses the Latin face for smart quotes unless the run requests East Asian glyphs.
+        if (latin && !word_face_eq(east, latin) && (!hint || strcmp(hint, "eastAsia")) && !strpbrk(latin, "'&<>"))
+            quote_font = latin;
+        compress_quotes = info->compress_punctuation;
     }
 
     /* Word w:w character scale (%). HTML has no true horizontal glyph scale; for
@@ -3339,7 +3365,7 @@ static void emit_run(fz_context* ctx, fz_xml* r, doc_info* info) {
                 if (d > 0 && (word_utf8_eq(mk + d, "、") || word_utf8_eq(mk + d, "．")) && mk[d + 3] == 0) marker = 1;
             }
             if (marker && info && info->para_seen_text) fz_write_string(ctx, info->out, "<br/>\n");
-			show_text(ctx, n, info);
+            show_text(ctx, n, info, quote_font, compress_quotes);
             if (info && mk && mk[0]) info->para_seen_text = 1;
         } else if (fz_xml_is_tag(n, "br") || fz_xml_is_tag(n, "cr") || fz_xml_is_tag(n, "lineBreak")) {
             /* Soft wrap only. Page/column breaks are Word pagination — MuPDF reflows. */
@@ -3478,9 +3504,27 @@ static fz_xml* word_inline_signoff_date(fz_xml* p, float font_pt, float* signatu
 
 /* Blank lines before 单位落款 + 日期 push the date onto the next page.
  * A following 附件 list is not a date, so those blanks stay (they paginate 附件). */
+static int word_has_positioned_signoff(fz_xml* ppr, const char* plain) {
+    fz_xml* ind = ppr ? fz_xml_find_down(ppr, "ind") : NULL;
+    const char* first = ind ? fz_xml_att_alt(ind, "w:firstLine", "firstLine") : NULL;
+    if (!first || word_measure_twips(first) <= 0) return 0;
+    fz_xml* jc = fz_xml_find_down(ppr, "jc");
+    const char* align = jc ? fz_xml_att_alt(jc, "w:val", "val") : NULL;
+    const char* text = word_skip_leading_space(plain);
+    if (align && strcmp(align, "left") && strcmp(align, "start")) return 0;
+    if (word_looks_like_signoff(plain) || (text != plain && strstr(text, "（代章）"))) return 1;
+    if (!fz_xml_find_down(ppr, "wordWrap") || rpr_flag_on(ppr, "wordWrap")) return 0;
+    // An explicitly indented, nonwrapping agency name uses its first-line position.
+    size_t len = strlen(text);
+    while (len > 0 && text[len - 1] == ' ') len--;
+    return len >= 3 && (word_utf8_eq(text + len - 3, "厅") || word_utf8_eq(text + len - 3, "局") ||
+                        (len >= 9 && word_utf8_eq(text + len - 9, "办公室")));
+}
+
 static int word_date_follows_soon(fz_xml* p) {
     fz_xml* n;
     int seen = 0;
+    int previous_right_aligned = 0;
 
     for (n = fz_xml_next(p); n && seen < 4; n = fz_xml_next(n)) {
         char plain[256];
@@ -3489,14 +3533,21 @@ static int word_date_follows_soon(fz_xml* p) {
         if (!fz_xml_is_tag(n, "p")) continue;
         if (word_paragraph_is_visually_empty(n)) continue;
         word_paragraph_plain_text(n, plain, (int)sizeof plain);
+        fz_xml* ppr = fz_xml_find_down(n, "pPr");
+        if (word_has_positioned_signoff(ppr, plain)) {
+            // Keep the gap above the block without pushing its date onto a page by itself.
+            fz_xml* prev = fz_xml_prev(p);
+            return prev && fz_xml_is_tag(prev, "p") && word_paragraph_is_visually_empty(prev);
+        }
         /* Explicitly centered, space-padded signatures retain their Word positioning
          * and the blank paragraph separating them from the preceding content. */
-        if (word_looks_like_signoff(plain)) {
-            fz_xml* jc = fz_xml_find_down(fz_xml_find_down(n, "pPr"), "jc");
-            const char* align = jc ? fz_xml_att_alt(jc, "w:val", "val") : NULL;
-            if (align && !strcmp(align, "center")) return 0;
-        }
-        if (word_plain_looks_like_date_line(plain)) return 1;
+        fz_xml* jc = ppr ? fz_xml_find_down(ppr, "jc") : NULL;
+        const char* align = jc ? jc_to_css_align(fz_xml_att_alt(jc, "w:val", "val")) : NULL;
+        int right_aligned = align && !strcmp(align, "right");
+        if (align && !strcmp(align, "center") && word_looks_like_signoff(plain)) return 0;
+        // Explicitly right-aligned agency and date lines use the author's blank rows for pagination.
+        if (word_plain_looks_like_date_line(plain)) return !(previous_right_aligned && right_aligned);
+        previous_right_aligned = right_aligned;
         s = word_skip_leading_space(plain);
         if (word_plain_glyph_count(s) > 36) return 0;
         seen++;
@@ -3959,7 +4010,18 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             if (!style_toc) heading_level = word_infer_text_heading_level(plain);
             if (heading_level > 0) outline_inferred = 1;
             if (heading_level == 0 && word_looks_like_official_doc_title(plain, align)) heading_level = 1;
-            /* Word pads 落款 with spaces; HTML width ≠ Word, so right-align instead. */
+            if (heading_level == 0 && word_has_positioned_signoff(ppr, plain)) {
+                float pt = info->run_default_font_pt > 0.5f ? info->run_default_font_pt : 16.0f;
+                // Word reserves half a CJK cell for each padding space in this block.
+                indent_pt += word_leading_space_pt(plain, pt);
+                float overflow =
+                    left_pt + indent_pt + word_plain_visual_em(plain) * pt + right_pt - info->page_content_pt;
+                // Word lets the end of a short, positioned signoff extend into the margin.
+                if (overflow > 0 && overflow < pt) right_pt -= pt;
+                align = "left";
+                info->skip_leading_ws = 1;
+            }
+            /* For signoffs without a Word position, retain the right-aligned fallback. */
             if (heading_level == 0 && !align && word_looks_like_signoff(plain)) signoff = 1;
             /* Huge firstLine / left indent without jc → fake 红头/文号 center. */
             if (!align && !signoff && word_looks_like_fake_center_indent(plain, indent_em, indent_pt, left_pt)) {
@@ -4019,6 +4081,12 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             int structural = word_structural_heading_depth(plain);
             if (structural > heading_level && structural <= 6) heading_level = structural;
         }
+    }
+
+    if (info && info->centered_signoff_block) {
+        align = "center";
+        left_pt = right_pt = indent_pt = indent_em = hanging_pt = 0;
+        info->skip_leading_ws = 1;
     }
 
     /* Center/right + firstLine shifts the block off true center (Word leftover). */
@@ -4415,7 +4483,7 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
         info->run_default_latin[0] = 0;
     }
     fz_write_printf(ctx, info->out, "</%s>\n", tag);
-    if (info && (signoff || (tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6'))) {
+    if (info && (signoff || info->centered_signoff_block || (tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6'))) {
         info->signoff_emit = 0;
         info->skip_leading_ws = 0;
     }
@@ -4974,9 +5042,51 @@ static void emit_table(fz_context* ctx, fz_xml* tbl, doc_info* info) {
             emit_table_row(ctx, n, info, row_i, n_rows, n_cols, &table_b, ngrid > 0 ? grid_w : NULL, ngrid, grid_sum);
             row_i++;
         }
-	}
-	fz_write_string(ctx, info->out, "</table>\n");
+    }
+    fz_write_string(ctx, info->out, "</table>\n");
     if (info && info->in_table > 0) info->in_table--;
+}
+
+static fz_xml* emit_positioned_signoff_block(fz_context* ctx, fz_xml* first, doc_info* info) {
+    float max_width = 0;
+    float right_edge = 0;
+    float font_pt = info->doc_body_font_pt > 0.5f ? info->doc_body_font_pt : 16.0f;
+    fz_xml* p = first;
+    int count = 0;
+    for (; p && count < 8; p = fz_xml_next(p)) {
+        const char* whitespace = fz_xml_text(p);
+        if (whitespace && word_plain_is_blank(whitespace)) continue;
+        if (!fz_xml_is_tag(p, "p")) break;
+        char text[512];
+        fz_xml* ppr = fz_xml_find_down(p, "pPr");
+        word_paragraph_plain_text(p, text, sizeof text);
+        if (!word_has_positioned_signoff(ppr, text)) break;
+        float pt = word_rpr_font_pt(fz_xml_find_down(ppr, "rPr"));
+        if (pt < 0.5f) pt = font_pt;
+        float indent = 0, left = 0;
+        word_ppr_text_indent(ppr, NULL, &indent, &left, NULL);
+        float width = word_plain_visual_em(text) * pt;
+        max_width = fz_max(max_width, width);
+        right_edge = fz_max(right_edge, left + indent + word_leading_space_pt(text, pt) + width);
+        if (++count < 2 || !word_plain_looks_like_date_line(text)) continue;
+
+        // Preserve the position of the longest Word line and center its siblings beneath it.
+        float right = fz_min(right_edge, info->page_content_pt + font_pt * 0.5f);
+        float left_edge = right - max_width;
+        if (left_edge < info->page_content_pt * 0.15f) return NULL;
+        float slack = font_pt * 0.25f;
+        close_word_list(ctx, info);
+        fz_write_printf(ctx, info->out, "<div style='margin:10pt %.2fpt 0 %.2fpt'>\n",
+                        info->page_content_pt - right - slack, left_edge - slack);
+        info->centered_signoff_block = 1;
+        for (fz_xml* line = first; line != fz_xml_next(p); line = fz_xml_next(line)) {
+            if (fz_xml_is_tag(line, "p")) emit_paragraph(ctx, line, info);
+        }
+        info->centered_signoff_block = 0;
+        fz_write_string(ctx, info->out, "</div>\n");
+        return p;
+    }
+    return NULL;
 }
 
 static void emit_word_body(fz_context* ctx, fz_xml* body, doc_info* info) {
@@ -4985,6 +5095,11 @@ static void emit_word_body(fz_context* ctx, fz_xml* body, doc_info* info) {
     for (n = fz_xml_down(body); n; n = fz_xml_next(n)) {
         if (fz_xml_is_tag(n, "sectPr")) continue;
         if (fz_xml_is_tag(n, "p")) {
+            fz_xml* signoff_end = emit_positioned_signoff_block(ctx, n, info);
+            if (signoff_end) {
+                n = signoff_end;
+                continue;
+            }
             /* Consecutive space-padded 落款 lines: keep the block flush-right, but
              * center shorter lines (日期) under the longest (发文机关). Word does
              * this with extra leading spaces; we strip those and use padding-right. */
@@ -5017,15 +5132,15 @@ static void emit_word_body(fz_context* ctx, fz_xml* body, doc_info* info) {
 			continue;
                 }
             }
-			emit_paragraph(ctx, n, info);
+                        emit_paragraph(ctx, n, info);
         } else if (fz_xml_is_tag(n, "tbl"))
-			emit_table(ctx, n, info);
+            emit_table(ctx, n, info);
         else if (fz_xml_is_tag(n, "sdt")) {
             fz_xml* content = fz_xml_find_down(n, "sdtContent");
             if (content) emit_word_body(ctx, content, info);
 		}
-	}
-	close_word_list(ctx, info);
+    }
+        close_word_list(ctx, info);
 }
 
 /* Fallback DFS walker for non-Word packages (pptx slides, hwpx, etc.). */
@@ -5047,7 +5162,7 @@ static void process_doc_stream_fallback(fz_context* ctx, fz_xml* xml, doc_info* 
 	pos = xml;
     while (pos) {
         if (fz_xml_is_tag(pos, "t")) {
-			show_text(ctx, pos, info);
+            show_text(ctx, pos, info, NULL, 0);
         } else if (fz_xml_is_tag(pos, "br")) {
 			if (paragraph_style && strcmp(paragraph_style, "pre"))
 				fz_write_printf(ctx, info->out, "<br/>\n");
@@ -5727,13 +5842,22 @@ static void process_office_document(fz_context* ctx, fz_archive* arch, const cha
 		/* Let's try it as word. */
 		{
 			info->arch = arch;
-			info->doc_file = file;
-			info->doc_rels = rels;
-            load_word_theme_fonts(ctx, arch, info);
-            load_word_styles(ctx, arch, info, file);
-            if (info->default_pstyle && info->doc_body_font_pt < 0.5f)
-                info->doc_body_font_pt = word_style_resolve_font_pt(info, info->default_pstyle);
-            load_word_numbering(ctx, arch, info, file);
+                        info->doc_file = file;
+                        info->doc_rels = rels;
+                        load_word_theme_fonts(ctx, arch, info);
+                        load_word_styles(ctx, arch, info, file);
+                        {
+                            fz_xml* settings = try_parse_xml_archive_entry(ctx, arch, "word/settings.xml", 0);
+                            fz_xml* control =
+                                settings ? fz_xml_find_dfs(settings, "characterSpacingControl", NULL, NULL) : NULL;
+                            const char* val = control ? fz_xml_att_alt(control, "w:val", "val") : NULL;
+                            info->compress_punctuation = val && (!strcmp(val, "compressPunctuation") ||
+                                                                 !strcmp(val, "compressPunctuationAndJapaneseKana"));
+                            fz_drop_xml(ctx, settings);
+                        }
+                        if (info->default_pstyle && info->doc_body_font_pt < 0.5f)
+                            info->doc_body_font_pt = word_style_resolve_font_pt(info, info->default_pstyle);
+                        load_word_numbering(ctx, arch, info, file);
 			load_footnotes(ctx, arch, rels, info, file);
             /* do_pages=0: ignore Word lastRenderedPageBreak page <div>s. Mid-paragraph
              * breaks already no-op, but empty/spacer paras at page edges still left gaps;

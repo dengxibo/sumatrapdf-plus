@@ -45,6 +45,7 @@ struct CustomTree {
     CustomTreeNode* selected = nullptr;
     CustomTreeNode* hot = nullptr;
     CustomTreeNode* editing = nullptr;
+    u64 deletionGeneration = 0;
     HFONT font = nullptr;
     COLORREF bg = CLR_DEFAULT;
     COLORREF fg = CLR_DEFAULT;
@@ -243,17 +244,21 @@ static void CustomTreeEnsure(CustomTree* t, CustomTreeNode* n) {
 }
 static bool CustomTreeSelect(CustomTree* t, CustomTreeNode* n, UINT action) {
     if (n == t->selected) return true;
+    HWND hwnd = t->hwnd;
+    u64 generation = t->deletionGeneration;
     NMTREEVIEWW nm{};
     nm.action = action;
     nm.itemOld = CustomTreeNotifyItem(t->selected);
     nm.itemNew = CustomTreeNotifyItem(n);
     if (CustomTreeNotify(t, &nm.hdr, TVN_SELCHANGINGW)) return false;
+    if (CustomTreeFor(hwnd) != t || t->deletionGeneration != generation) return false;
     if (t->selected) t->selected->state &= ~TVIS_SELECTED;
     t->selected = n;
     if (n) n->state |= TVIS_SELECTED;
     nm.itemNew = CustomTreeNotifyItem(n);
     CustomTreeInvalidate(t);
     CustomTreeNotify(t, &nm.hdr, TVN_SELCHANGEDW);
+    if (CustomTreeFor(hwnd) != t || t->deletionGeneration != generation) return false;
     if (n) {
         LONG id = n->accessibleId;
         NotifyWinEvent(EVENT_OBJECT_SELECTION, t->hwnd, OBJID_CLIENT, id);
@@ -311,6 +316,7 @@ static void CustomTreeDeleteNode(CustomTree* t, CustomTreeNode* n) {
     if (t->selected == n) t->selected = nullptr;
     if (t->hot == n) t->hot = nullptr;
     n->alive = false;
+    t->deletionGeneration++;
     n->top = -1;
     NMTREEVIEWW nm{};
     nm.itemOld = CustomTreeNotifyItem(n);
@@ -648,18 +654,23 @@ static LRESULT CALLBACK CustomTreeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK: {
             CustomTreeEndEdit(t, false);
+            if (CustomTreeFor(hwnd) != t) return 0;
             SetFocus(hwnd);
+            if (CustomTreeFor(hwnd) != t) return 0;
             TVHITTESTINFO hit{};
             hit.pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             auto* node = CustomTreeHit(t, &hit);
             NMHDR nm{};
+            // A click handler can navigate and synchronously replace the tree model.
+            u64 generation = t->deletionGeneration;
             if (CustomTreeNotify(t, &nm, msg == WM_LBUTTONDBLCLK ? NM_DBLCLK : NM_CLICK)) return 0;
+            if (CustomTreeFor(hwnd) != t || t->deletionGeneration != generation) return 0;
             if (!node) return 0;
             if (hit.flags & TVHT_ONITEMBUTTON) {
                 if (msg == WM_LBUTTONDOWN) CustomTreeExpand(t, node, TVE_TOGGLE);
             } else {
-                CustomTreeSelect(t, node, TVC_BYMOUSE);
-                if (msg == WM_LBUTTONDBLCLK) CustomTreeExpand(t, node, TVE_TOGGLE);
+                if (CustomTreeSelect(t, node, TVC_BYMOUSE) && msg == WM_LBUTTONDBLCLK)
+                    CustomTreeExpand(t, node, TVE_TOGGLE);
             }
             return 0;
         }
@@ -992,9 +1003,14 @@ const WCHAR* RegisterCustomTreeView() {
     return atom ? kCustomTreeClass : nullptr;
 }
 
-static LRESULT CALLBACK CustomTreeTestParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+static LRESULT CALLBACK CustomTreeTestParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
     if (msg == WM_NOTIFY) {
         auto* hdr = (NMHDR*)lp;
+        auto* clearOnNotify = (UINT*)data;
+        if (*clearOnNotify != 0 && hdr->code == *clearOnNotify) {
+            *clearOnNotify = 0;
+            TreeView_DeleteAllItems(hdr->hwndFrom);
+        }
         if (hdr->code == TVN_ENDLABELEDITW) return TRUE;
         return 0;
     }
@@ -1004,7 +1020,8 @@ static LRESULT CALLBACK CustomTreeTestParentProc(HWND hwnd, UINT msg, WPARAM wp,
 bool TestCustomTreeView() {
     HWND parent = CreateWindowExW(0, WC_STATICW, L"Custom TOC test", WS_OVERLAPPEDWINDOW, 0, 0, 400, 300, nullptr,
                                   nullptr, GetModuleHandleW(nullptr), nullptr);
-    SetWindowSubclass(parent, CustomTreeTestParentProc, 1, 0);
+    UINT clearOnNotify = 0;
+    SetWindowSubclass(parent, CustomTreeTestParentProc, 1, (DWORD_PTR)&clearOnNotify);
     bool ok = true;
     auto check = [&](bool pass, const char* name) {
         printf("Custom TOC %s: %s\n", name, pass ? "PASS" : "FAIL");
@@ -1162,6 +1179,18 @@ bool TestCustomTreeView() {
         CustomTreeLayout(t);
         check(TreeView_GetCount(hwnd) == 0 && t->rows.IsEmpty() && t->scrollY == 0, "clear and reset layout");
         check(!(GetWindowLongPtrW(hwnd, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL)), "never creates native scrollbars");
+
+        insert.hParent = TVI_ROOT;
+        insert.item.pszText = (WCHAR*)L"Favorite";
+        for (UINT code : {NM_CLICK, (UINT)TVN_SELCHANGEDW}) {
+            HTREEITEM favorite = TreeView_InsertItem(hwnd, &insert);
+            RECT label{};
+            TreeView_GetItemRect(hwnd, favorite, &label, TRUE);
+            clearOnNotify = code;
+            SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(label.left + 2, label.top + 2));
+            check(!clearOnNotify && TreeView_GetCount(hwnd) == 0 && !TreeView_GetSelection(hwnd),
+                  code == NM_CLICK ? "click can replace tree contents" : "selection notification can clear tree");
+        }
     }
     DestroyWindow(parent);
     fflush(stdout);

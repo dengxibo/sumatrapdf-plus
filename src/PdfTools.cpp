@@ -1544,18 +1544,24 @@ enum PdfRotatePagesCtl {
     idRotateMinimize = 123,
     idRotateMaximize = 124,
     idRotateClose = 125,
-    idRotateShowGrid = 126,
-    idRotateGridDensity = 127,
-    idRotateGridMode = 128,
     idRotateAngleSpin = 129,
     idRotateManualCrop = 130,
     idRotateCropRatio = 131,
-    idRotateCropOverride = 132,
+    idRotateIndividual = 132,
     idRotatePreviewPrev = 133,
     idRotatePreviewNext = 134,
     idRotatePreviewPage = 135,
     idRotateApply = IDOK,
     idRotateCancel = IDCANCEL,
+};
+
+struct PdfRotatePageSettings {
+    PdfPageAdjustment angle;
+    PdfRotateCropState crop;
+    bool flipH = false;
+    bool flipV = false;
+    bool autoCrop = false;
+    bool manualCrop = false;
 };
 
 struct PdfRotatePagesDialog {
@@ -1574,13 +1580,11 @@ struct PdfRotatePagesDialog {
     HWND hwndAngleSpin = nullptr;
     HWND hwndManualCrop = nullptr;
     HWND hwndCropRatio = nullptr;
-    HWND hwndCropOverride = nullptr;
+    HWND hwndIndividual = nullptr;
     HWND hwndPreviewPrev = nullptr;
     HWND hwndPreviewNext = nullptr;
     HWND hwndPreviewPage = nullptr;
     HWND hwndPreviewStatus = nullptr;
-    PdfRotateCropState sharedCrop;
-    Vec<PdfRotateCropState> cropOverrides;
     int originalPageNo = 1;
     int previewCachedPage = 0;
     bool cropUiSync = false;
@@ -1592,12 +1596,9 @@ struct PdfRotatePagesDialog {
     HWND hwndSidebarScroll = nullptr;
     HWND hwndSidebarPanel = nullptr;
     RECT previewPageRc{};
-    HWND hwndGridTitle = nullptr;
-    HWND hwndShowGrid = nullptr;
-    HWND hwndGridDensity = nullptr;
-    HWND hwndGridMode = nullptr;
     HWND hwndRotationTitle = nullptr;
     HWND hwndFlipTitle = nullptr;
+    HWND hwndCropTitle = nullptr;
     HWND hwndAngleHint = nullptr;
     Tooltip* tooltip = nullptr;
     HBITMAP iconCache[8][8]{};
@@ -1620,12 +1621,11 @@ struct PdfRotatePagesDialog {
     MainWindow* win = nullptr;
     int pageCount = 0;
     int currentPageNo = 1;
-    PdfPageAdjustment adjustment;
-    Vec<int> pageRotations;
+    Vec<PdfRotatePageSettings> perPage;
+    PdfRotatePageSettings shared;
+    bool individual = true;
+    bool useShared = false; // Single-page scopes always edit the page's own settings.
     bool angleValid = true;
-    bool showGrid = true;
-    bool crossGrid = true;
-    int gridDensity = 1;
     WindowTab* sourceTab = nullptr;
     EngineBase* sourceEngine = nullptr;
     u32 sourcePageStructureVersion = 0;
@@ -1648,12 +1648,12 @@ struct PdfRotatePagesDialog {
     int sidebarPos = 0;
     int sidebarMax = 0;
     int wheelRemainder = 0;
+    int previewWheelRemainder = 0;
     float previewZoom = 1.f;
     float panX = 0;
     float panY = 0;
     int cropDrag = 0;
     RectF cropBefore{};
-    bool manualCrop = false;
     RectF crop{0, 0, 1, 1};
     Gdiplus::RectF previewOutput{};
     bool dragging = false;
@@ -1662,10 +1662,12 @@ struct PdfRotatePagesDialog {
     Size paintBufferSize;
 };
 
-static float PdfRotateReadAngle(PdfRotatePagesDialog* dlg, int pageNo) {
-    auto adjustment = dlg->adjustment;
-    adjustment.direction = dlg->pageRotations[pageNo - 1];
-    return (float)adjustment.TotalAngle();
+static PdfRotatePageSettings& PdfRotateSettings(PdfRotatePagesDialog* dlg, int pageNo) {
+    return dlg->useShared ? dlg->shared : dlg->perPage[pageNo - 1];
+}
+
+static PdfRotatePageSettings& PdfRotateSettings(PdfRotatePagesDialog* dlg) {
+    return PdfRotateSettings(dlg, dlg->currentPageNo);
 }
 
 static bool PdfRotateSourceIsCurrent(PdfRotatePagesDialog* dlg) {
@@ -1674,61 +1676,50 @@ static bool PdfRotateSourceIsCurrent(PdfRotatePagesDialog* dlg) {
            EngineMupdfPageStructureVersion(dlg->sourceEngine) == dlg->sourcePageStructureVersion;
 }
 
-static bool PdfRotateFlipH(PdfRotatePagesDialog* dlg) {
-    return dlg && SendMessageW(dlg->hwndFlipH, BM_GETCHECK, 0, 0) == BST_CHECKED;
-}
-
-static bool PdfRotateFlipV(PdfRotatePagesDialog* dlg) {
-    return dlg && SendMessageW(dlg->hwndFlipV, BM_GETCHECK, 0, 0) == BST_CHECKED;
-}
-
-static bool PdfRotateAutoCrop(PdfRotatePagesDialog* dlg) {
-    return dlg && SendMessageW(dlg->hwndAutoCrop, BM_GETCHECK, 0, 0) == BST_CHECKED;
-}
-
-static PdfRotateCropState* PdfRotateCropForPage(PdfRotatePagesDialog* dlg, int pageNo) {
-    return PdfAdjustmentCropForPage(&dlg->sharedCrop, dlg->cropOverrides.begin(), dlg->cropOverrides.Size(), pageNo);
+static bool PdfRotateUsesAutoCrop(const PdfRotatePageSettings& settings, float existingDeskew) {
+    float angle = (float)settings.angle.TotalAngle();
+    float visualAngle = angle + (settings.flipH != settings.flipV ? -existingDeskew : existingDeskew);
+    return settings.autoCrop && fabsf(remainderf(visualAngle, 90.f)) > 0.00001f;
 }
 
 static bool PdfRotatePageSize(PdfRotatePagesDialog* dlg, int pageNo, float* w, float* h) {
     if (!PdfRotateSourceIsCurrent(dlg)) return false;
     RectF box{};
     if (!EngineMupdfGetPageAdjustmentSource(dlg->sourceEngine, pageNo, &box)) return false;
-    PdfAdjustmentOutputSize(box.dx, box.dy, PdfRotateReadAngle(dlg, pageNo),
-                            EngineMupdfGetPageDeskewDeg(dlg->sourceEngine, pageNo), PdfRotateFlipH(dlg),
-                            PdfRotateFlipV(dlg), PdfRotateAutoCrop(dlg), w, h);
+    const auto& settings = PdfRotateSettings(dlg, pageNo);
+    float deskew = EngineMupdfGetPageDeskewDeg(dlg->sourceEngine, pageNo);
+    PdfAdjustmentOutputSize(box.dx, box.dy, (float)settings.angle.TotalAngle(), deskew, settings.flipH, settings.flipV,
+                            PdfRotateUsesAutoCrop(settings, deskew), w, h);
     return *w >= 1 && *h >= 1;
 }
 
 static void PdfRotateSyncCrop(PdfRotatePagesDialog* dlg) {
+    auto& settings = PdfRotateSettings(dlg);
+    if (!settings.manualCrop) return;
     float w, h;
     if (!PdfRotatePageSize(dlg, dlg->currentPageNo, &w, &h)) return;
-    auto* c = PdfRotateCropForPage(dlg, dlg->currentPageNo);
-    if (!c->initialized) {
-        if (!dlg->manualCrop) return;
-        c->box = {0, 0, w, h};
-        c->initialized = true;
+    auto& crop = settings.crop;
+    if (!crop.initialized) {
+        crop.box = {0, 0, w, h};
+        crop.initialized = true;
     }
-    dlg->crop = {c->box.x / w, c->box.y / h, c->box.w / w, c->box.h / h};
-    dlg->cropUiSync = true;
-    SendMessageW(dlg->hwndCropRatio, CB_SETCURSEL, c->ratioMode, 0);
-    SendMessageW(dlg->hwndCropOverride, BM_SETCHECK, c->pageNo ? BST_CHECKED : BST_UNCHECKED, 0);
-    dlg->cropUiSync = false;
+    dlg->crop = {crop.box.x / w, crop.box.y / h, crop.box.w / w, crop.box.h / h};
 }
 
-static bool PdfRotateHasManualCrop(PdfRotatePagesDialog* dlg) {
-    return dlg->manualCrop && dlg->sharedCrop.initialized;
+static bool PdfRotateCropChangesPage(const PdfAdjustmentCropBounds& box, float w, float h) {
+    return !PdfAdjustmentCropFits(box, w, h) || box.x > .001f || box.y > .001f || fabsf(box.w - w) > .001f ||
+           fabsf(box.h - h) > .001f;
 }
 
-static bool PdfRotateHasChanges(PdfRotatePagesDialog* dlg, const Vec<int>& pages) {
-    if (fabsf(dlg->previewDeskew) >= 0.00001f || PdfRotateFlipH(dlg) || PdfRotateFlipV(dlg) ||
-        PdfRotateHasManualCrop(dlg)) {
+static bool PdfRotateHasChanges(PdfRotatePagesDialog* dlg, int pageNo) {
+    const auto& settings = PdfRotateSettings(dlg, pageNo);
+    if (fabs(settings.angle.TotalAngle()) >= 0.00001 || settings.flipH || settings.flipV) return true;
+    if (settings.autoCrop && PdfRotateUsesAutoCrop(settings, EngineMupdfGetPageDeskewDeg(dlg->sourceEngine, pageNo)))
         return true;
-    }
-    for (int pageNo : pages) {
-        if (fabsf(PdfRotateReadAngle(dlg, pageNo)) >= 0.00001f) return true;
-    }
-    return false;
+    if (!settings.manualCrop || !settings.crop.initialized) return false;
+    float w, h;
+    if (!PdfRotatePageSize(dlg, pageNo, &w, &h)) return true;
+    return PdfRotateCropChangesPage(settings.crop.box, w, h);
 }
 
 static bool PdfRotateTargetPages(PdfRotatePagesDialog* dlg, Vec<int>& pages) {
@@ -1800,8 +1791,8 @@ static void PdfRotateSetAngle(PdfRotatePagesDialog* dlg, double deg, bool update
     if (!dlg) {
         return;
     }
-    dlg->adjustment.SetDeskew(deg);
-    deg = dlg->adjustment.deskew;
+    PdfRotateSettings(dlg).angle.SetDeskew(deg);
+    deg = PdfRotateSettings(dlg).angle.deskew;
     dlg->angleValid = true;
     dlg->syncing = true;
     if (updateSlider && dlg->hwndSlider) {
@@ -1921,10 +1912,12 @@ static void PdfRotatePaintPreview(PdfRotatePagesDialog* dlg, HDC hdc, POINT orig
         float w = dlg->previewSourceBox.dx;
         float h = dlg->previewSourceBox.dy;
         if (w < 1 || h < 1) return;
-        float angle = PdfRotateReadAngle(dlg, dlg->currentPageNo);
-        bool flipH = PdfRotateFlipH(dlg), flipV = PdfRotateFlipV(dlg);
+        const auto& settings = PdfRotateSettings(dlg);
+        float angle = (float)settings.angle.TotalAngle();
+        bool flipH = settings.flipH, flipV = settings.flipV;
         float outW, outH;
-        PdfAdjustmentOutputSize(w, h, angle, dlg->previewDeskew, flipH, flipV, PdfRotateAutoCrop(dlg), &outW, &outH);
+        PdfAdjustmentOutputSize(w, h, angle, dlg->previewDeskew, flipH, flipV,
+                                PdfRotateUsesAutoCrop(settings, dlg->previewDeskew), &outW, &outH);
         int margin = DpiScale(dlg->hwnd, 20);
         float scale = std::max(0.01f, std::min((rw - 2.f * margin) / w, (rh - 2.f * margin) / h));
         scale *= dlg->previewZoom;
@@ -1952,7 +1945,7 @@ static void PdfRotatePaintPreview(PdfRotatePagesDialog* dlg, HDC hdc, POINT orig
         Gdiplus::Pen pageEdge(Gdiplus::Color(155, GetRValue(edge), GetGValue(edge), GetBValue(edge)), 1.f);
         g.DrawRectangle(&pageEdge, output);
     }
-    if (dlg->manualCrop && dlg->previewOutput.Width > 0) {
+    if (PdfRotateSettings(dlg).manualCrop && dlg->previewOutput.Width > 0) {
         auto o = dlg->previewOutput;
         PdfAdjustmentCropBounds mapped{};
         mapped = {o.X + dlg->crop.x * o.Width, o.Y + dlg->crop.y * o.Height, dlg->crop.dx * o.Width,
@@ -1964,7 +1957,7 @@ static void PdfRotatePaintPreview(PdfRotatePagesDialog* dlg, HDC hdc, POINT orig
         g.FillRegion(&shade, &outside);
         float pw, ph;
         bool fits = PdfRotatePageSize(dlg, dlg->currentPageNo, &pw, &ph) &&
-                    PdfAdjustmentCropFits(PdfRotateCropForPage(dlg, dlg->currentPageNo)->box, pw, ph);
+                    PdfAdjustmentCropFits(PdfRotateSettings(dlg).crop.box, pw, ph);
         Gdiplus::Pen border(fits ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, 220, 55, 45), 1.f);
         g.DrawRectangle(&border, c);
         Gdiplus::SolidBrush handle(Gdiplus::Color(255, 255, 255, 255));
@@ -1976,21 +1969,17 @@ static void PdfRotatePaintPreview(PdfRotatePagesDialog* dlg, HDC hdc, POINT orig
                                 size);
             }
     }
-    if (!dlg->showGrid) return;
-    // A dark underlay and lighter theme-colored hairline remain visible both
-    // over white paper and over the dark workspace. Grid coordinates never
-    // inherit the page transform or the user's pan offset.
+    // Keep the reference grid fixed while the page rotates, zooms, or pans.
     COLORREF gridInk = ThemeWindowTextDisabledColor();
     Gdiplus::Pen grid(Gdiplus::Color(55, GetRValue(gridInk), GetGValue(gridInk), GetBValue(gridInk)), 1.f);
     Gdiplus::Pen majorGrid(Gdiplus::Color(90, GetRValue(gridInk), GetGValue(gridInk), GetBValue(gridInk)), 1.f);
     Gdiplus::Pen underlay(Gdiplus::Color(20, 0, 0, 0), 1.f);
     Gdiplus::Pen verticalGrid(Gdiplus::Color(38, GetRValue(gridInk), GetGValue(gridInk), GetBValue(gridInk)), 1.f);
     Gdiplus::Pen verticalMajor(Gdiplus::Color(65, GetRValue(gridInk), GetGValue(gridInk), GetBValue(gridInk)), 1.f);
-    const int spacing[] = {32, 20, 12};
-    int step = DpiScale(dlg->hwnd, spacing[dlg->gridDensity]);
+    int step = DpiScale(dlg->hwnd, 20);
     g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
-    for (int x = rc.left; dlg->crossGrid && x < rc.right; x += step) {
+    for (int x = rc.left; x < rc.right; x += step) {
         g.DrawLine(&underlay, (float)x + 1, (float)rc.top, (float)x + 1, (float)rc.bottom);
         g.DrawLine((x - rc.left) / step % 5 == 0 ? &verticalMajor : &verticalGrid, (float)x, (float)rc.top, (float)x,
                    (float)rc.bottom);
@@ -2002,43 +1991,42 @@ static void PdfRotatePaintPreview(PdfRotatePagesDialog* dlg, HDC hdc, POINT orig
     }
 }
 
-// the pages edit is editable only for "specified pages" scope; Apply stays
-// off when the angle is 0 and nothing is flipped
+static Size PdfRotatePagesLayout(PdfRotatePagesDialog* dlg, int dpi, bool fitClient);
+static void PdfRotateStopHold(PdfRotatePagesDialog* dlg);
+
+static void PdfRotateSyncControls(PdfRotatePagesDialog* dlg) {
+    const auto& settings = PdfRotateSettings(dlg);
+    bool hadAngleError = !dlg->angleValid;
+    PdfRotateSetAngle(dlg, settings.angle.deskew, true, true);
+    if (hadAngleError) PdfRotatePagesLayout(dlg, DpiGet(dlg->hwnd), true);
+    SendMessageW(dlg->hwndAutoCrop, BM_SETCHECK, settings.autoCrop ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(dlg->hwndFlipH, BM_SETCHECK, settings.flipH ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(dlg->hwndFlipV, BM_SETCHECK, settings.flipV ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(dlg->hwndManualCrop, BM_SETCHECK, settings.manualCrop ? BST_CHECKED : BST_UNCHECKED, 0);
+    dlg->cropUiSync = true;
+    SendMessageW(dlg->hwndCropRatio, CB_SETCURSEL, settings.crop.ratioMode, 0);
+    dlg->cropUiSync = false;
+    PdfRotateSyncCrop(dlg);
+}
+
 static void PdfRotateNavigate(PdfRotatePagesDialog* dlg, int step, int requested = 0) {
-    bool continueIndividual = dlg->manualCrop && SendMessageW(dlg->hwndCropOverride, BM_GETCHECK, 0, 0) == BST_CHECKED;
     Vec<int> pages;
     if (!PdfRotateTargetPages(dlg, pages)) return;
     int index = -1;
-    for (int i = 0; i < pages.Size(); i++)
+    for (int i = 0; i < pages.Size(); i++) {
         if (pages[i] == dlg->currentPageNo) index = i;
-    int next = requested;
-    if (!requested) next = pages[limitValue(index < 0 ? 0 : index + step, 0, pages.Size() - 1)];
-    bool found = false;
-    for (int p : pages)
-        if (p == next) found = true;
-    if (!found) return;
-    // Carry the current adjustment forward when creating a per-page crop.
-    // Capture it before navigation switches the preview and current page.
-    auto previousCrop = *PdfRotateCropForPage(dlg, dlg->currentPageNo);
-    if (next != dlg->currentPageNo) {
-        if (dlg->dragging) {
-            dlg->dragging = false;
-            ReleaseCapture();
-        }
-        dlg->currentPageNo = next;
-        dlg->panX = dlg->panY = 0;
-        PdfRotateLoadPreview(dlg);
     }
-    if (continueIndividual && dlg->gdiPreview) {
-        auto copy = *PdfRotateCropForPage(dlg, dlg->currentPageNo);
-        if (!copy.pageNo) {
-            copy = previousCrop;
-            copy.pageNo = dlg->currentPageNo;
-            dlg->cropOverrides.Append(copy);
-        }
+    int next = requested ? requested : pages[limitValue(index < 0 ? 0 : index + step, 0, pages.Size() - 1)];
+    if (next == dlg->currentPageNo || !pages.Contains(next)) return;
+    PdfRotateStopHold(dlg);
+    if (dlg->dragging) {
+        dlg->dragging = false;
+        ReleaseCapture();
     }
-    PdfRotateSyncCrop(dlg);
-    PdfRotateInvalidatePreview(dlg);
+    dlg->currentPageNo = next;
+    dlg->panX = dlg->panY = 0;
+    PdfRotateLoadPreview(dlg);
+    PdfRotateSyncControls(dlg);
 }
 
 static void PdfRotatePagesUpdateUi(PdfRotatePagesDialog* dlg) {
@@ -2048,6 +2036,9 @@ static void PdfRotatePagesUpdateUi(PdfRotatePagesDialog* dlg) {
     TempStr rangeText = specified ? HwndGetTextTemp(dlg->hwndPagesEdit) : nullptr;
     if (rangeText) str::TrimWSInPlace(rangeText, str::TrimOpt::Both);
     bool awaitingRange = specified && str::IsEmpty(rangeText);
+    bool useShared = rangeValid && targets.Size() > 1 && !dlg->individual;
+    bool modeChanged = useShared != dlg->useShared;
+    dlg->useShared = useShared;
     int previewIndex = -1;
     for (int i = 0; i < targets.Size(); i++)
         if (targets[i] == dlg->currentPageNo) previewIndex = i;
@@ -2055,34 +2046,37 @@ static void PdfRotatePagesUpdateUi(PdfRotatePagesDialog* dlg) {
         PdfRotateNavigate(dlg, 0);
         previewIndex = 0;
     }
+    if (modeChanged) PdfRotateSyncControls(dlg);
     PdfRotateSyncCrop(dlg);
     EnableWindow(dlg->hwndPreviewPrev, rangeValid && previewIndex > 0);
     EnableWindow(dlg->hwndPreviewNext, rangeValid && previewIndex + 1 < targets.Size());
     EnableWindow(dlg->hwndPreviewPage, rangeValid);
-    EnableWindow(dlg->hwndCropRatio, dlg->manualCrop && dlg->gdiPreview);
-    EnableWindow(dlg->hwndCropOverride, dlg->manualCrop && dlg->gdiPreview && rangeValid && targets.Size() > 1);
+    EnableWindow(dlg->hwndCropRatio, PdfRotateSettings(dlg).manualCrop && dlg->gdiPreview);
+    EnableWindow(dlg->hwndIndividual, rangeValid && targets.Size() > 1);
     dlg->cropUiSync = true;
     if (GetFocus() != dlg->hwndPreviewPage)
         SetWindowTextA(dlg->hwndPreviewPage, str::FormatTemp("%d", dlg->currentPageNo));
-    const char* stateText = targets.Size() == 1                                     ? _TRA("Single page")
-                            : !dlg->manualCrop                                      ? _TRA("Preview")
-                            : PdfRotateCropForPage(dlg, dlg->currentPageNo)->pageNo ? _TRA("This page only")
-                                                                                    : _TRA("Shared crop");
-    float pw, ph;
-    bool fits = !dlg->manualCrop || (PdfRotatePageSize(dlg, dlg->currentPageNo, &pw, &ph) &&
-                                     PdfAdjustmentCropFits(PdfRotateCropForPage(dlg, dlg->currentPageNo)->box, pw, ph));
-    const char* status = awaitingRange ? ""
-                         : !rangeValid ? _TRA("Invalid page range.")
-                         : !dlg->gdiPreview
-                             ? _TRA("Unable to load page.")
-                             : str::FormatTemp(_TRA("Preview  %d / %d   -   %s%s"), previewIndex + 1, targets.Size(),
-                                               stateText, fits ? "" : _TRA(" - Crop outside page"));
+    bool allPages = SendMessageW(dlg->hwndAllPages, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const char* scope = allPages ? _TRA("All pages") : specified ? _TRA("Specified Pages") : _TRA("Single page");
+    const char* status = awaitingRange      ? ""
+                         : !rangeValid      ? _TRA("Invalid page range.")
+                         : !dlg->gdiPreview ? _TRA("Unable to load page.")
+                                            : str::FormatTemp(_TRA("Preview  %d / %d   -   %s"), previewIndex + 1,
+                                                              targets.Size(), scope);
     HwndSetText(dlg->hwndPreviewStatus, status);
     dlg->cropUiSync = false;
 
     EnableWindow(dlg->hwndPagesEdit, specified);
-    EnableWindow(dlg->hwndRotateBtn,
-                 rangeValid && dlg->angleValid && PdfRotateHasChanges(dlg, targets) && PdfRotateSourceIsCurrent(dlg));
+    bool changed = false;
+    if (rangeValid && dlg->angleValid && PdfRotateSourceIsCurrent(dlg)) {
+        for (int pageNo : targets) {
+            if (PdfRotateHasChanges(dlg, pageNo)) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    EnableWindow(dlg->hwndRotateBtn, changed);
 }
 
 static void PdfRotateCloseDialog(PdfRotatePagesDialog* dlg) {
@@ -2102,6 +2096,16 @@ static void PdfRotateCloseDialog(PdfRotatePagesDialog* dlg) {
     }
 }
 
+struct PdfRotatePageEdit {
+    int pageNo;
+    float angle;
+    bool flipH = false;
+    bool flipV = false;
+    bool autoCrop = false;
+    bool manualCrop = false;
+    RectF crop;
+};
+
 struct PdfRotateApplyJob {
     HWND hwnd = nullptr;
     HWND owner = nullptr;
@@ -2111,11 +2115,8 @@ struct PdfRotateApplyJob {
     WindowTab* tab = nullptr;
     DisplayModel* dm = nullptr;
     EngineBase* engine = nullptr;
-    Vec<int> pageNos;
-    Vec<RectF> crops;
+    Vec<PdfRotatePageEdit> edits;
     ScrollState scroll;
-    Vec<float> angles;
-    bool flipH = false, flipV = false, autoCrop = false, manualCrop = false;
     int changed = 0;
     ~PdfRotateApplyJob() { engine->Release(); }
 };
@@ -2152,8 +2153,8 @@ static void PdfRotateApplyFinished(PdfRotateApplyJob* job) {
     if (gRenderCache) {
         gRenderCache->FreeForDisplayModel(dm);
     }
-    for (int pageNo : job->pageNos) {
-        PageInfo* pi = dm->GetPageInfo(pageNo);
+    for (const auto& edit : job->edits) {
+        PageInfo* pi = dm->GetPageInfo(edit.pageNo);
         if (pi) {
             pi->state = PageInfoState::Unknown;
             pi->_mediaBox = {};
@@ -2172,9 +2173,9 @@ static void PdfRotateApplyFinished(PdfRotateApplyJob* job) {
 
 static void PdfRotateApplyWorker(PdfRotateApplyJob* job) {
     if (gRenderCache) gRenderCache->WaitForRenderingComplete(job->dm);
-    for (int i = 0; i < job->pageNos.Size(); i++) {
-        if (EngineMupdfAdjustPageView(job->engine, job->pageNos[i], job->angles[i], job->flipH, job->flipV,
-                                      job->autoCrop, job->manualCrop ? &job->crops[i] : nullptr)) {
+    for (const auto& edit : job->edits) {
+        if (EngineMupdfAdjustPageView(job->engine, edit.pageNo, edit.angle, edit.flipH, edit.flipV, edit.autoCrop,
+                                      edit.manualCrop ? &edit.crop : nullptr)) {
             job->changed++;
         }
     }
@@ -2216,7 +2217,7 @@ static void StartPdfRotateApply(PdfRotateApplyJob* job) {
     }
 }
 
-void RotatePdfPagesRight(MainWindow* win, const Vec<int>& selectedPages) {
+static void RotatePdfPagesBy(MainWindow* win, const Vec<int>& selectedPages, float angle) {
     WindowTab* tab = win->CurrentTab();
     DisplayModel* dm = tab ? tab->AsFixed() : nullptr;
     if (!dm || !EngineMupdfCanAdjustPageView(dm->GetEngine())) return;
@@ -2228,9 +2229,16 @@ void RotatePdfPagesRight(MainWindow* win, const Vec<int>& selectedPages) {
     if (pages.IsEmpty()) return;
 
     auto* job = NewPdfRotateApplyJob(win, tab, dm);
-    job->pageNos = pages;
-    for (int i = 0; i < pages.Size(); i++) job->angles.Append(90.f);
+    for (int pageNo : pages) job->edits.Append({pageNo, angle});
     StartPdfRotateApply(job);
+}
+
+void RotatePdfPagesLeft(MainWindow* win, const Vec<int>& selectedPages) {
+    RotatePdfPagesBy(win, selectedPages, -90.f);
+}
+
+void RotatePdfPagesRight(MainWindow* win, const Vec<int>& selectedPages) {
+    RotatePdfPagesBy(win, selectedPages, 90.f);
 }
 
 static void PdfRotatePagesDoIt(PdfRotatePagesDialog* dlg) {
@@ -2245,34 +2253,42 @@ static void PdfRotatePagesDoIt(PdfRotatePagesDialog* dlg) {
         MessageBoxWarning(dlg->hwnd, _TRA("Invalid page range."), _TRA("Manually Adjust Pages"));
         return;
     }
-    Vec<RectF> crops;
+    Vec<PdfRotatePageEdit> edits;
     StrBuilder badPages;
+    bool changed = false;
     for (int pageNo : pageNos) {
-        float w, h;
-        if (!PdfRotatePageSize(dlg, pageNo, &w, &h)) {
-            MessageBoxWarning(dlg->hwnd, _TRA("Unable to load page."), _TRA("Manually Adjust Pages"));
-            return;
+        bool pageChanged = PdfRotateHasChanges(dlg, pageNo);
+        if (!dlg->useShared && !pageChanged) continue;
+        changed |= pageChanged;
+        const auto& settings = PdfRotateSettings(dlg, pageNo);
+        PdfRotatePageEdit edit{pageNo, (float)settings.angle.TotalAngle(), settings.flipH, settings.flipV};
+        edit.autoCrop = PdfRotateUsesAutoCrop(settings, EngineMupdfGetPageDeskewDeg(dlg->sourceEngine, pageNo));
+        edit.manualCrop = settings.manualCrop && settings.crop.initialized;
+        if (edit.manualCrop) {
+            float w, h;
+            if (!PdfRotatePageSize(dlg, pageNo, &w, &h)) {
+                MessageBoxWarning(dlg->hwnd, _TRA("Unable to load page."), _TRA("Manually Adjust Pages"));
+                return;
+            }
+            const auto& box = settings.crop.box;
+            edit.crop = {box.x / w, box.y / h, box.w / w, box.h / h};
+            PdfAdjustmentCropBounds normalized{};
+            if (!PdfAdjustmentCropFits(box, w, h) ||
+                !PdfAdjustmentManualCrop(0, 0, 1, 1, edit.crop.x, edit.crop.y, edit.crop.dx, edit.crop.dy,
+                                         &normalized)) {
+                if (badPages.Size()) badPages.Append(", ");
+                badPages.Append(str::FormatTemp("%d", pageNo));
+            }
+            edit.manualCrop = PdfRotateCropChangesPage(box, w, h);
         }
-        auto box = PdfRotateCropForPage(dlg, pageNo)->box;
-        if (PdfRotateHasManualCrop(dlg) && !PdfAdjustmentCropFits(box, w, h)) {
-            if (badPages.Size()) badPages.Append(", ");
-            badPages.Append(str::FormatTemp("%d", pageNo));
-        }
-        crops.Append(RectF(box.x / w, box.y / h, box.w / w, box.h / h));
+        edits.Append(edit);
     }
     if (badPages.Size()) {
         MessageBoxWarning(dlg->hwnd, str::FormatTemp(_TRA("Crop area outside page: %s"), badPages.Get()),
                           _TRA("Manually Adjust Pages"));
         return;
     }
-
-    bool flipH = PdfRotateFlipH(dlg);
-    bool flipV = PdfRotateFlipV(dlg);
-    bool autoCrop = PdfRotateAutoCrop(dlg);
-    if (!PdfRotateHasChanges(dlg, pageNos)) {
-        MessageBoxWarning(dlg->hwnd, _TRA("Nothing to change."), _TRA("Manually Adjust Pages"));
-        return;
-    }
+    if (!changed) return;
 
     MainWindow* win = dlg->win;
     WindowTab* tab = win->CurrentTab();
@@ -2283,13 +2299,7 @@ static void PdfRotatePagesDoIt(PdfRotatePagesDialog* dlg) {
 
     auto* job = NewPdfRotateApplyJob(win, tab, dm);
     job->hwnd = dlg->hwnd;
-    job->pageNos = pageNos;
-    job->crops = crops;
-    for (int pageNo : pageNos) job->angles.Append(PdfRotateReadAngle(dlg, pageNo));
-    job->flipH = flipH;
-    job->flipV = flipV;
-    job->autoCrop = autoCrop;
-    job->manualCrop = PdfRotateHasManualCrop(dlg);
+    job->edits = edits;
     dlg->applying = true;
     HwndSetText(dlg->hwndPreviewStatus, _TRA("Applying changes…"));
     StartPdfRotateApply(job);
@@ -2453,8 +2463,13 @@ static Size PdfRotatePagesLayout(PdfRotatePagesDialog* dlg, int dpi, bool fitCli
     fixedY += rowH + gap;
     int hintH = dlg->angleValid ? 0 : rowH;
     PdfRotatePagesMoveChild(dlg->hwndAngleHint, x, fixedY, sideW, hintH);
-    top = fixedY + hintH + gap;
-    int contentH = 14 * (rowH + gap) + gap * 3;
+    fixedY += hintH + gap;
+    auto autoCropText = HwndGetTextTemp(dlg->hwndAutoCrop);
+    int autoCropH = HwndMeasureTextWrapped(hwnd, autoCropText, dlg->hFont, sideW - PdfRotatePx(28, dpi)).dy;
+    autoCropH = std::max(rowH, autoCropH + gap);
+    PdfRotatePagesMoveChild(dlg->hwndAutoCrop, x, fixedY, sideW, autoCropH);
+    top = fixedY + autoCropH + gap * 2;
+    int contentH = 12 * (rowH + gap) + gap * 3;
     int viewportH = std::max(1, footer - gap - top);
     dlg->sidebarRc = {x, top, x + sideW, top + viewportH};
     dlg->sidebarMax = std::max(0, contentH - viewportH);
@@ -2465,19 +2480,9 @@ static Size PdfRotatePagesLayout(PdfRotatePagesDialog* dlg, int dpi, bool fitCli
     PdfRotatePagesMoveChild(dlg->hwndSidebarPanel, x, top, w, viewportH);
     auto move = [&](HWND child, int px, int py, int width, int height) {
         SetWindowPos(child, nullptr, px - x, py - top, width,
-                     child == dlg->hwndGridDensity || child == dlg->hwndGridMode || child == dlg->hwndCropRatio
-                         ? PdfRotatePx(180, dpi)
-                         : height,
+                     child == dlg->hwndCropRatio ? PdfRotatePx(180, dpi) : height,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW);
     };
-    move(dlg->hwndGridTitle, x, y, w, rowH);
-    y += rowH + gap;
-    move(dlg->hwndShowGrid, x, y, w, rowH);
-    y += rowH + gap;
-    move(dlg->hwndGridMode, x, y, w / 2 - gap, rowH);
-    move(dlg->hwndGridDensity, x + w / 2, y, w / 2, rowH);
-    y += rowH + gap * 2;
-    dlg->separatorY[0] = y - gap;
     move(dlg->hwndRotationTitle, x, y, w, rowH);
     y += rowH + gap;
     int third = w / 3;
@@ -2485,21 +2490,23 @@ static Size PdfRotatePagesLayout(PdfRotatePagesDialog* dlg, int dpi, bool fitCli
     move(dlg->hwndRight90, x + third, y, third - gap / 2, rowH);
     move(dlg->hwnd180, x + third * 2, y, w - third * 2, rowH);
     y += rowH + gap * 2;
-    dlg->separatorY[1] = y - gap;
+    dlg->separatorY[0] = y - gap;
     move(dlg->hwndFlipTitle, x, y, w, rowH);
     y += rowH + gap;
     move(dlg->hwndFlipH, x, y, w / 2, rowH);
     move(dlg->hwndFlipV, x + w / 2, y, w - w / 2, rowH);
+    y += rowH + gap * 2;
+    dlg->separatorY[1] = y - gap;
+    move(dlg->hwndCropTitle, x, y, w, rowH);
     y += rowH + gap;
-    move(dlg->hwndAutoCrop, x, y, w / 2, rowH);
-    move(dlg->hwndManualCrop, x + w / 2, y, w - w / 2, rowH);
+    move(dlg->hwndManualCrop, x, y, w, rowH);
     y += rowH + gap;
     move(dlg->hwndCropRatio, x, y, w, rowH);
-    y += rowH + gap;
-    move(dlg->hwndCropOverride, x, y, w, rowH);
     y += rowH + gap * 2;
     dlg->separatorY[2] = y - gap;
     move(dlg->hwndApplyToLabel, x, y, w, rowH);
+    y += rowH + gap;
+    move(dlg->hwndIndividual, x, y, w, rowH);
     y += rowH + gap;
     move(dlg->hwndCurrentPage, x, y, w, rowH);
     y += rowH + gap;
@@ -2508,9 +2515,6 @@ static Size PdfRotatePagesLayout(PdfRotatePagesDialog* dlg, int dpi, bool fitCli
     int specifiedW = std::max(PdfRotatePx(90, dpi), ButtonGetIdealSize(dlg->hwndSpecified).dx);
     move(dlg->hwndSpecified, x, y, specifiedW, rowH);
     move(dlg->hwndPagesEdit, x + specifiedW + gap, y, std::max(1, w - specifiedW - gap), rowH);
-    // The range example is a cue inside the edit, so this row ends the content.
-    contentH = y + rowH + gap - top + dlg->sidebarPos;
-    dlg->sidebarMax = std::max(0, contentH - viewportH);
     int applyW = std::max(PdfRotatePx(82, dpi), ButtonGetIdealSize(dlg->hwndRotateBtn).dx);
     int cancelW = std::max(PdfRotatePx(82, dpi), ButtonGetIdealSize(dlg->hwndCancelBtn).dx);
     PdfRotatePagesMoveChild(dlg->hwndRotateBtn, x + sideW - applyW, footer, applyW, rowH);
@@ -2583,9 +2587,9 @@ static LRESULT CALLBACK PdfRotateFineButtonProc(HWND hwnd, UINT msg, WPARAM wp, 
         SetFocus(hwnd);
         if (!dlg->angleValid || !PdfRotateSourceIsCurrent(dlg)) return 0;
         dlg->holdDirection = GetDlgCtrlID(hwnd) == idRotateAnglePlus ? 1 : -1;
-        PdfRotateSetAngle(dlg, dlg->adjustment.deskew + dlg->holdDirection * 0.05, true, true);
+        PdfRotateSetAngle(dlg, PdfRotateSettings(dlg).angle.deskew + dlg->holdDirection * 0.05, true, true);
         PdfRotatePagesUpdateUi(dlg);
-        dlg->holdBase = dlg->adjustment.deskew;
+        dlg->holdBase = PdfRotateSettings(dlg).angle.deskew;
         dlg->holdStart = GetTickCount64();
         dlg->holdButton = hwnd;
         SetCapture(hwnd);
@@ -3010,7 +3014,7 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
             if (hdr->hwndFrom == dlg->hwndAngleSpin && hdr->code == UDN_DELTAPOS) {
                 auto delta = (NMUPDOWN*)lp;
                 if (dlg->angleValid) {
-                    PdfRotateSetAngle(dlg, dlg->adjustment.deskew + delta->iDelta * 0.05, true, true);
+                    PdfRotateSetAngle(dlg, PdfRotateSettings(dlg).angle.deskew + delta->iDelta * 0.05, true, true);
                     PdfRotatePagesUpdateUi(dlg);
                 }
                 return TRUE;
@@ -3021,8 +3025,21 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
         case WM_MOUSEWHEEL: {
             POINT pt{(short)LOWORD(lp), (short)HIWORD(lp)};
             ScreenToClient(hwnd, &pt);
-            if ((GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) && PtInRect(&dlg->previewRc, pt)) {
-                PdfRotatePreviewZoom(dlg, powf(1.2f, (float)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA), pt);
+            if (PtInRect(&dlg->previewRc, pt)) {
+                if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
+                    PdfRotatePreviewZoom(dlg, powf(1.2f, (float)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA), pt);
+                    return 0;
+                }
+                if (!dlg->applying) {
+                    dlg->previewWheelRemainder += GET_WHEEL_DELTA_WPARAM(wp);
+                    int steps = dlg->previewWheelRemainder / WHEEL_DELTA;
+                    dlg->previewWheelRemainder -= steps * WHEEL_DELTA;
+                    // Wheel up moves to the previous page in the current range.
+                    if (steps != 0) {
+                        PdfRotateNavigate(dlg, -steps);
+                        PdfRotatePagesUpdateUi(dlg);
+                    }
+                }
                 return 0;
             }
             if (PtInRect(&dlg->sidebarRc, pt)) {
@@ -3067,12 +3084,13 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
             POINT pt{(short)LOWORD(lp), (short)HIWORD(lp)};
             if (PtInRect(&dlg->previewRc, pt) && dlg->gdiPreview) {
                 PdfRotateSyncCrop(dlg);
-                dlg->cropDrag = dlg->manualCrop ? PdfRotateCropHitTest(dlg, pt) : 32;
+                dlg->cropDrag = PdfRotateSettings(dlg).manualCrop ? PdfRotateCropHitTest(dlg, pt) : 32;
                 dlg->cropBefore = dlg->crop;
                 dlg->dragging = true;
                 dlg->dragStart = pt;
                 SetCapture(hwnd);
-                SetCursor(LoadCursorW(nullptr, dlg->manualCrop ? PdfRotateCropCursor(dlg->cropDrag) : IDC_SIZEALL));
+                SetCursor(LoadCursorW(
+                    nullptr, PdfRotateSettings(dlg).manualCrop ? PdfRotateCropCursor(dlg->cropDrag) : IDC_SIZEALL));
                 return 0;
             }
             break;
@@ -3080,12 +3098,12 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
         case WM_MOUSEMOVE:
             if (dlg->dragging) {
                 POINT pt{(short)LOWORD(lp), (short)HIWORD(lp)};
-                if (dlg->manualCrop && dlg->previewOutput.Width > 0) {
+                if (PdfRotateSettings(dlg).manualCrop && dlg->previewOutput.Width > 0) {
                     SetCursor(LoadCursorW(nullptr, PdfRotateCropCursor(dlg->cropDrag)));
                     auto o = dlg->previewOutput;
                     float pw, ph;
                     if (!PdfRotatePageSize(dlg, dlg->currentPageNo, &pw, &ph)) return 0;
-                    auto* state = PdfRotateCropForPage(dlg, dlg->currentPageNo);
+                    auto* state = &PdfRotateSettings(dlg).crop;
                     auto before = dlg->cropBefore;
                     PdfAdjustmentCropBounds c{before.x * pw, before.y * ph, before.dx * pw, before.dy * ph};
                     auto clampX = [&](float x) { return limitValue((x - o.X) / o.Width * pw, 0.f, pw); };
@@ -3123,7 +3141,8 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
             ScreenToClient(hwnd, &pt);
             if (LOWORD(lp) == HTCLIENT && PtInRect(&dlg->previewRc, pt)) {
                 LPCWSTR cursor =
-                    dlg->manualCrop ? PdfRotateCropCursor(dlg->dragging ? dlg->cropDrag : PdfRotateCropHitTest(dlg, pt))
+                    PdfRotateSettings(dlg).manualCrop
+                        ? PdfRotateCropCursor(dlg->dragging ? dlg->cropDrag : PdfRotateCropHitTest(dlg, pt))
                     : dlg->dragging ? IDC_SIZEALL
                                     : IDC_HAND;
                 SetCursor(LoadCursorW(nullptr, cursor));
@@ -3207,7 +3226,7 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                     if (code == BN_CLICKED) {
                         if (!dlg->angleValid) return 0;
                         double step = id == idRotateAnglePlus ? 0.05 : -0.05;
-                        PdfRotateSetAngle(dlg, dlg->adjustment.deskew + step, true, true);
+                        PdfRotateSetAngle(dlg, PdfRotateSettings(dlg).angle.deskew + step, true, true);
                         PdfRotatePagesUpdateUi(dlg);
                         return 0;
                     }
@@ -3242,21 +3261,17 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                         return 0;
                     }
                     break;
-                case idRotateCropOverride:
-                    if (code == BN_CLICKED && !dlg->cropUiSync) {
-                        if (SendMessageW(dlg->hwndCropOverride, BM_GETCHECK, 0, 0) == BST_CHECKED) {
-                            auto copy = *PdfRotateCropForPage(dlg, dlg->currentPageNo);
-                            if (!copy.pageNo) {
-                                copy.pageNo = dlg->currentPageNo;
-                                dlg->cropOverrides.Append(copy);
-                            }
+                case idRotateIndividual:
+                    if (code == BN_CLICKED) {
+                        bool individual = SendMessageW(dlg->hwndIndividual, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                        if (individual == dlg->individual) return 0;
+                        auto& page = dlg->perPage[dlg->currentPageNo - 1];
+                        if (individual) {
+                            page = dlg->shared;
                         } else {
-                            for (int i = 0; i < dlg->cropOverrides.Size(); i++)
-                                if (dlg->cropOverrides[i].pageNo == dlg->currentPageNo) {
-                                    dlg->cropOverrides.RemoveAt(i);
-                                    break;
-                                }
+                            dlg->shared = page;
                         }
+                        dlg->individual = individual;
                         PdfRotatePagesUpdateUi(dlg);
                         PdfRotateInvalidatePreview(dlg);
                         return 0;
@@ -3266,7 +3281,7 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                     if (code == CBN_SELCHANGE && !dlg->cropUiSync) {
                         float w, h;
                         if (!PdfRotatePageSize(dlg, dlg->currentPageNo, &w, &h)) return 0;
-                        auto* c = PdfRotateCropForPage(dlg, dlg->currentPageNo);
+                        auto* c = &PdfRotateSettings(dlg).crop;
                         c->ratioMode = (int)SendMessageW(dlg->hwndCropRatio, CB_GETCURSEL, 0, 0);
                         const float preset[] = {0, 0, 0, 210.f / 297.f, 297.f / 210.f, 1, 4.f / 3.f, 3.f / 4.f};
                         c->ratio = c->ratioMode == 1   ? c->box.w / c->box.h
@@ -3309,12 +3324,8 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                     if (code == BN_CLICKED) {
                         if (!dlg->angleValid) return 0;
                         int direction = id == idRotateLeft90 ? -90 : id == idRotateRight90 ? 90 : 180;
-                        auto& pageRotation = dlg->pageRotations[dlg->currentPageNo - 1];
-                        auto adjustment = dlg->adjustment;
-                        adjustment.direction = pageRotation;
-                        adjustment.RotateBy(direction);
-                        pageRotation = adjustment.direction;
-                        PdfRotateSetAngle(dlg, dlg->adjustment.deskew, false, true);
+                        PdfRotateSettings(dlg).angle.RotateBy(direction);
+                        PdfRotateInvalidatePreview(dlg);
                         InvalidateRect(dlg->hwndLeft90, nullptr, FALSE);
                         InvalidateRect(dlg->hwndRight90, nullptr, FALSE);
                         InvalidateRect(dlg->hwnd180, nullptr, FALSE);
@@ -3341,46 +3352,34 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                         return 0;
                     }
                     break;
-                case idRotateShowGrid:
-                    if (code == BN_CLICKED) {
-                        dlg->showGrid = SendMessageW(dlg->hwndShowGrid, BM_GETCHECK, 0, 0) == BST_CHECKED;
-                        EnableWindow(dlg->hwndGridDensity, dlg->showGrid);
-                        EnableWindow(dlg->hwndGridMode, dlg->showGrid);
-                        PdfRotateInvalidatePreview(dlg);
-                        return 0;
-                    }
-                    break;
-                case idRotateGridMode:
-                    if (code == CBN_SELCHANGE) {
-                        dlg->crossGrid = SendMessageW(dlg->hwndGridMode, CB_GETCURSEL, 0, 0) == 1;
-                        PdfRotateInvalidatePreview(dlg);
-                        return 0;
-                    }
-                    break;
-                case idRotateGridDensity:
-                    if (code == CBN_SELCHANGE) {
-                        dlg->gridDensity =
-                            limitValue((int)SendMessageW(dlg->hwndGridDensity, CB_GETCURSEL, 0, 0), 0, 2);
-                        PdfRotateInvalidatePreview(dlg);
-                        return 0;
-                    }
-                    break;
                 case idRotateManualCrop:
-                    if (code == BN_CLICKED) {
-                        dlg->manualCrop = SendMessageW(dlg->hwndManualCrop, BM_GETCHECK, 0, 0) == BST_CHECKED;
-                        if (dlg->manualCrop) SendMessageW(dlg->hwndAutoCrop, BM_SETCHECK, BST_UNCHECKED, 0);
-                        PdfRotatePagesUpdateUi(dlg);
-                        PdfRotateInvalidatePreview(dlg);
-                        return 0;
-                    }
-                    break;
                 case idRotateFlipH:
                 case idRotateFlipV:
                 case idRotateAutoCrop:
                     if (code == BN_CLICKED) {
-                        if (id == idRotateAutoCrop && PdfRotateAutoCrop(dlg)) {
-                            dlg->manualCrop = false;
-                            SendMessageW(dlg->hwndManualCrop, BM_SETCHECK, BST_UNCHECKED, 0);
+                        auto& settings = PdfRotateSettings(dlg);
+                        bool checked = SendMessageW((HWND)lp, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                        switch (id) {
+                            case idRotateManualCrop:
+                                settings.manualCrop = checked;
+                                if (checked) {
+                                    settings.autoCrop = false;
+                                    SendMessageW(dlg->hwndAutoCrop, BM_SETCHECK, BST_UNCHECKED, 0);
+                                }
+                                break;
+                            case idRotateAutoCrop:
+                                settings.autoCrop = checked;
+                                if (checked) {
+                                    settings.manualCrop = false;
+                                    SendMessageW(dlg->hwndManualCrop, BM_SETCHECK, BST_UNCHECKED, 0);
+                                }
+                                break;
+                            case idRotateFlipH:
+                                settings.flipH = checked;
+                                break;
+                            case idRotateFlipV:
+                                settings.flipV = checked;
+                                break;
                         }
                         PdfRotatePagesUpdateUi(dlg);
                         PdfRotateInvalidatePreview(dlg);
@@ -3473,7 +3472,7 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                 if (dlg->hwndApplyToLabel) {
                     SendMessageW(dlg->hwndApplyToLabel, WM_SETFONT, (WPARAM)title, TRUE);
                 }
-                for (HWND heading : {dlg->hwndAny, dlg->hwndGridTitle, dlg->hwndRotationTitle, dlg->hwndFlipTitle}) {
+                for (HWND heading : {dlg->hwndAny, dlg->hwndRotationTitle, dlg->hwndFlipTitle, dlg->hwndCropTitle}) {
                     SendMessageW(heading, WM_SETFONT, (WPARAM)title, TRUE);
                 }
                 if (dlg->tooltip) SendMessageW(dlg->tooltip->hwnd, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
@@ -3532,8 +3531,6 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
             dlg->gdiPreview = nullptr;
             delete dlg->paintBuffer;
             dlg->paintBuffer = nullptr;
-            dlg->cropOverrides.Reset();
-            dlg->pageRotations.Reset();
             return 0;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
@@ -3610,7 +3607,7 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
     PdfRotatePagesDialog* dlg = new PdfRotatePagesDialog();
     dlg->win = win;
     dlg->pageCount = pageCount;
-    for (int i = 0; i < pageCount; i++) dlg->pageRotations.Append(0);
+    for (int i = 0; i < pageCount; i++) dlg->perPage.Append(PdfRotatePageSettings{});
     dlg->currentPageNo = currentPageNo;
     dlg->originalPageNo = currentPageNo;
     dlg->sourceTab = tab;
@@ -3722,14 +3719,14 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
     dlg->hwndFlipV = CreateWindowExW(0, L"BUTTON", _TRW("Flip Vertical"), WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 0, 0,
                                      0, 0, hwnd, (HMENU)(INT_PTR)idRotateFlipV, h, nullptr);
     SendMessageW(dlg->hwndFlipV, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    dlg->hwndAutoCrop = CreateWindowExW(0, L"BUTTON", _TRW("Auto Crop"),
-                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, 0, 0, 0, 0,
-                                        hwnd, (HMENU)(INT_PTR)idRotateAutoCrop, h, nullptr);
+    dlg->hwndAutoCrop = CreateWindowExW(0, L"BUTTON", _TRW("Automatically crop blank corners after deskewing"),
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX | BS_MULTILINE,
+                                        0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)idRotateAutoCrop, h, nullptr);
     SendMessageW(dlg->hwndAutoCrop, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
     SendMessageW(dlg->hwndAutoCrop, BM_SETCHECK, BST_UNCHECKED, 0);
     dlg->hwndManualCrop =
-        CreateWindowExW(0, L"BUTTON", _TRW("Manual Crop"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0,
-                        0, 0, hwnd, (HMENU)(INT_PTR)idRotateManualCrop, h, nullptr);
+        CreateWindowExW(0, L"BUTTON", _TRW("Crop"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0,
+                        hwnd, (HMENU)(INT_PTR)idRotateManualCrop, h, nullptr);
     SendMessageW(dlg->hwndManualCrop, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
 
     dlg->hwndCropRatio =
@@ -3739,9 +3736,10 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
         "Free", "Lock current ratio", "Original page ratio", "A4 Portrait", "A4 Landscape", "1:1", "4:3", "3:4"};
     for (auto text : ratios) SendMessageW(dlg->hwndCropRatio, CB_ADDSTRING, 0, (LPARAM)ToWStrTemp(_TRA(text)));
     SendMessageW(dlg->hwndCropRatio, CB_SETCURSEL, 0, 0);
-    dlg->hwndCropOverride = CreateWindowExW(0, L"BUTTON", _TRW("Adjust this page separately"),
-                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, hwnd,
-                                            (HMENU)(INT_PTR)idRotateCropOverride, h, nullptr);
+    dlg->hwndIndividual = CreateWindowExW(0, L"BUTTON", _TRW("Adjust each page separately"),
+                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, hwnd,
+                                          (HMENU)(INT_PTR)idRotateIndividual, h, nullptr);
+    SendMessageW(dlg->hwndIndividual, BM_SETCHECK, BST_CHECKED, 0);
     dlg->hwndPreviewPrev = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0,
                                            0, 0, hwnd, (HMENU)(INT_PTR)idRotatePreviewPrev, h, nullptr);
     dlg->hwndPreviewNext = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0,
@@ -3755,8 +3753,8 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
     dlg->hwndPreviewStatus =
         CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, 0, 0, 0,
                         0, hwnd, nullptr, h, nullptr);
-    HWND cropControls[] = {dlg->hwndCropRatio,   dlg->hwndCropOverride, dlg->hwndPreviewPrev,
-                           dlg->hwndPreviewNext, dlg->hwndPreviewPage,  dlg->hwndPreviewStatus};
+    HWND cropControls[] = {dlg->hwndCropRatio,   dlg->hwndIndividual,  dlg->hwndPreviewPrev,
+                           dlg->hwndPreviewNext, dlg->hwndPreviewPage, dlg->hwndPreviewStatus};
     for (auto child : cropControls) SendMessageW(child, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
 
     WCHAR* applyTxt = _TRW("Apply");
@@ -3774,31 +3772,11 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
         SendMessageW(control, WM_SETFONT, (WPARAM)(bold ? hfontTitle : dlg->hFont), TRUE);
         return control;
     };
-    dlg->hwndGridTitle = label(_TRW("Reference Grid"));
     dlg->hwndRotationTitle = label(_TRW("Page Rotation"));
-    dlg->hwndFlipTitle = label(_TRW("Flip & Crop"));
+    dlg->hwndFlipTitle = label(_TRW("Flip"));
+    dlg->hwndCropTitle = label(_TRW("Crop"));
     dlg->hwndAngleHint = label(L"", false);
 
-    dlg->hwndShowGrid =
-        CreateWindowExW(0, L"BUTTON", _TRW("Show Grid"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0,
-                        0, hwnd, (HMENU)(INT_PTR)idRotateShowGrid, h, nullptr);
-    SendMessageW(dlg->hwndShowGrid, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    SendMessageW(dlg->hwndShowGrid, BM_SETCHECK, BST_CHECKED, 0);
-    dlg->hwndGridDensity =
-        CreateWindowExW(0, RegisterCustomComboBox(), L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0,
-                        0, 0, hwnd, (HMENU)(INT_PTR)idRotateGridDensity, h, nullptr);
-    SendMessageW(dlg->hwndGridDensity, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    CbAddString(dlg->hwndGridDensity, _TRA("Sparse"));
-    CbAddString(dlg->hwndGridDensity, _TRA("Normal"));
-    CbAddString(dlg->hwndGridDensity, _TRA("Dense"));
-    SendMessageW(dlg->hwndGridDensity, CB_SETCURSEL, 1, 0);
-    dlg->hwndGridMode =
-        CreateWindowExW(0, RegisterCustomComboBox(), L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0,
-                        0, 0, hwnd, (HMENU)(INT_PTR)idRotateGridMode, h, nullptr);
-    SendMessageW(dlg->hwndGridMode, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    CbAddString(dlg->hwndGridMode, _TRA("Horizontal Lines"));
-    CbAddString(dlg->hwndGridMode, _TRA("Cross Grid"));
-    SendMessageW(dlg->hwndGridMode, CB_SETCURSEL, 1, 0);
     dlg->tooltip = new Tooltip();
     Tooltip::CreateArgs tooltipArgs;
     tooltipArgs.parent = hwnd;
@@ -3813,14 +3791,14 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
         SendMessageW(dlg->tooltip->hwnd, TTM_ADDTOOLW, 0, (LPARAM)&info);
     };
     addTip(dlg->hwndCropRatio, _TRW("Crop aspect ratio"));
-    addTip(dlg->hwndCropOverride,
-           _TRW("Keep adjusting pages separately while browsing; uncheck to restore this page to the shared crop."));
+    addTip(
+        dlg->hwndIndividual,
+        _TRW(
+            "Check to keep separate adjustments per page. Uncheck to apply the current settings to the entire range."));
     addTip(dlg->hwndPreviewPrev, _TRW("Previous page"));
     addTip(dlg->hwndPreviewNext, _TRW("Next page"));
     addTip(dlg->hwndPreviewPage, _TRW("Page number within the selected range; press Enter to preview."));
     addTip(dlg->hwndManualCrop, _TRW("Drag to select a crop area; drag its edges to resize or its inside to move."));
-    addTip(dlg->hwndGridMode, _TRW("Reference grid mode: horizontal lines or cross grid"));
-    addTip(dlg->hwndGridDensity, _TRW("Reference grid spacing: sparse, normal or dense"));
 
     auto iconButton = [&](int id, const WCHAR* name) {
         HWND button = CreateWindowExW(0, L"BUTTON", name, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0,
@@ -3845,10 +3823,9 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
     SetWindowSubclass(dlg->hwndSidebarPanel, PdfRotateSidebarProc, 1, (DWORD_PTR)dlg);
     SetPropW(dlg->hwndSidebarPanel, L"SumatraAppDialogPanel", (HANDLE)1);
     SetPropW(hwnd, L"SumatraAppDialogPanel", (HANDLE)1);
-    HWND sidebarControls[] = {dlg->hwndGridTitle,     dlg->hwndShowGrid,  dlg->hwndGridMode,     dlg->hwndGridDensity,
-                              dlg->hwndRotationTitle, dlg->hwndLeft90,    dlg->hwndRight90,      dlg->hwnd180,
-                              dlg->hwndFlipTitle,     dlg->hwndFlipH,     dlg->hwndFlipV,        dlg->hwndAutoCrop,
-                              dlg->hwndManualCrop,    dlg->hwndCropRatio, dlg->hwndCropOverride, dlg->hwndApplyToLabel,
+    HWND sidebarControls[] = {dlg->hwndRotationTitle, dlg->hwndLeft90,    dlg->hwndRight90,      dlg->hwnd180,
+                              dlg->hwndFlipTitle,     dlg->hwndFlipH,     dlg->hwndFlipV,        dlg->hwndCropTitle,
+                              dlg->hwndManualCrop,    dlg->hwndCropRatio, dlg->hwndApplyToLabel, dlg->hwndIndividual,
                               dlg->hwndCurrentPage,   dlg->hwndAllPages,  dlg->hwndSpecified,    dlg->hwndPagesEdit};
     for (HWND child : sidebarControls) SetParent(child, dlg->hwndSidebarPanel);
     dlg->hwndMinimize = iconButton(idRotateMinimize, _TRW("Minimize"));
@@ -3871,8 +3848,7 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
     }
 
     PdfRotateLoadPreview(dlg);
-    // Session deskew is part of the pending geometry; load it before deciding
-    // whether Apply is trivial.
+    PdfRotateSyncControls(dlg);
     PdfRotatePagesUpdateUi(dlg);
 
     CenterDialog(hwnd, win->hwndFrame);

@@ -1508,6 +1508,11 @@ static void OnSidebarAi(MainWindow* win) {
     ShowSidebarPage(win, SidebarView::Ai);
 }
 
+static void OnThumbRotateLeft(MainWindow* win) {
+    SidebarThumbsWnd* t = ThumbsFromWin(win);
+    if (t && !t->busy) RotatePdfPagesLeft(win, t->selected);
+}
+
 static void OnThumbRotate(MainWindow* win) {
     SidebarThumbsWnd* t = ThumbsFromWin(win);
     if (t && !t->busy) RotatePdfPagesRight(win, t->selected);
@@ -1524,7 +1529,7 @@ static void OnThumbInsert(MainWindow* win) {
     if (!EngineMupdfCanEditPdfToc(tab->GetEngine())) return;
 
     auto* header = win->tocLabelWithClose;
-    Rect button = MapLtrClientRectToScreen(header->hwnd, header->rightBtnPos[1]);
+    Rect button = MapLtrClientRectToScreen(header->hwnd, header->rightBtnPos[2]);
     bool rtl = HwndIsRtl(header->hwnd);
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -1613,20 +1618,25 @@ void UpdateSidebarViewButtons(MainWindow* win) {
         auto* tab = win->CurrentTab();
         EngineBase* engine = tab ? tab->GetEngine() : nullptr;
         bool editable = EngineMupdfCanEditPdfToc(engine);
-        LabelViewButton right[3];
-        right[0].icon = TbIcon::RotateRight;
-        right[0].tooltip = _TRN("Right 90°");
-        right[0].enabled = EngineMupdfCanAdjustPageView(engine);
-        right[0].onClick = MkFunc0(OnThumbRotate, win);
-        right[1].icon = TbIcon::InsertPage;
-        right[1].tooltip = _TRN("Insert pages");
-        right[1].enabled = editable;
-        right[1].onClick = MkFunc0(OnThumbInsert, win);
-        right[2].icon = TbIcon::Trash;
-        right[2].tooltip = _TRN("Delete pages");
+        bool canRotate = EngineMupdfCanAdjustPageView(engine);
+        LabelViewButton right[4];
+        right[0].icon = TbIcon::RotateLeft;
+        right[0].tooltip = _TRN("Left 90°");
+        right[0].enabled = canRotate;
+        right[0].onClick = MkFunc0(OnThumbRotateLeft, win);
+        right[1].icon = TbIcon::RotateRight;
+        right[1].tooltip = _TRN("Right 90°");
+        right[1].enabled = canRotate;
+        right[1].onClick = MkFunc0(OnThumbRotate, win);
+        right[2].icon = TbIcon::InsertPage;
+        right[2].tooltip = _TRN("Insert pages");
         right[2].enabled = editable;
-        right[2].onClick = MkFunc0(OnThumbDelete, win);
-        win->tocLabelWithClose->SetRightButtons(right, 3);
+        right[2].onClick = MkFunc0(OnThumbInsert, win);
+        right[3].icon = TbIcon::Trash;
+        right[3].tooltip = _TRN("Delete pages");
+        right[3].enabled = editable;
+        right[3].onClick = MkFunc0(OnThumbDelete, win);
+        win->tocLabelWithClose->SetRightButtons(right, 4);
     } else if (shown && cur == SidebarView::Favorites) {
         LabelViewButton right[2];
         right[0].icon = TbIcon::FavAdd;

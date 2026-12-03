@@ -11510,20 +11510,48 @@ tw:建立日期:
 uk:Створено:
 vn:Ngày tạo:
 :Crop
+af:Sny
+ar:اقتصاص
+bg:Изрязване
 br:Recortar
+ca:Retalla
+ca-xv:Retalla
 cn:裁切
 co:Runzicà
+cz:Oříznout
 de:Zuschneiden
+dk:Beskær
+el:Περικοπή
 es:Recortar
+et:Kärbi
+fa:برش
+fi:Rajaa
 fr:Recadrer
+he:חיתוך
+hi:काटें
+hr:Obreži
+hu:Körülvágás
+id:Pangkas
 it:Ritaglia
 ja:切り抜き
 kr:자르기
+lt:Apkirpti
+lv:Apgriezt
 nl:Bijsnijden
+nn:Skjer til
+no:Beskjær
 pl:Przytnij
 pt:Recortar
+ro:Decupează
 ru:Обрезать
 sk:Orezať
+sl:Obreži
+sp-rs:Opseci
+sq:Prit
+sr-rs:Опсеци
+sv:Beskär
+th:ครอบตัด
+tl:Gupitin
 tr:Kırp
 tw:裁切
 uk:Обрізати
@@ -47359,6 +47387,9 @@ tw:十字網格
 :Page Rotation
 cn:页面旋转
 tw:頁面旋轉
+:Flip
+cn:翻转
+tw:翻轉
 :Flip & Crop
 cn:翻转与裁剪
 tw:翻轉與裁剪
@@ -47383,6 +47414,52 @@ tw:參考網格模式：水平線或十字網格
 :Reference grid spacing: sparse, normal or dense
 cn:参考网格间距：疏、标准或密
 tw:參考網格間距：疏、標準或密
+:Automatically crop blank corners after deskewing
+af:Sny leë hoeke outomaties af nadat die bladsy reguit gedraai is
+ar:اقتصاص الزوايا الفارغة تلقائيًا بعد تصحيح الميل
+bg:Автоматично изрязване на празните ъгли след изправяне
+br:Recortar automaticamente os cantos em branco após corrigir a inclinação
+ca:Retalla automàticament els cantons en blanc després de corregir la inclinació
+ca-xv:Retalla automàticament els cantons en blanc després de corregir la inclinació
+cn:自动裁切校正后产生的空白边角
+cz:Automaticky oříznout prázdné rohy po narovnání
+de:Leere Ecken nach dem Geraderichten automatisch zuschneiden
+dk:Beskær automatisk tomme hjørner efter opretning
+el:Αυτόματη περικοπή των κενών γωνιών μετά τη διόρθωση κλίσης
+es:Recortar automáticamente las esquinas vacías tras corregir la inclinación
+et:Pärast sirgestamist kärbi tühjad nurgad automaatselt
+fa:برش خودکار گوشه‌های خالی پس از اصلاح کجی
+fi:Rajaa tyhjät kulmat automaattisesti suoristuksen jälkeen
+fr:Recadrer automatiquement les coins vides après redressement
+he:חיתוך אוטומטי של הפינות הריקות לאחר יישור
+hi:तिरछापन ठीक करने के बाद खाली कोनों को अपने आप काटें
+hr:Automatski obreži prazne kutove nakon izravnavanja
+hu:Az üres sarkok automatikus levágása a kiegyenesítés után
+id:Pangkas sudut kosong secara otomatis setelah kemiringan diperbaiki
+it:Ritaglia automaticamente gli angoli vuoti dopo il raddrizzamento
+ja:傾き補正で生じた隅の余白を自動で切り抜く
+kr:기울기 보정으로 생긴 빈 모서리를 자동으로 자르기
+lt:Ištiesinus automatiškai apkirpti tuščius kampus
+lv:Pēc iztaisnošanas automātiski apgriezt tukšos stūrus
+nl:Lege hoeken na het rechttrekken automatisch bijsnijden
+nn:Skjer automatisk bort tomme hjørne etter oppretting
+no:Beskjær tomme hjørner automatisk etter oppretting
+pl:Automatycznie przytnij puste narożniki po wyprostowaniu
+pt:Recortar automaticamente os cantos em branco após corrigir a inclinação
+ro:Decupează automat colțurile goale după îndreptare
+ru:Автоматически обрезать пустые углы после выравнивания
+sk:Automaticky orezať prázdne rohy po vyrovnaní
+sl:Po izravnavi samodejno obreži prazne vogale
+sp-rs:Automatski opseci prazne uglove nakon ispravljanja
+sq:Prit automatikisht cepat bosh pas drejtimit
+sr-rs:Аутоматски опсеци празне углове након исправљања
+sv:Beskär tomma hörn automatiskt efter upprätning
+th:ครอบตัดมุมว่างโดยอัตโนมัติหลังแก้ความเอียง
+tl:Awtomatikong gupitin ang mga bakanteng sulok pagkatapos ituwid
+tr:Eğiklik düzeltildikten sonra boş köşeleri otomatik olarak kırp
+tw:自動裁切校正後產生的空白邊角
+uk:Автоматично обрізати порожні кути після вирівнювання
+vn:Tự động cắt các góc trống sau khi chỉnh nghiêng
 :Manual Crop
 cn:手动裁切
 tw:手動裁切
@@ -47404,9 +47481,9 @@ tw:A4 直向
 :A4 Landscape
 cn:A4 横向
 tw:A4 橫向
-:Adjust this page separately
-cn:本页单独调整
-tw:本頁單獨調整
+:Adjust each page separately
+cn:每页单独调整
+tw:每頁單獨調整
 :This page only
 cn:本页单独调整
 tw:本頁單獨調整
@@ -47437,15 +47514,18 @@ tw:輸入待處理範圍內的頁碼，按 Enter 預覽。
 :Single page
 cn:单页
 tw:單頁
+:All pages
+cn:全部页面
+tw:全部頁面
 :Pending  %d / %d   -   %s%s
 cn:待处理  %d / %d   ·   %s%s
 tw:待處理  %d / %d   ·   %s%s
-:Keep adjusting pages separately while browsing; uncheck to restore this page to the shared crop.
-cn:翻页后继续单独调整各页；取消勾选则将本页恢复为统一框。
-tw:翻頁後繼續單獨調整各頁；取消勾選則將本頁恢復為統一框。
-:Preview  %d / %d   -   %s%s
-cn:预览  %d / %d   ·   %s%s
-tw:預覽  %d / %d   ·   %s%s
+:Check to keep separate adjustments per page. Uncheck to apply the current settings to the entire range.
+cn:勾选后各页分别保存调整；取消勾选后，当前页的设置应用于整个范围。
+tw:勾選後各頁分別儲存調整；取消勾選後，目前頁面的設定套用至整個範圍。
+:Preview  %d / %d   -   %s
+cn:预览  %d / %d   ·   %s
+tw:預覽  %d / %d   ·   %s
 :Applying changes…
 cn:正在应用…
 tw:正在套用…

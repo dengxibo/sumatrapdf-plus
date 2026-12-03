@@ -10,6 +10,7 @@ void ShowPdfDecompressDialog(MainWindow* win);
 void ShowPdfDeletePageDialog(MainWindow* win);
 void ShowPdfExtractPagesDialog(MainWindow* win);
 void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages = nullptr);
+void RotatePdfPagesLeft(MainWindow* win, const Vec<int>& selectedPages);
 void RotatePdfPagesRight(MainWindow* win, const Vec<int>& selectedPages);
 void RefreshPdfRotatePagesTheme();
 void ShowPdfEncryptDialog(MainWindow* win);

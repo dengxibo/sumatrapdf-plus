@@ -69,10 +69,11 @@ inline bool PdfAdjustmentManualCrop(float x, float y, float w, float h, float le
 // Final page dimensions shared by the preview, crop preflight and PDF writer.
 inline void PdfAdjustmentOutputSize(float w, float h, float angle, float deskew, bool flipH, bool flipV, bool autoCrop,
                                     float* ow, float* oh) {
-    float a = (angle + ((flipH != flipV) ? -deskew : deskew)) * 0.0174532925f;
+    float visualAngle = angle + ((flipH != flipV) ? -deskew : deskew);
+    float a = visualAngle * 0.0174532925f;
     *ow = fabsf(w * cosf(a)) + fabsf(h * sinf(a));
     *oh = fabsf(w * sinf(a)) + fabsf(h * cosf(a));
-    if (autoCrop) PdfAdjustmentInscribedSize(w, h, angle + deskew, ow, oh);
+    if (autoCrop) PdfAdjustmentInscribedSize(w, h, visualAngle, ow, oh);
 }
 
 inline bool PdfAdjustmentCropFits(const PdfAdjustmentCropBounds& c, float w, float h) {
