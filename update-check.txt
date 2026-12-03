@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.127
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.127/SumatraPDF-Plus.exe
-Notes: Adds per-file paragraph layout for TXT, FB2, and MOBI/AZW, and follows dark page colors for TXT. New users can get a complete package from 3.7.117.
-NotesZh: TXT、FB2 和 MOBI/AZW 可按文件调整段间距、行距、缩进和对齐，深色主题下 TXT 跟随深色页面。新用户可先下载 3.7.117 完整包，再替换本版 EXE。
+Latest: 3.7.128
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.128/SumatraPDF-Plus.exe
+Notes: Refines the paragraph layout icons and update dialog, adds page editing shortcuts to PDF thumbnails, and reduces repeated CJK glyph measurement during EPUB layout.
+NotesZh: 优化排版图标和更新窗口，PDF 缩略图侧栏增加页面编辑入口，并减少 EPUB 中文排版时的重复测量。
