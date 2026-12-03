@@ -50,6 +50,7 @@
 #include "OcrService.h"
 #include "Commands.h"
 #include "PdfPageSelection.h"
+#include "PdfTools.h"
 
 constexpr UINT_PTR kThumbRenderTimerId = 0x106;
 constexpr const WCHAR* kThumbsClass = L"SUMATRA_SIDEBAR_THUMBS";
@@ -872,7 +873,7 @@ static void ThumbStartAction(SidebarThumbsWnd* t, int action, int at) {
     job->action = action;
     for (int p = 1; p <= engine->PageCount(); p++)
         if (t->selected.Contains(p)) job->selected.Append(p);
-    job->page = t->win->ctrl->CurrentPageNo();
+    job->page = action == ThumbPasteImage && at > 0 ? at : t->win->ctrl->CurrentPageNo();
     for (int p = 1; p <= engine->PageCount(); p++) {
         if ((action != ThumbDelete && action != ThumbMove) || !t->selected.Contains(p)) job->order.Append(p);
     }
@@ -923,7 +924,7 @@ static void ThumbStartAction(SidebarThumbsWnd* t, int action, int at) {
         }
     }
     if (action == ThumbInsertBefore || action == ThumbInsertAfter || action == ThumbPasteImage) {
-        job->at = job->page - (action == ThumbInsertBefore ? 1 : 0);
+        job->at = job->page - (action == ThumbInsertAfter ? 0 : 1);
         job->page = job->at + 1;
     }
     if (!IsMainWindowValid(job->win) || !IsWindow(job->hwnd) || job->win->CurrentTab() != job->tab ||
@@ -960,6 +961,7 @@ static void ThumbStartAction(SidebarThumbsWnd* t, int action, int at) {
 static void ThumbContextMenu(SidebarThumbsWnd* t, LPARAM lp) {
     if (t->busy || !t->win->AsFixed()) return;
     POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    int clickedPage = 0;
     if (pt.x == -1 && pt.y == -1) {
         pt = {DpiScale(t->hwnd, 20), DpiScale(t->hwnd, 20)};
         ClientToScreen(t->hwnd, &pt);
@@ -967,6 +969,7 @@ static void ThumbContextMenu(SidebarThumbsWnd* t, LPARAM lp) {
         POINT local = pt;
         ScreenToClient(t->hwnd, &local);
         int page = PageAtPoint(t, Point(local.x, local.y));
+        clickedPage = page;
         if (page > 0 && !t->selected.Contains(page)) {
             t->selected.Reset();
             t->selected.Append(page);
@@ -985,11 +988,12 @@ static void ThumbContextMenu(SidebarThumbsWnd* t, LPARAM lp) {
     AppendMenuW(menu, MF_STRING | (canPaste ? 0 : MF_GRAYED), ThumbPasteAfter, _TRW("Paste pages after\tCtrl+V"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, enabled, ThumbInsertBefore, _TRW("Insert PDF or image before…"));
-    AppendMenuW(menu, enabled, ThumbInsertAfter, _TRW("Insert PDF or image after…"));
     bool canImage = editable && (IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_DIBV5));
-    AppendMenuW(menu, MF_STRING | (canImage ? 0 : MF_GRAYED), ThumbPasteImage, _TRW("Insert clipboard image after"));
+    AppendMenuW(menu, MF_STRING | (canImage ? 0 : MF_GRAYED), ThumbPasteImage, _TRW("Insert clipboard image before"));
     AppendMenuW(menu, enabled, ThumbExtract, _TRW("Extract selected pages…"));
     EngineBase* engine = t->win->CurrentTab()->GetEngine();
+    AppendMenuW(menu, MF_STRING | (EngineMupdfCanAdjustPageView(engine) ? 0 : MF_GRAYED), CmdPdfRotatePages,
+                _TRW("Manually Adjust Pages..."));
     AppendMenuW(menu, MF_STRING | (OcrEngineKindSupported(engine) ? 0 : MF_GRAYED), ThumbOcr,
                 _TRW("Recognize selected pages"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1002,14 +1006,16 @@ static void ThumbContextMenu(SidebarThumbsWnd* t, LPARAM lp) {
     int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, t->win->hwndFrame, nullptr);
     FreeMenuOwnerDrawInfoData(menu);
     DestroyMenu(menu);
-    if (command == ThumbOcr) {
+    if (command == CmdPdfRotatePages) {
+        ShowPdfRotatePagesDialog(t->win, &t->selected);
+    } else if (command == ThumbOcr) {
         if (t->selected.IsEmpty()) {
             OcrScheduleForPage(t->win, t->win->ctrl->CurrentPageNo(), true);
         } else {
             OcrScheduleSelectedPages(t->win, t->selected);
         }
     } else if (command) {
-        ThumbStartAction(t, command);
+        ThumbStartAction(t, command, command == ThumbPasteImage ? clickedPage : 0);
     }
 }
 
@@ -1287,6 +1293,14 @@ void SidebarThumbsOnThemeChanged(MainWindow* win) {
     InvalidateRect(t->hwnd, nullptr, FALSE);
 }
 
+void SidebarThumbsOnPageGeometryChanged(MainWindow* win) {
+    SidebarThumbsWnd* t = ThumbsFromWin(win);
+    if (!t) return;
+    t->generation++;
+    ClearThumbSlots(t);
+    InvalidateRect(t->hwnd, nullptr, FALSE);
+}
+
 void SidebarThumbsSyncCurrentPage(MainWindow* win) {
     SidebarThumbsWnd* t = ThumbsFromWin(win);
     if (!t || !IsWindowVisible(t->hwnd) || !win->ctrl) {
@@ -1494,6 +1508,41 @@ static void OnSidebarAi(MainWindow* win) {
     ShowSidebarPage(win, SidebarView::Ai);
 }
 
+static void OnThumbRotate(MainWindow* win) {
+    SidebarThumbsWnd* t = ThumbsFromWin(win);
+    if (t && !t->busy) RotatePdfPagesRight(win, t->selected);
+}
+
+static void OnThumbDelete(MainWindow* win) {
+    if (SidebarThumbsWnd* t = ThumbsFromWin(win)) ThumbStartAction(t, ThumbDelete);
+}
+
+static void OnThumbInsert(MainWindow* win) {
+    SidebarThumbsWnd* t = ThumbsFromWin(win);
+    if (!t || t->busy || !win->AsFixed()) return;
+    WindowTab* tab = win->CurrentTab();
+    if (!EngineMupdfCanEditPdfToc(tab->GetEngine())) return;
+
+    auto* header = win->tocLabelWithClose;
+    Rect button = MapLtrClientRectToScreen(header->hwnd, header->rightBtnPos[1]);
+    bool rtl = HwndIsRtl(header->hwnd);
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, ThumbInsertBefore, _TRW("Insert PDF or image before…"));
+    AppendMenuW(menu, MF_STRING, ThumbInsertAfter, _TRW("Insert PDF or image after…"));
+    bool canPaste = IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_DIBV5);
+    AppendMenuW(menu, MF_STRING | (canPaste ? 0 : MF_GRAYED), ThumbPasteImage, _TRW("Insert clipboard image before"));
+    MarkMenuOwnerDraw(menu);
+    UINT flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | (rtl ? TPM_RIGHTALIGN : TPM_LEFTALIGN);
+    int command = TrackPopupMenu(menu, flags, rtl ? button.x + button.dx : button.x, button.y + button.dy, 0,
+                                 win->hwndFrame, nullptr);
+    FreeMenuOwnerDrawInfoData(menu);
+    DestroyMenu(menu);
+    if (command && IsMainWindowValid(win) && win->CurrentTab() == tab && ThumbsFromWin(win) == t) {
+        ThumbStartAction(t, command);
+    }
+}
+
 static void OnFavAddCurrent(MainWindow* win) {
     AddFavoriteForCurrentPage(win);
 }
@@ -1560,14 +1609,32 @@ void UpdateSidebarViewButtons(MainWindow* win) {
     }
     win->tocLabelWithClose->SetViewButtons(btns, nBtns);
     win->tocLabelWithClose->SetHeaderActionsVisible(shown && cur == SidebarView::Bookmarks);
-    if (shown && cur == SidebarView::Favorites) {
+    if (shown && cur == SidebarView::Thumbnails) {
+        auto* tab = win->CurrentTab();
+        EngineBase* engine = tab ? tab->GetEngine() : nullptr;
+        bool editable = EngineMupdfCanEditPdfToc(engine);
+        LabelViewButton right[3];
+        right[0].icon = TbIcon::RotateRight;
+        right[0].tooltip = _TRN("Right 90°");
+        right[0].enabled = EngineMupdfCanAdjustPageView(engine);
+        right[0].onClick = MkFunc0(OnThumbRotate, win);
+        right[1].icon = TbIcon::InsertPage;
+        right[1].tooltip = _TRN("Insert pages");
+        right[1].enabled = editable;
+        right[1].onClick = MkFunc0(OnThumbInsert, win);
+        right[2].icon = TbIcon::Trash;
+        right[2].tooltip = _TRN("Delete pages");
+        right[2].enabled = editable;
+        right[2].onClick = MkFunc0(OnThumbDelete, win);
+        win->tocLabelWithClose->SetRightButtons(right, 3);
+    } else if (shown && cur == SidebarView::Favorites) {
         LabelViewButton right[2];
         right[0].icon = TbIcon::FavAdd;
         right[0].tooltip = _TRN("Add current page to favorites");
         right[0].enabled = win->IsDocLoaded();
         right[0].chromeWell = false;
         right[0].onClick = MkFunc0(OnFavAddCurrent, win);
-        right[1].icon = TbIcon::FavRemove;
+        right[1].icon = TbIcon::Trash;
         right[1].tooltip = _TRN("Remove from favorites");
         right[1].enabled = win->IsDocLoaded();
         right[1].chromeWell = false;

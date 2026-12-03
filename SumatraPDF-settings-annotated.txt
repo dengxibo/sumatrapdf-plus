@@ -1,0 +1,521 @@
+# Sumatra PDF Plus — settings reference (v3.7.x)
+# 配置文件参考（程序保存时会自动生成相同格式的行内注释）
+#
+# Live settings path / 实际配置文件位置：
+#   - Portable / 便携版：与 SumatraPDF.exe 同目录的 SumatraPDF-settings.txt
+#   - Installed / 安装版：%LOCALAPPDATA%\SumatraPDF\SumatraPDF-settings.txt
+#
+# Delete the settings file and restart to regenerate defaults with comments.
+# 删除配置文件后重启，将按默认值重建并附带中文注释。
+
+# =============================================================================
+# Global preferences / 全局主选项
+# =============================================================================
+
+# Check once per day for updates. true=on, false=off
+# 是否每天自动检测新版本
+CheckForUpdates = true
+
+# Custom UI DPI for the main screen. 0=use Windows system DPI.
+# 自定义主屏幕 DPI；0 表示跟随系统。双屏缩放异常时可尝试调整。
+CustomScreenDPI = 0
+
+# Default page layout for new documents.
+# Valid: automatic, single page, facing, book view, continuous, continuous facing, continuous book view
+# 默认页面布局
+DefaultDisplayMode = automatic
+
+# Default zoom for new documents.
+# Valid: fit page, fit width, fit content, or a percent like 100%
+# 默认缩放
+DefaultZoom = fit page
+
+# Expose SyncTeX inverse-search command line in Settings -> Options (LaTeX workflow).
+# Also set InverseSearchCmdLine below. Not a full TeX IDE integration by itself.
+# 在「设置→选项」中显示 LaTeX SyncTeX 反向搜索命令行；需配合 InverseSearchCmdLine
+EnableTeXEnhancements = false
+
+# LaTeX inverse-search command line. %f=file, %l=line. Example:
+# InverseSearchCmdLine = "C:\TeX\editor.exe" -g "%f:%l"
+# LaTeX 反向搜索命令行
+InverseSearchCmdLine =
+
+# Esc closes the window when true. When false, Esc first dismisses notifications/selection,
+# then exits fullscreen/presentation; only closes the window if EscToExit is true.
+# true=按 Esc 直接关闭窗口；false=Esc 先处理通知/选区/全屏等
+EscToExit = false
+
+# Show full file path in the title bar instead of file name only.
+# 标题栏显示完整路径
+FullPathInTitle = false
+
+# When restoring a session, delay loading documents until their tab is selected.
+# NOT a general "lazy load big files" switch.
+# 恢复上次会话时，未选中的标签页延迟加载（不是通用大文件懒加载）
+LazyLoading = false
+
+# Background color of the area outside document pages. ARGB #AARRGGBB.
+# Default is semi-transparent yellow (#80fff200).
+# 文档外侧空白区域底色
+MainWindowBackground = #80fff200
+
+# In tab mode, do not open the pinned Home tab.
+# 标签模式下不显示固定的「首页」标签
+NoHomeTab = false
+
+# Home page recent-file sort: true=by open count, false=by most recently opened.
+# 首页最近文件排序：true=按打开次数，false=按最近打开时间
+HomePageSortByFrequentlyRead = false
+
+# Home page layout: thumbnails or list
+# 首页视图：thumbnails 缩略图 / list 列表
+HomePageViewMode = thumbnails
+
+# Reload automatically when a file is modified externally. Does not work for ebook UI yet.
+# 外部修改文件后自动重载（电子书 UI 暂不支持）
+ReloadModifiedDocuments = true
+
+# Remember opened files and their display settings (feeds home page / file history).
+# 记录打开过的文件及显示设置
+RememberOpenedFiles = true
+
+# Store page, zoom, layout, etc. separately per document in FileStates.
+# 为每个文档单独保存阅读进度
+RememberStatePerDocument = true
+
+# Restore the last session from SessionData on startup.
+# 启动时恢复上次会话
+RestoreSession = true
+
+# Open new files in an existing SumatraPDF process instead of a new window.
+# 新文件在已有窗口中打开（复用实例）
+ReuseInstance = true
+
+# Show menu bar when NOT using tabs. F9 toggles. Ignored when UseTabs=true.
+# 非标签模式下是否显示菜单栏（F9 切换）
+ShowMenubar = true
+
+# Show menu bar when UseTabs=true. When tabs are enabled, this setting controls visibility.
+# 标签模式下是否显示菜单栏（UseTabs=true 时以此为准）
+ShowMenubarWithTabs = false
+
+# Show tips on the home page.
+# 在首页显示使用技巧
+ShowTips = false
+
+# Up to 13 custom colors for the background color picker, space-separated.
+# Example: CustomColors = #ff0000 #00ff00 #0000ff
+# 背景色选择器的自定义颜色（最多 13 个，空格分隔）
+CustomColors =
+
+# Show the top toolbar.
+# 显示顶部工具栏
+ShowToolbar = true
+
+# true=floating movable search window with result list; false=compact toolbar search UI.
+# true=悬浮搜索窗口；false=顶部紧凑搜索栏
+SearchUIFloating = false
+
+# Folder containing SumatraDict.* dictionary files. Empty = {exe}\dict
+# 离线词典目录；留空则使用 exe 同目录下的 dict 文件夹
+OfflineDictionaryPath =
+
+# Double-click a word to look it up in the OFFLINE dictionary (not AI).
+# 双击单词查离线词典（不是 AI）
+EnableDoubleClickWordLookup = true
+
+# Ask AI provider: doubao, deepseek, or chatgpt (lowercase).
+# Ask AI 服务提供商
+AiChatProvider = doubao
+
+# Deprecated. Use AiChatProvider instead.
+# 已弃用，请改用 AiChatProvider
+AiChatUseDeepSeekInsteadOfDoubao = false
+
+# Show Ask AI in selection toolbar, context menu, and command palette.
+# 显示 Ask AI（划词栏 / 右键菜单 / 命令面板）
+EnableAskAI = true
+
+# Default visibility of Favorites sidebar.
+# 默认显示收藏侧边栏
+ShowFavorites = false
+
+# Default visibility of table-of-contents (Bookmarks) sidebar when the document has one.
+# 文档有目录时，默认显示目录侧边栏
+ShowToc = true
+
+# Draw a blue border around clickable links in the document.
+# 为文档内链接绘制蓝色边框
+ShowLinks = false
+
+# Show recent files when no document is loaded (also depends on RememberOpenedFiles).
+# 无文档时显示最近文件列表
+ShowStartPage = true
+
+# Width of bookmarks/favorites sidebar. 0=default width.
+# 侧边栏宽度，0=默认
+SidebarDx = 0
+
+# Scrollbar mode: windows, smart, overlay, hidden
+# windows=原生滚动条
+# smart=悬浮滚动条，不用时自动隐藏
+# overlay=悬浮滚动条，始终显示
+# hidden=隐藏滚动条
+Scrollbars = windows
+
+# Show scrollbar in single-page mode.
+# 单页模式下显示滚动条
+ScrollbarInSinglePage = false
+
+# Smooth scrolling animation.
+# 平滑滚动（部分 PDF 可能卡顿）
+SmoothScroll = false
+
+# Faster mouse-wheel scrolling when the cursor is over the scrollbar area (right edge).
+# NOT faster dragging of the scrollbar thumb.
+# 滚轮在滚动条区域时半页滚动（不是拖动滚动条本身）
+FastScrollOverScrollbar = false
+
+# Prevent screen sleep in fullscreen and presentation mode.
+# 全屏/演示模式下阻止系统自动休眠
+PreventSleepInFullscreen = true
+
+# Maximum width of a single tab in pixels.
+# 单个标签的最大宽度（像素）
+TabWidth = 300
+
+# Active theme name.
+# Valid: Light-Warm, Light-White, System, Dark-Dracula, Dark-Black
+# 当前主题
+Theme = Light-Warm
+
+# Dark theme used when toggling from light mode.
+# 切换到深色模式时使用的主题
+LastDarkTheme = Dark-Dracula
+
+# Light theme used when toggling from dark mode.
+# 切换到浅色模式时使用的主题
+LastLightTheme = Light-Warm
+
+# Document color mode for readable formats (PDF, EPUB, MOBI, CHM, XPS, DjVu, Markdown, etc.)
+# Toolbar: 原稿 Original / 匹配主题 Theme
+# Valid values: original, theme
+# Legacy values still accepted on load: smart, auto, black, light
+# Legacy setting name PdfDocumentColorMode is migrated automatically.
+DocumentColorMode = theme
+
+# When both Favorites and Bookmarks sidebars are visible, height of the Bookmarks part. 0=default.
+# 同时显示收藏与目录时，目录区域高度；0=默认
+TocDy = 0
+
+# Toolbar height in pixels.
+# 工具栏高度（像素）
+ToolbarSize = 18
+
+# Font for bookmarks/favorites tree. automatic=Windows default.
+# 目录/收藏树字体
+TreeFontName = automatic
+
+# Font size for bookmarks/favorites tree. 0=Windows default.
+# 目录/收藏树字号，0=系统默认
+TreeFontSize = 0
+
+# Application UI font size override. 0=Windows default.
+# 界面字体大小，0=系统默认
+UIFontSize = 0
+
+# Disable anti-aliasing for PDF rendering.
+# 关闭 PDF 文字抗锯齿（一般不建议）
+DisableAntiAlias = false
+
+# CAD/engineering PDF line enhancement: off, auto, or on
+# 工程图纸 PDF 线条增强
+EngineeringDrawingEnhance = auto
+
+# Use Windows system colors for background/text; overrides many theme settings.
+# 强制使用 Windows 系统主题色
+UseSysColors = false
+
+# Open documents in tabs instead of new windows.
+# 启用标签页模式
+UseTabs = true
+
+# Ctrl+Tab switcher uses most-recently-used order instead of tab-strip order.
+# Ctrl+Tab 标签切换器按最近使用顺序排列
+TabsMru = false
+
+# Custom zoom levels (space-separated floats, 8.33–6400). Empty=use built-in defaults.
+# 自定义缩放档位列表
+ZoomLevels =
+
+# Mouse-wheel zoom step in percent. <=0 uses ZoomLevels instead.
+# 滚轮缩放步长（百分比）；<=0 时使用 ZoomLevels
+ZoomIncrement = 0
+
+# =============================================================================
+# FixedPageUI — PDF, XPS, DjVu, PostScript
+# =============================================================================
+
+FixedPageUI [
+	# Substitute color for black text
+	# 文字颜色（替换黑色）
+	TextColor = #000000
+
+	# Substitute color for white page background
+	# 页面底色（替换白色）
+	BackgroundColor = #ffffff
+
+	# Text selection highlight. Use #AARRGGBB for transparency.
+	# 文字选中高亮色；#AARRGGBB 可控制透明度
+	SelectionColor = #99c1da
+
+	# Margins between window and document: top right bottom left
+	# 页面与窗口四边间距：上 右 下 左
+	WindowMargin = 2 4 2 4
+
+	# Spacing between pages in facing/book view: horizontal vertical
+	# 双页/书籍视图页面间距：横向 纵向
+	PageSpacing = 4 4
+
+	# Swap TextColor and BackgroundColor
+	# 全局反色
+	InvertColors = false
+
+	# Solid canvas background color for PDF documents (not a gradient).
+	# PDF 文档画布纯色背景
+	WindowBgCol =
+
+	# Experimental reading-progress gradient (up to 3 colors, top to bottom).
+	# 实验性阅读进度渐变（最多 3 色）
+	# GradientColors = #2828aa #28aa28 #aa2828
+
+	# Current search match highlight color
+	# 当前查找匹配高亮色
+	FindMatchColor = #ffff00
+]
+
+# =============================================================================
+# EBookUI — EPUB, MOBI, AZW, FB2, HTML, TXT, etc.
+# =============================================================================
+
+EBookUI [
+	# 6–26 之间的数字，单位是磅（pt）；0=内置默认；超出范围无效
+	FontSize = 0
+
+	# Flowed ebook page width in points. 0=automatic.
+	# 流式排版页面宽度（pt），0=自动
+	LayoutDx = 0
+
+	# Flowed ebook page height in points. 0=automatic.
+	# 流式排版页面高度（pt），0=自动
+	LayoutDy = 0
+
+	# Ignore the document's own CSS.
+	# 忽略 EPUB 等文档自带 CSS
+	IgnoreDocumentCSS = false
+
+	# Custom CSS. Often used with IgnoreDocumentCSS = true.
+	# 自定义 CSS
+	CustomCSS =
+
+	# Progressive EPUB loading for faster first paint on large books.
+	# EPUB 渐进加载，大文件首屏更快
+	EpubProgressiveLoad = true
+
+	# Debug: emit EPUB performance JSON lines to the log.
+	# 调试：输出 EPUB 性能日志
+	EpubPerfLog = false
+
+	# Canvas background color for ebook documents.
+	# 电子书画布背景色
+	WindowBgCol =
+]
+
+# =============================================================================
+# ComicBookUI — CBZ, CBR
+# =============================================================================
+
+ComicBookUI [
+	# Margins: top right bottom left
+	# 漫画页边距：上 右 下 左
+	WindowMargin = 0 0 0 0
+
+	# Page spacing: horizontal vertical
+	# 漫画分页间距
+	PageSpacing = 4 4
+
+	# Right-to-left manga mode
+	# 日式漫画右向左阅读
+	CbxMangaMode = false
+
+	WindowBgCol =
+]
+
+# =============================================================================
+# ImageUI — PNG, JPG, etc.
+# =============================================================================
+
+ImageUI [
+	WindowBgCol =
+
+	# Valid: fit page, fit width, fit content, shrink to fit, or percent like 100%
+	# 打开图片的默认缩放
+	DefaultZoom = shrink to fit
+]
+
+# =============================================================================
+# ChmUI — CHM help files
+# =============================================================================
+
+ChmUI [
+	# false=native CHM UI; true=use FixedPageUI layout for CHM
+	# false=CHM 原生界面；true=使用类 PDF 的 FixedPageUI 布局
+	UseFixedPageUI = false
+]
+
+# =============================================================================
+# Annotations — default styles for PDF and supported ebook annotations
+# =============================================================================
+
+Annotations [
+	HighlightColor = #ffff00
+	UnderlineColor = #00ff00
+	SquigglyColor = #ff00ff
+	StrikeOutColor = #ff0000
+	FreeTextColor =
+	FreeTextBackgroundColor =
+	FreeTextOpacity = 100
+	FreeTextSize = 12
+	FreeTextBorderWidth = 1
+	TextIconColor =
+	# comment, help, insert, key, new paragraph, note, paragraph
+	TextIconType =
+	# Use (none) to omit author. Empty=Windows user name.
+	DefaultAuthor =
+
+	# Floating toolbar after text selection (Look Up, Read Aloud, Copy, Ask AI, highlight, etc.)
+	# 选中文字后显示划词工具栏
+	SelectionToolbar = true
+]
+
+# =============================================================================
+# ExternalViewers — "Open with" menu entries (File menu)
+# =============================================================================
+
+ExternalViewers [
+	# Example / 示例：
+	# [
+	# 	Name = Notepad
+	# 	CommandLine = notepad.exe "%1"
+	# 	Filter = *.txt;*.log
+	# ]
+]
+
+# =============================================================================
+# ForwardSearch — SyncTeX forward search highlight
+# =============================================================================
+
+ForwardSearch [
+	# >0: draw highlight bar at left of page with this margin from page edge
+	HighlightOffset = 0
+	HighlightWidth = 15
+	HighlightColor = #6581ff
+	# true=stay visible until next click; false=fade quickly
+	HighlightPermanent = false
+]
+
+# =============================================================================
+# PrinterDefaults
+# =============================================================================
+
+PrinterDefaults [
+	# shrink, fit, or none
+	PrintScale = shrink
+]
+
+# =============================================================================
+# Fullscreen — defaults when entering fullscreen
+# =============================================================================
+
+Fullscreen [
+	# true=show toolbar/menubar IN fullscreen (defaults hide them)
+	ShowToolbar = false
+	ShowMenubar = false
+]
+
+# =============================================================================
+# SelectionHandlers — custom URL search on selected text (context menu)
+# =============================================================================
+
+SelectionHandlers [
+	# Example / 示例：
+	# [
+	# 	Name = Search Web
+	# 	URL = https://www.google.com/search?q=${selection}
+	# ]
+]
+
+# =============================================================================
+# Shortcuts — custom keyboard shortcuts
+# =============================================================================
+
+Shortcuts [
+	# Example / 示例：
+	# [
+	# 	Cmd = CmdOpen
+	# 	Key = Ctrl-O
+	# ]
+]
+
+# =============================================================================
+# Themes — custom color themes (advanced)
+# =============================================================================
+
+Themes [
+]
+
+# =============================================================================
+# TabGroups — saved tab groups (advanced)
+# =============================================================================
+
+TabGroups [
+]
+
+# =============================================================================
+# Read Aloud (TTS)
+# =============================================================================
+
+# Voice id; empty=system default. See Read Aloud -> Voice menu for ids.
+ReadAloudVoiceId =
+
+# Legacy single rate; prefer Zh/En below.
+ReadAloudSpeakingRate = 1
+
+# Chinese / English speaking rates. 1.0=normal.
+ReadAloudSpeakingRateZh = 1
+ReadAloudSpeakingRateEn = 1
+
+# Local smart bilingual voices (NaturalVoiceSAPIAdapter). Empty=auto-pick.
+ReadAloudSmartVoiceZh =
+ReadAloudSmartVoiceEn =
+
+# Online smart bilingual voices (Edge neural). Empty=auto-pick.
+ReadAloudSmartOnlineVoiceZh =
+ReadAloudSmartOnlineVoiceEn =
+
+# =============================================================================
+# Runtime / auto-written — do not edit manually
+# 以下由程序自动写入，请勿手动修改
+# =============================================================================
+
+# UiLanguage = cn
+# WindowState = 1
+# WindowPos = 0 0 800 600
+# SearchUIWindowPos = 0 0 0 0
+# FileStates [
+# ]
+# SessionData [
+# ]
+# TimeOfLastUpdateCheck = 0 0
+# TimeOfUpdateCheckSnooze = 0 0
+# OpenCountWeek = 0

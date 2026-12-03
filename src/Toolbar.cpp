@@ -2550,7 +2550,7 @@ static void BlitPixmap(u8* dstSamples, ptrdiff_t dstStride, fz_pixmap* src, int 
     }
 }
 
-HBITMAP CreateSvgIconAlphaBitmap(int size, TbIcon icon, COLORREF color) {
+static HBITMAP CreateSvgIconAlphaBitmap(int size, const char* svgData, COLORREF color) {
     if (size < 1) return nullptr;
     auto ctx = fz_new_context_windows();
     fz_buffer* buffer = nullptr;
@@ -2562,7 +2562,7 @@ HBITMAP CreateSvgIconAlphaBitmap(int size, TbIcon icon, COLORREF color) {
     fz_var(pixmap);
     fz_var(bitmap);
     fz_try(ctx) {
-        TempStr svg = str::ReplaceTemp(GetSvgIcon(icon), "currentColor", SerializeColorTemp(color));
+        TempStr svg = str::ReplaceTemp(svgData, "currentColor", SerializeColorTemp(color));
         buffer = fz_new_buffer_from_copied_data(ctx, (u8*)svg, str::Len(svg));
         float w = 0, h = 0;
         list = fz_new_display_list_from_svg(ctx, buffer, nullptr, nullptr, &w, &h);
@@ -2604,7 +2604,16 @@ HBITMAP CreateSvgIconAlphaBitmap(int size, TbIcon icon, COLORREF color) {
     return bitmap;
 }
 
+HBITMAP CreateSvgIconAlphaBitmap(int size, TbIcon icon, COLORREF color) {
+    return CreateSvgIconAlphaBitmap(size, GetSvgIcon(icon), color);
+}
+
 static HBITMAP RasterizeSvgIcon(TbIcon icon, int dx, int dy, COLORREF fgCol, COLORREF bgCol) {
+    // Preserve the translucent edges of these open outlines. Color-keying a
+    // flat raster leaves its white antialiasing fringe on the sidebar.
+    if (dx == dy && (icon == TbIcon::FavAdd || icon == TbIcon::InsertPage)) {
+        return CreateSvgIconAlphaBitmap(dx, icon, fgCol);
+    }
     fz_context* ctx = fz_new_context_windows();
     defer {
         fz_drop_context_windows(ctx);
@@ -2700,7 +2709,7 @@ void DrawSvgIcon(HDC hdc, const Rect& dest, TbIcon icon, COLORREF fgCol, COLORRE
     DeleteDC(memDC);
 }
 
-static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol) {
+static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol, bool disabled = false) {
     fz_context* ctx = fz_new_context_windows();
     int nIcons = (int)TbIcon::kMax;
     int destDx = dx * nIcons;
@@ -2738,6 +2747,38 @@ static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol) 
     }
 
     for (int i = 0; i < nIcons; i++) {
+        if (i == (int)TbIcon::EpubParagraphLayout && dx == dy) {
+            // Keep the outline's coverage when the toolbar paints a different button background.
+            bool darkChrome = ThemeUsesDarkChrome();
+            int weight = darkChrome ? 79 : 61;
+            if (disabled && IsCurrentThemeDefault()) {
+                weight = 26;
+            }
+            auto mix = [weight](int foreground, int background) {
+                return (foreground * weight + background * (100 - weight) + 50) / 100;
+            };
+            COLORREF ink = RGB(mix(GetRValue(fgCol), GetRValue(bgCol)), mix(GetGValue(fgCol), GetGValue(bgCol)),
+                               mix(GetBValue(fgCol), GetBValue(bgCol)));
+            const char* svg = GetSvgIcon(TbIcon::EpubParagraphLayout);
+            if (darkChrome) {
+                svg = str::ReplaceTemp(svg, R"(stroke-width="1.1")", R"(stroke-width="1.25")");
+                svg = str::ReplaceTemp(svg, "<path ", R"(<path stroke-width="1.6" )");
+            }
+            HBITMAP icon = CreateSvgIconAlphaBitmap(dx, svg, ink);
+            if (icon) {
+                BITMAP bitmap{};
+                bool copied = GetObjectW(icon, sizeof(bitmap), &bitmap) && bitmap.bmBits;
+                if (copied) {
+                    for (int y = 0; y < dy; y++) {
+                        u8* dest = hbmpData + y * dstStride + i * dx * 4;
+                        auto* source = (const u8*)bitmap.bmBits + y * bitmap.bmWidthBytes;
+                        memcpy(dest, source, dx * 4);
+                    }
+                }
+                DeleteObject(icon);
+                if (copied) continue;
+            }
+        }
         const char* svgData = GetSvgIcon((TbIcon)i);
         TempStr strokeCol = SerializeColorTemp(fgCol);
         TempStr fillCol = SerializeColorTemp(bgCol);
@@ -2813,7 +2854,7 @@ static int SetToolbarIconsImageList(MainWindow* win) {
     // Alpha SVG icons don't get a visibly disabled treatment from the toolbar.
     // Supply an explicit gray image list so disabled buttons are unmistakable.
     HIMAGELIST disabled = ImageList_Create(dx, dx, ILC_COLOR32, kButtonsCount, 0);
-    hbmp = BuildIconsBitmap(dx, dx, ThemeWindowTextDisabledColor(), bgCol);
+    hbmp = BuildIconsBitmap(dx, dx, ThemeWindowTextDisabledColor(), bgCol, true);
     ImageList_Add(disabled, hbmp, nullptr);
     DeleteObject(hbmp);
     HIMAGELIST oldDisabled = (HIMAGELIST)SendMessageW(hwndToolbar, TB_SETDISABLEDIMAGELIST, 0, (LPARAM)disabled);

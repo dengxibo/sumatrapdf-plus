@@ -25141,6 +25141,12 @@ tr:Yeni pencere
 tw:新視窗(&W)
 uk:Нове вікно
 vn:Cửa sổ &mới
+:Current version %s, new version %s
+cn:当前版本 %s，新版本 %s
+tw:目前版本 %s，新版本 %s
+:Update notes
+cn:更新内容
+tw:更新內容
 :New version available
 am:Մատչելի է նոր տարբերակ
 br:Nova versão disponível
@@ -47467,15 +47473,21 @@ tw:復原頁面編輯	Ctrl+Z
 :Select all	Ctrl+A
 cn:全选	Ctrl+A
 tw:全選	Ctrl+A
+:Insert pages
+cn:插入页面
+tw:插入頁面
+:Rename	F2
+cn:重命名	F2
+tw:重新命名	F2
 :Insert PDF or image before…
 cn:在此页前插入 PDF 或图片…
 tw:在此頁前插入 PDF 或圖片…
 :Insert PDF or image after…
 cn:在此页后插入 PDF 或图片…
 tw:在此頁後插入 PDF 或圖片…
-:Insert clipboard image after
-cn:在此页后插入剪贴板图片
-tw:在此頁後插入剪貼簿圖片
+:Insert clipboard image before
+cn:在此页前插入剪贴板图片
+tw:在此頁前插入剪貼簿圖片
 :Extract selected pages…
 cn:提取选中页面…
 tw:擷取所選頁面…

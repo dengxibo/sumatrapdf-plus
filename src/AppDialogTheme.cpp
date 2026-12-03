@@ -51,9 +51,11 @@ static void PaintWarmPushButton(HWND hwnd, HDC hdc, bool hot) {
     // page color so system chrome cannot leave a white rim.
     // Dark: Options / annotations page (BackgroundColor). Light-Warm sidebar:
     // control color so the button does not sit in a darker window-color halo.
-    COLORREF page = ThemeWindowBackgroundColor();
-    if (!ThemeUsesDarkChrome()) {
-        if (HWND parent = GetParent(hwnd)) {
+    HWND parent = GetParent(hwnd);
+    bool flat = GetPropW(parent, L"SumatraRoundedDialogButtons") != nullptr;
+    COLORREF page = flat ? AppDialogPanelBackgroundColor() : ThemeWindowBackgroundColor();
+    if (!flat && !ThemeUsesDarkChrome()) {
+        if (parent) {
             WCHAR cls[64]{};
             if (GetClassNameW(parent, cls, dimof(cls)) > 0) {
                 // Wingui pages and the signature dialog are caption-colored.
@@ -72,19 +74,23 @@ static void PaintWarmPushButton(HWND hwnd, HDC hdc, bool hot) {
     }
 
     DWORD bst = (DWORD)SendMessageW(hwnd, BM_GETSTATE, 0, 0);
+    DWORD uiState = (DWORD)SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0);
     bool pushed = (bst & BST_PUSHED) != 0;
     bool enabled = IsWindowEnabled(hwnd) != FALSE;
+    bool focused = enabled && (bst & BST_FOCUS) != 0 && (uiState & UISF_HIDEFOCUS) == 0;
+    bool dracula = flat && ThemeUsesDarkChrome() && !ThemeUsesBlackChrome();
     COLORREF fill = ThemeWindowControlBackgroundColor();
     if (ThemeUsesDarkChrome()) {
         // Options OK/Cancel face: chrome control surface, slightly lifted when hot.
         fill = ThemeChromeBackgroundColor();
     }
+    if (flat) fill = page;
     if (!enabled) {
         fill = page;
     } else if (pushed) {
         fill = AccentColor(fill, 8);
     } else if (hot && ThemeUsesDarkChrome()) {
-        fill = AccentColor(fill, 0, 8);
+        fill = dracula ? ThemeWindowControlBackgroundColor() : AccentColor(fill, 0, 8);
     }
     int borderDelta = 32;
     if (hot || pushed) {
@@ -97,8 +103,11 @@ static void PaintWarmPushButton(HWND hwnd, HDC hdc, bool hot) {
         borderDelta = 56;
     }
     // Dark: Options edge (link tint). Light: quiet accent from the page.
-    COLORREF border = ThemeUsesDarkChrome() ? AccentColor(ThemeWindowLinkColor(), (hot || pushed) ? 0 : -20)
-                                            : AccentColor(page, borderDelta);
+    COLORREF border = ThemeUsesDarkChrome() && !flat ? AccentColor(ThemeWindowLinkColor(), (hot || pushed) ? 0 : -20)
+                                                     : AccentColor(page, borderDelta);
+    if (dracula && enabled) {
+        border = AdjustLightness2(ThemeWindowLinkColor(), (hot || pushed || focused) ? -12 : borderDelta - 84);
+    }
 
     RECT box = wr;
     InflateRect(&box, -1, -1);
@@ -119,7 +128,6 @@ static void PaintWarmPushButton(HWND hwnd, HDC hdc, bool hot) {
     SetTextColor(hdc, enabled ? ThemeWindowTextColor() : ThemeWindowTextDisabledColor());
     DWORD flags =
         (GetPropW(hwnd, L"AnnotLeftAligned") ? DT_LEFT : DT_CENTER) | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-    DWORD uiState = (DWORD)SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0);
     if ((uiState & UISF_HIDEACCEL) != 0) {
         flags |= DT_HIDEPREFIX;
     }
@@ -130,7 +138,7 @@ static void PaintWarmPushButton(HWND hwnd, HDC hdc, bool hot) {
     InflateRect(&box, -DpiScale(hwnd, 4), -DpiScale(hwnd, 2));
     DrawTextW(hdc, text, -1, &box, flags);
 
-    if (enabled && (bst & BST_FOCUS) != 0 && (uiState & UISF_HIDEFOCUS) == 0) {
+    if (focused && !dracula) {
         InflateRect(&box, -DpiScale(hwnd, 1), -DpiScale(hwnd, 1));
         DrawFocusRect(hdc, &box);
     }
@@ -1101,13 +1109,19 @@ static LRESULT CALLBACK WarmGroupboxProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
+void AppDialogUseRoundedButtons(HWND hwnd) {
+    SetPropW(hwnd, L"SumatraRoundedDialogButtons", (HANDLE)1);
+    AppDialogSyncWarmPushButtons(hwnd);
+}
+
 void AppDialogSyncWarmPushButtons(HWND hwnd) {
     if (!hwnd) {
         return;
     }
     // Light-Warm: replace paper-white Win11 chips. Dark: replace the white
     // system push-button rim (Delete / Export / Save / Options OK).
-    bool paintPush = ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome();
+    bool paintPush =
+        ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome() || GetPropW(hwnd, L"SumatraRoundedDialogButtons");
     EnumChildWindows(
         hwnd,
         [](HWND child, LPARAM) -> BOOL {
@@ -1270,6 +1284,7 @@ static LRESULT CALLBACK StandardDialogControlsProc(HWND hwnd, UINT msg, WPARAM w
     if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, StandardDialogControlsProc, id);
         RemovePropW(hwnd, L"SumatraStandardDialogControls");
+        RemovePropW(hwnd, L"SumatraRoundedDialogButtons");
         if (data->registerForTheme) UnregisterAppDialogForTheme(hwnd);
         LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
         data->fonts.Destroy();
@@ -1414,6 +1429,29 @@ Size AppDialogButtonSize(HWND button, int dpi) {
     Size text = HwndMeasureText(button, HwndGetTextTemp(button), GetWindowFont(button));
     return {std::max(MulDiv(72, dpi, 96), text.dx + MulDiv(24, dpi, 96)),
             std::max(MulDiv(28, dpi, 96), text.dy + MulDiv(10, dpi, 96))};
+}
+
+void AppDialogLayoutRightButtons(HWND hwnd, const int* ids, int count, int offsetY) {
+    if (count < 1) return;
+    int dpi = DpiGet(hwnd);
+    Vec<Size> sizes;
+    int height = 0;
+    for (int i = 0; i < count; i++) {
+        Size size = AppDialogButtonSize(GetDlgItem(hwnd, ids[i]), dpi);
+        sizes.Append(size);
+        height = std::max(height, size.dy);
+    }
+    RECT row{};
+    GetWindowRect(GetDlgItem(hwnd, ids[count - 1]), &row);
+    MapWindowPoints(nullptr, hwnd, (POINT*)&row, 2);
+    int y = row.top + (row.bottom - row.top - height) / 2 + offsetY;
+    int x = row.right;
+    int gap = DpiScale(hwnd, 10);
+    for (int i = count - 1; i >= 0; i--) {
+        x -= sizes[i].dx;
+        MoveWindow(GetDlgItem(hwnd, ids[i]), x, y, sizes[i].dx, height, FALSE);
+        x -= gap;
+    }
 }
 
 // Native MessageBox buttons otherwise follow the Windows display language,

@@ -2242,6 +2242,9 @@ bool HandlePdfTocEditCommand(MainWindow* win, int commandId) {
 }
 
 // clang-format off
+static void TocStartLabelEdit(MainWindow* win, TocItem* item = nullptr);
+constexpr int kTocMenuRename = 41020;
+
 static MenuDef menuDefContextToc[] = {
     {
         _TRN("Extract Table of Contents"),
@@ -2516,6 +2519,9 @@ static void TocContextMenu(ContextMenuEvent* ev) {
                         str::FormatTemp(_TRA("Link page %s to selected bookmark"), viewLabel));
         }
     }
+    if (pdfTocEngine && isPdfTocItem && !tocMulti && !HasTocFilter(win)) {
+        InsertMenuW(popup, CmdPdfTocAddAfter, MF_BYCOMMAND | MF_STRING, kTocMenuRename, _TRW("Rename\tF2"));
+    }
     RemoveBadMenuSeparators(popup);
     MarkMenuOwnerDraw(popup);
     uint flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
@@ -2523,6 +2529,9 @@ static void TocContextMenu(ContextMenuEvent* ev) {
     FreeMenuOwnerDrawInfoData(popup);
     DestroyMenu(popup);
     switch (cmd) {
+        case kTocMenuRename:
+            TocStartLabelEdit(win, dti);
+            break;
         case CmdPdfTocAddAfter:
             ExecutePdfTocEdit(win, isPdfTocItem ? pdfTocItem : nullptr, PdfTocEditAction::AddAfter);
             break;
@@ -4051,11 +4060,11 @@ static bool TocIsEditingItem(MainWindow* win, HTREEITEM hItem) {
     return win && hItem && win->tocLabelEditItem == hItem;
 }
 
-static void TocStartLabelEdit(MainWindow* win) {
+static void TocStartLabelEdit(MainWindow* win, TocItem* item) {
     if (!win || !win->tocTreeView || HasTocFilter(win) || !PdfTocEditableEngine(win)) {
         return;
     }
-    TocItem* item = (TocItem*)win->tocTreeView->GetSelection();
+    if (!item) item = (TocItem*)win->tocTreeView->GetSelection();
     if (!IsPdfTocBookmarkItem(win, item)) {
         return;
     }
@@ -4065,6 +4074,7 @@ static void TocStartLabelEdit(MainWindow* win) {
     }
     win->tocLabelEditFromF2 = true;
     win->tocLabelEditItem = h;
+    SetFocus(win->tocTreeView->hwnd);
     HWND hwndEdit = TreeView_EditLabel(win->tocTreeView->hwnd, h);
     if (!hwndEdit) {
         win->tocLabelEditFromF2 = false;

@@ -199,9 +199,10 @@ bool Edit::OnCommand(WPARAM wparam, LPARAM lparam) {
 }
 
 LRESULT Edit::OnMessageReflect(UINT msg, WPARAM wp, LPARAM lparam) {
-    if (msg == WM_CTLCOLOREDIT) {
+    // Win32 sends WM_CTLCOLORSTATIC for disabled and read-only edits.
+    if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) {
         HDC hdc = (HDC)wp;
-        if (!IsSpecialColor(textColor)) {
+        if (IsWindowEnabled(hwnd) && !IsSpecialColor(textColor)) {
             SetTextColor(hdc, textColor);
         }
         if (!IsSpecialColor(bgColor)) {
@@ -210,9 +211,7 @@ LRESULT Edit::OnMessageReflect(UINT msg, WPARAM wp, LPARAM lparam) {
             // background so that old glyph pixels are erased when text shifts or changes.
             SetBkMode(hdc, OPAQUE);
         }
-        auto br = BackgroundBrush();
-        return (LRESULT)br;
-        return 0;
+        return (LRESULT)BackgroundBrush();
     }
     return 0;
 }

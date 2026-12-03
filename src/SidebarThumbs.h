@@ -32,6 +32,7 @@ void UpdateSidebarViewButtons(MainWindow* win);
 void CreateSidebarThumbs(MainWindow* win);
 void DestroySidebarThumbs(MainWindow* win);
 void SidebarThumbsOnThemeChanged(MainWindow* win);
+void SidebarThumbsOnPageGeometryChanged(MainWindow* win);
 void SidebarThumbsSyncCurrentPage(MainWindow* win);
 void SidebarThumbsApplyFind(MainWindow* win, const char* query);
 void BindSidebarFindEdit(MainWindow* win, SidebarView view);

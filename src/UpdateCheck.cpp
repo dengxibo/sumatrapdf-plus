@@ -8,6 +8,7 @@
 #include "utils/SquareTreeParser.h"
 #include "utils/HttpUtil.h"
 #include "utils/WinUtil.h"
+#include "utils/WinDynCalls.h"
 #include "utils/FileUtil.h"
 
 #include "wingui/Layout.h"
@@ -25,6 +26,7 @@
 #include "Translations.h"
 #include "Annotation.h"
 #include "SumatraPDF.h"
+#include "Theme.h"
 #include "Flags.h"
 #include "ProgressUpdateUI.h"
 #include "Notifications.h"
@@ -34,6 +36,7 @@
 #include "Installer.h"
 #include "UpdateCheck.h"
 #include "UpdateCheckPolicy.h"
+#include "resource.h"
 
 #include "utils/Log.h"
 
@@ -300,56 +303,80 @@ static const char* UpdateNotesForUi(const UpdateInfo* updateInfo) {
     return updateInfo->notesZh;
 }
 
+struct UpdatePromptData {
+    UpdateInfo* info = nullptr;
+    AppDialogFonts fonts;
+};
+
+static INT_PTR CALLBACK UpdatePromptProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_INITDIALOG: {
+            auto* data = (UpdatePromptData*)lp;
+            auto* info = data->info;
+            SetWindowTextW(hwnd, _TRW("SumatraPDF Update"));
+            SetDlgItemTextW(hwnd, IDC_UPDATE_HEADING, _TRW("New version available"));
+            data->fonts.CreateForHwnd(hwnd);
+            if (data->fonts.semibold) {
+                SendDlgItemMessageW(hwnd, IDC_UPDATE_HEADING, WM_SETFONT, (WPARAM)data->fonts.semibold, FALSE);
+            }
+            TempStr versions =
+                str::FormatTemp(_TRA("Current version %s, new version %s"), CURR_VERSION_STRA, info->latestVer);
+            SetDlgItemTextW(hwnd, IDC_UPDATE_VERSIONS, ToWStrTemp(versions));
+            SetDlgItemTextW(hwnd, IDCANCEL, _TRW("Don't install"));
+            SetDlgItemTextW(hwnd, IDOK, info->dlURL ? _TRW("Download update") : _TRW("Visit &Website"));
+
+            const char* notes = UpdateNotesForUi(info);
+            int notesHeight = 0;
+            if (!str::IsEmpty(notes)) {
+                StrBuilder lines;
+                for (const char* p = notes; *p; p++) {
+                    if (*p == '\n' && (p == notes || p[-1] != '\r')) lines.AppendChar('\r');
+                    lines.AppendChar(*p);
+                }
+                SetDlgItemTextW(hwnd, IDC_UPDATE_NOTES_LABEL, _TRW("Update notes"));
+                SetDlgItemTextW(hwnd, IDC_UPDATE_NOTES, ToWStrTemp(lines.Get()));
+            } else {
+                ShowWindow(GetDlgItem(hwnd, IDC_UPDATE_NOTES_LABEL), SW_HIDE);
+                ShowWindow(GetDlgItem(hwnd, IDC_UPDATE_NOTES), SW_HIDE);
+                Rect notesLabel = ChildPosWithinParent(GetDlgItem(hwnd, IDC_UPDATE_NOTES_LABEL));
+                Rect notesArea = ChildPosWithinParent(GetDlgItem(hwnd, IDC_UPDATE_NOTES));
+                notesHeight = notesArea.y + notesArea.dy - notesLabel.y;
+                Rect bounds = WindowRect(hwnd);
+                SetWindowPos(hwnd, nullptr, 0, 0, bounds.dx, bounds.dy - notesHeight, SWP_NOMOVE | SWP_NOZORDER);
+            }
+            AppDialogUseStandardControls(hwnd);
+            HWND install = GetDlgItem(hwnd, IDOK);
+            const int buttons[] = {IDCANCEL, IDOK};
+            AppDialogLayoutRightButtons(hwnd, buttons, dimofi(buttons), -notesHeight);
+            AppDialogUseRoundedButtons(hwnd);
+            CenterDialog(hwnd, info->hwndParent);
+            SetFocus(install);
+            return FALSE;
+        }
+        case WM_SHOWWINDOW:
+            if (wp) {
+                dwm::SetWindowCornerPreference(hwnd, true);
+                if (ThemeUsesDarkChrome()) {
+                    dwm::SetWindowCaptionColors(hwnd, ThemeChromeBackgroundColor(), ThemeWindowTextColor());
+                }
+            }
+            break;
+        case WM_COMMAND:
+            if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) {
+                EndDialog(hwnd, LOWORD(wp));
+                return TRUE;
+            }
+            break;
+    }
+    return FALSE;
+}
+
 static bool PromptUserForUpdate(UpdateInfo* updateInfo) {
-    auto mainInstr = _TRA("New version available");
-    auto ver = updateInfo->latestVer;
-    auto fmt = _TRA("You have version '%s' and version '%s' is available.\nDo you want to install new version?");
-    auto content = str::Format(fmt, CURR_VERSION_STRA, ver);
-    const char* notes = UpdateNotesForUi(updateInfo);
-    if (!str::IsEmpty(notes)) {
-        auto withNotes = str::Format("%s\n\n%s", content, notes);
-        str::Free(content);
-        content = withNotes;
-    }
-
-    constexpr int kBtnIdDontInstall = 100;
-    constexpr int kBtnIdInstall = 101;
-    auto title = _TRA("SumatraPDF Update");
-    TASKDIALOGCONFIG dialogConfig{};
-    TASKDIALOG_BUTTON buttons[2];
-
-    buttons[0].nButtonID = kBtnIdDontInstall;
-    auto s = _TRA("Don't install");
-    buttons[0].pszButtonText = ToWStrTemp(s);
-    buttons[1].nButtonID = kBtnIdInstall;
-    s = updateInfo->dlURL ? _TRA("Download update") : _TRA("Visit &Website");
-    buttons[1].pszButtonText = ToWStrTemp(s);
-
-    DWORD flags =
-        TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT | TDF_ENABLE_HYPERLINKS | TDF_POSITION_RELATIVE_TO_WINDOW;
-    if (trans::IsCurrLangRtl()) {
-        flags |= TDF_RTL_LAYOUT;
-    }
-    dialogConfig.cbSize = sizeof(TASKDIALOGCONFIG);
-    dialogConfig.pszWindowTitle = ToWStrTemp(title);
-    dialogConfig.pszMainInstruction = ToWStrTemp(mainInstr);
-    dialogConfig.pszContent = ToWStrTemp(content);
-    str::Free(content);
-    dialogConfig.nDefaultButton = kBtnIdInstall;
-    dialogConfig.dwFlags = flags;
-    dialogConfig.cxWidth = 0;
-    dialogConfig.pfCallback = nullptr;
-    dialogConfig.dwCommonButtons = 0;
-    dialogConfig.cButtons = dimof(buttons);
-    dialogConfig.pButtons = &buttons[0];
-    dialogConfig.pszMainIcon = TD_INFORMATION_ICON;
-    dialogConfig.hwndParent = updateInfo->hwndParent;
-
-    int buttonPressedId = 0;
-
-    auto hr = AppTaskDialogIndirect(&dialogConfig, &buttonPressedId, nullptr, nullptr);
-    ReportIf(hr == E_INVALIDARG);
-    return (hr == S_OK) && (buttonPressedId == kBtnIdInstall);
+    UpdatePromptData data;
+    data.info = updateInfo;
+    INT_PTR result = CreateAppDialogBox(IDD_DIALOG_UPDATE, updateInfo->hwndParent, UpdatePromptProc, (LPARAM)&data);
+    data.fonts.Destroy();
+    return result == IDOK;
 }
 
 struct UpdateProgressData {

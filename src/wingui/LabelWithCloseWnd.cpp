@@ -547,6 +547,17 @@ void LabelWithCloseWnd::Layout() {
     int rbDx = plainRight ? DpiScale(hwnd, kHeaderActionDx) : viewDx;
     int rbDy = plainRight ? DpiScale(hwnd, kHeaderActionDy) : viewDy;
     int rbGap = plainRight ? DpiScale(hwnd, kHeaderActionGapDx) : viewGap;
+    if (nRightButtons == 3 && nViewButtons > 0) {
+        int available = dx - btnDx - closeGapDx - 2 * padXScaled;
+        int span = nViewButtons * (viewDx + viewGap) + nRightButtons * rbDx + (nRightButtons - 1) * rbGap;
+        if (span > available) {
+            viewGap = rbGap = DpiScale(hwnd, 1);
+            int count = nViewButtons + nRightButtons;
+            int width = std::max(1, (available - count * viewGap) / count);
+            viewDx = std::min(viewDx, width);
+            rbDx = std::min(rbDx, width);
+        }
+    }
     int rightY = 0;
     if (dy > rbDy) {
         rightY = (dy - rbDy) / 2;
@@ -571,11 +582,14 @@ void LabelWithCloseWnd::Layout() {
             anchorX = rightBtnPos[0].x;
         }
     }
-    int left = isRtl ? closeBtnPos.x + closeBtnPos.dx + DpiScale(hwnd, kHeaderActionGapDx) : padXScaled;
+    bool mirrorViews = isRtl && nRightButtons == 3;
+    int left = mirrorViews ? dx - padXScaled - viewDx
+               : isRtl     ? closeBtnPos.x + closeBtnPos.dx + DpiScale(hwnd, kHeaderActionGapDx)
+                           : padXScaled;
     int viewY = (dy - viewDy) / 2;
     for (int i = 0; i < nViewButtons; i++) {
         viewBtnPos[i] = Rect(left, viewY, viewDx, viewDy);
-        left += viewDx + viewGap;
+        left += mirrorViews ? -(viewDx + viewGap) : viewDx + viewGap;
     }
     for (int i = nViewButtons; i < 5; i++) {
         viewBtnPos[i] = {};

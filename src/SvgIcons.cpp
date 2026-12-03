@@ -440,37 +440,38 @@ static const char* gIconEbookFontSizeIncrease =
 </svg>)FONTINC";
 
 static const char* gIconEpubParagraphLayout =
-    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect width="24" height="24" stroke="none"/>
-  <path d="M4 5.5h9m-4.5 0v13M15.5 8.5h4.5m-4.5 4.5h4.5m-4.5 4.5h3"/>
+  <rect x="5.25" y="3.75" width="13.5" height="16.5" rx="1.5"/>
+  <path d="M8.5 10h7m-7 4h7"/>
 </svg>)SVG";
 
 static const char* gIconEpubParagraphSpacing =
-    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.25" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect width="24" height="24" stroke="none"/>
-  <path d="M11 5h8m-8 3.5h6m-6 7h8m-8 3.5h6M4 9l2-2 2 2m-4 6 2 2 2-2"/>
+  <path d="M4.5 5.25h15m-15 3h15m-15 7.5h15m-15 3h15"/>
 </svg>)SVG";
 
 static const char* gIconEpubLineSpacing =
-    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.25" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect width="24" height="24" stroke="none"/>
-  <path d="M11 5.5h8m-8 6.5h8m-8 6.5h8M6 5.5v13m-2-11 2-2 2 2m-4 9 2 2 2-2"/>
+  <path d="M6.75 4.5v15M4.25 7 6.75 4.5 9.25 7M4.25 17l2.5 2.5 2.5-2.5M12 5.25h8m-8 6h8m-8 6h8"/>
 </svg>)SVG";
 
 static const char* gIconEpubFirstLineIndent =
-    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.25" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect width="24" height="24" stroke="none"/>
-  <path d="M4 6h4m-2-2 2 2-2 2m5-2h8M4 11h15M4 15h15M4 19h11"/>
+  <path d="M4 5.25h4m-2-2 2 2-2 2m5-2h8M4 11.25h15M4 17.25h15"/>
 </svg>)SVG";
 
 static const char* gIconEpubTextAlign =
-    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.25" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect width="24" height="24" stroke="none"/>
-  <path d="M4.5 5.5h15m-15 4.5h10.5m-10.5 4.5h15m-15 4.5h8"/>
+  <path d="M4.5 5.25h15m-15 6h10.5m-10.5 6h15"/>
 </svg>)SVG";
 
 static const char* gIconEpubLayoutReset =
-    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1.25" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect width="24" height="24" stroke="none"/>
   <path d="M5 6v5h5M5 11a7.2 7.2 0 1 1 2.6 6.3"/>
 </svg>)SVG";
@@ -615,12 +616,17 @@ static const char* gIconSidebarBookmarks =
   <path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4z" />
 </svg>)";
 
-// Plus: add the current page to favorites. Same stroke as the header chevrons.
+// Add the current page to favorites.
 static const char* gIconFavAdd =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
-  <path d="M12 5l0 14" />
-  <path d="M5 12l14 0" />
+  <path d="M13 18l-2-1-5.3 2.8 1-6L2.4 9.6l6-.9L11 3.3l2.6 5.4 6 .9-4.3 4.2.2 1.4" />
+  <path d="M19 15v7m-3.5-3.5h7" />
+</svg>)";
+
+static const char* gIconInsertPage =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M13 21H5V3h9l5 5v4m-5-9v5h5" />
+  <path d="M19 15v7m-3.5-3.5h7" />
 </svg>)";
 
 // Minus: remove the selected favorite.
@@ -771,6 +777,7 @@ static const char* gIcons[] = {
     gIconEpubFirstLineIndent,
     gIconEpubTextAlign,
     gIconEpubLayoutReset,
+    gIconInsertPage,
 };
 // clang-format on
 

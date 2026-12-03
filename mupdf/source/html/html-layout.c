@@ -3294,7 +3294,49 @@ static void layout_update_styles(fz_context* ctx, fz_html_box* box, fz_html_box*
     }
 }
 
-static void layout_update_widths(fz_context* ctx, fz_html_box* box, fz_html_box* top, hb_buffer_t* hb_buf) {
+enum {
+    CJK_WIDTH_CACHE_BITS = 13,
+    CJK_WIDTH_CACHE_SIZE = 1 << CJK_WIDTH_CACHE_BITS
+};
+
+typedef struct {
+    const fz_css_style* style;
+    int rune;
+    int script;
+    int language;
+    int rtl;
+    float em;
+    float width;
+} cjk_width_entry;
+
+static void measure_layout_word(fz_context* ctx, fz_html_flow* node, hb_buffer_t* hb_buf, cjk_width_entry* cache) {
+    const unsigned char* text = (const unsigned char*)node->content.text;
+    // CJK line breaking makes most Han characters standalone words. Reuse
+    // exact advances only for a single character with identical shaping inputs.
+    if (node->type == FLOW_WORD && text[0] >= 0xe3 && text[0] <= 0xe9 && text[1] && text[2] && !text[3]) {
+        int rune;
+        fz_chartorune(&rune, (const char*)text);
+        if (rune >= 0x3400 && rune <= 0x9fff) {
+            const fz_css_style* style = node->box->style;
+            float em = node->box->s.layout.em;
+            int rtl = node->bidi_level & 1;
+            unsigned int index = (unsigned int)rune * 2654435761u >> (32 - CJK_WIDTH_CACHE_BITS);
+            cjk_width_entry* entry = &cache[index];
+            if (entry->rune == rune && entry->style == style && entry->em == em && entry->script == node->script &&
+                entry->language == node->markup_lang && entry->rtl == rtl) {
+                node->w = entry->width;
+                return;
+            }
+            measure_string_w(ctx, node, hb_buf);
+            *entry = (cjk_width_entry){style, rune, node->script, node->markup_lang, rtl, em, node->w};
+            return;
+        }
+    }
+    measure_string_w(ctx, node, hb_buf);
+}
+
+static void layout_update_widths(fz_context* ctx, fz_html_box* box, fz_html_box* top, hb_buffer_t* hb_buf,
+                                 cjk_width_entry* cache) {
     while (box) {
         if (box->type == BOX_FLOW) {
             fz_html_flow* node;
@@ -3305,11 +3347,11 @@ static void layout_update_widths(fz_context* ctx, fz_html_box* box, fz_html_box*
                     node->w = node->content.image->w * 72.0f / 96.0f;
                     node->w = fz_from_css_number(node->box->style->width, top->s.layout.em, node->w, node->w);
                 } else if (node->type == FLOW_WORD || node->type == FLOW_SPACE || node->type == FLOW_SHYPHEN)
-                    measure_string_w(ctx, node, hb_buf);
+                    measure_layout_word(ctx, node, hb_buf, cache);
             }
         }
 
-        if (box->down) layout_update_widths(ctx, box->down, box, hb_buf);
+        if (box->down) layout_update_widths(ctx, box->down, box, hb_buf, cache);
 
         box = box->next;
     }
@@ -3416,9 +3458,11 @@ void fz_restartable_layout_html(fz_context* ctx, fz_html_tree* tree, float start
     int unlocked = 0;
     layout_data ld = {0};
     fz_html_box* box = tree->root;
+    cjk_width_entry* cache = NULL;
 
     fz_var(ld.hb_buf);
     fz_var(unlocked);
+    fz_var(cache);
 
     // nothing to layout
     if (!box->down) {
@@ -3459,7 +3503,8 @@ void fz_restartable_layout_html(fz_context* ctx, fz_html_tree* tree, float start
             box->s.layout.x = start_x;
             box->s.layout.w = page_w;
             layout_update_styles(ctx, box->down, box);
-            layout_update_widths(ctx, box->down, box, ld.hb_buf);
+            cache = fz_malloc_struct_array(ctx, CJK_WIDTH_CACHE_SIZE, cjk_width_entry);
+            layout_update_widths(ctx, box->down, box, ld.hb_buf, cache);
             layout_collapse_margins(ctx, box->down, box);
         }
 
@@ -3467,6 +3512,7 @@ void fz_restartable_layout_html(fz_context* ctx, fz_html_tree* tree, float start
         layout_block(ctx, &ld, box);
     }
     fz_always(ctx) {
+        fz_free(ctx, cache);
         if (unlocked) fz_hb_lock(ctx);
         hb_buffer_destroy(ld.hb_buf);
         fz_hb_unlock(ctx);

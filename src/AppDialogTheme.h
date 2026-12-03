@@ -41,6 +41,7 @@ void AppDialogUseStandardControls(HWND hwnd, bool registerForTheme = true);
 // Warm chrome replaces paper-white Win11 push buttons and drop-down lists.
 // Safe on other themes: it removes the custom paint when eye-care chrome is off.
 void AppDialogSyncWarmPushButtons(HWND hwnd);
+void AppDialogUseRoundedButtons(HWND hwnd);
 void AppDialogStyleEdit(HWND hwnd, bool verticallyCenter = true);
 COLORREF AppDialogEditBackgroundColor();
 void AppDialogPaintEditFrame(HWND hwnd, HDC dc, const RECT& rc, COLORREF page, bool enabled, bool focused);
@@ -80,5 +81,6 @@ BOOL AppGetSaveFileNameW(tagOFNW* ofn);
 
 // Shared action-button metrics: font-aware height and text-dependent width.
 Size AppDialogButtonSize(HWND button, int dpi);
+void AppDialogLayoutRightButtons(HWND hwnd, const int* ids, int count, int offsetY = 0);
 
 void AppDialogRefreshPalette(HWND hwnd);

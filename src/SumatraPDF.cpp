@@ -6250,7 +6250,8 @@ static void ShowEpubParagraphLayoutMenu(MainWindow* win) {
     };
     for (int i = 0; i < dimofi(iconKinds); i++) {
         bool disabled = iconKinds[i] == TbIcon::EpubLayoutReset && !hasOverrides;
-        COLORREF color = themedPopup ? (disabled ? colors.disabledText : colors.text) : GetSysColor(COLOR_MENUTEXT);
+        COLORREF color = themedPopup ? (disabled ? colors.disabledText : colors.text)
+                                     : GetSysColor(disabled ? COLOR_GRAYTEXT : COLOR_MENUTEXT);
         icons[i] = CreateSvgIconAlphaBitmap(iconPx, iconKinds[i], color);
     }
     auto setIcon = [&](int pos, int iconIndex) {
@@ -16565,6 +16566,10 @@ static INT_PTR CALLBACK OfflineVoiceDialogProc(HWND dialog, UINT msg, WPARAM wp,
         HwndSetDlgItemText(dialog, IDC_OFFLINE_VOICE_IMPORT, _TRA("&Import MSIX..."));
         HwndSetDlgItemText(dialog, IDC_OFFLINE_VOICE_REMOVE, _TRA("De&lete"));
         HwndSetDlgItemText(dialog, IDCANCEL, _TRA("Close"));
+        AppDialogUseStandardControls(dialog);
+        const int buttons[] = {IDC_OFFLINE_VOICE_DOWNLOAD, IDC_OFFLINE_VOICE_IMPORT, IDC_OFFLINE_VOICE_REMOVE,
+                               IDCANCEL};
+        AppDialogLayoutRightButtons(dialog, buttons, dimofi(buttons));
         HWND combo = GetDlgItem(dialog, IDC_OFFLINE_VOICE_PICK);
         for (const auto& voice : gOfflineVoices) {
             WCHAR locale[80];

@@ -83,6 +83,7 @@ enum class TbIcon {
     EpubFirstLineIndent,
     EpubTextAlign,
     EpubLayoutReset,
+    InsertPage,
     kMax
 };
 

@@ -40,6 +40,7 @@
 #include "PdfAdjustmentTrackbar.h"
 #include "PdfDarkMode.h"
 #include "RenderCache.h"
+#include "SidebarThumbs.h"
 #include "SvgIcons.h"
 #include "Toolbar.h"
 #include "EditAnnotations.h"
@@ -1620,6 +1621,7 @@ struct PdfRotatePagesDialog {
     int pageCount = 0;
     int currentPageNo = 1;
     PdfPageAdjustment adjustment;
+    Vec<int> pageRotations;
     bool angleValid = true;
     bool showGrid = true;
     bool crossGrid = true;
@@ -1660,8 +1662,10 @@ struct PdfRotatePagesDialog {
     Size paintBufferSize;
 };
 
-static float PdfRotateReadAngle(PdfRotatePagesDialog* dlg) {
-    return dlg ? (float)dlg->adjustment.TotalAngle() : 0;
+static float PdfRotateReadAngle(PdfRotatePagesDialog* dlg, int pageNo) {
+    auto adjustment = dlg->adjustment;
+    adjustment.direction = dlg->pageRotations[pageNo - 1];
+    return (float)adjustment.TotalAngle();
 }
 
 static bool PdfRotateSourceIsCurrent(PdfRotatePagesDialog* dlg) {
@@ -1690,7 +1694,7 @@ static bool PdfRotatePageSize(PdfRotatePagesDialog* dlg, int pageNo, float* w, f
     if (!PdfRotateSourceIsCurrent(dlg)) return false;
     RectF box{};
     if (!EngineMupdfGetPageAdjustmentSource(dlg->sourceEngine, pageNo, &box)) return false;
-    PdfAdjustmentOutputSize(box.dx, box.dy, PdfRotateReadAngle(dlg),
+    PdfAdjustmentOutputSize(box.dx, box.dy, PdfRotateReadAngle(dlg, pageNo),
                             EngineMupdfGetPageDeskewDeg(dlg->sourceEngine, pageNo), PdfRotateFlipH(dlg),
                             PdfRotateFlipV(dlg), PdfRotateAutoCrop(dlg), w, h);
     return *w >= 1 && *h >= 1;
@@ -1716,10 +1720,20 @@ static bool PdfRotateHasManualCrop(PdfRotatePagesDialog* dlg) {
     return dlg->manualCrop && dlg->sharedCrop.initialized;
 }
 
+static bool PdfRotateHasChanges(PdfRotatePagesDialog* dlg, const Vec<int>& pages) {
+    if (fabsf(dlg->previewDeskew) >= 0.00001f || PdfRotateFlipH(dlg) || PdfRotateFlipV(dlg) ||
+        PdfRotateHasManualCrop(dlg)) {
+        return true;
+    }
+    for (int pageNo : pages) {
+        if (fabsf(PdfRotateReadAngle(dlg, pageNo)) >= 0.00001f) return true;
+    }
+    return false;
+}
+
 static bool PdfRotateTargetPages(PdfRotatePagesDialog* dlg, Vec<int>& pages) {
     if (SendMessageW(dlg->hwndSpecified, BM_GETCHECK, 0, 0) == BST_CHECKED) {
-        char text[256]{};
-        GetWindowTextA(dlg->hwndPagesEdit, text, dimof(text));
+        TempStr text = HwndGetTextTemp(dlg->hwndPagesEdit);
         return ParseDeletePages(text, dlg->pageCount, pages) && pages.Size() > 0;
     }
     if (SendMessageW(dlg->hwndAllPages, BM_GETCHECK, 0, 0) == BST_CHECKED) {
@@ -1907,7 +1921,7 @@ static void PdfRotatePaintPreview(PdfRotatePagesDialog* dlg, HDC hdc, POINT orig
         float w = dlg->previewSourceBox.dx;
         float h = dlg->previewSourceBox.dy;
         if (w < 1 || h < 1) return;
-        float angle = PdfRotateReadAngle(dlg);
+        float angle = PdfRotateReadAngle(dlg, dlg->currentPageNo);
         bool flipH = PdfRotateFlipH(dlg), flipV = PdfRotateFlipV(dlg);
         float outW, outH;
         PdfAdjustmentOutputSize(w, h, angle, dlg->previewDeskew, flipH, flipV, PdfRotateAutoCrop(dlg), &outW, &outH);
@@ -2031,9 +2045,8 @@ static void PdfRotatePagesUpdateUi(PdfRotatePagesDialog* dlg) {
     Vec<int> targets;
     bool rangeValid = PdfRotateTargetPages(dlg, targets);
     bool specified = SendMessageW(dlg->hwndSpecified, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    char rangeText[256]{};
-    GetWindowTextA(dlg->hwndPagesEdit, rangeText, dimof(rangeText));
-    str::TrimWSInPlace(rangeText, str::TrimOpt::Both);
+    TempStr rangeText = specified ? HwndGetTextTemp(dlg->hwndPagesEdit) : nullptr;
+    if (rangeText) str::TrimWSInPlace(rangeText, str::TrimOpt::Both);
     bool awaitingRange = specified && str::IsEmpty(rangeText);
     int previewIndex = -1;
     for (int i = 0; i < targets.Size(); i++)
@@ -2068,18 +2081,8 @@ static void PdfRotatePagesUpdateUi(PdfRotatePagesDialog* dlg) {
     dlg->cropUiSync = false;
 
     EnableWindow(dlg->hwndPagesEdit, specified);
-    bool valid = true;
-    if (specified) {
-        char pages[256]{};
-        GetWindowTextA(dlg->hwndPagesEdit, pages, dimof(pages) - 1);
-        Vec<int> parsedPages;
-        valid = ParseDeletePages(pages, dlg->pageCount, parsedPages);
-    }
-    float ang = PdfRotateReadAngle(dlg);
-    bool trivial = fabsf(ang) < 0.00001f && fabsf(dlg->previewDeskew) < 0.00001f && !PdfRotateFlipH(dlg) &&
-                   !PdfRotateFlipV(dlg) && !PdfRotateHasManualCrop(dlg);
     EnableWindow(dlg->hwndRotateBtn,
-                 rangeValid && valid && dlg->angleValid && !trivial && PdfRotateSourceIsCurrent(dlg));
+                 rangeValid && dlg->angleValid && PdfRotateHasChanges(dlg, targets) && PdfRotateSourceIsCurrent(dlg));
 }
 
 static void PdfRotateCloseDialog(PdfRotatePagesDialog* dlg) {
@@ -2111,7 +2114,7 @@ struct PdfRotateApplyJob {
     Vec<int> pageNos;
     Vec<RectF> crops;
     ScrollState scroll;
-    float angle = 0;
+    Vec<float> angles;
     bool flipH = false, flipV = false, autoCrop = false, manualCrop = false;
     int changed = 0;
     ~PdfRotateApplyJob() { engine->Release(); }
@@ -2136,6 +2139,8 @@ static void PdfRotateApplyFinished(PdfRotateApplyJob* job) {
         if (dlg) {
             PdfRotatePagesUpdateUi(dlg);
             MessageBoxWarning(job->hwnd, _TRA("Nothing to change."), _TRA("Manually Adjust Pages"));
+        } else {
+            MessageBoxWarning(job->owner, _TRA("Nothing to change."), _TRA("Manually Adjust Pages"));
         }
         dm->RenderVisibleParts();
         return;
@@ -2160,6 +2165,7 @@ static void PdfRotateApplyFinished(PdfRotateApplyJob* job) {
     dm->Relayout(dm->GetZoomVirtual(), dm->GetRotation());
     dm->SetScrollState(job->scroll);
     if (dlg) PdfRotateCloseDialog(dlg);
+    SidebarThumbsOnPageGeometryChanged(win);
     win->RedrawAll(true);
     ToolbarUpdateStateForWindow(win, false);
 }
@@ -2167,12 +2173,64 @@ static void PdfRotateApplyFinished(PdfRotateApplyJob* job) {
 static void PdfRotateApplyWorker(PdfRotateApplyJob* job) {
     if (gRenderCache) gRenderCache->WaitForRenderingComplete(job->dm);
     for (int i = 0; i < job->pageNos.Size(); i++) {
-        if (EngineMupdfAdjustPageView(job->engine, job->pageNos[i], job->angle, job->flipH, job->flipV, job->autoCrop,
-                                      job->manualCrop ? &job->crops[i] : nullptr)) {
+        if (EngineMupdfAdjustPageView(job->engine, job->pageNos[i], job->angles[i], job->flipH, job->flipV,
+                                      job->autoCrop, job->manualCrop ? &job->crops[i] : nullptr)) {
             job->changed++;
         }
     }
     uitask::Post(MkFunc0<PdfRotateApplyJob>(PdfRotateApplyFinished, job), "PdfRotateApplyFinished");
+}
+
+static PdfRotateApplyJob* NewPdfRotateApplyJob(MainWindow* win, WindowTab* tab, DisplayModel* dm) {
+    // Release UI references to page annotations before the engine resets its cache.
+    EndFreeTextInPlaceEditForTab(tab, true);
+    CloseAndDeleteEditAnnotationsWindow(tab);
+    tab->selectedAnnotation = nullptr;
+    tab->didScrollToSelectedAnnotation = false;
+    ClearPdfMarkupOverlays(tab);
+    win->DeleteToolTip();
+
+    auto* job = new PdfRotateApplyJob;
+    job->owner = win->hwndFrame;
+    job->ownerWasEnabled = IsWindowEnabled(job->owner);
+    job->win = win;
+    job->tab = tab;
+    job->dm = dm;
+    job->engine = dm->GetEngine();
+    job->engine->AddRef();
+    job->scroll = dm->GetScrollState();
+    job->wasPaused = dm->pauseRendering;
+    return job;
+}
+
+static void StartPdfRotateApply(PdfRotateApplyJob* job) {
+    job->dm->pauseRendering = true;
+    EnableWindow(job->owner, FALSE);
+    if (job->hwnd) EnableWindow(job->hwnd, FALSE);
+    if (gRenderCache) gRenderCache->CancelRendering(job->dm);
+    HANDLE worker = StartThread(MkFunc0<PdfRotateApplyJob>(PdfRotateApplyWorker, job), "PdfRotateApply");
+    if (worker) {
+        CloseHandle(worker);
+    } else {
+        PdfRotateApplyFinished(job);
+    }
+}
+
+void RotatePdfPagesRight(MainWindow* win, const Vec<int>& selectedPages) {
+    WindowTab* tab = win->CurrentTab();
+    DisplayModel* dm = tab ? tab->AsFixed() : nullptr;
+    if (!dm || !EngineMupdfCanAdjustPageView(dm->GetEngine())) return;
+    Vec<int> pages;
+    for (int pageNo : selectedPages) {
+        if (dm->ValidPageNo(pageNo)) pages.Append(pageNo);
+    }
+    if (pages.IsEmpty() && dm->ValidPageNo(dm->CurrentPageNo())) pages.Append(dm->CurrentPageNo());
+    if (pages.IsEmpty()) return;
+
+    auto* job = NewPdfRotateApplyJob(win, tab, dm);
+    job->pageNos = pages;
+    for (int i = 0; i < pages.Size(); i++) job->angles.Append(90.f);
+    StartPdfRotateApply(job);
 }
 
 static void PdfRotatePagesDoIt(PdfRotatePagesDialog* dlg) {
@@ -2208,12 +2266,10 @@ static void PdfRotatePagesDoIt(PdfRotatePagesDialog* dlg) {
         return;
     }
 
-    float ang = PdfRotateReadAngle(dlg);
     bool flipH = PdfRotateFlipH(dlg);
     bool flipV = PdfRotateFlipV(dlg);
     bool autoCrop = PdfRotateAutoCrop(dlg);
-    if (fabsf(ang) < 0.00001f && fabsf(dlg->previewDeskew) < 0.00001f && !flipH && !flipV &&
-        !PdfRotateHasManualCrop(dlg)) {
+    if (!PdfRotateHasChanges(dlg, pageNos)) {
         MessageBoxWarning(dlg->hwnd, _TRA("Nothing to change."), _TRA("Manually Adjust Pages"));
         return;
     }
@@ -2221,50 +2277,22 @@ static void PdfRotatePagesDoIt(PdfRotatePagesDialog* dlg) {
     MainWindow* win = dlg->win;
     WindowTab* tab = win->CurrentTab();
     DisplayModel* dm = tab ? tab->AsFixed() : nullptr;
-    EngineBase* engine = dm ? dm->GetEngine() : nullptr;
-    if (!engine) {
+    if (!dm || !dm->GetEngine()) {
         return;
     }
 
-    // UI selections and the editor also borrow the page's annotation wrappers.
-    // Commit any in-place text, then release these references before cache reset.
-    EndFreeTextInPlaceEditForTab(tab, true);
-    CloseAndDeleteEditAnnotationsWindow(tab);
-    tab->selectedAnnotation = nullptr;
-    tab->didScrollToSelectedAnnotation = false;
-    ClearPdfMarkupOverlays(tab);
-    win->DeleteToolTip();
-
-    auto* job = new PdfRotateApplyJob;
+    auto* job = NewPdfRotateApplyJob(win, tab, dm);
     job->hwnd = dlg->hwnd;
-    job->owner = win->hwndFrame;
-    job->ownerWasEnabled = IsWindowEnabled(job->owner);
-    job->win = win;
-    job->tab = tab;
-    job->dm = dm;
-    job->engine = engine;
-    engine->AddRef();
     job->pageNos = pageNos;
     job->crops = crops;
-    job->scroll = dm->GetScrollState();
-    job->angle = ang;
+    for (int pageNo : pageNos) job->angles.Append(PdfRotateReadAngle(dlg, pageNo));
     job->flipH = flipH;
     job->flipV = flipV;
     job->autoCrop = autoCrop;
     job->manualCrop = PdfRotateHasManualCrop(dlg);
-    job->wasPaused = dm->pauseRendering;
-    dm->pauseRendering = true;
     dlg->applying = true;
     HwndSetText(dlg->hwndPreviewStatus, _TRA("Applying changes…"));
-    EnableWindow(job->owner, FALSE);
-    EnableWindow(dlg->hwnd, FALSE);
-    if (gRenderCache) gRenderCache->CancelRendering(dm);
-    HANDLE worker = StartThread(MkFunc0<PdfRotateApplyJob>(PdfRotateApplyWorker, job), "PdfRotateApply");
-    if (worker) {
-        CloseHandle(worker);
-    } else {
-        PdfRotateApplyFinished(job);
-    }
+    StartPdfRotateApply(job);
 }
 
 // 96-DPI logical pixels -> this window's DPI. Do not call DpiScale(hwnd): during
@@ -3281,7 +3309,11 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                     if (code == BN_CLICKED) {
                         if (!dlg->angleValid) return 0;
                         int direction = id == idRotateLeft90 ? -90 : id == idRotateRight90 ? 90 : 180;
-                        dlg->adjustment.RotateBy(direction);
+                        auto& pageRotation = dlg->pageRotations[dlg->currentPageNo - 1];
+                        auto adjustment = dlg->adjustment;
+                        adjustment.direction = pageRotation;
+                        adjustment.RotateBy(direction);
+                        pageRotation = adjustment.direction;
                         PdfRotateSetAngle(dlg, dlg->adjustment.deskew, false, true);
                         InvalidateRect(dlg->hwndLeft90, nullptr, FALSE);
                         InvalidateRect(dlg->hwndRight90, nullptr, FALSE);
@@ -3501,6 +3533,7 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
             delete dlg->paintBuffer;
             dlg->paintBuffer = nullptr;
             dlg->cropOverrides.Reset();
+            dlg->pageRotations.Reset();
             return 0;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
@@ -3533,7 +3566,7 @@ static bool gPdfRotatePagesWinClassRegistered = false;
 static void PdfRotatePagesThemeRefreshCb(HWND hwnd, void* ctx);
 
 // compact, one-purpose dialog: apply-to scope, rotation direction, buttons
-void ShowPdfRotatePagesDialog(MainWindow* win) {
+void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
     if (!win || !win->IsDocLoaded()) {
         return;
     }
@@ -3550,6 +3583,15 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
     if (pageCount < 1) {
         return;
     }
+    Vec<int> pages;
+    if (selectedPages) {
+        for (int page : *selectedPages) {
+            if (page >= 1 && page <= pageCount) pages.Append(page);
+        }
+    }
+    pages.SortTyped([](const int* a, const int* b) { return *a - *b; });
+    if (!pages.IsEmpty() && !pages.Contains(currentPageNo)) currentPageNo = pages[0];
+    bool useSpecified = pages.Size() > 1;
     logf("ShowPdfRotatePagesDialog: page %d of %d\n", currentPageNo, pageCount);
 
     if (!gPdfRotatePagesWinClassRegistered) {
@@ -3568,6 +3610,7 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
     PdfRotatePagesDialog* dlg = new PdfRotatePagesDialog();
     dlg->win = win;
     dlg->pageCount = pageCount;
+    for (int i = 0; i < pageCount; i++) dlg->pageRotations.Append(0);
     dlg->currentPageNo = currentPageNo;
     dlg->originalPageNo = currentPageNo;
     dlg->sourceTab = tab;
@@ -3611,7 +3654,7 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
         CreateWindowExW(0, L"BUTTON", curTxt, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, 0, 0,
                         0, 0, hwnd, (HMENU)(INT_PTR)idRotateApplyToCurrent, h, nullptr);
     SendMessageW(dlg->hwndCurrentPage, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    SendMessageW(dlg->hwndCurrentPage, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(dlg->hwndCurrentPage, BM_SETCHECK, useSpecified ? BST_UNCHECKED : BST_CHECKED, 0);
 
     WCHAR* allTxt = ToWStrTemp(str::FormatTemp(_TRA("All Pages (%d)"), dlg->pageCount));
     dlg->hwndAllPages = CreateWindowExW(0, L"BUTTON", allTxt, WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 0, 0, 0, 0,
@@ -3622,10 +3665,12 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
         CreateWindowExW(0, L"BUTTON", _TRW("Specified Pages"), WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 0, 0, 0, 0,
                         hwnd, (HMENU)(INT_PTR)idRotateApplyToSpecified, h, nullptr);
     SendMessageW(dlg->hwndSpecified, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    SendMessageW(dlg->hwndSpecified, BM_SETCHECK, useSpecified ? BST_CHECKED : BST_UNCHECKED, 0);
 
+    const WCHAR* selectedRange = useSpecified ? ToWStrTemp(FormatPageRange(pages)) : L"";
     dlg->hwndPagesEdit =
-        CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0,
-                        0, hwnd, (HMENU)(INT_PTR)idRotatePagesEdit, h, nullptr);
+        CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, selectedRange, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                        0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)idRotatePagesEdit, h, nullptr);
     SendMessageW(dlg->hwndPagesEdit, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
 
     SendMessageW(dlg->hwndPagesEdit, EM_SETCUEBANNER, TRUE, (LPARAM)_TRW("e.g. 2, 5-7, 13-"));
@@ -3827,7 +3872,7 @@ void ShowPdfRotatePagesDialog(MainWindow* win) {
 
     PdfRotateLoadPreview(dlg);
     // Session deskew is part of the pending geometry; load it before deciding
-    // whether Apply is trivial. Specified-page input is initially disabled.
+    // whether Apply is trivial.
     PdfRotatePagesUpdateUi(dlg);
 
     CenterDialog(hwnd, win->hwndFrame);
