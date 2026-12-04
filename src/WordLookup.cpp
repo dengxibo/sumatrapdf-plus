@@ -293,7 +293,7 @@ static HFONT CreateChineseHeadwordFont(HFONT sizeSource) {
         {L"Microsoft YaHei UI", nullptr}, {L"Microsoft YaHei", L"微软雅黑"},
     };
     for (const Face& face : faces) {
-        HFONT font = CreateScaledFontFrom(sizeSource, 124, FW_BOLD, face.request);
+        HFONT font = CreateScaledFontFrom(sizeSource, 126, FW_BOLD, face.request);
         if (font && LookupSelectedFaceIs(font, face.request, face.alt)) {
             return font;
         }
@@ -301,7 +301,7 @@ static HFONT CreateChineseHeadwordFont(HFONT sizeSource) {
             DeleteObject(font);
         }
     }
-    return CreateScaledFontFrom(sizeSource, 124);
+    return CreateScaledFontFrom(sizeSource, 126);
 }
 
 static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
@@ -336,7 +336,7 @@ static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
     }
     HFONT bigger = GetAppBiggerFontForDpi(dpi);
     wnd->chineseHeadwordFont = CreateChineseHeadwordFont(bigger);
-    wnd->headwordFont = CreateScaledFontFrom(bigger, 134, FW_SEMIBOLD);
+    wnd->headwordFont = CreateScaledFontFrom(bigger, 110, FW_SEMIBOLD);
     wnd->headwordFontOwned = wnd->headwordFont && wnd->headwordFont != bigger;
     if (!wnd->headwordFont) {
         wnd->headwordFont = bigger;
@@ -2404,6 +2404,20 @@ bool WordLookupWnd::Create(MainWindow* winIn, const char* word, Point screenPos)
     return true;
 }
 
+// Dictionary English headwords are stored in lowercase. The popup shows the first letter in uppercase.
+static const char* LookupHeadwordTitleTemp(const char* title) {
+    if (str::IsEmpty(title) || IsChineseLookupWord(title)) {
+        return title;
+    }
+    unsigned char c = (unsigned char)title[0];
+    if (c < 'a' || c > 'z') {
+        return title;
+    }
+    char* shown = str::DupTemp(title);
+    shown[0] = (char)(c - 'a' + 'A');
+    return shown;
+}
+
 void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
     ClearLookupFlowHits(flowHits);
     DoubleBuffer buffer(hwnd, ToRect(ps->rcPaint));
@@ -2441,7 +2455,7 @@ void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
     int topRight = right - LookupPx(hwnd, kCloseBtnSz + 14);
     int bottom = card.y + card.dy - padBottom;
     DictSense* sense = CurrentSense(this);
-    const char* title = sense && sense->headword ? sense->headword : queryWord;
+    const char* title = LookupHeadwordTitleTemp(sense && sense->headword ? sense->headword : queryWord);
     HFONT titleFont = LookupTitleFont(this);
     bool audioReady = !isLoading && (IsChineseLookupWord(queryWord) || IsEnglishLookupWord(queryWord) ||
                                      (sense && IsAudioReady(sense)));
