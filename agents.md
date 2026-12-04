@@ -30,6 +30,12 @@ To add a new command:
 - document in docs/md/Commands.md
 - document in docs/md/Version-history.md in **next** section
 
+## Publishing a release
+
+GitHub release notes are bilingual. Chinese comes first under `## 中文`, then the same changes in English under `## English`. Include the upgrade note in both languages: an existing complete install replaces only the EXE; a new install starts from the complete package named in the notes.
+
+`docs/release-notes-X.Y.Z.md` is the text passed to `gh release create` or `gh release edit` with `--notes-file`. In `update-check.txt`, `Notes` stays English and `NotesZh` stays Chinese.
+
 ## Adding a new cmd-line flag
 
 To add a new cmd-line flag:
