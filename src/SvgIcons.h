@@ -48,6 +48,7 @@ enum class TbIcon {
     EbookFontSizeIncrease,
     AnnotText,
     AnnotSquare,
+    AnnotSquareArea,
     AnnotCircle,
     AnnotLine,
     AnnotInk,

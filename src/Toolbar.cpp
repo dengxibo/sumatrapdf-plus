@@ -120,7 +120,7 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {TbIcon::AnnotLine, CmdCreateAnnotLine, _TRN("Line Annotation (Ctrl+click to lock)")},
     {TbIcon::AnnotInk, CmdCreateAnnotInk, _TRN("Ink Annotation (Ctrl+click to lock)")},
     {TbIcon::AnnotCircle, CmdCreateAnnotCircle, _TRN("Circle Annotation (Ctrl+click to lock)")},
-    {TbIcon::AnnotSquare, CmdCreateAnnotSquare, _TRN("Rectangle Annotation (Ctrl+click to lock)")},
+    {TbIcon::AnnotSquareArea, CmdCreateAnnotSquare, _TRN("Rectangle Annotation (Ctrl+click to lock)")},
     {TbIcon::AnnotText, CmdCreateAnnotText, _TRN("Text Annotation (Ctrl+click to lock)")},
     {TbIcon::AnnotFreeText, CmdCreateAnnotFreeText, _TRN("Free Text")},
     {TbIcon::AnnotStamp, CmdCreateAnnotStamp, _TRN("Stamp")},
@@ -2746,21 +2746,32 @@ static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol, 
         hbmp = CreateDIBSection(nullptr, bmi, usage, (void**)&hbmpData, hMap, 0);
     }
 
+    auto blendInk = [fgCol, bgCol](int weight) {
+        auto mix = [weight](int foreground, int background) {
+            return (foreground * weight + background * (100 - weight) + 50) / 100;
+        };
+        return RGB(mix(GetRValue(fgCol), GetRValue(bgCol)), mix(GetGValue(fgCol), GetGValue(bgCol)),
+                   mix(GetBValue(fgCol), GetBValue(bgCol)));
+    };
+    bool darkChrome = ThemeUsesDarkChrome();
     for (int i = 0; i < nIcons; i++) {
-        if (i == (int)TbIcon::EpubParagraphLayout && dx == dy) {
-            // Keep the outline's coverage when the toolbar paints a different button background.
-            bool darkChrome = ThemeUsesDarkChrome();
-            int weight = darkChrome ? 79 : 61;
-            if (disabled && IsCurrentThemeDefault()) {
+        bool paragraphLayout = i == (int)TbIcon::EpubParagraphLayout;
+        bool rectangleArea = i == (int)TbIcon::AnnotSquareArea;
+        // Blend the antialiased edges against the button's actual background.
+        if ((paragraphLayout || rectangleArea) && dx == dy) {
+            int weight = rectangleArea ? 80 : (darkChrome ? 79 : 61);
+            if (paragraphLayout && disabled && IsCurrentThemeDefault()) {
                 weight = 26;
             }
-            auto mix = [weight](int foreground, int background) {
-                return (foreground * weight + background * (100 - weight) + 50) / 100;
-            };
-            COLORREF ink = RGB(mix(GetRValue(fgCol), GetRValue(bgCol)), mix(GetGValue(fgCol), GetGValue(bgCol)),
-                               mix(GetBValue(fgCol), GetBValue(bgCol)));
-            const char* svg = GetSvgIcon(TbIcon::EpubParagraphLayout);
-            if (darkChrome) {
+            COLORREF ink = blendInk(weight);
+            const char* svg = GetSvgIcon((TbIcon)i);
+            if (rectangleArea) {
+                svg = str::ReplaceTemp(svg, R"(stroke-width="1")",
+                                       darkChrome ? R"(stroke-width="1.55")" : R"(stroke-width="0.95")");
+                svg = str::ReplaceTemp(svg, R"(id="inner-outline")",
+                                       disabled ? R"(stroke-opacity="0.70")" : R"(stroke-opacity="0.75")");
+            }
+            if (paragraphLayout && darkChrome) {
                 svg = str::ReplaceTemp(svg, R"(stroke-width="1.1")", R"(stroke-width="1.25")");
                 svg = str::ReplaceTemp(svg, "<path ", R"(<path stroke-width="1.6" )");
             }
