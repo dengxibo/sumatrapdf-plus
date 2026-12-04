@@ -63,19 +63,21 @@ static const char* gIconLayoutFacing =
   <line x1="12" y1="3" x2="12" y2="21" />
 </svg>)";
 
-// Frame matches LayoutFacing. One centered dashed rule, same dash as the previous pair.
+// Frame matches LayoutFacing (same rect, same raster path). Rules are the chosen sample.
 static const char* gIconPdfSplitView =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <rect x="3" y="3" width="18" height="18" rx="2" />
-  <path stroke-width="1.35" stroke-linecap="butt" d="M12 3V5.4M12 6.9V9.3M12 10.8V13.2M12 14.7V17.1M12 18.6V21"/>
+  <path stroke-width="1.35" stroke-linecap="butt" d="M10.7 3V5.4M10.7 6.9V9.3M10.7 10.8V13.2M10.7 14.7V17.1M10.7 18.6V21"/>
+  <path stroke-width="1.35" stroke-linecap="butt" d="M13.3 3V5.4M13.3 6.9V9.3M13.3 10.8V13.2M13.3 14.7V17.1M13.3 18.6V21"/>
 </svg>)";
 
 static const char* gIconStackedSplitView =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <rect x="3" y="3" width="18" height="18" rx="2" />
-  <path stroke-width="1.35" stroke-linecap="butt" d="M3 12H5.4M6.9 12H9.3M10.8 12H13.2M14.7 12H17.1M18.6 12H21"/>
+  <path stroke-width="1.35" stroke-linecap="butt" d="M3 10.7H5.4M6.9 10.7H9.3M10.8 10.7H13.2M14.7 10.7H17.1M18.6 10.7H21"/>
+  <path stroke-width="1.35" stroke-linecap="butt" d="M3 13.3H5.4M6.9 13.3H9.3M10.8 13.3H13.2M14.7 13.3H17.1M18.6 13.3H21"/>
 </svg>)";
 
 // https://github.com/tabler/tabler-icons/blob/master/icons/chevron-left.svg

@@ -2404,20 +2404,6 @@ bool WordLookupWnd::Create(MainWindow* winIn, const char* word, Point screenPos)
     return true;
 }
 
-// Dictionary English headwords are stored in lowercase. The popup shows the first letter in uppercase.
-static const char* LookupHeadwordTitleTemp(const char* title) {
-    if (str::IsEmpty(title) || IsChineseLookupWord(title)) {
-        return title;
-    }
-    unsigned char c = (unsigned char)title[0];
-    if (c < 'a' || c > 'z') {
-        return title;
-    }
-    char* shown = str::DupTemp(title);
-    shown[0] = (char)(c - 'a' + 'A');
-    return shown;
-}
-
 void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
     ClearLookupFlowHits(flowHits);
     DoubleBuffer buffer(hwnd, ToRect(ps->rcPaint));
@@ -2455,7 +2441,7 @@ void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
     int topRight = right - LookupPx(hwnd, kCloseBtnSz + 14);
     int bottom = card.y + card.dy - padBottom;
     DictSense* sense = CurrentSense(this);
-    const char* title = LookupHeadwordTitleTemp(sense && sense->headword ? sense->headword : queryWord);
+    const char* title = sense && sense->headword ? sense->headword : queryWord;
     HFONT titleFont = LookupTitleFont(this);
     bool audioReady = !isLoading && (IsChineseLookupWord(queryWord) || IsEnglishLookupWord(queryWord) ||
                                      (sense && IsAudioReady(sense)));
