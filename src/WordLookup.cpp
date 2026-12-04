@@ -336,7 +336,7 @@ static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
     }
     HFONT bigger = GetAppBiggerFontForDpi(dpi);
     wnd->chineseHeadwordFont = CreateChineseHeadwordFont(bigger);
-    wnd->headwordFont = CreateScaledFontFrom(bigger, 110, FW_SEMIBOLD);
+    wnd->headwordFont = CreateScaledFontFrom(bigger, 109, FW_SEMIBOLD);
     wnd->headwordFontOwned = wnd->headwordFont && wnd->headwordFont != bigger;
     if (!wnd->headwordFont) {
         wnd->headwordFont = bigger;
