@@ -217,7 +217,7 @@ struct Annotations {
     // underline etc.) and Ask AI pops up after selecting text in PDF
     // documents that support annotations. Set to false to disable it
     bool selectionToolbar;
-    // PDF font for new free text: Helv, Cour, or TiRo
+    // font for new free text. A Windows family name, or Helv, Cour, TiRo
     char* freeTextFont;
     // remembered free-text box width in PDF points; 0 keeps the engine
     // default
@@ -432,6 +432,9 @@ struct FileState {
     int epubFirstLineIndent;
     // per-book EPUB text alignment preset
     int epubTextAlignment;
+    // 0 follows saved layout settings, 1 enables enhanced layout, 2 uses
+    // original layout
+    int epubParagraphLayoutMode;
     // if true, the document is displayed right-to-left in facing and book
     // view modes (only used for comic book documents)
     bool displayR2L;
@@ -992,16 +995,16 @@ static const FieldInfo gAnnotationsFields[] = {
     {offsetof(Annotations, underlineColor), SettingType::Color, (intptr_t)"#00ff00", "下划线颜色"},
     {offsetof(Annotations, squigglyColor), SettingType::Color, (intptr_t)"#ff00ff", "波浪线颜色"},
     {offsetof(Annotations, strikeOutColor), SettingType::Color, (intptr_t)"#ff0000", "删除线颜色"},
-    {offsetof(Annotations, freeTextColor), SettingType::Color, (intptr_t)"", "文本批注文字色"},
-    {offsetof(Annotations, freeTextBackgroundColor), SettingType::Color, (intptr_t)"", "文本批注背景色"},
+    {offsetof(Annotations, freeTextColor), SettingType::Color, (intptr_t)"#3f3a36", "文本批注文字色"},
+    {offsetof(Annotations, freeTextBackgroundColor), SettingType::Color, (intptr_t)"#f4efe6", "文本批注背景色"},
     {offsetof(Annotations, freeTextOpacity), SettingType::Int, 100, "批注不透明度 0-100"},
-    {offsetof(Annotations, freeTextSize), SettingType::Int, 21, "文本批注字号"},
-    {offsetof(Annotations, freeTextBorderWidth), SettingType::Int, 1, "批注边框粗细"},
+    {offsetof(Annotations, freeTextSize), SettingType::Int, 14, "文本批注字号"},
+    {offsetof(Annotations, freeTextBorderWidth), SettingType::Int, 0, "批注边框粗细"},
     {offsetof(Annotations, textIconColor), SettingType::Color, (intptr_t)"", "批注图标颜色"},
     {offsetof(Annotations, textIconType), SettingType::String, (intptr_t)"", "批注图标类型"},
     {offsetof(Annotations, defaultAuthor), SettingType::String, (intptr_t)"", "新建注释默认作者"},
     {offsetof(Annotations, selectionToolbar), SettingType::Bool, true, "选中文字后显示划词工具栏"},
-    {offsetof(Annotations, freeTextFont), SettingType::String, (intptr_t)"Helv", "文本批注字体"},
+    {offsetof(Annotations, freeTextFont), SettingType::String, (intptr_t)"Microsoft YaHei UI", "文本批注字体"},
     {offsetof(Annotations, freeTextWidth), SettingType::Int, 0, "文本批注框宽"},
     {offsetof(Annotations, freeTextHeight), SettingType::Int, 0, "文本批注框高"},
     {offsetof(Annotations, freeTextRecentFonts), SettingType::String, (intptr_t)"", "最近使用的文本批注字体"},
@@ -1146,6 +1149,7 @@ static const FieldInfo gFileStateFields[] = {
     {offsetof(FileState, epubLineSpacing), SettingType::Int, 0, nullptr},
     {offsetof(FileState, epubFirstLineIndent), SettingType::Int, 0, nullptr},
     {offsetof(FileState, epubTextAlignment), SettingType::Int, 0, nullptr},
+    {offsetof(FileState, epubParagraphLayoutMode), SettingType::Int, 0, nullptr},
     {offsetof(FileState, displayR2L), SettingType::Bool, false, nullptr},
     {offsetof(FileState, bgCol), SettingType::Color, (intptr_t)"", nullptr},
     {offsetof(FileState, tabCol), SettingType::Color, (intptr_t)"", nullptr},
@@ -1159,12 +1163,12 @@ static const FieldInfo gFileStateFields[] = {
     {offsetof(FileState, tocState), SettingType::IntArray, 0, nullptr},
 };
 static StructInfo gFileStateInfo = {
-    sizeof(FileState), 35, gFileStateFields,
+    sizeof(FileState), 36, gFileStateFields,
     "FilePath\0Favorites\0IsPinned\0IsMissing\0OpenCount\0DecryptionKey\0UseDefaultState\0DisplayMode\0ScrollPos\0PageN"
     "o\0Zoom\0Rotation\0WindowState\0WindowPos\0ShowToc\0SidebarView\0SidebarVisibilityManual\0SidebarDx\0EbookFontSize"
     "\0EbookSinglePageFontSize\0EbookFacingFontSize\0EpubParagraphSpacing\0EpubLineSpacing\0EpubFirstLineIndent\0EpubTe"
-    "xtAlignment\0DisplayR2L\0BgCol\0TabCol\0DisplayFilterBrightness\0DisplayFilterContrast\0DisplayFilterSharpness\0Di"
-    "splayFilterMode\0AutoOcrOn\0ReparseIdx\0TocState"};
+    "xtAlignment\0EpubParagraphLayoutMode\0DisplayR2L\0BgCol\0TabCol\0DisplayFilterBrightness\0DisplayFilterContrast\0D"
+    "isplayFilterSharpness\0DisplayFilterMode\0AutoOcrOn\0ReparseIdx\0TocState"};
 
 static const FieldInfo gPointF_1_Fields[] = {
     {offsetof(PointF, x), SettingType::Float, (intptr_t)"0", nullptr},
@@ -1225,8 +1229,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-125.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-125.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-129.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-129.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},

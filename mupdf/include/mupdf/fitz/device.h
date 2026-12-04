@@ -449,7 +449,9 @@ enum
 	FZ_DONT_INTERPOLATE_IMAGES = 1,
 	FZ_NO_CACHE = 2,
 	FZ_DONT_DECODE_IMAGES = 4,
-	FZ_NO_TILING = 8
+	FZ_NO_TILING = 8,
+	/* Increase the edge contrast of grayscale display text. */
+	FZ_SHARPEN_TEXT = 16
 };
 
 /**

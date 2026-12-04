@@ -27,6 +27,21 @@ struct WindowTab {
     const char* filePath = nullptr;
     MainWindow* win = nullptr;
     DocController* ctrl = nullptr;
+    struct SplitViewState {
+        int primaryPage = 0;
+        double primaryX = 0;
+        double primaryY = 0;
+        int otherPage = 0;
+        double otherX = 0;
+        double otherY = 0;
+        float otherZoom = kInvalidZoom;
+        DisplayMode otherMode = DisplayMode::Automatic;
+        int otherRotation = 0;
+        int firstPaneShare = 500;
+        bool primaryInSecondPane = false;
+        bool stacked = false;
+        bool chmRightActive = false;
+    } splitView;
     // text of win->hwndFrame when the tab is selected
     const char* frameTitle = nullptr;
     // state of the table of contents
@@ -134,6 +149,7 @@ struct WindowTab {
         int pageNo = 0;
         Annotation* annot = nullptr;
         HBITMAP appearanceBitmap = nullptr;
+        Point appearanceOrigin;
         float appearanceZoom = 0.f;
         int appearanceRotation = 0;
     };

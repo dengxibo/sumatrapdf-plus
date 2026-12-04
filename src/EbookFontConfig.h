@@ -68,11 +68,19 @@ bool AdjustEbookFontSize(int direction, const char* filePath);
 // Clears the book override and restores the reading options default.
 bool ResetEbookFontSize(const char* filePath = nullptr);
 
+enum class EpubParagraphLayoutMode {
+    Inherit,
+    Enhanced,
+    Original
+};
+
 struct EpubParagraphLayout {
     int paragraphSpacing = 0;
     int lineSpacing = 0;
     int firstLineIndent = 0;
     int alignment = 0;
+    EpubParagraphLayoutMode mode = EpubParagraphLayoutMode::Inherit;
+    bool HasAdjustments() const { return paragraphSpacing || lineSpacing || firstLineIndent || alignment; }
 };
 EpubParagraphLayout GetEpubParagraphLayout(const char* path);
 void SetEpubParagraphLayout(const char* path, EpubParagraphLayout layout);

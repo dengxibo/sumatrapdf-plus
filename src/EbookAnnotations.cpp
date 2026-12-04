@@ -63,6 +63,7 @@ struct EbookAnnotation {
     COLORREF backgroundColor = 0;
     bool borderColorExplicit = false;
     COLORREF borderColor = RGB(0, 0, 0);
+    bool rectangleOutline = false;
     bool interiorTransparent = true;
     COLORREF interiorColor = 0;
     char* exact = nullptr;
@@ -359,6 +360,10 @@ struct EbookAnnotationsJsonVisitor : json::ValueVisitor {
                 str::Parse(value, "%u", &color);
                 annotation->borderColor = (COLORREF)color;
                 annotation->borderColorExplicit = true;
+            } else if (str::Eq(property, "rectangleOutline")) {
+                int outline = 0;
+                str::Parse(value, "%d", &outline);
+                annotation->rectangleOutline = outline != 0;
             } else if (str::Eq(property, "interiorTransparent")) {
                 int transparent = 1;
                 str::Parse(value, "%d", &transparent);
@@ -667,8 +672,11 @@ static bool PersistEbookAnnotations(EbookAnnotations* annotations) {
                 AppendJsonString(out, annotation->textFont);
             }
         }
-        if (annotation->type == AnnotationType::Highlight) {
+        if (annotation->type == AnnotationType::Highlight || annotation->type == AnnotationType::Square) {
             out.AppendFmt(",\n      \"opacity\": %d", annotation->opacity);
+        }
+        if (IsEbookRectangleOutline(annotation)) {
+            out.Append(",\n      \"rectangleOutline\": 1");
         }
         if (annotation->type == AnnotationType::Line || annotation->type == AnnotationType::Square ||
             annotation->type == AnnotationType::Circle) {
@@ -868,17 +876,25 @@ static int DrawStyleBorderPx(float points) {
     return std::clamp((int)(points + 0.5f), 0, 12);
 }
 
+bool IsEbookRectangleOutline(EbookAnnotation* annotation) {
+    return annotation && annotation->type == AnnotationType::Square && annotation->rectangleOutline;
+}
+
+static AnnotationType EbookDrawStyleType(EbookAnnotation* annotation) {
+    return IsEbookRectangleOutline(annotation) ? AnnotationType::SquareOutline : annotation->type;
+}
+
 int EbookAnnotationCreationBorderWidth(AnnotationType type) {
     AnnotDrawStyle style;
     if (FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleBorder)) {
-        return DrawStyleBorderPx(style.border);
+        return std::max(type == AnnotationType::SquareOutline ? 1 : 0, DrawStyleBorderPx(style.border));
     }
     return 1;
 }
 
 void AdoptEbookDrawStyle(EbookAnnotation* annotation) {
     AnnotDrawStyle style;
-    if (!annotation || !FindAnnotDrawStyle(annotation->type, &style)) {
+    if (!annotation || !FindAnnotDrawStyle(EbookDrawStyleType(annotation), &style)) {
         return;
     }
     AnnotationType type = annotation->type;
@@ -886,12 +902,12 @@ void AdoptEbookDrawStyle(EbookAnnotation* annotation) {
         annotation->color = style.color;
     }
     if (style.flags & kDrawStyleBorder) {
-        annotation->borderWidth = DrawStyleBorderPx(style.border);
+        annotation->borderWidth = EbookAnnotationCreationBorderWidth(style.type);
     }
     if (style.flags & kDrawStyleOpacity) {
         annotation->opacity = std::clamp(style.opacityPercent, 0, 100);
     }
-    if ((style.flags & kDrawStyleInterior) &&
+    if (style.type != AnnotationType::SquareOutline && (style.flags & kDrawStyleInterior) &&
         (type == AnnotationType::Line || type == AnnotationType::Square || type == AnnotationType::Circle)) {
         annotation->interiorTransparent = style.interiorTransparent;
         if (!style.interiorTransparent) {
@@ -934,7 +950,7 @@ void RememberEbookDrawStyle(EbookAnnotation* annotation) {
         return;
     }
     AnnotDrawStyle style{};
-    style.type = annotation->type;
+    style.type = EbookDrawStyleType(annotation);
     if (!IsSpecialColor(annotation->color)) {
         style.color = annotation->color;
         style.flags |= kDrawStyleColor;
@@ -945,12 +961,14 @@ void RememberEbookDrawStyle(EbookAnnotation* annotation) {
         style.border = (float)annotation->borderWidth;
         style.flags |= kDrawStyleBorder;
     }
-    if (annotation->type == AnnotationType::Highlight || annotation->type == AnnotationType::FreeText) {
+    if (annotation->type == AnnotationType::Highlight || annotation->type == AnnotationType::FreeText ||
+        annotation->type == AnnotationType::Square) {
         style.opacityPercent = std::clamp(annotation->opacity, 0, 100);
         style.flags |= kDrawStyleOpacity;
     }
-    if (annotation->type == AnnotationType::Line || annotation->type == AnnotationType::Square ||
-        annotation->type == AnnotationType::Circle) {
+    if (style.type != AnnotationType::SquareOutline &&
+        (annotation->type == AnnotationType::Line || annotation->type == AnnotationType::Square ||
+         annotation->type == AnnotationType::Circle)) {
         style.interiorTransparent = annotation->interiorTransparent;
         style.interior = annotation->interiorColor;
         style.flags |= kDrawStyleInterior;
@@ -990,7 +1008,11 @@ void RememberEbookDrawStyle(EbookAnnotation* annotation) {
 
 static void TakeEbookDrawStyle(EbookAnnotation* annotation) {
     AdoptEbookDrawStyle(annotation);
-    RememberEbookDrawStyle(annotation);
+    // Creating a rectangle should not replace its shared PDF preset with
+    // the integer border width used for ebook annotations.
+    if (annotation->type != AnnotationType::Square) {
+        RememberEbookDrawStyle(annotation);
+    }
 }
 
 static int FindGlyphAtPagePoint(EngineBase* engine, int pageNo, PointF pagePoint);
@@ -1189,6 +1211,10 @@ static bool GetAnchorRangeAtGlyph(EbookAnnotations* annotations, EngineBase* eng
 
 EbookAnnotation* EbookAnnotationsCreateAt(WindowTab* tab, DisplayModel* dm, Point canvasPoint, AnnotationType type,
                                           COLORREF color) {
+    bool outline = type == AnnotationType::SquareOutline;
+    if (outline) {
+        type = AnnotationType::Square;
+    }
     if (!IsEbookPointAnnotationType(type)) {
         return nullptr;
     }
@@ -1221,6 +1247,7 @@ EbookAnnotation* EbookAnnotationsCreateAt(WindowTab* tab, DisplayModel* dm, Poin
     engine->GetTextForPage(pageNo, &textLen, &coords);
     auto annotation = new EbookAnnotation();
     annotation->type = type;
+    annotation->rectangleOutline = outline;
     annotation->chapter = chapter;
     annotation->sourceStart = sourceStart;
     annotation->sourceEnd = sourceEnd;
@@ -1233,12 +1260,12 @@ EbookAnnotation* EbookAnnotationsCreateAt(WindowTab* tab, DisplayModel* dm, Poin
     annotation->width = defaultSize.dx;
     annotation->height = defaultSize.dy;
     if (type == AnnotationType::FreeText) {
-        annotation->note = str::Dup("This is a text...");
+        annotation->note = str::Dup("");
         annotation->textFont = str::Dup(FreeTextPresetFont());
         annotation->textSize = std::max(5, gGlobalPrefs->annotations.freeTextSize);
         annotation->borderWidth = std::max(0, gGlobalPrefs->annotations.freeTextBorderWidth);
         annotation->borderColorExplicit = true;
-        annotation->borderColor = RGB(0, 0, 0);
+        annotation->borderColor = kFreeTextPresetRule;
         auto& background = gGlobalPrefs->annotations.freeTextBackgroundColorParsed;
         if (background.parsedOk) {
             annotation->backgroundTransparent = false;
@@ -1266,7 +1293,8 @@ EbookAnnotation* EbookAnnotationsCreateAt(WindowTab* tab, DisplayModel* dm, Poin
 
 EbookAnnotation* EbookAnnotationsCreateDragShape(WindowTab* tab, DisplayModel* dm, Point canvasStart, Point canvasEnd,
                                                  AnnotationType type) {
-    if (!tab || !dm || !IsEbookPointAnnotationType(type) || type == AnnotationType::Ink) {
+    if (!tab || !dm || (!IsEbookPointAnnotationType(type) && type != AnnotationType::SquareOutline) ||
+        type == AnnotationType::Ink) {
         return nullptr;
     }
     COLORREF color = GetDefaultEbookPointAnnotationColor(type);
@@ -1953,13 +1981,14 @@ time_t EbookAnnotationGetModified(EbookAnnotation* annotation) {
 
 COLORREF GetDefaultEbookPointAnnotationColor(AnnotationType type) {
     if (type == AnnotationType::FreeText) {
-        return RGB(0, 0, 0);
+        auto& ink = gGlobalPrefs->annotations.freeTextColorParsed;
+        return ink.parsedOk ? ink.col : kFreeTextPresetInk;
     }
     if (type == AnnotationType::Caret) {
         return GetDefaultAnnotationColor(AnnotationType::Text);
     }
     if (type == AnnotationType::Stamp || type == AnnotationType::Line || type == AnnotationType::Square ||
-        type == AnnotationType::Circle || type == AnnotationType::Ink) {
+        type == AnnotationType::SquareOutline || type == AnnotationType::Circle || type == AnnotationType::Ink) {
         return RGB(255, 0, 0);
     }
     if (type == AnnotationType::Text) {
@@ -2110,7 +2139,8 @@ bool EbookAnnotationSetColor(WindowTab* tab, EbookAnnotation* annotation, COLORR
 static bool SaveEbookPointProperties(WindowTab* tab, EbookAnnotation* annotation);
 
 bool EbookAnnotationSetOpacity(WindowTab* tab, EbookAnnotation* annotation, int opacity) {
-    if (!annotation || annotation->type != AnnotationType::Highlight) return false;
+    if (!annotation || (annotation->type != AnnotationType::Highlight && annotation->type != AnnotationType::Square))
+        return false;
     annotation->opacity = std::clamp(opacity, 0, 100);
     return SaveEbookPointProperties(tab, annotation);
 }
@@ -2196,7 +2226,7 @@ int EbookAnnotationGetLineEnd(EbookAnnotation* annotation) {
 }
 
 bool EbookAnnotationGetInteriorColor(EbookAnnotation* annotation, COLORREF* colorOut) {
-    if (!annotation || annotation->interiorTransparent) return false;
+    if (!annotation || annotation->interiorTransparent || IsEbookRectangleOutline(annotation)) return false;
     if (colorOut) *colorOut = annotation->interiorColor;
     return true;
 }
@@ -2210,7 +2240,7 @@ static bool SaveEbookPointProperties(WindowTab* tab, EbookAnnotation* annotation
 
 bool EbookAnnotationSetBorderWidth(WindowTab* tab, EbookAnnotation* annotation, int width) {
     if (!annotation) return false;
-    annotation->borderWidth = std::clamp(width, 0, 12);
+    annotation->borderWidth = std::clamp(width, IsEbookRectangleOutline(annotation) ? 1 : 0, 12);
     return SaveEbookPointProperties(tab, annotation);
 }
 
@@ -2222,7 +2252,7 @@ bool EbookAnnotationSetLineEnds(WindowTab* tab, EbookAnnotation* annotation, int
 }
 
 bool EbookAnnotationSetInteriorColor(WindowTab* tab, EbookAnnotation* annotation, bool transparent, COLORREF color) {
-    if (!annotation) return false;
+    if (!annotation || (!transparent && IsEbookRectangleOutline(annotation))) return false;
     annotation->interiorTransparent = transparent;
     annotation->interiorColor = color;
     return SaveEbookPointProperties(tab, annotation);
@@ -2404,6 +2434,10 @@ static COLORREF MapEbookAnnotationColor(COLORREF color) {
         return (u8)(text + (x >> 8));
     };
     return RGB(mapChannel(r, rt, rb), mapChannel(g, gt, gb), mapChannel(b, bt, bb));
+}
+
+COLORREF EbookAnnotationDisplayColor(COLORREF color) {
+    return MapEbookAnnotationColor(color);
 }
 
 static int GetEbookStampIconIndex(EbookAnnotation* annotation) {
@@ -2682,7 +2716,10 @@ static void PaintEbookPointAnnotation(WindowTab* tab, HDC hdc, Rect marker, Eboo
             graphics.DrawRectangle(&border, (float)marker.x + half, (float)marker.y + half,
                                    (float)marker.dx - borderWidth, (float)marker.dy - borderWidth);
         }
-        TempWStr text = ToWStrTemp(str::IsEmpty(annotation->note) ? "This is a text..." : annotation->note);
+        TempWStr text = ToWStrTemp(annotation->note ? annotation->note : "");
+        if (str::IsEmpty(text)) {
+            return;
+        }
         int fontSize = EbookAnnotationGetFreeTextSize(annotation);
         const WCHAR* family = FreeTextWindowsFace(EbookAnnotationGetFreeTextFont(annotation));
         int fontPx = std::max(6, DpiScale(tab->win->hwndFrame, fontSize));
@@ -2918,36 +2955,53 @@ static void PaintEbookPointAnnotation(WindowTab* tab, HDC hdc, Rect marker, Eboo
         return;
     }
     if (type == AnnotationType::Square) {
-        // Match pdf_write_square_appearance(): the rectangle is filled only
-        // when an interior color exists, and the border's center stays inside
-        // the annotation rectangle by half of its stroke width.
+        int opacity = EbookAnnotationGetOpacity(annotation);
+        COLORREF interior = 0;
+        bool filled = EbookAnnotationGetInteriorColor(annotation, &interior);
         float width = (float)DpiScale(tab->win->hwndFrame, 2 * EbookAnnotationGetBorderWidth(annotation));
-        if (width > 0.f) {
-            Gdiplus::Pen squarePen(Gdiplus::Color(255, r, g, b), width);
-            float half = width / 2.f;
-            Gdiplus::RectF square((float)marker.x + half, (float)marker.y + half,
-                                  std::max(1.f, (float)marker.dx - width), std::max(1.f, (float)marker.dy - width));
-            // Same six-unit corner radius as the PDF appearance and drag preview.
-            // EPUB point annotation dimensions use DPI-scaled logical units.
-            float radius =
-                std::min((float)DpiScale(tab->win->hwndFrame, 6), std::min(square.Width, square.Height) / 4.f);
-            float diameter = radius * 2.f;
-            Gdiplus::GraphicsPath outline;
-            outline.AddArc(square.X, square.Y, diameter, diameter, 180.f, 90.f);
-            outline.AddArc(square.GetRight() - diameter, square.Y, diameter, diameter, 270.f, 90.f);
-            outline.AddArc(square.GetRight() - diameter, square.GetBottom() - diameter, diameter, diameter, 0.f, 90.f);
-            outline.AddArc(square.X, square.GetBottom() - diameter, diameter, diameter, 90.f, 90.f);
-            outline.CloseFigure();
-            COLORREF interior = 0;
-            if (EbookAnnotationGetInteriorColor(annotation, &interior)) {
-                interior = MapEbookAnnotationColor(interior);
-                u8 ir, ig, ib;
-                UnpackColor(interior, ir, ig, ib);
-                Gdiplus::SolidBrush fill(Gdiplus::Color(255, ir, ig, ib));
-                graphics.FillPath(&fill, &outline);
-            }
-            graphics.DrawPath(&squarePen, &outline);
+        if (opacity == 0 || (!filled && width <= 0.f)) return;
+
+        float half = width / 2.f;
+        Gdiplus::RectF square((float)marker.x + half, (float)marker.y + half, std::max(1.f, (float)marker.dx - width),
+                              std::max(1.f, (float)marker.dy - width));
+        float radius = std::min((float)DpiScale(tab->win->hwndFrame, 6), std::min(square.Width, square.Height) / 4.f);
+        float diameter = radius * 2.f;
+        Gdiplus::GraphicsPath path;
+        path.AddArc(square.X, square.Y, diameter, diameter, 180.f, 90.f);
+        path.AddArc(square.GetRight() - diameter, square.Y, diameter, diameter, 270.f, 90.f);
+        path.AddArc(square.GetRight() - diameter, square.GetBottom() - diameter, diameter, diameter, 0.f, 90.f);
+        path.AddArc(square.X, square.GetBottom() - diameter, diameter, diameter, 90.f, 90.f);
+        path.CloseFigure();
+
+        interior = MapEbookAnnotationColor(interior);
+        Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(interior), GetGValue(interior), GetBValue(interior)));
+        Gdiplus::Pen border(Gdiplus::Color(255, r, g, b), width > 0.f ? width : 1.f);
+        auto paintShape = [&](Gdiplus::Graphics& target) {
+            if (filled) target.FillPath(&brush, &path);
+            if (width > 0.f) target.DrawPath(&border, &path);
+        };
+        if (opacity == 100) {
+            paintShape(graphics);
+            return;
         }
+        // Blend the complete shape so translucent fill and stroke do not darken at their overlap.
+        Rect layerRect = marker.Intersect(tab->win->canvasRc);
+        if (layerRect.IsEmpty()) return;
+        Gdiplus::Bitmap layer(layerRect.dx, layerRect.dy, PixelFormat32bppPARGB);
+        if (layer.GetLastStatus() != Gdiplus::Ok) return;
+        {
+            Gdiplus::Graphics target(&layer);
+            target.Clear(Gdiplus::Color(0, 0, 0, 0));
+            target.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            target.TranslateTransform((float)-layerRect.x, (float)-layerRect.y);
+            paintShape(target);
+        }
+        Gdiplus::ColorMatrix matrix = {
+            {{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, (float)opacity / 100.f, 0}, {0, 0, 0, 0, 1}}};
+        Gdiplus::ImageAttributes attributes;
+        attributes.SetColorMatrix(&matrix);
+        graphics.DrawImage(&layer, Gdiplus::Rect(layerRect.x, layerRect.y, layerRect.dx, layerRect.dy), 0, 0,
+                           layerRect.dx, layerRect.dy, Gdiplus::UnitPixel, &attributes);
         return;
     }
     if (type == AnnotationType::Circle) {
@@ -3198,7 +3252,8 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
                     continue;
                 }
                 PaintEbookInkStroke(tab, hdc, dm, pageNo, annotation, shift);
-                if (tab->editEbookAnnotsWindow && tab->selectedEbookAnnotation == annotation) {
+                if (tab->editEbookAnnotsWindow && tab->selectedEbookAnnotation == annotation &&
+                    !FreeTextInPlaceEditMatches(nullptr, annotation)) {
                     Rect screenRect = dm->CvtToScreen(pageNo, bounds);
                     screenRect.x += shift.x;
                     screenRect.y += shift.y;
@@ -3216,8 +3271,14 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
                     screenRect.x += shift.x;
                     screenRect.y += shift.y;
                     screenRects.Append(screenRect);
+                    // The editor paints this note itself, in the same colors.
+                    if (annotation->type == AnnotationType::FreeText &&
+                        FreeTextInPlaceEditMatches(nullptr, annotation)) {
+                        continue;
+                    }
                     PaintEbookMarkup(tab, hdc, screenRects, annotation);
-                    if (tab->editEbookAnnotsWindow && tab->selectedEbookAnnotation == annotation) {
+                    if (tab->editEbookAnnotsWindow && tab->selectedEbookAnnotation == annotation &&
+                        !FreeTextInPlaceEditMatches(nullptr, annotation)) {
                         PaintEbookPointAnnotationSelection(hdc, screenRect, annotation->type);
                     }
                 }

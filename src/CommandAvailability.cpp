@@ -199,6 +199,7 @@ static UINT_PTR removeIfAnnotsNotSupported[] = {
     CmdHideAnnotations,
     CmdToggleShowAnnotations,
     CmdAddHandwrittenSignature,
+    CmdCreateAnnotSquareOutline,
     0,
 };
 
@@ -400,6 +401,8 @@ AppCommandCtx NewAppCommandCtx(MainWindow* win, Point cursorPos) {
 }
 
 CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, CommandSurface surface) {
+    if ((cmdId == CmdTogglePdfSplit || cmdId == CmdToggleStackedSplit) && !ctx.isDocLoaded)
+        return CommandVisibility::Disable;
     if (cmdId == CmdTocLocateCurrentChapter) {
         if (CanLocateCurrentTocItem(ctx.win)) {
             return CommandVisibility::Show;
@@ -566,7 +569,9 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         return ctx.hasUnsavedAnnotations ? CommandVisibility::Show : CommandVisibility::Disable;
     }
 
-    if (!ctx.supportsAnnots) {
+    bool ebookRectangle = (cmdId == CmdCreateAnnotSquare || cmdId == CmdCreateAnnotSquareOutline) && ctx.win &&
+                          !ctx.win->isFullScreen && EbookAnnotationsSupported(ctx.win->CurrentTab());
+    if (!ctx.supportsAnnots && !ebookRectangle) {
         if ((cmdId >= (int)CmdCreateAnnotFirst) && (cmdId <= (int)CmdCreateAnnotLast) &&
             !(cmdId == CmdCreateAnnotFreeText && ctx.tab && ctx.win && !ctx.win->isFullScreen &&
               EbookAnnotationsSupported(ctx.tab))) {

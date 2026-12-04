@@ -666,6 +666,62 @@ static bool TestRegionExport(const Flags& flags) {
     return ok;
 }
 
+static bool TestRectangleToolbarIcons(HWND toolbar) {
+    int outline = (int)SendMessageW(toolbar, TB_COMMANDTOINDEX, CmdCreateAnnotSquareOutline, 0);
+    int area = (int)SendMessageW(toolbar, TB_COMMANDTOINDEX, CmdCreateAnnotSquare, 0);
+    TBBUTTON outlineButton{}, areaButton{};
+    if (outline < 0 || area != outline + 1 || !SendMessageW(toolbar, TB_GETBUTTON, outline, (LPARAM)&outlineButton) ||
+        !SendMessageW(toolbar, TB_GETBUTTON, area, (LPARAM)&areaButton)) {
+        return false;
+    }
+    HIMAGELIST normal = (HIMAGELIST)SendMessageW(toolbar, TB_GETIMAGELIST, 0, 0);
+    HIMAGELIST disabled = (HIMAGELIST)SendMessageW(toolbar, TB_GETDISABLEDIMAGELIST, 0, 0);
+    int width = 0, height = 0;
+    if (!normal || !disabled || !ImageList_GetIconSize(normal, &width, &height)) return false;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap = CreateMemoryBitmap(Size(width, height));
+    if (!dc || !bitmap) {
+        if (dc) DeleteDC(dc);
+        DeleteObject(bitmap);
+        return false;
+    }
+    HGDIOBJ previous = SelectObject(dc, bitmap);
+    COLORREF bg = ThemeChromeBackgroundColor();
+    HBRUSH brush = CreateSolidBrush(bg);
+    defer {
+        DeleteObject(brush);
+        SelectObject(dc, previous);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+    };
+    auto contrast = [&](HIMAGELIST icons, int index, bool interior = false) {
+        RECT rect{0, 0, width, height};
+        FillRect(dc, &rect, brush);
+        if (!ImageList_Draw(icons, index, dc, 0, 0, ILD_TRANSPARENT)) return 0;
+        int total = 0;
+        int insetX = interior ? width / 4 : 0;
+        int insetY = interior ? height / 4 : 0;
+        for (int y = insetY; y < height - insetY; ++y) {
+            for (int x = insetX; x < width - insetX; ++x) {
+                COLORREF pixel = GetPixel(dc, x, y);
+                total += abs(GetRValue(pixel) - GetRValue(bg)) + abs(GetGValue(pixel) - GetGValue(bg)) +
+                         abs(GetBValue(pixel) - GetBValue(bg));
+            }
+        }
+        return total;
+    };
+    int normalOutline = contrast(normal, outlineButton.iBitmap);
+    int normalArea = contrast(normal, areaButton.iBitmap);
+    int disabledOutline = contrast(disabled, outlineButton.iBitmap);
+    int disabledArea = contrast(disabled, areaButton.iBitmap);
+    bool distinct = contrast(normal, areaButton.iBitmap, true) > contrast(normal, outlineButton.iBitmap, true) &&
+                    contrast(disabled, areaButton.iBitmap, true) > contrast(disabled, outlineButton.iBitmap, true);
+    bool balanced =
+        !ThemeUsesDarkChrome() || (normalArea * 10 <= normalOutline * 11 && disabledArea * 10 <= disabledOutline * 11);
+    return distinct && balanced && disabledOutline > 0 && disabledArea > 0 && normalOutline > disabledOutline &&
+           normalArea > disabledArea;
+}
+
 static bool TestResponsiveToolbar(const Flags& flags) {
     const char* reportPath = getenv("SUMATRA_TEST_TOOLBAR_OVERFLOW");
     FILE* report = fopen(reportPath, "w");
@@ -692,6 +748,19 @@ static bool TestResponsiveToolbar(const Flags& flags) {
     const char* themes[] = {"Light-Warm", "Light-White", "Dark-Dracula", "Dark-Black"};
     const char* langs[] = {"cn", "tw", "en", "de", "ar"};
     int widths[] = {3200, 1280, 960, 640, 500, 640, 960, 3200};
+    for (const char* theme : themes) {
+        SetTheme(theme);
+        for (int iconSize : {18, 36}) {
+            gGlobalPrefs->toolbarSize = iconSize;
+            ReCreateToolbar(win);
+            ToolbarUpdateStateForWindow(win, true);
+            bool iconsOk = TestRectangleToolbarIcons(win->hwndToolbar);
+            fprintf(report, "theme=%s icon=%d rectangle order and enabled/disabled glyphs: %s\n", theme, iconSize,
+                    iconsOk ? "PASS" : "FAIL");
+            ok = ok && iconsOk;
+        }
+    }
+    fflush(report);
     for (const char* theme : themes) {
         SetTheme(theme);
         for (const char* lang : langs) {
@@ -776,9 +845,9 @@ static bool TestResponsiveToolbar(const Flags& flags) {
     for (int idx : win->toolbarOverflow) {
         TBBUTTON b{};
         SendMessageW(win->hwndToolbar, TB_GETBUTTON, idx, (LPARAM)&b);
-        hiddenPreferenceOk =
-            hiddenPreferenceOk && !((b.idCommand >= CmdCreateAnnotFirst && b.idCommand <= CmdCreateAnnotLast) ||
-                                    b.idCommand == CmdAddHandwrittenSignature);
+        hiddenPreferenceOk = hiddenPreferenceOk &&
+                             !((b.idCommand >= CmdCreateAnnotFirst && b.idCommand <= CmdCreateAnnotLast) ||
+                               b.idCommand == CmdCreateAnnotSquareOutline || b.idCommand == CmdAddHandwrittenSignature);
     }
     ok = ok && hiddenPreferenceOk;
     fprintf(report, "Hidden annotation preference, long custom captions and duplicate command IDs: %s\n",
@@ -1011,7 +1080,109 @@ static bool TestPdfAnnotationGeometry(const Flags& flags) {
         bool valid = shape && fabsf(BorderWidthF(shape) - item.width) < .001f && Opacity(shape) == item.opacity;
         ok = check(valid, "property PDF round trip") && ok;
     }
+    AnnotCreateArgs areaArgs{AnnotationType::Square};
+    AnnotCreateArgs outlineArgs{AnnotationType::SquareOutline};
+    RectF rectangle(40, 40, 70, 35);
+    Annotation* area = EngineMupdfCreateAnnotationInRect(propEngine, pageNo, rectangle, &areaArgs);
+    Annotation* outline = EngineMupdfCreateAnnotationInRect(propEngine, pageNo, rectangle, &outlineArgs);
+    if (!area || !outline) return check(false, "create rectangle tools");
+    SetColor(area, 0xffffff00);
+    SetBorderWidthFloat(area, 1.5f);
+    SetOpacity(area, 64);
+    SetInteriorColor(area, 0xffffff00);
+    RememberPdfDrawStyle(area);
+    SetColor(outline, 0xff00ff00);
+    SetBorderWidthFloat(outline, 3.f);
+    SetOpacity(outline, 204);
+    bool transparent = !SetInteriorColor(outline, 0xffffff00) && !InteriorColor(outline);
+    RememberPdfDrawStyle(outline);
+    auto hasStyle = [](Annotation* annot, PdfColor color, float width, int opacity, PdfColor interior) {
+        return GetColor(annot) == color && fabsf(BorderWidthF(annot) - width) < .001f && Opacity(annot) == opacity &&
+               InteriorColor(annot) == interior;
+    };
+    ApplyRememberedPdfDrawStyle(area);
+    ApplyRememberedPdfDrawStyle(outline);
+    bool independent =
+        transparent && hasStyle(area, 0xffffff00, 1.5f, 64, 0xffffff00) && hasStyle(outline, 0xff00ff00, 3.f, 204, 0);
+    const char* styles = gGlobalPrefs->annotations.lastDrawStyle;
+    independent = independent && str::Find(styles, "Square,") && str::Find(styles, "SquareOutline,");
+    ok = check(independent, "rectangle tool styles are independent") && ok;
+
+    int areaId = EngineMupdfAnnotationId(area);
+    int outlineId = EngineMupdfAnnotationId(outline);
+    TempStr rectanglesPath = path::JoinTemp(dir, "rectangles.pdf");
+    if (!EngineMupdfSaveUpdated(propEngine, rectanglesPath, saveError)) return check(false, "save rectangles");
+    EngineBase* rectangleEngine = CreateEngineFromFile(rectanglesPath, nullptr, true);
+    if (!rectangleEngine) return check(false, "reopen rectangles");
+    defer {
+        SafeEngineRelease(&rectangleEngine);
+    };
+    area = EngineMupdfFindAnnotation(rectangleEngine, pageNo, areaId);
+    outline = EngineMupdfFindAnnotation(rectangleEngine, pageNo, outlineId);
+    bool roundTrip = area && outline && !IsPdfRectangleOutline(area) && IsPdfRectangleOutline(outline) &&
+                     hasStyle(area, 0xffffff00, 1.5f, 64, 0xffffff00) && hasStyle(outline, 0xff00ff00, 3.f, 204, 0);
+    ok = check(roundTrip, "rectangle tool identity and appearance after reopening") && ok;
     check(ok, "Overall");
+    return ok;
+}
+
+static bool TestEbookRectangleTools(MainWindow* win, const char* dir) {
+    WindowTab* tab = win->CurrentTab();
+    DisplayModel* dm = tab->AsFixed();
+    EngineBase* engine = dm->GetEngine();
+    int len = 0;
+    Rect* glyphs = nullptr;
+    engine->GetTextForPage(1, &len, &glyphs);
+    int first = 0;
+    while (glyphs && first < len && glyphs[first].IsEmpty()) ++first;
+    if (!glyphs || first == len) return false;
+    Rect glyph = glyphs[first];
+    Point start = dm->CvtToScreen(1, PointF(glyph.x + glyph.dx / 2.f, glyph.y + glyph.dy / 2.f));
+    Point end{start.x + 100, start.y + 30};
+    EbookAnnotation* area = EbookAnnotationsCreateDragShape(tab, dm, start, end, AnnotationType::Square);
+    EbookAnnotation* outline = EbookAnnotationsCreateDragShape(tab, dm, start, end, AnnotationType::SquareOutline);
+    if (!area || !outline) return false;
+
+    bool ok = EbookAnnotationSetColor(tab, area, RGB(255, 0, 0)) && EbookAnnotationSetBorderWidth(tab, area, 2) &&
+              EbookAnnotationSetOpacity(tab, area, 25) &&
+              EbookAnnotationSetInteriorColor(tab, area, false, RGB(255, 255, 0));
+    RememberEbookDrawStyle(area);
+    ok = EbookAnnotationSetColor(tab, outline, RGB(0, 128, 0)) && EbookAnnotationSetBorderWidth(tab, outline, 3) &&
+         EbookAnnotationSetOpacity(tab, outline, 80) && ok;
+    RememberEbookDrawStyle(outline);
+
+    AnnotDrawStyle areaStyle;
+    AnnotDrawStyle outlineStyle;
+    ok = FindAnnotDrawStyle(AnnotationType::Square, &areaStyle) &&
+         FindAnnotDrawStyle(AnnotationType::SquareOutline, &outlineStyle) && areaStyle.color == RGB(255, 0, 0) &&
+         areaStyle.border == 2 && areaStyle.opacityPercent == 25 && outlineStyle.color == RGB(0, 128, 0) &&
+         outlineStyle.border == 3 && outlineStyle.opacityPercent == 80 && ok;
+
+    ok = EbookAnnotationsRetrySave(tab) && ok;
+    EbookAnnotationsFree(tab->ebookAnnotations);
+    tab->ebookAnnotations = nullptr;
+    Vec<EbookAnnotation*> items;
+    EbookAnnotationsGetAll(tab, items);
+    bool foundArea = false;
+    bool foundOutline = false;
+    for (EbookAnnotation* annotation : items) {
+        if (EbookAnnotationGetType(annotation) != AnnotationType::Square) continue;
+        COLORREF fill = 0;
+        if (IsEbookRectangleOutline(annotation)) {
+            foundOutline |= EbookAnnotationGetColor(annotation) == RGB(0, 128, 0) &&
+                            EbookAnnotationGetBorderWidth(annotation) == 3 &&
+                            EbookAnnotationGetOpacity(annotation) == 80 &&
+                            !EbookAnnotationGetInteriorColor(annotation, &fill);
+        } else {
+            foundArea |= EbookAnnotationGetColor(annotation) == RGB(255, 0, 0) &&
+                         EbookAnnotationGetBorderWidth(annotation) == 2 &&
+                         EbookAnnotationGetOpacity(annotation) == 25 &&
+                         EbookAnnotationGetInteriorColor(annotation, &fill) && fill == RGB(255, 255, 0);
+        }
+    }
+    ok = ok && foundArea && foundOutline;
+    file::WriteFile(path::JoinTemp(dir, "results.txt"),
+                    ok ? "EPUB rectangle styles and sidecar: PASS\n" : "EPUB rectangle styles and sidecar: FAIL\n");
     return ok;
 }
 
@@ -1821,7 +1992,10 @@ void TestRenderPage(const Flags& i) {
         args.showWin = false;
         args.noSavePrefs = true;
         MainWindow* win = LoadDocument(&args);
-        ExitProcess(TestPdfAnnotationAppearance(win, outputDir) ? 0 : 1);
+        if (!win || !win->CurrentTab() || !win->AsFixed()) ExitProcess(1);
+        bool ok = EbookAnnotationsSupported(win->CurrentTab()) ? TestEbookRectangleTools(win, outputDir)
+                                                               : TestPdfAnnotationAppearance(win, outputDir);
+        ExitProcess(ok ? 0 : 1);
     }
     if (getenv("SUMATRA_TEST_PDF_ANNOTATIONS")) {
         ExitProcess(TestPdfAnnotationGeometry(i) ? 0 : 1);
@@ -1876,6 +2050,9 @@ void TestRenderPage(const Flags& i) {
     if (getenv("SUMATRA_TEST_CUSTOM_LIST_UI")) {
         Dialog_Settings(nullptr, gGlobalPrefs);
         ExitProcess(0);
+    }
+    if (getenv("SUMATRA_TEST_SHORTCUT_OPTIONS")) {
+        ExitProcess(TestShortcutOptions() ? 0 : 1);
     }
     if (getenv("SUMATRA_TEST_MESSAGE_BOX")) {
         InitAppMessageBoxTheme();

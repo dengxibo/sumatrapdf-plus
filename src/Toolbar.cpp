@@ -108,29 +108,34 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {TbIcon::LayoutContinuous, CmdZoomFitWidthAndContinuous, _TRN("Fit Width and Show Pages Continuously")},
     {TbIcon::LayoutSinglePage, CmdZoomFitPageAndSinglePage, _TRN("Fit a Single Page")},
     {TbIcon::LayoutFacing, CmdToggleSingleFacing, _TRN("Toggle Single/Double Page View")},
-    {TbIcon::RotateLeft, CmdRotateLeft, _TRN("Rotate &Left")},
-    {TbIcon::RotateRight, CmdRotateRight, _TRN("Rotate &Right")},
+    {TbIcon::PdfSplitView, CmdTogglePdfSplit, _TRN("Split Left and Right")},
+    {TbIcon::StackedSplitView, CmdToggleStackedSplit, _TRN("Split Top and Bottom")},
     {TbIcon::None, 0, nullptr},
     {TbIcon::ZoomIn, CmdZoomIn, _TRN("Zoom In")},
     {TbIcon::ZoomOut, CmdZoomOut, _TRN("Zoom Out")},
+    {TbIcon::RotateLeft, CmdRotateLeft, _TRN("Rotate &Left")},
+    {TbIcon::RotateRight, CmdRotateRight, _TRN("Rotate &Right")},
+    {TbIcon::None, 0, nullptr},
     {TbIcon::EbookFontSizeIncrease, CmdEbookFontSizeIncrease, _TRN("Increase Font Size")},
     {TbIcon::EbookFontSizeDecrease, CmdEbookFontSizeDecrease, _TRN("Decrease Font Size")},
     {TbIcon::EpubParagraphLayout, CmdEpubParagraphLayout, _TRN("Paragraph Layout")},
     {TbIcon::None, 0, nullptr},
-    {TbIcon::AnnotLine, CmdCreateAnnotLine, _TRN("Line Annotation (Ctrl+click to lock)")},
-    {TbIcon::AnnotInk, CmdCreateAnnotInk, _TRN("Ink Annotation (Ctrl+click to lock)")},
-    {TbIcon::AnnotCircle, CmdCreateAnnotCircle, _TRN("Circle Annotation (Ctrl+click to lock)")},
-    {TbIcon::AnnotSquareArea, CmdCreateAnnotSquare, _TRN("Rectangle Annotation (Ctrl+click to lock)")},
-    {TbIcon::AnnotText, CmdCreateAnnotText, _TRN("Text Annotation (Ctrl+click to lock)")},
-    {TbIcon::AnnotFreeText, CmdCreateAnnotFreeText, _TRN("Free Text")},
-    {TbIcon::AnnotStamp, CmdCreateAnnotStamp, _TRN("Stamp")},
+    {TbIcon::ThemeMoon, CmdToggleLightDarkTheme, _TRN("Toggle &Light/Dark Theme")},
+    {TbIcon::DisplayFilter, CmdDisplayFilter, _TRN("Enhance Display")},
+    {TbIcon::DocColorFollowTheme, CmdSetPdfDocumentColorModeBlack,
+     _TRN("Document Color Mode: Match theme (use current theme colors)")},
+    {TbIcon::None, 0, nullptr},
+    {TbIcon::AnnotLine, CmdCreateAnnotLine, _TRN("Line Annotation (Ctrl+click or double-click to lock)")},
+    {TbIcon::AnnotInk, CmdCreateAnnotInk, _TRN("Ink Annotation (Ctrl+click or double-click to lock)")},
+    {TbIcon::AnnotCircle, CmdCreateAnnotCircle, _TRN("Circle Annotation (Ctrl+click or double-click to lock)")},
+    {TbIcon::AnnotSquare, CmdCreateAnnotSquareOutline, _TRN("Rectangle Outline (Ctrl+click or double-click to lock)")},
+    {TbIcon::AnnotSquareArea, CmdCreateAnnotSquare, _TRN("Rectangle Area (Ctrl+click or double-click to lock)")},
+    {TbIcon::AnnotFreeText, CmdCreateAnnotFreeText, _TRN("Free Text (Ctrl+click or double-click to lock)")},
+    {TbIcon::AnnotText, CmdCreateAnnotText, _TRN("Text Annotation (Ctrl+click or double-click to lock)")},
+    {TbIcon::AnnotStamp, CmdCreateAnnotStamp, _TRN("Stamp (Ctrl+click or double-click to lock)")},
     {TbIcon::AnnotSignature, CmdAddHandwrittenSignature, _TRN("Handwritten Signature")},
     {TbIcon::CapturePageRegion, CmdCapturePageRegion, _TRN("Capture Page Region")},
     {TbIcon::None, 0, nullptr},
-    {TbIcon::DisplayFilter, CmdDisplayFilter, _TRN("Enhance Display")},
-    {TbIcon::ThemeMoon, CmdToggleLightDarkTheme, _TRN("Toggle &Light/Dark Theme")},
-    {TbIcon::DocColorFollowTheme, CmdSetPdfDocumentColorModeBlack,
-     _TRN("Document Color Mode: Match theme (use current theme colors)")},
     {TbIcon::Ocr, CmdToggleAutoOcr, _TRN("Auto OCR")},
     {TbIcon::Speak, CmdReadAloud, _TRN("Read Aloud")},
     {TbIcon::Fullscreen, CmdToggleFullscreen, _TRN("Toggle Fullscreen (F11)")},
@@ -183,24 +188,29 @@ static ToolbarButtonInfo& GetToolbarButtonInfoByIdx(int idx) {
     return gCustomButtons[idx - kButtonsCount];
 }
 
+static bool IsToolbarAnnotationCreationCommand(int cmd) {
+    return (cmd >= CmdCreateAnnotFirst && cmd <= CmdCreateAnnotLast) || cmd == CmdCreateAnnotSquareOutline;
+}
+
 static bool ToolbarButtonHiddenByPreference(int idx) {
     int cmd = GetToolbarButtonInfoByIdx(idx).cmdId;
-    return !gGlobalPrefs->showAnnotToolbarButtons && ((cmd >= CmdCreateAnnotFirst && cmd <= CmdCreateAnnotLast) ||
+    return !gGlobalPrefs->showAnnotToolbarButtons && (IsToolbarAnnotationCreationCommand(cmd) ||
                                                       cmd == CmdAddHandwrittenSignature || cmd == CmdCapturePageRegion);
 }
 
-static int ToolbarOverflowPriority(int idx) {
+static int ToolbarOverflowPriority(int idx, bool ebookToolsSupported) {
     int cmd = GetToolbarButtonInfoByIdx(idx).cmdId;
-    if ((cmd >= CmdCreateAnnotFirst && cmd <= CmdCreateAnnotLast) || cmd == CmdAddHandwrittenSignature ||
-        cmd == CmdCapturePageRegion)
+    if (IsToolbarAnnotationCreationCommand(cmd) || cmd == CmdAddHandwrittenSignature || cmd == CmdCapturePageRegion)
         return 0;
     if (cmd == CmdRotateLeft || cmd == CmdRotateRight) return 1;
-    if (cmd == CmdEbookFontSizeIncrease || cmd == CmdEbookFontSizeDecrease || cmd == CmdEpubParagraphLayout) return 2;
+    if (cmd == CmdEbookFontSizeIncrease || cmd == CmdEbookFontSizeDecrease || cmd == CmdEpubParagraphLayout)
+        return ebookToolsSupported ? 2 : -1;
     if (idx >= kButtonsCount) return 4;
     if (cmd == CmdOpenFile || cmd == CmdPrint) return 5;
     if (cmd == CmdNavigateBack || cmd == CmdNavigateForward) return 6;
     if (cmd == CmdZoomIn || cmd == CmdZoomOut || cmd == CmdZoomFitWidthAndContinuous ||
-        cmd == CmdZoomFitPageAndSinglePage || cmd == CmdToggleSingleFacing)
+        cmd == CmdZoomFitPageAndSinglePage || cmd == CmdToggleSingleFacing || cmd == CmdTogglePdfSplit ||
+        cmd == CmdToggleStackedSplit)
         return 7;
     if (cmd == CmdToggleBookmarks) return 8;
     if (cmd == CmdGoToPrevPage || cmd == CmdGoToNextPage) return 9;
@@ -254,14 +264,17 @@ int LayoutToolbarOverflow(MainWindow* win, int buttonsRightLimit, int compactRig
     int more = TotalButtonsCount();
     UpdateToolbarButtonStateByIdx(toolbar, more, true, TBSTATE_HIDDEN);
     NormalizeToolbarSeparators(toolbar);
-    for (int priority = 0; priority <= 10 && ToolbarVisibleRight(toolbar) > buttonsRightLimit; priority++) {
+    WindowTab* tab = win->CurrentTab();
+    bool ebookToolsSupported = SupportsEbookFontSizeChange(tab) || SupportsEpubParagraphLayout(tab);
+    for (int priority = -1; priority <= 10 && ToolbarVisibleRight(toolbar) > buttonsRightLimit; priority++) {
         if (priority == 9) {
             buttonsRightLimit = compactRightLimit;
             if (ToolbarVisibleRight(toolbar) <= buttonsRightLimit) break;
         }
         for (int i = 0; i < TotalButtonsCount(); i++) {
             auto& info = GetToolbarButtonInfoByIdx(i);
-            if (info.cmdId == 0 || ToolbarButtonHiddenByPreference(i) || ToolbarOverflowPriority(i) != priority)
+            if (info.cmdId == 0 || ToolbarButtonHiddenByPreference(i) ||
+                ToolbarOverflowPriority(i, ebookToolsSupported) != priority)
                 continue;
             TBBUTTON b{};
             if (!SendMessageW(toolbar, TB_GETBUTTON, i, (LPARAM)&b) || (b.fsState & TBSTATE_HIDDEN)) continue;
@@ -299,7 +312,7 @@ static int ToolbarOverflowGroup(int cmd) {
     if (cmd == PageInfoId || cmd == CmdGoToPrevPage || cmd == CmdGoToNextPage || cmd == CmdNavigateBack ||
         cmd == CmdNavigateForward)
         return 1;
-    if ((cmd >= CmdCreateAnnotFirst && cmd <= CmdCreateAnnotLast) || cmd == CmdAddHandwrittenSignature) return 3;
+    if (IsToolbarAnnotationCreationCommand(cmd) || cmd == CmdAddHandwrittenSignature) return 3;
     if (cmd == CmdCapturePageRegion) return 3;
     if (cmd == CmdReadAloud || cmd == CmdPauseReadAloud) return 4;
     if (cmd == CmdToggleAutoOcr) return 5;
@@ -350,6 +363,10 @@ static HMENU BuildToolbarOverflowMenu(MainWindow* win) {
             HMENU ocr = BuildOcrToolbarMenu(win);
             if (ocr) AppendMenuW(groups[group], MF_POPUP, (UINT_PTR)ocr, ToWStrTemp(_TRA("OCR options")));
         }
+        if (cmd == CmdEpubParagraphLayout) {
+            auto* options = str::FormatTemp("%s…", _TRA("Paragraph Layout"));
+            AppendMenuW(groups[group], state & ~MF_CHECKED, ToolbarMoreId + 2, ToWStrTemp(options));
+        }
     }
     for (int i = 0; i < dimof(groups); i++)
         if (groups[i]) AppendMenuW(menu, MF_POPUP, (UINT_PTR)groups[i], ToWStrTemp(titles[i]));
@@ -382,6 +399,8 @@ static void ShowToolbarOverflow(MainWindow* win) {
     DestroyMenu(menu);
     if (selected == ToolbarMoreId + 1)
         ShowDetailedSearchWindow(win);
+    else if (selected == ToolbarMoreId + 2)
+        ShowEpubParagraphLayoutMenu(win);
     else if (selected)
         HwndSendCommand(win->hwndFrame, selected);
 }
@@ -671,11 +690,10 @@ static bool IsCmdAvailable(MainWindow* win, int cmdId) {
             return true;
         case CmdEbookFontSizeDecrease:
         case CmdEbookFontSizeIncrease:
+        case CmdEpubParagraphLayout:
             // Keep these buttons in a stable toolbar position. They are disabled
             // (gray) rather than hidden for PDF and other fixed-layout documents.
             return true;
-        case CmdEpubParagraphLayout:
-            return SupportsEpubParagraphLayout(win->CurrentTab());
         case CmdFindFirst:
         case CmdFindNext:
         case CmdFindPrev:
@@ -703,6 +721,7 @@ static bool IsCmdAvailable(MainWindow* win, int cmdId) {
             }
             break;
         case CmdCreateAnnotText:
+        case CmdCreateAnnotSquareOutline:
         case CmdCreateAnnotSquare:
         case CmdCreateAnnotCircle:
         case CmdCreateAnnotLine:
@@ -830,7 +849,8 @@ static TBBUTTON TbButtonFromButtonInfo(const ToolbarButtonInfo& bi, bool noTrans
         bi.cmdId == CmdToggleFullscreen || bi.cmdId == CmdDisplayFilter || bi.cmdId == CmdToggleSingleFacing) {
         b.fsStyle = BTNS_CHECK;
     }
-    if (bi.cmdId == CmdToggleAutoOcr || bi.cmdId == CmdSetPdfDocumentColorModeBlack) {
+    if (bi.cmdId == CmdToggleAutoOcr || bi.cmdId == CmdSetPdfDocumentColorModeBlack ||
+        bi.cmdId == CmdEpubParagraphLayout) {
         b.fsStyle = BTNS_CHECK | BTNS_DROPDOWN;
     }
     if (bi.bmpIndex == TbIcon::Text) {
@@ -916,8 +936,8 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility, boo
         if (setButtonsVisibility && cmdId != WarningMsgId && cmdId != 0) {
             // Document capabilities affect enabled state, not toolbar geometry.
             // Still honor the explicit preference to hide annotation tools.
-            bool annotationTool = (cmdId >= CmdCreateAnnotFirst && cmdId <= CmdCreateAnnotLast) ||
-                                  cmdId == CmdAddHandwrittenSignature || cmdId == CmdCapturePageRegion;
+            bool annotationTool = IsToolbarAnnotationCreationCommand(cmdId) || cmdId == CmdAddHandwrittenSignature ||
+                                  cmdId == CmdCapturePageRegion;
             bool hide = annotationTool && !gGlobalPrefs->showAnnotToolbarButtons;
             UpdateToolbarButtonStateByIdx(hwnd, i, hide, TBSTATE_HIDDEN);
         }
@@ -926,6 +946,7 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility, boo
         }
         bool isEnabled;
         if (pageChangeOnly) {
+            DocController* pageCtrl = GetActivePdfPageController(win);
             // These controls depend only on navigation/session state. Building
             // a menu context here hit-tests links/images and annotations, which
             // can block the animation thread behind PDF page loading/rendering.
@@ -933,16 +954,16 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility, boo
             if (isEnabled) {
                 switch (cmdId) {
                     case CmdGoToPrevPage:
-                        isEnabled = win->ctrl->CurrentPageNo() > 1;
+                        isEnabled = pageCtrl->CurrentPageNo() > 1;
                         break;
                     case CmdGoToNextPage:
-                        isEnabled = win->ctrl->CurrentPageNo() < win->ctrl->PageCount();
+                        isEnabled = pageCtrl->CurrentPageNo() < pageCtrl->PageCount();
                         break;
                     case CmdNavigateBack:
-                        isEnabled = win->ctrl->CanNavigate(-1);
+                        isEnabled = pageCtrl->CanNavigate(-1);
                         break;
                     case CmdNavigateForward:
-                        isEnabled = win->ctrl->CanNavigate(1);
+                        isEnabled = pageCtrl->CanNavigate(1);
                         break;
                     case CmdPauseReadAloud:
                         isEnabled = TtsIsSpeaking() || MediaOverlayIsPlayingInTab(win->CurrentTab()) ||
@@ -954,6 +975,11 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility, boo
             isEnabled = IsCmdAvailable(win, cmdId) && IsCmdEnabled(win, cmdId);
         }
         UpdateToolbarButtonStateByIdx(hwnd, i, isEnabled, TBSTATE_ENABLED);
+        if (cmdId == CmdEpubParagraphLayout) {
+            WindowTab* tab = win->CurrentTab();
+            bool checked = isEnabled && tab && GetEffectiveEbookParagraphLayout(tab->filePath).HasAdjustments();
+            UpdateToolbarButtonStateByIdx(hwnd, i, checked, TBSTATE_CHECKED);
+        }
 
         if (cmdId == CmdReadAloud || cmdId == CmdPauseReadAloud) {
             WindowTab* tab = win->CurrentTab();
@@ -2172,13 +2198,15 @@ void UpdateAnnotToolToolbarButtons(MainWindow* win) {
     SetToolbarButtonCheckedState(win, CmdCreateAnnotFreeText, false);
     SetToolbarButtonCheckedState(win, CmdCreateAnnotText, false);
     SetToolbarButtonCheckedState(win, CmdCreateAnnotSquare, false);
+    SetToolbarButtonCheckedState(win, CmdCreateAnnotSquareOutline, false);
     SetToolbarButtonCheckedState(win, CmdCreateAnnotCircle, false);
     SetToolbarButtonCheckedState(win, CmdCreateAnnotLine, false);
     SetToolbarButtonCheckedState(win, CmdCreateAnnotInk, false);
     SetToolbarButtonCheckedState(win, CmdAddHandwrittenSignature, HandwrittenSignatureIsPlacing(win));
     int active = win->annotCreateToolCmd;
     if (active == CmdCreateAnnotFreeText || active == CmdCreateAnnotText || active == CmdCreateAnnotSquare ||
-        active == CmdCreateAnnotCircle || active == CmdCreateAnnotLine || active == CmdCreateAnnotInk) {
+        active == CmdCreateAnnotSquareOutline || active == CmdCreateAnnotCircle || active == CmdCreateAnnotLine ||
+        active == CmdCreateAnnotInk) {
         SetToolbarButtonCheckedState(win, active, true);
     }
 }
@@ -2190,7 +2218,14 @@ void UpdateToolbarState(MainWindow* win) {
     UpdateDoubleClickWordLookupToolbarButton(win);
     UpdateAutoOcrToolbarButton(win);
     UpdateFullscreenToolbarButton(win);
-    bool doublePage = win->IsDocLoaded() && !IsSingle(win->ctrl->GetDisplayMode());
+    UpdateToolbarViewState(win);
+    SetToolbarButtonCheckedState(win, CmdToggleBookmarks, win->tocVisible);
+}
+
+void UpdateToolbarViewState(MainWindow* win) {
+    DocController* ctrl = GetActivePdfPageController(win);
+    bool loaded = win->IsDocLoaded() && ctrl;
+    bool doublePage = loaded && !IsSingle(ctrl->GetDisplayMode());
     SetToolbarButtonCheckedState(win, CmdToggleSingleFacing, doublePage);
     int layoutButtons[4];
     int nLayoutButtons = GetToolbarButtonsByID(CmdToggleSingleFacing, layoutButtons);
@@ -2202,12 +2237,8 @@ void UpdateToolbarState(MainWindow* win) {
     for (int i = 0; i < nLayoutButtons; i++) {
         SendMessageW(win->hwndToolbar, TB_SETBUTTONINFOW, layoutButtons[i], (LPARAM)&layoutInfo);
     }
-    if (!win->IsDocLoaded()) {
-        return;
-    }
-    HWND hwnd = win->hwndToolbar;
-    DisplayMode dm = win->ctrl->GetDisplayMode();
-    float zoomVirtual = win->ctrl->GetZoomVirtual();
+    DisplayMode dm = loaded ? ctrl->GetDisplayMode() : DisplayMode::Automatic;
+    float zoomVirtual = loaded ? ctrl->GetZoomVirtual() : kInvalidZoom;
     {
         bool isChecked = dm == DisplayMode::Continuous && zoomVirtual == kZoomFitWidth;
         SetToolbarButtonCheckedState(win, CmdZoomFitWidthAndContinuous, isChecked);
@@ -2215,11 +2246,10 @@ void UpdateToolbarState(MainWindow* win) {
     {
         bool isChecked = dm == DisplayMode::SinglePage && zoomVirtual == kZoomFitPage;
         SetToolbarButtonCheckedState(win, CmdZoomFitPageAndSinglePage, isChecked);
-        if (!isChecked) {
+        if (!isChecked && loaded && ctrl == win->ctrl) {
             win->CurrentTab()->prevZoomVirtual = kInvalidZoom;
         }
     }
-    SetToolbarButtonCheckedState(win, CmdToggleBookmarks, win->tocVisible);
 }
 
 #if 0
@@ -2305,8 +2335,9 @@ static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             case VK_RETURN: {
                 char* s = HwndGetTextTemp(win->hwndPageEdit);
                 int newPageNo = atoi(s);
-                if (win->ctrl->ValidPageNo(newPageNo)) {
-                    win->ctrl->GoToPage(newPageNo, true);
+                DocController* ctrl = GetActivePdfPageController(win);
+                if (ctrl->ValidPageNo(newPageNo)) {
+                    ctrl->GoToPage(newPageNo, true);
                     HwndSetFocus(win->hwndFrame);
                 }
                 return 1;
@@ -2320,8 +2351,9 @@ static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 return 1;
         }
     } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
-        if (msg == WM_KILLFOCUS && win->ctrl && win->ctrl->ValidPageNo(win->ctrl->CurrentPageNo())) {
-            HwndSetText(hwnd, str::FormatTemp("%d", win->ctrl->CurrentPageNo()));
+        DocController* ctrl = GetActivePdfPageController(win);
+        if (msg == WM_KILLFOCUS && ctrl && ctrl->ValidPageNo(ctrl->CurrentPageNo())) {
+            HwndSetText(hwnd, str::FormatTemp("%d", ctrl->CurrentPageNo()));
         }
         if (win->hwndPageBg) {
             InvalidateRect(win->hwndPageBg, nullptr, FALSE);
@@ -2404,8 +2436,9 @@ void UpdateToolbarPageText(MainWindow* win, int pageCount, bool updateOnly) {
     if (!str::Eq(HwndGetTextTemp(win->hwndPageTotal), txt)) HwndSetText(win->hwndPageTotal, txt);
 
     if (!HwndIsFocused(win->hwndPageEdit)) {
-        if (win->ctrl && pageCount > 0 && win->ctrl->ValidPageNo(win->ctrl->CurrentPageNo())) {
-            UpdateToolbarCurrentPageText(win, win->ctrl->CurrentPageNo());
+        DocController* ctrl = GetActivePdfPageController(win);
+        if (ctrl && pageCount > 0 && ctrl->ValidPageNo(ctrl->CurrentPageNo())) {
+            UpdateToolbarCurrentPageText(win, ctrl->CurrentPageNo());
         } else if (KeepToolbarLayoutOnHomeTab(win)) {
             if (!str::IsEmpty(HwndGetTextTemp(win->hwndPageEdit))) HwndSetText(win->hwndPageEdit, "");
         }
@@ -2758,6 +2791,7 @@ static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol, 
         bool paragraphLayout = i == (int)TbIcon::EpubParagraphLayout;
         bool rectangleArea = i == (int)TbIcon::AnnotSquareArea;
         // Blend the antialiased edges against the button's actual background.
+        // Split icons stay on the same raster path as LayoutFacing so the frames align.
         if ((paragraphLayout || rectangleArea) && dx == dy) {
             int weight = rectangleArea ? 80 : (darkChrome ? 79 : 61);
             if (paragraphLayout && disabled && IsCurrentThemeDefault()) {
@@ -2796,6 +2830,12 @@ static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol, 
         TempStr fillColRepl = str::JoinTemp("fill=\"", fillCol, "\""); // fill="${col}"
         svgData = str::ReplaceTemp(svgData, "currentColor", strokeCol);
         svgData = str::ReplaceTemp(svgData, R"(fill="none")", fillColRepl);
+        // The rules are thicker than the frame, so on a dark toolbar their solid
+        // cores read brighter. Ease only those strokes toward the chrome color.
+        if (darkChrome && (i == (int)TbIcon::PdfSplitView || i == (int)TbIcon::StackedSplitView)) {
+            svgData =
+                str::ReplaceTemp(svgData, R"(stroke-linecap="butt")", R"(stroke-linecap="butt" stroke-opacity="0.76")");
+        }
         fz_buffer* buf = fz_new_buffer_from_copied_data(ctx, (u8*)svgData, str::Len(svgData));
         fz_image* image = fz_new_image_from_svg(ctx, buf, nullptr, nullptr);
         image->w = dx;

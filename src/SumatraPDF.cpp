@@ -193,6 +193,12 @@ bool gOcrAutoBench = false;
 char* gCopyBenchOutPath = nullptr;
 
 static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sidebarDx = -1);
+static void ClosePdfSplit(MainWindow* win, bool keepActivePosition);
+static void SuspendPdfSplit(MainWindow* win);
+static void RestorePdfSplit(MainWindow* win, WindowTab* tab);
+static void RefreshPdfSplit(MainWindow* win);
+static void UpdatePdfSplitScrollbars(MainWindow* win);
+static void RefreshChmSplitTheme(MainWindow* win);
 static void PaintToolbarContentHairline(MainWindow* win, HDC hdc);
 static Rect GetToolbarContentHairlineRect(MainWindow* win);
 static void SyncSidebarColumnWidth(MainWindow* win);
@@ -1484,6 +1490,7 @@ void ControllerCallbackHandler::CleanUp(DisplayModel* dm) {
 }
 
 void ControllerCallbackHandler::FocusFrame(bool always) {
+    if (always && win->AsChm()) ActivatePrimaryPdfPane(win);
     if (always || !FindMainWindowByHwnd(GetFocus())) {
         HwndSetFocus(win->hwndFrame);
     }
@@ -1648,8 +1655,10 @@ void ControllerCallbackHandler::PageNoChanged(DocController* ctrl, int pageNo) {
             if (engine && pageNo > engine->PageCount()) {
                 pageNo = engine->PageCount();
             }
-            UpdateToolbarCurrentPageText(win, pageNo);
-            ToolbarUpdateStateForWindow(win, false, true);
+            if (GetActivePdfPageController(win) == ctrl) {
+                UpdateToolbarCurrentPageText(win, pageNo);
+                ToolbarUpdateStateForWindow(win, false, true);
+            }
             int totalPages = engine ? engine->PageCount() : win->ctrl->PageCount();
             // A page turn changes the value, not the geometry of the page slot.
             // Reflow can change the total, in which case refresh the full slot.
@@ -1663,7 +1672,7 @@ void ControllerCallbackHandler::PageNoChanged(DocController* ctrl, int pageNo) {
         return;
     }
 
-    UpdateTocSelection(win, pageNo);
+    if (GetActivePdfPageController(win) == ctrl) UpdateTocSelection(win, pageNo);
     win->currPageNo = pageNo;
     OcrScheduleForPage(win, pageNo);
 
@@ -3614,6 +3623,7 @@ void DeleteMainWindow(MainWindow* win) {
         return;
     }
 
+    if (win->hwndPdfSplit) DestroyWindow(win->hwndPdfSplit);
     DeletePropertiesWindow(win->hwndFrame);
     ImageList_Destroy((HIMAGELIST)SendMessageW(win->hwndToolbar, TB_GETIMAGELIST, 0, 0));
     RevokeCanvasDropTarget(win->hwndCanvas);
@@ -4199,6 +4209,7 @@ void UpdateAfterThemeChange() {
 
     // Apply EPUB/CSS updates before chrome work so page rerender can start ASAP.
     for (auto win : gWindows) {
+        RefreshChmSplitTheme(win);
         WindowTab* currentTab = win->CurrentTab();
         for (WindowTab* tab : win->Tabs()) {
             ChmModel* chm = tab->AsChm();
@@ -5637,6 +5648,7 @@ void LoadModelIntoTab(WindowTab* tab) {
     }
 
     MainWindow* win = tab->win;
+    SuspendPdfSplit(win);
     ClosePageImagePreview(win->hwndCanvas);
     WindowTab* prevTab = win->CurrentTab();
     const bool switchingTab = (tab != prevTab);
@@ -5796,6 +5808,7 @@ void LoadModelIntoTab(WindowTab* tab) {
     } else if (win->AsChm()) {
         win->ctrl->GoToPage(win->ctrl->CurrentPageNo(), false);
     }
+    RestorePdfSplit(win, tab);
     tab->canvasRc = win->canvasRc;
 
     win->showSelection = tab->selectionOnPage != nullptr;
@@ -5910,6 +5923,7 @@ void RefreshAnnotationOverlay(MainWindow* win) {
 }
 
 void MainWindowRerender(MainWindow* win, bool includeNonClientArea) {
+    RefreshPdfSplit(win);
     DisplayModel* dm = win->AsFixed();
     if (!dm) {
         return;
@@ -5958,7 +5972,8 @@ static void CachePendingAnnotationPreview(WindowTab* tab, WindowTab::PdfMarkupOv
     }
     entry.appearanceZoom = dm->GetZoomSafe(entry.pageNo);
     entry.appearanceRotation = dm->GetRotation();
-    entry.appearanceBitmap = RenderAnnotationPreviewBitmap(entry.annot, entry.appearanceZoom, entry.appearanceRotation);
+    entry.appearanceBitmap = RenderAnnotationPreviewBitmap(entry.annot, entry.appearanceZoom, entry.appearanceRotation,
+                                                           &entry.appearanceOrigin);
 }
 
 static void AddPdfMarkupOverlay(WindowTab* tab, int pageNo, Annotation* annot) {
@@ -5988,6 +6003,7 @@ void MarkPdfAnnotationStandIn(WindowTab* tab, Annotation* annot) {
 
 // Refresh a page in the background; optionally draw text markup as overlay until tiles catch up.
 void MainWindowRerenderAnnotationChange(MainWindow* win, int pageNo, Annotation* overlayAnnot) {
+    RefreshPdfSplit(win);
     DisplayModel* dm = win->AsFixed();
     WindowTab* tab = win->CurrentTab();
     if (!dm || !tab) {
@@ -6163,7 +6179,7 @@ bool SupportsEpubParagraphLayout(WindowTab* tab) {
             (str::EqI(engine->defaultExt, ".txt") && str::EndsWithI(tab->filePath, ".txt")));
 }
 
-static void ShowEpubParagraphLayoutMenu(MainWindow* win) {
+void ShowEpubParagraphLayoutMenu(MainWindow* win) {
     WindowTab* tab = win->CurrentTab();
     if (!SupportsEpubParagraphLayout(tab) || tab->asyncLoadPending || tab->holdPaintForFontReload) {
         return;
@@ -6229,7 +6245,7 @@ static void ShowEpubParagraphLayoutMenu(MainWindow* win) {
         AppendMenuW(menu, MF_POPUP, (UINT_PTR)submenu, ToWStrTemp(section.name));
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    bool hasOverrides = layout.paragraphSpacing || layout.lineSpacing || layout.firstLineIndent || layout.alignment;
+    bool hasOverrides = layout.HasAdjustments();
     AppendMenuW(menu, MF_STRING | (hasOverrides ? MF_ENABLED : MF_GRAYED), kReset,
                 ToWStrTemp(_TRA("Reset paragraph layout")));
     const TbIcon iconKinds[] = {TbIcon::EpubParagraphSpacing, TbIcon::EpubLineSpacing, TbIcon::EpubFirstLineIndent,
@@ -6283,7 +6299,7 @@ static void ShowEpubParagraphLayoutMenu(MainWindow* win) {
         return;
     }
     if (selected == kReset) {
-        layout = {};
+        layout = {0, 0, 0, 0, layout.mode};
     } else {
         int index = (int)selected - 1;
         const Section& section = sections[index / kSectionCommands];
@@ -6299,6 +6315,24 @@ static void ShowEpubParagraphLayoutMenu(MainWindow* win) {
         }
     }
     SetEpubParagraphLayout(tab->filePath, layout);
+    SetToolbarButtonCheckedState(win, CmdEpubParagraphLayout,
+                                 GetEffectiveEbookParagraphLayout(tab->filePath).HasAdjustments());
+    StartEbookFontAsyncReload(win, tab, CaptureFontReloadScroll(tab), true);
+    SaveSettings();
+}
+
+static void ToggleEpubParagraphLayout(MainWindow* win) {
+    WindowTab* tab = win->CurrentTab();
+    if (!SupportsEpubParagraphLayout(tab)) return;
+    bool enabled = GetEffectiveEbookParagraphLayout(tab->filePath).HasAdjustments();
+    if (tab->asyncLoadPending || tab->holdPaintForFontReload) {
+        SetToolbarButtonCheckedState(win, CmdEpubParagraphLayout, enabled);
+        return;
+    }
+    EpubParagraphLayout layout = GetEpubParagraphLayout(tab->filePath);
+    layout.mode = enabled ? EpubParagraphLayoutMode::Original : EpubParagraphLayoutMode::Enhanced;
+    SetEpubParagraphLayout(tab->filePath, layout);
+    SetToolbarButtonCheckedState(win, CmdEpubParagraphLayout, !enabled);
     StartEbookFontAsyncReload(win, tab, CaptureFontReloadScroll(tab), true);
     SaveSettings();
 }
@@ -6511,6 +6545,7 @@ void UpdateFixedPageScrollbarsVisibility() {
             w->cbHandler->UpdateScrollbars(dm->GetCanvasSize());
         else
             HomePageUpdateScrollbar(w, w->CurrentTab() && w->CurrentTab()->IsAboutTab());
+        UpdatePdfSplitScrollbars(w);
     }
 }
 
@@ -6849,6 +6884,13 @@ static void ShowSaveAnnotationError(ShowErrorData* d, const char* err) {
     ShowSavedAnnotationsFailedNotification(tab->win->hwndCanvas, path, err);
 }
 
+static void PreparePdfAnnotationSave(WindowTab* tab) {
+    ClearPdfAnnotationInteraction(tab);
+    if (DisplayModel* dm = tab->AsFixed()) {
+        gRenderCache->CancelRendering(dm);
+    }
+}
+
 bool SaveAnnotationsToExistingFile(WindowTab* tab) {
     EndFreeTextInPlaceEditForTab(tab, true);
     if (!tab) {
@@ -6872,6 +6914,7 @@ bool SaveAnnotationsToExistingFile(WindowTab* tab) {
     bool hadEditAnnotationsBeforeSave = tab->editAnnotsWindow != nullptr;
     int selectedPage = tab->selectedAnnotation ? tab->selectedAnnotation->pageNo : 0;
     int selectedId = EngineMupdfAnnotationId(tab->selectedAnnotation);
+    PreparePdfAnnotationSave(tab);
     tab->ignoreNextAutoReload = true;
     ShowErrorData data{tab, path};
     auto fn = MkFunc1(ShowSaveAnnotationError, &data);
@@ -6992,7 +7035,7 @@ bool SaveAnnotationsToMaybeNewPdfFile(WindowTab* tab) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
 
     bool ok = AppGetSaveFileNameW(&ofn);
-    if (!ok) {
+    if (!ok || !IsWindowTabValid(tab) || tab->GetEngine() != engine) {
         str::Free(srcFileName);
         return false;
     }
@@ -7008,6 +7051,9 @@ bool SaveAnnotationsToMaybeNewPdfFile(WindowTab* tab) {
     bool ocr = engine->HasUnsavedOcrText();
     bool pdfCh = EngineMupdfHasUnsavedPdfChanges(engine);
     ok = true;
+    if (pdfCh || ocr) {
+        PreparePdfAnnotationSave(tab);
+    }
     if (pdfCh) {
         ok = EngineMupdfSaveUpdated(engine, dstFilePath, fn);
         if (!ok) {
@@ -7052,7 +7098,7 @@ bool SaveAnnotationsToMaybeNewPdfFile(WindowTab* tab) {
     if (hadEditAnnotations) {
         // TODO: improve by remembering which annotation was selected and restoring it after reload
         // could do it by index
-        ShowEditAnnotationsWindow(tab, nullptr);
+        ShowEditAnnotationsWindow(win->CurrentTab(), nullptr);
     }
     return true;
 }
@@ -7403,7 +7449,7 @@ static bool MaybeSaveAnnotations(WindowTab* tab) {
     auto choice = ShouldSaveAnnotationsDialog(win->hwndFrame, path);
     // the dialog pumps messages; during that, the window can be destroyed
     // (e.g. WM_CLOSE from plugin host) which frees win and tab
-    if (!IsMainWindowValid(win)) {
+    if (!IsMainWindowValid(win) || !IsWindowTabValid(tab) || tab->GetEngine() != engine) {
         return true;
     }
     switch (choice) {
@@ -7417,6 +7463,7 @@ static bool MaybeSaveAnnotations(WindowTab* tab) {
             return didSave;
         }
         case SaveChoice::SaveExisting: {
+            PreparePdfAnnotationSave(tab);
             // const char* path = engine->FileName();
             ShowErrorData data{tab, path};
             auto fn = MkFunc1(ShowSaveAnnotationError, &data);
@@ -7488,6 +7535,7 @@ void CloseTab(WindowTab* tab, bool quitIfLast) {
     // The toolbar belongs to the document being closed. Hide it before
     // detaching the controller or removing the tab it references.
     if (closingCurrent) {
+        ClosePdfSplit(win, false);
         HideSelectionToolbar(win);
     }
 
@@ -7990,6 +8038,7 @@ static void SaveCurrentFileAs(MainWindow* win) {
             return;
         }
         char* detail = nullptr;
+        PreparePdfAnnotationSave(win->CurrentTab());
         ok = OcrExportCachedTextPdf(engine, realDstFileName, &detail);
         ocrError.Set(detail);
         errorMsg = (TempStr)ocrError.Get();
@@ -9076,6 +9125,862 @@ static void SetSidebarScrollbarMasksVisible(MainWindow* win, bool visible) {
 
 using LayoutState = MainWindow::LayoutState;
 
+struct PdfSplitView;
+static void SetActivePdfPane(PdfSplitView* split, bool active);
+
+// Page-canvas formats share an engine. CHM panes each host their own browser control.
+struct PdfSplitView final : DocControllerCallback {
+    HWND hwnd = nullptr;
+    MainWindow* owner = nullptr;
+    WindowTab* tab = nullptr;
+    DisplayModel* model = nullptr;
+    ChmModel* chm = nullptr;
+    HWND chmHost = nullptr;
+    DoubleBuffer* paintBuffer = nullptr;
+    DoubleBuffer* lastCompleteFrame = nullptr;
+    OverlayScrollbar* vertical = nullptr;
+    OverlayScrollbar* horizontal = nullptr;
+    int wheelDelta = 0;
+    int firstPaneShare = 500;
+    int pendingFirstPaneShare = 500;
+    int dividerGrabOffset = 0;
+    float previousPresetZoom = kInvalidZoom;
+    DisplayMode previousPresetMode = DisplayMode::Automatic;
+    bool active = false;
+    bool primaryInSecondPane = false;
+    bool stacked = false;
+
+    int Command() const { return stacked ? CmdToggleStackedSplit : CmdTogglePdfSplit; }
+    int Axis(Point pt) const { return stacked ? pt.y : pt.x; }
+    int Extent(Size size) const { return stacked ? size.dy : size.dx; }
+    Rect AlongAxis(Rect rect) const { return stacked ? Rect{rect.y, rect.x, rect.dy, rect.dx} : rect; }
+    Rect ChmHostRect(Size size) const {
+        int gutter = DpiScale(hwnd, 8);
+        Rect rect = AlongAxis({0, 0, size.dx, size.dy});
+        rect.x += gutter;
+        rect.dx = std::max(0, rect.dx - gutter);
+        return AlongAxis(rect);
+    }
+    bool draggingDivider = false;
+
+    DocController* Controller() const { return model ? (DocController*)model : chm; }
+    void Repaint() override { InvalidateRect(hwnd, nullptr, FALSE); }
+    void PageNoChanged(DocController* ctrl, int page) override {
+        HwndSetText(
+            hwnd, str::FormatTemp("%s — %s / %d", _TRA("Split View"), ctrl->GetPageLabeTemp(page), ctrl->PageCount()));
+        Repaint();
+        if (active && IsWindowVisible(hwnd)) {
+            UpdateToolbarCurrentPageText(owner, page);
+            ToolbarUpdateStateForWindow(owner, false, true);
+            UpdateTocSelection(owner, page);
+        }
+    }
+    void ZoomChanged(DocController*, float) override {
+        if (active) UpdateToolbarViewState(owner);
+        Repaint();
+    }
+    bool UsesPageScroll() const {
+        return UsesPageScrollbar(model->GetDisplayMode(), model->GetZoomVirtual(), gGlobalPrefs->scrollbarInSinglePage);
+    }
+    void UpdateScrollbars(Size canvas) override {
+        Rect view = model->GetViewPort();
+        bool show = !ScrollbarsAreHidden() && IsWindowVisible(hwnd);
+        bool byPage = UsesPageScroll();
+        SCROLLINFO vert{sizeof(vert), SIF_RANGE | SIF_PAGE | SIF_POS};
+        vert.nMax = byPage ? model->PageCount() - 1 : canvas.dy - 1;
+        vert.nPage = byPage ? 1 : view.dy;
+        vert.nPos = byPage ? model->CurrentPageNo() - 1 : view.y;
+        SCROLLINFO horz{sizeof(horz), SIF_RANGE | SIF_PAGE | SIF_POS};
+        horz.nMax = canvas.dx - 1;
+        horz.nPage = view.dx;
+        horz.nPos = view.x;
+        OverlayScrollbarSetInfo(vertical, &vert, true);
+        OverlayScrollbarSetInfo(horizontal, &horz, true);
+        OverlayScrollbarShow(vertical, show && vert.nMax >= (int)vert.nPage);
+        OverlayScrollbarShow(horizontal, show && horz.nMax >= (int)horz.nPage);
+        OverlayScrollbarUpdatePos(vertical);
+        OverlayScrollbarUpdatePos(horizontal);
+    }
+    void GotoLink(IPageDestination* dest) override { owner->linkHandler->GotoLink(dest); }
+    void RenderThumbnail(DisplayModel*, Size, const OnBitmapRendered*) override {}
+    void SaveDownload(const char* url, const ByteSlice& data) override {
+        SaveDataToFile(owner->hwndFrame, url::GetFileNameTemp(url), data);
+    }
+    void FocusFrame(bool always) override {
+        if (always) {
+            SetActivePdfPane(this, true);
+            SetFocus(hwnd);
+        }
+    }
+    void RequestRendering(int page, bool prioritize) override {
+        gRenderCache->RequestRendering(model, page, prioritize);
+    }
+    bool IsRenderCached(int page) override {
+        return gRenderCache->Exists(model, page, model->GetRotation(), model->GetZoomSafe(page));
+    }
+    void CleanUp(DisplayModel* dm) override {
+        gRenderCache->CancelRendering(dm);
+        gRenderCache->WaitForRenderingComplete(dm);
+        gRenderCache->FreeForDisplayModel(dm);
+    }
+};
+
+static PdfSplitView* GetPdfSplit(HWND hwnd) {
+    return hwnd ? (PdfSplitView*)GetWindowLongPtrW(hwnd, GWLP_USERDATA) : nullptr;
+}
+
+DisplayModel* GetPdfSplitDisplayModel(MainWindow* win) {
+    auto* split = GetPdfSplit(win->hwndPdfSplit);
+    return split ? split->model : nullptr;
+}
+
+DocController* GetActivePdfPageController(MainWindow* win) {
+    auto* split = GetPdfSplit(win->hwndPdfSplit);
+    return split && split->active && IsWindowVisible(split->hwnd) && split->Controller() ? split->Controller()
+                                                                                         : win->ctrl;
+}
+
+bool IsReadingSplitChecked(MainWindow* win, int command) {
+    auto* split = GetPdfSplit(win->hwndPdfSplit);
+    return split && IsWindowVisible(split->hwnd) && split->Command() == command;
+}
+
+static void SetActivePdfPane(PdfSplitView* split, bool active) {
+    if (!split || !split->Controller() || split->active == active) return;
+    split->active = active;
+    split->Repaint();
+    MainWindow* win = split->owner;
+    if (DocController* ctrl = GetActivePdfPageController(win)) {
+        int page = ctrl->CurrentPageNo();
+        UpdateToolbarCurrentPageText(win, page);
+        UpdateTocSelection(win, page);
+        ToolbarUpdateStateForWindow(win, false, true);
+        UpdateToolbarViewState(win);
+    }
+}
+
+static bool ActivateSplitPageCanvas(PdfSplitView* split) {
+    MainWindow* win = split->owner;
+    WindowTab* tab = win->CurrentTab();
+    DisplayModel* current = win->AsFixed();
+    if (!split->model || !current || !tab || tab->ctrl != current ||
+        current->GetEngine() != split->model->GetEngine()) {
+        return false;
+    }
+    // The normal canvas owns all reader input and asynchronous UI. Move that
+    // canvas to the activated side and park the former view in the other pane.
+    ClosePageImagePreview(win->hwndCanvas);
+    CancelDrag(win);
+    ResetFindUIForTabSwitch(win);
+    StopReadAloudIfSourceTab(tab);
+    DeleteOldSelectionInfo(win, true);
+    if (win->uiaProvider) win->uiaProvider->OnDocumentUnload();
+
+    DisplayModel* next = split->model;
+    split->model = current;
+    current->cb = split;
+    next->cb = win->cbHandler;
+    tab->ctrl = next;
+    win->ctrl = next;
+    if (gMostRecentlyOpenedDoc == current) gMostRecentlyOpenedDoc = next;
+    split->primaryInSecondPane = !split->primaryInSecondPane;
+    split->active = false;
+    delete split->lastCompleteFrame;
+    split->lastCompleteFrame = nullptr;
+    split->PageNoChanged(current, current->CurrentPageNo());
+    RelayoutFrame(win, false);
+    if (win->uiaProvider) win->uiaProvider->OnDocumentLoad(next);
+    win->cbHandler->UpdateScrollbars(next->GetCanvasSize());
+    win->cbHandler->PageNoChanged(next, next->CurrentPageNo());
+    UpdateTocSelection(win, next->CurrentPageNo());
+    UpdateToolbarViewState(win);
+    next->RenderVisibleParts();
+    current->RenderVisibleParts();
+    InvalidateRect(win->hwndCanvas, nullptr, FALSE);
+    split->Repaint();
+    return true;
+}
+
+void ActivatePrimaryPdfPane(MainWindow* win) {
+    SetActivePdfPane(GetPdfSplit(win->hwndPdfSplit), false);
+}
+
+static void UpdatePdfSplitScrollbars(MainWindow* win) {
+    auto* split = GetPdfSplit(win->hwndPdfSplit);
+    if (!split || !split->model) return;
+    OverlayScrollbarSetMode(split->vertical, ScrollbarsOverlayMode());
+    OverlayScrollbarSetMode(split->horizontal, ScrollbarsOverlayMode());
+    split->UpdateScrollbars(split->model->GetCanvasSize());
+}
+
+static void RefreshChmSplitTheme(MainWindow* win) {
+    auto* split = GetPdfSplit(win->hwndPdfSplit);
+    if (split && split->chm && split->chm->UsesNativeHtmlWindow()) {
+        auto* chm = split->chm;
+        Point scroll = chm->GetScrollPosition();
+        chm->ClearUrlDataCache();
+        chm->RestoreSplitPosition(chm->CurrentPageNo(), chm->GetZoomVirtual(), scroll, true);
+    }
+}
+
+static void RefreshPdfSplit(MainWindow* win) {
+    auto* split = GetPdfSplit(win->hwndPdfSplit);
+    if (!split || !split->model) return;
+    DisplayModel* model = split->model;
+    gRenderCache->CancelRendering(model);
+    gRenderCache->KeepForDisplayModel(model, model);
+    model->RenderVisibleParts();
+    OverlayScrollbarRedraw(split->vertical);
+    OverlayScrollbarRedraw(split->horizontal);
+    split->Repaint();
+}
+
+static bool RunPdfSplitCommand(PdfSplitView* split, int cmd) {
+    DisplayModel* dm = split->model;
+    ChmModel* chm = split->chm;
+    DocController* ctrl = split->Controller();
+    if (!ctrl) return false;
+    if (chm) {
+        switch (cmd) {
+            case CmdFindFirst:
+            case CmdFindNext:
+            case CmdFindPrev:
+                chm->FindInCurrentPage();
+                return true;
+            case CmdCopySelection:
+                chm->CopySelection();
+                return true;
+            case CmdSelectAll:
+                chm->SelectAll();
+                return true;
+        }
+    }
+    switch (cmd) {
+        case CmdZoomFitWidthAndContinuous:
+        case CmdZoomFitPageAndSinglePage: {
+            if (!dm) return true;
+            bool continuous = cmd == CmdZoomFitWidthAndContinuous;
+            DisplayMode mode = continuous ? DisplayMode::Continuous : DisplayMode::SinglePage;
+            float zoom = continuous ? kZoomFitWidth : kZoomFitPage;
+            DisplayMode currentMode = dm->GetDisplayMode();
+            float currentZoom = dm->GetZoomVirtual();
+            if (mode == currentMode && zoom == currentZoom) {
+                if (split->previousPresetZoom == kInvalidZoom) return true;
+                mode = split->previousPresetMode;
+                zoom = split->previousPresetZoom;
+                split->previousPresetZoom = kInvalidZoom;
+            } else if (split->previousPresetZoom == kInvalidZoom) {
+                split->previousPresetMode = currentMode;
+                split->previousPresetZoom = currentZoom;
+            }
+            dm->SetDisplayMode(mode);
+            dm->SetZoomVirtual(zoom, nullptr);
+            UpdateToolbarViewState(split->owner);
+            break;
+        }
+        case CmdToggleSingleFacing:
+        case CmdSinglePageView:
+        case CmdFacingView:
+        case CmdBookView: {
+            if (!dm) return true;
+            bool facing = cmd == CmdFacingView || (cmd == CmdToggleSingleFacing && IsSingle(dm->GetDisplayMode()));
+            DisplayMode mode = facing ? DisplayMode::Facing : DisplayMode::SinglePage;
+            if (cmd == CmdBookView) mode = DisplayMode::BookView;
+            split->previousPresetZoom = kInvalidZoom;
+            dm->SetDisplayMode(mode, true);
+            UpdateToolbarViewState(split->owner);
+            break;
+        }
+        case CmdRotateLeft:
+        case CmdRotateRight:
+            if (dm) dm->RotateBy(cmd == CmdRotateLeft ? -90 : 90);
+            break;
+        case CmdGoToNextPage:
+            ctrl->GoToNextPage();
+            break;
+        case CmdGoToPrevPage:
+            ctrl->GoToPrevPage();
+            break;
+        case CmdGoToFirstPage:
+            ctrl->GoToPage(1, true);
+            break;
+        case CmdGoToLastPage:
+            ctrl->GoToPage(ctrl->PageCount(), true);
+            break;
+        case CmdScrollUp:
+            if (dm)
+                dm->ScrollYBy(-40, true);
+            else
+                chm->PassUIMsg(WM_KEYDOWN, VK_UP, 0);
+            break;
+        case CmdScrollDown:
+            if (dm)
+                dm->ScrollYBy(40, true);
+            else
+                chm->PassUIMsg(WM_KEYDOWN, VK_DOWN, 0);
+            break;
+        case CmdScrollLeft:
+            if (dm)
+                dm->ScrollXBy(-40);
+            else
+                chm->PassUIMsg(WM_KEYDOWN, VK_LEFT, 0);
+            break;
+        case CmdScrollRight:
+            if (dm)
+                dm->ScrollXBy(40);
+            else
+                chm->PassUIMsg(WM_KEYDOWN, VK_RIGHT, 0);
+            break;
+        case CmdScrollUpPage:
+            if (dm)
+                dm->ScrollYBy(-ClientRect(split->hwnd).dy, true);
+            else
+                chm->PassUIMsg(WM_KEYDOWN, VK_PRIOR, 0);
+            break;
+        case CmdScrollDownPage:
+            if (dm)
+                dm->ScrollYBy(ClientRect(split->hwnd).dy, true);
+            else
+                chm->PassUIMsg(WM_KEYDOWN, VK_NEXT, 0);
+            break;
+        case CmdZoomIn:
+        case CmdZoomOut:
+            split->previousPresetZoom = kInvalidZoom;
+            ctrl->SetZoomVirtual(ctrl->GetNextZoomStep(cmd == CmdZoomIn ? kZoomMax : kZoomMin), nullptr);
+            break;
+        case CmdZoomFitPage:
+            if (dm) dm->SetZoomVirtual(kZoomFitPage, nullptr);
+            break;
+        case CmdZoomFitWidth:
+            if (dm) dm->SetZoomVirtual(kZoomFitWidth, nullptr);
+            break;
+        case CmdZoomFitContent:
+            if (dm) dm->SetZoomVirtual(kZoomFitContent, nullptr);
+            break;
+        case CmdZoomActualSize:
+            ctrl->SetZoomVirtual(100.f, nullptr);
+            break;
+        case CmdNavigateBack:
+            ctrl->Navigate(-1);
+            break;
+        case CmdNavigateForward:
+            ctrl->Navigate(1);
+            break;
+        case CmdGoToPage: {
+            HWND pane = split->hwnd;
+            TempStr label = ctrl->GetPageLabeTemp(ctrl->CurrentPageNo());
+            AutoFreeStr result =
+                Dialog_GoToPage(split->owner->hwndFrame, label, ctrl->PageCount(), !ctrl->HasPageLabels());
+            if (result && GetPdfSplit(pane) == split) {
+                int page = ctrl->GetPageByLabel(result.Get());
+                if (ctrl->ValidPageNo(page)) ctrl->GoToPage(page, true);
+            }
+            break;
+        }
+        default:
+            return false;
+    }
+    return true;
+}
+
+constexpr UINT_PTR kSplitDividerTimer = 1;
+
+static void TrackSplitDivider(PdfSplitView* split, int clientOffset) {
+    Rect passive = split->AlongAxis(WindowRect(split->hwnd));
+    Rect active = split->AlongAxis(WindowRect(split->owner->hwndCanvas));
+    Rect left = split->primaryInSecondPane ? passive : active;
+    Rect right = split->primaryInSecondPane ? active : passive;
+    int width = right.Right() - left.x;
+    int minimum = DpiScale(split->hwnd, 160);
+    if (width < minimum * 2) return;
+    int leftWidth = limitValue(passive.x + clientOffset - split->dividerGrabOffset - left.x, minimum, width - minimum);
+    split->pendingFirstPaneShare = MulDiv(leftWidth, 1000, width);
+}
+
+static void ResizeSplitPanesDuringDrag(PdfSplitView* split) {
+    if (split->firstPaneShare == split->pendingFirstPaneShare) return;
+    auto* win = split->owner;
+    Rect passive = split->AlongAxis(WindowRect(split->hwnd));
+    Rect active = split->AlongAxis(WindowRect(win->hwndCanvas));
+    Rect left = split->primaryInSecondPane ? passive : active;
+    Rect right = split->primaryInSecondPane ? active : passive;
+    int width = right.Right() - left.x;
+    int minimum = DpiScale(split->hwnd, 160);
+    if (width < minimum * 2) return;
+    split->firstPaneShare = split->pendingFirstPaneShare;
+    int leftWidth = limitValue(MulDiv(width, split->firstPaneShare, 1000), minimum, width - minimum);
+    Rect first = split->AlongAxis({left.x, left.y, leftWidth, left.dy});
+    Rect second = split->AlongAxis({left.x + leftWidth, left.y, width - leftWidth, right.dy});
+    POINT firstOrigin{first.x, first.y};
+    ScreenToClient(win->hwndFrame, &firstOrigin);
+    POINT secondOrigin{second.x, second.y};
+    ScreenToClient(win->hwndFrame, &secondOrigin);
+    DeferWinPosHelper resize;
+    HWND leftHwnd = split->primaryInSecondPane ? split->hwnd : win->hwndCanvas;
+    HWND rightHwnd = split->primaryInSecondPane ? win->hwndCanvas : split->hwnd;
+    resize.MoveWindow(leftHwnd, firstOrigin.x, firstOrigin.y, first.dx, first.dy, TRUE, 0);
+    resize.MoveWindow(rightHwnd, secondOrigin.x, secondOrigin.y, second.dx, second.dy, TRUE, 0);
+    resize.End();
+    UpdateOverlayScrollbarPositions(win);
+}
+
+static bool IsSplitDividerHit(const PdfSplitView* split, int x) {
+    if (x < 0) return false;
+    if (!split->primaryInSecondPane) return x < DpiScale(split->hwnd, 8);
+    return x >= split->Extent(ClientRect(split->hwnd).Size()) - DpiScale(split->hwnd, split->stacked ? 8 : 24);
+}
+
+static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* split = new PdfSplitView;
+        split->owner = (MainWindow*)((CREATESTRUCTW*)lp)->lpCreateParams;
+        split->hwnd = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)split);
+    }
+    auto* split = GetPdfSplit(hwnd);
+    if (!split) return DefWindowProcW(hwnd, msg, wp, lp);
+    DisplayModel* dm = split->model;
+    switch (msg) {
+        case WM_DESTROY:
+            if (split->chm) split->chm->RemoveParentHwnd();
+            break;
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if (split->owner->hwndPdfSplit == hwnd) split->owner->hwndPdfSplit = nullptr;
+            KillTimer(hwnd, kSplitDividerTimer);
+            OverlayScrollbarDestroy(split->vertical);
+            OverlayScrollbarDestroy(split->horizontal);
+            delete split->paintBuffer;
+            delete split->lastCompleteFrame;
+            delete dm;
+            delete split->chm;
+            delete split;
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_SIZE: {
+            Size size = ClientRect(hwnd).Size();
+            if (split->chmHost) {
+                Rect host = split->ChmHostRect(size);
+                MoveWindow(split->chmHost, host.x, host.y, host.dx, host.dy, TRUE);
+            }
+            if (dm && size.dx > 0 && size.dy > 0 && size != dm->totalViewPortSize) {
+                dm->SetViewPortSize(size);
+                split->Repaint();
+            }
+            return 0;
+        }
+        case WM_SETCURSOR: {
+            POINT mouse{};
+            GetCursorPos(&mouse);
+            ScreenToClient(hwnd, &mouse);
+            if (split->draggingDivider || IsSplitDividerHit(split, split->Axis({mouse.x, mouse.y}))) {
+                SetCursor(LoadCursorW(nullptr, split->stacked ? IDC_SIZENS : IDC_SIZEWE));
+                return TRUE;
+            }
+            break;
+        }
+        case WM_LBUTTONDOWN:
+            if (IsSplitDividerHit(split, split->Axis({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}))) {
+                split->draggingDivider = true;
+                int boundary = split->primaryInSecondPane ? split->Extent(ClientRect(hwnd).Size()) : 0;
+                split->dividerGrabOffset = split->Axis({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}) - boundary;
+                split->pendingFirstPaneShare = split->firstPaneShare;
+                SetCapture(hwnd);
+                SetTimer(hwnd, kSplitDividerTimer, 25, nullptr);
+                return 0;
+            }
+            [[fallthrough]];
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN:
+        case WM_CONTEXTMENU:
+            if (dm) {
+                POINT mouse{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                if (msg != WM_CONTEXTMENU) ClientToScreen(hwnd, &mouse);
+                if (ActivateSplitPageCanvas(split)) {
+                    HWND canvas = split->owner->hwndCanvas;
+                    if (msg != WM_CONTEXTMENU) ScreenToClient(canvas, &mouse);
+                    return SendMessageW(canvas, msg, msg == WM_CONTEXTMENU ? (WPARAM)canvas : wp,
+                                        MAKELPARAM(mouse.x, mouse.y));
+                }
+            } else if (msg == WM_LBUTTONDOWN) {
+                SetFocus(hwnd);
+                return 0;
+            }
+            break;
+        case WM_SETFOCUS:
+            if (split->chm) SetActivePdfPane(split, true);
+            return 0;
+        case WM_MOUSEMOVE:
+            if (split->draggingDivider) {
+                TrackSplitDivider(split, split->Axis({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}));
+                return 0;
+            }
+            break;
+        case WM_TIMER:
+            if (wp == kSplitDividerTimer && split->draggingDivider) {
+                ResizeSplitPanesDuringDrag(split);
+                return 0;
+            }
+            break;
+        case WM_LBUTTONUP:
+            if (split->draggingDivider) {
+                TrackSplitDivider(split, split->Axis({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}));
+                ResizeSplitPanesDuringDrag(split);
+                ReleaseCapture();
+            }
+            return 0;
+        case WM_CANCELMODE:
+            if (GetCapture() == hwnd) ReleaseCapture();
+            return 0;
+        case WM_CAPTURECHANGED:
+            KillTimer(hwnd, kSplitDividerTimer);
+            split->draggingDivider = false;
+            return 0;
+        case WM_MOUSEWHEEL:
+            if (split->chm) {
+                SetActivePdfPane(split, true);
+                if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
+                    return RunPdfSplitCommand(split, GET_WHEEL_DELTA_WPARAM(wp) > 0 ? CmdZoomIn : CmdZoomOut);
+                }
+                return split->chm->PassUIMsg(msg, wp, lp);
+            }
+            if (dm) {
+                split->wheelDelta += GET_WHEEL_DELTA_WPARAM(wp);
+                const int steps = split->wheelDelta / WHEEL_DELTA;
+                split->wheelDelta %= WHEEL_DELTA;
+                if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
+                    for (int i = 0; i < abs(steps); i++) RunPdfSplitCommand(split, steps > 0 ? CmdZoomIn : CmdZoomOut);
+                } else if (steps) {
+                    dm->ScrollYBy(-DpiScale(hwnd, 80) * steps, true);
+                }
+            }
+            return 0;
+        case WM_MOUSEHWHEEL:
+            if (split->chm) {
+                SetActivePdfPane(split, true);
+                return split->chm->PassUIMsg(msg, wp, lp);
+            }
+            if (dm) {
+                dm->ScrollXBy(GET_WHEEL_DELTA_WPARAM(wp) / 3);
+            }
+            return 0;
+        case WM_VSCROLL:
+        case WM_HSCROLL: {
+            bool vert = msg == WM_VSCROLL;
+            auto* bar = vert ? split->vertical : split->horizontal;
+            if (!dm || !bar || !IsOverlayScrollbarActive(bar)) return 0;
+            bool byPage = vert && split->UsesPageScroll();
+            SCROLLINFO si{sizeof(si), SIF_ALL};
+            OverlayScrollbarGetInfo(bar, &si);
+            int target = si.nPos;
+            int line = byPage ? 1 : DpiScale(hwnd, 24);
+            switch (LOWORD(wp)) {
+                case SB_LINEUP:
+                    target -= line;
+                    break;
+                case SB_LINEDOWN:
+                    target += line;
+                    break;
+                case SB_PAGEUP:
+                    target -= (int)si.nPage;
+                    break;
+                case SB_PAGEDOWN:
+                    target += (int)si.nPage;
+                    break;
+                case SB_TOP:
+                    target = si.nMin;
+                    break;
+                case SB_BOTTOM:
+                    target = si.nMax;
+                    break;
+                case SB_THUMBTRACK:
+                case SB_THUMBPOSITION:
+                    target = si.nTrackPos;
+                    break;
+                default:
+                    return 0;
+            }
+            target = limitValue(target, si.nMin, std::max(si.nMin, si.nMax - (int)si.nPage + 1));
+            if (byPage) {
+                if (target != si.nPos) dm->GoToPage(target + 1, false);
+            } else if (vert) {
+                dm->ScrollYTo(target);
+            } else {
+                dm->ScrollXTo(target);
+            }
+            return 0;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC target = BeginPaint(hwnd, &ps);
+            Rect screen = ClientRect(hwnd);
+            if (screen.IsEmpty()) {
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            if (!split->chm && (!split->paintBuffer || split->paintBuffer->rect != screen)) {
+                delete split->paintBuffer;
+                split->paintBuffer = new DoubleBuffer(hwnd, screen);
+            }
+            DoubleBuffer* buffer = split->paintBuffer;
+            HDC dc = buffer && buffer->HasBitmap() ? buffer->GetDC() : target;
+            RECT client = ToRECT(screen);
+            ScopedGdiObj<HBRUSH> bg(CreateSolidBrush(ThemeMainWindowBackgroundColor()));
+            FillRect(dc, &client, bg);
+            bool complete = dm != nullptr;
+            bool drewPage = false;
+            if (dm) {
+                COLORREF pageBg;
+                ThemeDocumentColors(pageBg);
+                ScopedGdiObj<HBRUSH> paper(CreateSolidBrush(pageBg));
+                for (int page = dm->visibleScanFrom; page >= 1 && page <= dm->visibleScanTo; ++page) {
+                    auto* info = dm->GetPageInfo(page);
+                    if (!info || info->visibleRatio == 0.f) continue;
+                    drewPage = true;
+                    Rect bounds = info->pageOnScreen.Intersect(screen);
+                    RECT rect = ToRECT(bounds);
+                    FillRect(dc, &rect, paper);
+                    bool stale = false;
+                    if (gRenderCache->Paint(dc, bounds, dm, page, info, &stale) != 0) complete = false;
+                }
+            }
+            if (buffer && buffer->HasBitmap()) {
+                DoubleBuffer* previous = split->lastCompleteFrame;
+                if (!complete && previous && (split->draggingDivider || previous->rect != screen)) {
+                    // Keep the previous page image visible while resized tiles are pending.
+                    StretchBlt(target, 0, 0, screen.dx, screen.dy, previous->GetDC(), 0, 0, previous->rect.dx,
+                               previous->rect.dy, SRCCOPY);
+                } else {
+                    buffer->Flush(target, &ps.rcPaint);
+                    if (complete && drewPage) {
+                        split->lastCompleteFrame = buffer;
+                        split->paintBuffer = previous;
+                    }
+                }
+            }
+            RECT divider = client;
+            if (split->stacked) {
+                if (split->primaryInSecondPane)
+                    divider.top = divider.bottom - 1;
+                else
+                    divider.bottom = 1;
+            } else if (split->primaryInSecondPane)
+                divider.left = divider.right - 1;
+            else
+                divider.right = 1;
+            ScopedGdiObj<HBRUSH> line(CreateSolidBrush(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal)));
+            FillRect(target, &divider, line);
+            if (split->active || split->primaryInSecondPane) {
+                if (split->stacked)
+                    divider.right = std::min(divider.right, (LONG)DpiScale(hwnd, 24));
+                else
+                    divider.bottom = std::min(divider.bottom, (LONG)DpiScale(hwnd, 24));
+                ScopedGdiObj<HBRUSH> focus(CreateSolidBrush(ThemeSidebarSeparatorColor(SidebarSeparatorState::Active)));
+                FillRect(target, &divider, focus);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void ClosePdfSplit(MainWindow* win, bool keepActivePosition) {
+    HWND pane = win->hwndPdfSplit;
+    if (!pane) return;
+    auto* split = GetPdfSplit(pane);
+    DisplayModel* primary = win->AsFixed();
+    ChmModel* primaryChm = win->AsChm();
+    bool transfer = keepActivePosition && split && split->active && IsWindowVisible(pane);
+    bool transferChm = transfer && primaryChm && split->chm;
+    bool transferPage = transfer && primary && split->model;
+    ScrollState scroll{};
+    Point chmScroll{};
+    int chmPage = 0;
+    int rotation = 0;
+    DisplayMode mode = DisplayMode::Automatic;
+    float zoom = 0.f;
+    if (transferPage) {
+        scroll = split->model->GetScrollState();
+        zoom = split->model->GetZoomVirtual();
+        mode = split->model->GetDisplayMode();
+        rotation = split->model->GetRotation();
+    } else if (transferChm) {
+        chmPage = split->chm->CurrentPageNo();
+        chmScroll = split->chm->GetScrollPosition();
+        zoom = split->chm->GetZoomVirtual();
+    }
+    if (transferPage || transferChm) {
+        SetFocus(win->hwndFrame);
+    }
+    int command = split ? split->Command() : CmdTogglePdfSplit;
+    DestroyWindow(pane);
+    SetToolbarButtonCheckedState(win, command, false);
+    RelayoutFrame(win, false);
+    if (transferPage) {
+        primary->SetDisplayMode(mode);
+        if (rotation != primary->GetRotation()) primary->Relayout(zoom, rotation);
+        primary->SetZoomVirtual(zoom, nullptr);
+        primary->SetScrollState(scroll);
+    } else if (transferChm) {
+        primaryChm->RestoreSplitPosition(chmPage, zoom, chmScroll, false);
+    }
+    if (win->ctrl) UpdateToolbarCurrentPageText(win, win->ctrl->CurrentPageNo());
+    UpdateToolbarViewState(win);
+}
+
+static void SuspendPdfSplit(MainWindow* win) {
+    auto* split = GetPdfSplit(win->hwndPdfSplit);
+    if (!split) return;
+    // The tab strip can select the next tab and clear win->ctrl before this call.
+    WindowTab* tab = split->tab;
+    if (IsWindowTabValid(tab) && split->Controller()) {
+        auto& state = tab->splitView;
+        state.firstPaneShare = split->firstPaneShare;
+        state.stacked = split->stacked;
+        state.primaryInSecondPane = split->primaryInSecondPane;
+        state.chmRightActive = split->active;
+        state.otherZoom = split->Controller()->GetZoomVirtual();
+        if (auto* primary = tab->AsFixed(); primary && split->model) {
+            ScrollState a = primary->GetScrollState();
+            ScrollState b = split->model->GetScrollState();
+            state.primaryPage = a.page;
+            state.primaryX = a.x;
+            state.primaryY = a.y;
+            state.otherPage = b.page;
+            state.otherX = b.x;
+            state.otherY = b.y;
+            state.otherMode = split->model->GetDisplayMode();
+            state.otherRotation = split->model->GetRotation();
+        } else if (auto* chm = tab->AsChm(); chm && split->chm) {
+            Point a = chm->GetScrollPosition();
+            Point b = split->chm->GetScrollPosition();
+            state.primaryPage = chm->CurrentPageNo();
+            state.primaryX = a.x;
+            state.primaryY = a.y;
+            state.otherPage = split->chm->CurrentPageNo();
+            state.otherX = b.x;
+            state.otherY = b.y;
+        }
+    }
+    ClosePdfSplit(win, false);
+}
+
+static void OpenPdfSplit(MainWindow* win, const WindowTab::SplitViewState* restore, bool stacked) {
+    auto* primary = win->AsFixed();
+    auto* chm = win->AsChm();
+    if ((!primary && !chm) || win->presentation) return;
+    static const WCHAR* className = L"SumatraPdfSplitView";
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = PdfSplitWndProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = className;
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+    Rect canvas = ClientRect(win->hwndCanvas);
+    if ((stacked ? canvas.dy : canvas.dx) < DpiScale(win->hwndFrame, 320) || canvas.IsEmpty()) return;
+    HWND pane = CreateWindowExW(0, className, L"", WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0,
+                                stacked ? canvas.dx : canvas.dx / 2, stacked ? canvas.dy / 2 : canvas.dy,
+                                win->hwndFrame, nullptr, instance, win);
+    if (!pane) return;
+    auto* split = GetPdfSplit(pane);
+    split->tab = win->CurrentTab();
+    split->stacked = stacked;
+    if (restore) {
+        split->firstPaneShare = restore->firstPaneShare;
+        split->pendingFirstPaneShare = restore->firstPaneShare;
+        split->primaryInSecondPane = primary && restore->primaryInSecondPane;
+    }
+    if (chm) {
+        Point scroll = chm->GetScrollPosition();
+        split->chm = ChmModel::Create(chm->GetFilePath(), split);
+        Rect host = split->ChmHostRect(ClientRect(pane).Size());
+        split->chmHost = CreateWindowExW(0, L"Static", nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, host.x, host.y,
+                                         host.dx, host.dy, pane, nullptr, instance, nullptr);
+        if (!split->chm || !split->chmHost || !split->chm->SetParentHwnd(split->chmHost)) {
+            DestroyWindow(pane);
+            return;
+        }
+        win->hwndPdfSplit = pane;
+        RelayoutFrame(win, false);
+        if (restore) {
+            chm->RestoreSplitPosition(restore->primaryPage, chm->GetZoomVirtual(),
+                                      {(int)restore->primaryX, (int)restore->primaryY}, true);
+            SetActivePdfPane(split, restore->chmRightActive);
+            split->chm->RestoreSplitPosition(restore->otherPage, restore->otherZoom,
+                                             {(int)restore->otherX, (int)restore->otherY}, true);
+        } else {
+            split->chm->RestoreSplitPosition(chm->CurrentPageNo(), chm->GetZoomVirtual(), scroll, true);
+        }
+        return;
+    }
+    ScrollState scroll = primary->GetScrollState();
+    if (restore && primary->ValidPageNo(restore->primaryPage))
+        scroll = ScrollState(restore->primaryPage, restore->primaryX, restore->primaryY);
+    float zoom = primary->GetZoomVirtual();
+    split->vertical = OverlayScrollbarCreate(pane, OverlayScrollbar::Type::Vert, ScrollbarsOverlayMode());
+    split->horizontal = OverlayScrollbarCreate(pane, OverlayScrollbar::Type::Horz, ScrollbarsOverlayMode());
+    win->hwndPdfSplit = pane;
+    // Lay out both windows before deriving any page coordinates for the new pane.
+    RelayoutFrame(win, false);
+    Size size = ClientRect(pane).Size();
+    EngineBase* engine = primary->GetEngine();
+    engine->AddRef();
+    split->model = new DisplayModel(engine, split);
+    auto* secondary = split->model;
+    ScrollState otherScroll = scroll;
+    otherScroll.x = -1;
+    DisplayMode mode = primary->GetDisplayMode();
+    int rotation = primary->GetRotation();
+    if (restore) {
+        otherScroll =
+            ScrollState(std::clamp(restore->otherPage, 1, engine->PageCount()), restore->otherX, restore->otherY);
+        mode = restore->otherMode;
+        rotation = restore->otherRotation;
+        if (IsValidZoom(restore->otherZoom)) zoom = restore->otherZoom;
+    }
+    secondary->SetInitialViewSettings(mode, otherScroll.page, size, DpiGetForHwnd(pane));
+    secondary->Relayout(zoom, rotation);
+    if (!restore) {
+        if (auto* page = secondary->GetPageInfo(otherScroll.page); page && page->pos.dx > size.dx)
+            secondary->Relayout(kZoomFitWidth, rotation);
+    }
+    secondary->SetScrollState(otherScroll);
+    secondary->RenderVisibleParts();
+    split->Repaint();
+    primary->SetScrollState(scroll);
+    UpdateToolbarCurrentPageText(win, primary->CurrentPageNo());
+}
+
+static void RestorePdfSplit(MainWindow* win, WindowTab* tab) {
+    if (win->hwndPdfSplit || win->ctrl != tab->ctrl || !tab->splitView.otherPage) return;
+    OpenPdfSplit(win, &tab->splitView, tab->splitView.stacked);
+    if (win->hwndPdfSplit) tab->splitView = {};
+}
+
+static void TogglePdfSplit(MainWindow* win, bool stacked) {
+    if (auto* split = GetPdfSplit(win->hwndPdfSplit)) {
+        if (split->stacked == stacked) {
+            ClosePdfSplit(win, true);
+        } else {
+            split->stacked = stacked;
+            RelayoutFrame(win, false);
+        }
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    if (tab && tab->splitView.otherPage) {
+        tab->splitView.stacked = stacked;
+        RestorePdfSplit(win, tab);
+    } else {
+        OpenPdfSplit(win, nullptr, stacked);
+    }
+}
+
 static bool IsLayoutStateEq(LayoutState* s1, LayoutState* s2) {
     return s1->rc == s2->rc && s1->presentation == s2->presentation && s1->tabsInTitlebar == s2->tabsInTitlebar &&
            s1->isFullScreen == s2->isFullScreen && s1->tabsVisible == s2->tabsVisible &&
@@ -9127,6 +10032,10 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
 
     if (PM_BLACK_SCREEN == win->presentation || PM_WHITE_SCREEN == win->presentation) {
         // make the black/white canvas cover the entire window
+        if (win->hwndPdfSplit) {
+            ShowWindow(win->hwndPdfSplit, SW_HIDE);
+            SetToolbarButtonCheckedState(win, GetPdfSplit(win->hwndPdfSplit)->Command(), false);
+        }
         MoveWindow(win->hwndCanvas, rc);
         return;
     }
@@ -9300,9 +10209,35 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
 
     // Copy the page. Dropping those bits is what opens a black band on the
     // canvas side while the sidebar grows to the right.
+    HWND split = win->hwndPdfSplit;
+    auto* splitView = GetPdfSplit(split);
+    bool showSplit = splitView && !win->presentation && splitView->Extent(rc.Size()) >= DpiScale(win->hwndFrame, 320);
+    if (split) {
+        if (showSplit) {
+            int minimum = DpiScale(win->hwndFrame, 160);
+            Rect first = splitView->AlongAxis(rc);
+            Rect second = first;
+            first.dx = limitValue(MulDiv(first.dx, splitView->firstPaneShare, 1000), minimum, first.dx - minimum);
+            second.x += first.dx;
+            second.dx -= first.dx;
+            bool swapped = splitView->primaryInSecondPane;
+            dh.MoveWindow(split, splitView->AlongAxis(swapped ? first : second), livePosFlags | SWP_NOCOPYBITS);
+            rc = splitView->AlongAxis(swapped ? second : first);
+        }
+    }
     dh.MoveWindow(win->hwndCanvas, rc.x, rc.y, rc.dx, rc.dy, TRUE, livePosFlags);
 
     dh.End();
+    if (split) {
+        bool visibilityChanged = (IsWindowVisible(split) != FALSE) != showSplit;
+        ShowWindow(split, showSplit ? SW_SHOWNA : SW_HIDE);
+        if (visibilityChanged) {
+            SetToolbarButtonCheckedState(win, splitView->Command(), showSplit);
+            UpdateToolbarViewState(win);
+        }
+        UpdatePdfSplitScrollbars(win);
+        if (showSplit) InvalidateRect(split, nullptr, FALSE);
+    }
 
     if (!liveSidebarDrag && GetDocumentLoadingNotification(win->hwndFrame, win->hwndCanvas)) {
         RaiseDocumentLoadingNotification(win->hwndFrame, win->hwndCanvas);
@@ -12262,6 +13197,16 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
         SetForegroundWindow(gSaveAnnotationsPromptHwnd);
         return 0;
     }
+    if (win && (cmdId == CmdTogglePdfSplit || cmdId == CmdToggleStackedSplit)) {
+        TogglePdfSplit(win, cmdId == CmdToggleStackedSplit);
+        SetToolbarButtonCheckedState(win, CmdTogglePdfSplit, IsReadingSplitChecked(win, CmdTogglePdfSplit));
+        SetToolbarButtonCheckedState(win, CmdToggleStackedSplit, IsReadingSplitChecked(win, CmdToggleStackedSplit));
+        return 0;
+    }
+    if (win && GetActivePdfPageController(win) != win->ctrl) {
+        auto* split = GetPdfSplit(win->hwndPdfSplit);
+        if (split && RunPdfSplitCommand(split, cmdId)) return 0;
+    }
 
     if (cmdId >= 0xF000) {
         // handle system menu messages for the Window menu (needed for Tabs in Titlebar)
@@ -12398,7 +13343,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
 
         case CmdEpubParagraphLayout:
-            ShowEpubParagraphLayoutMenu(win);
+            ToggleEpubParagraphLayout(win);
             return 0;
 
         case CmdSelectionHandler: {
@@ -13853,6 +14798,8 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdCreateCover: {
             if (!CoverAnnotationsSupported(tab)) return 0;
+            ClearPdfAnnotationInteraction(tab);
+            SetAnnotCreateTool(win, 0);
             auto type = AnnotationType::Cover;
             EbookAnnotation* cover = EbookAnnotationsCreateFromSelection(tab, type, FactoryAnnotationColor(type));
             if (cover) {
@@ -13905,6 +14852,8 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (!win || !tab) {
                 return 0;
             }
+            ClearPdfAnnotationInteraction(tab);
+            SetAnnotCreateTool(win, 0);
             AnnotCreateArgs args{annotType};
             SetAnnotCreateArgs(args, cmd);
             if (EbookAnnotationsSupported(tab)) {
@@ -13943,6 +14892,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             [[fallthrough]];
         case CmdCreateAnnotCaret:
             [[fallthrough]];
+        case CmdCreateAnnotSquareOutline:
         case CmdCreateAnnotSquare:
             [[fallthrough]];
         case CmdCreateAnnotLine:
@@ -13954,11 +14904,12 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 return 0;
             }
             HWND cmdHwnd = (HWND)lp;
+            bool outline = cmdId == CmdCreateAnnotSquareOutline;
             bool fromToolbar = cmdHwnd == win->hwndToolbar || lp == 0;
             if (fromToolbar &&
                 (cmdId == CmdCreateAnnotFreeText || cmdId == CmdCreateAnnotText || cmdId == CmdCreateAnnotSquare ||
-                 cmdId == CmdCreateAnnotCircle || cmdId == CmdCreateAnnotLine || cmdId == CmdCreateAnnotInk ||
-                 cmdId == CmdCreateAnnotStamp)) {
+                 outline || cmdId == CmdCreateAnnotCircle || cmdId == CmdCreateAnnotLine ||
+                 cmdId == CmdCreateAnnotInk || cmdId == CmdCreateAnnotStamp)) {
                 bool canQuickAnnot = EbookAnnotationsSupported(tab);
                 if (!canQuickAnnot) {
                     EngineBase* engine = dm->GetEngine();
@@ -13980,7 +14931,8 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 AnnotCreateArgs args{annotType};
                 SetAnnotCreateArgs(args, cmd);
                 COLORREF color = GetEbookAnnotationColor(annotType, args, cmd);
-                EbookAnnotation* annotation = EbookAnnotationsCreateAt(tab, dm, pt, annotType, color);
+                EbookAnnotation* annotation =
+                    EbookAnnotationsCreateAt(tab, dm, pt, outline ? AnnotationType::SquareOutline : annotType, color);
                 if (annotation) {
                     // Creating from a context menu must not inherit a stale
                     // canvas drag. A later left click either opens the editor
@@ -13988,12 +14940,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                     win->ebookAnnotationBeingDragged = nullptr;
                     win->ebookAnnotationDragPending = nullptr;
                     ClearMouseState(win);
-                    bool enterEdit = annotType == AnnotationType::Stamp || annotType == AnnotationType::FreeText;
-                    bool selectInList = enterEdit || AnnotationsSidebarIsShowing(tab);
-                    if (annotType == AnnotationType::Stamp) {
-                        tab->selectedEbookAnnotation = annotation;
-                    }
-                    UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, selectInList ? annotation : nullptr);
+                    UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
                     MainWindowRerender(win);
                     if (annotType == AnnotationType::FreeText) {
                         StartEbookFreeTextInPlaceEdit(win, annotation);
@@ -14025,7 +14972,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             }
             PointF ptOnPage = dm->CvtFromScreen(pt, pageNoUnderCursor);
             MapWindowPoints(win->hwndCanvas, HWND_DESKTOP, &pt, 1);
-            AnnotCreateArgs args{annotType};
+            AnnotCreateArgs args{outline ? AnnotationType::SquareOutline : annotType};
             SetAnnotCreateArgs(args, cmd);
             lastCreatedAnnot = EngineMupdfCreateAnnotation(engine, pageNoUnderCursor, ptOnPage, &args);
             if (lastCreatedAnnot && (!cmd || cmd->id == cmd->origId)) {
@@ -14135,18 +15082,12 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         }
         case AnnotationType::FreeText: {
-            SetSelectedAnnotation(tab, lastCreatedAnnot);
             StartFreeTextInPlaceEdit(win, lastCreatedAnnot);
             return 0;
         } break;
     }
 
-    // Stamp stays selected so it can be moved. With the annotation sidebar
-    // open, every new mark is selected in the list. Closed sidebar leaves
-    // finished marks out of edit mode.
-    if (lastCreatedAnnot->type == AnnotationType::Stamp || AnnotationsSidebarIsShowing(tab)) {
-        SetSelectedAnnotation(tab, lastCreatedAnnot);
-    }
+    // A mark made from a menu or shortcut is finished. Click it later to edit.
     MainWindowRerenderAnnotationChange(win, lastCreatedAnnot->pageNo, lastCreatedAnnot);
     ToolbarUpdateStateForWindow(win, false);
     return 0;
@@ -18665,6 +19606,8 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     ShowOcrToolbarMenu(win, nmtb);
                 } else if (nmtb->iItem == CmdSetPdfDocumentColorModeBlack) {
                     ShowDocumentImageDarkMenu(win, nmtb);
+                } else if (nmtb->iItem == CmdEpubParagraphLayout) {
+                    ShowEpubParagraphLayoutMenu(win);
                 } else {
                     ShowTtsVoiceMenu(win, nmtb);
                 }
@@ -18840,6 +19783,11 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             if (!win || !win->IsDocLoaded()) {
                 break;
             }
+            if (win->hwndPdfSplit && IsWindowVisible(win->hwndPdfSplit) &&
+                WindowRect(win->hwndPdfSplit).Contains(Point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) {
+                return SendMessageW(win->hwndPdfSplit, msg, wp, lp);
+            }
+            ActivatePrimaryPdfPane(win);
             if (win->AsChm()) {
                 return win->AsChm()->PassUIMsg(msg, wp, lp);
             }

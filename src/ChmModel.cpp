@@ -262,6 +262,7 @@ bool ChmModel::SetParentHwnd(HWND hwnd) {
         htmlWindowCb = nullptr;
         return false;
     }
+    htmlWindow->EnableAppScrollbars();
     return true;
 }
 
@@ -273,6 +274,22 @@ void ChmModel::RemoveParentHwnd() {
     htmlWindow = nullptr;
     delete htmlWindowCb;
     htmlWindowCb = nullptr;
+}
+
+Point ChmModel::GetScrollPosition() const {
+    return htmlWindow ? htmlWindow->GetScrollPosition() : Point{};
+}
+
+void ChmModel::RestoreSplitPosition(int page, float zoom, Point scroll, bool newPane) {
+    SetZoomVirtual(zoom, nullptr);
+    if (!htmlWindow || !ValidPageNo(page)) return;
+    if (!newPane && page == CurrentPageNo()) {
+        htmlWindow->SetScrollPosition(scroll);
+        return;
+    }
+    pendingScrollPage = page;
+    pendingScrollPosition = scroll;
+    GoToPage(page, false);
 }
 
 void ChmModel::PrintCurrentPage(bool showUI) const {
@@ -573,6 +590,10 @@ void ChmModel::OnDocumentComplete(const char* url) {
     if (IsValidZoom(zoomVirtual)) {
         ZoomTo(zoomVirtual);
     }
+    if (pendingScrollPage == pageNo) {
+        pendingScrollPage = 0;
+        htmlWindow->SetScrollPosition(pendingScrollPosition);
+    }
     if (cb) {
         cb->PageNoChanged(this, pageNo);
     }
@@ -618,6 +639,13 @@ ByteSlice ChmModel::GetDataForUrl(const char* url) {
         urlDataCache.Append(e);
     }
     ByteSlice data = e->data;
+    if (htmlWindow && !htmlWindow->hasDocumentImageViewer &&
+        (str::EqI(plainUrl, "imagePopup.js") || str::EndsWithI(plainUrl, "/imagePopup.js"))) {
+        TempStr script = str::DupTemp((const char*)data.data(), data.size());
+        // Leave the document's own click handlers in charge of this viewer.
+        htmlWindow->hasDocumentImageViewer =
+            str::Contains(script, "function initImageViewer(") && str::Contains(script, "image-popup-close");
+    }
     if (ChmUrlLooksLikeHtml(plainUrl) || ChmDataLooksLikeHtml(data)) {
         TempStr modified = nullptr;
         PdfDocumentColorMode docMode = GetPdfDocumentColorMode();

@@ -1108,6 +1108,9 @@ fz_draw_fill_text(fz_context *ctx, fz_device *devp, const fz_text *text, fz_matr
 	eop = resolve_color(ctx, &op, color, colorspace, alpha, color_params, colorbv, state->dest, dev->overprint_possible);
 	shapebv = 255;
 	shapebva = 255 * alpha;
+	int aa = fz_rasterizer_text_aa_level(rast);
+	int sharpen = (devp->hints & FZ_SHARPEN_TEXT) && alpha == 1 && !state->in_smask &&
+				  model && fz_colorspace_is_rgb(ctx, model);
 
 	for (span = text->head; span; span = span->next)
 	{
@@ -1127,7 +1130,7 @@ fz_draw_fill_text(fz_context *ctx, fz_device *devp, const fz_text *text, fz_matr
 			tm.f = span->items[i].y;
 			trm = fz_concat(tm, ctm);
 
-			glyph = fz_render_glyph(ctx, span->font, gid, &trm, model, &state->scissor, state->dest->alpha, fz_rasterizer_text_aa_level(rast));
+			glyph = fz_render_glyph(ctx, span->font, gid, &trm, model, &state->scissor, state->dest->alpha, aa, sharpen);
 			if (glyph)
 			{
 				fz_pixmap *pixmap = glyph->pixmap;
@@ -1354,7 +1357,7 @@ fz_draw_clip_text(fz_context *ctx, fz_device *devp, const fz_text *text, fz_matr
 				tm.f = span->items[i].y;
 				trm = fz_concat(tm, ctm);
 
-				glyph = fz_render_glyph(ctx, span->font, gid, &trm, NULL, &state->scissor, state[1].dest->alpha, fz_rasterizer_text_aa_level(rast));
+				glyph = fz_render_glyph(ctx, span->font, gid, &trm, NULL, &state->scissor, state[1].dest->alpha, fz_rasterizer_text_aa_level(rast), 0);
 				if (glyph)
 				{
 					int x = (int)trm.e;

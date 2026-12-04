@@ -14,6 +14,7 @@
 #include "wingui/UIModels.h"
 
 #include "Settings.h"
+#include "Annotation.h"
 #include "Commands.h"
 #include "DisplayMode.h"
 #include "DocController.h"
@@ -524,6 +525,31 @@ static void CreateCustomShortcuts() {
 }
 
 /* Caller needs to CleanUpSettings() */
+static void RebuildSettingsCommands() {
+    // re-create commands
+    FreeCustomCommands();
+    // Note: some are also created in ReCreateSumatraAcceleratorTable()
+    CreateZoomCommands();
+    CreateThemeCommands();
+    CreateEbookFontMenuCommands();
+    CreateExternalViewersCommands();
+    CreateSelectionHandlerCommands();
+    CreateCustomShortcuts();
+
+    // re-create accelerators
+    FreeAcceleratorTables();
+    CreateSumatraAcceleratorTable();
+}
+
+void RefreshShortcutBindings() {
+    RebuildSettingsCommands();
+    for (MainWindow* win : gWindows) {
+        ReCreateToolbar(win);
+        RebuildMenuBarForWindow(win);
+        RelayoutWindow(win);
+    }
+}
+
 bool LoadSettings() {
     ReportIf(gGlobalPrefs);
 
@@ -624,7 +650,7 @@ bool LoadSettings() {
     setMinMax(gprefs->toolbarSize, 8, 64);
     setMinMax(gprefs->annotations.freeTextOpacity, 0, 100);
     if (gprefs->annotations.freeTextSize < 5 || gprefs->annotations.freeTextSize > 128) {
-        gprefs->annotations.freeTextSize = 21;
+        gprefs->annotations.freeTextSize = kFreeTextPresetSize;
     }
     if (gprefs->annotations.freeTextWidth < 0 || gprefs->annotations.freeTextWidth > 2000) {
         gprefs->annotations.freeTextWidth = 0;
@@ -643,8 +669,16 @@ bool LoadSettings() {
             }
         }
         if (!fontOk) {
-            str::ReplaceWithCopy(&gprefs->annotations.freeTextFont, "Helv");
+            str::ReplaceWithCopy(&gprefs->annotations.freeTextFont, kFreeTextPresetFont);
         }
+    }
+    // The old factory note was 21pt in a black frame. A missing color key now
+    // loads as the new ink, so treat that as unset too.
+    auto& note = gprefs->annotations;
+    bool factoryInk = str::IsEmpty(note.freeTextColor) || str::EqI(note.freeTextColor, "#3f3a36");
+    bool factoryPaper = str::IsEmpty(note.freeTextBackgroundColor) || str::EqI(note.freeTextBackgroundColor, "#f4efe6");
+    if (note.freeTextSize == 21 && note.freeTextBorderWidth == 1 && factoryInk && factoryPaper) {
+        ResetFreeTextPreset();
     }
     {
         float& fs = gprefs->eBookUI.fontSize;
@@ -680,19 +714,7 @@ bool LoadSettings() {
 
     ResetCachedFonts();
 
-    // re-create commands
-    FreeCustomCommands();
-    // Note: some are also created in ReCreateSumatraAcceleratorTable()
-    CreateZoomCommands();
-    CreateThemeCommands();
-    CreateEbookFontMenuCommands();
-    CreateExternalViewersCommands();
-    CreateSelectionHandlerCommands();
-    CreateCustomShortcuts();
-
-    // re-create accelerators
-    FreeAcceleratorTables();
-    CreateSumatraAcceleratorTable();
+    RebuildSettingsCommands();
 
     SetCurrentThemeFromSettings();
     for (MainWindow* win : gWindows) {

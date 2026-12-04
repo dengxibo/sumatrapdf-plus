@@ -3,6 +3,7 @@
 
 class FrameSite;
 class HtmlMoniker;
+struct OverlayScrollbar;
 
 bool IsBlankUrl(const WCHAR*);
 bool IsBlankUrl(const char*);
@@ -45,6 +46,18 @@ class HtmlWindow {
     HtmlMoniker* htmlContent = nullptr;
     HWND oleObjectHwnd = nullptr;
     int zoomDPI = 96;
+    OverlayScrollbar* appScrollV = nullptr;
+    OverlayScrollbar* appScrollH = nullptr;
+    HWND appScrollBrowser = nullptr;
+    Point appScrollWheelDelta{};
+    bool appScrollEnabledForPage = false;
+    int appScrollGutterX = 0;
+    int appScrollGutterY = 0;
+    Size appScrollHostSize{};
+    bool imageClickPending = false;
+    bool hasDocumentImageViewer = false;
+    DWORD imageClickTime = 0;
+    Point imageClickPosition{};
 
     const char* htmlSetInProgress = nullptr;
     const char* htmlSetInProgressUrl = nullptr;
@@ -62,6 +75,10 @@ class HtmlWindow {
     void SubclassHwnd();
     void UnsubclassHwnd();
     void SetScrollbarToAuto();
+    void EnableAppScrollbars();
+    void UpdateAppScrollbars();
+    bool HandleAppScroll(UINT msg, WPARAM wp);
+    bool HandleImageClick(UINT msg, WPARAM wp, LPARAM lp);
     void SetHtmlReal(const ByteSlice&);
     void FreeHtmlSetInProgressData();
 
@@ -80,6 +97,8 @@ class HtmlWindow {
     void FindInCurrentPage();
     void SelectAll();
     void CopySelection();
+    Point GetScrollPosition() const;
+    void SetScrollPosition(Point position);
     LRESULT SendMsg(UINT msg, WPARAM wp, LPARAM lp);
     void OnLButtonDown() const;
     HBITMAP TakeScreenshot(Rect area, Size finalSize);

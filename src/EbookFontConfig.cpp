@@ -191,6 +191,7 @@ void SetEpubParagraphLayout(const char* path, EpubParagraphLayout layout) {
         fs->epubLineSpacing = layout.lineSpacing;
         fs->epubFirstLineIndent = layout.firstLineIndent;
         fs->epubTextAlignment = layout.alignment;
+        fs->epubParagraphLayoutMode = (int)layout.mode;
     }
     AcquireSRWLockExclusive(&gBookFontSizeLock);
     for (auto& book : gBookFontSizes) {
@@ -206,6 +207,7 @@ void SetEpubParagraphLayout(const char* path, EpubParagraphLayout layout) {
 
 EpubParagraphLayout GetEffectiveEbookParagraphLayout(const char* path) {
     auto layout = GetEpubParagraphLayout(path);
+    if (layout.mode == EpubParagraphLayoutMode::Original) return {};
     if (const auto* ui = GetEBookUI()) {
         if (!layout.paragraphSpacing) layout.paragraphSpacing = ui->defaultEpubParagraphSpacing;
         if (!layout.lineSpacing) layout.lineSpacing = ui->defaultEpubLineSpacing;
@@ -216,6 +218,7 @@ EpubParagraphLayout GetEffectiveEbookParagraphLayout(const char* path) {
     if (layout.lineSpacing < 0 || layout.lineSpacing > 3) layout.lineSpacing = 0;
     if (layout.firstLineIndent < 0 || layout.firstLineIndent > 2) layout.firstLineIndent = 0;
     if (layout.alignment < 0 || layout.alignment > 2) layout.alignment = 0;
+    if (layout.mode == EpubParagraphLayoutMode::Enhanced && !layout.HasAdjustments()) layout.lineSpacing = 2;
     return layout;
 }
 
@@ -365,9 +368,8 @@ void ApplyEbookFontSettingsFromPrefs() {
                 fs->ebookFacingFontSize = 0.f;
             }
             EpubParagraphLayout layout{fs->epubParagraphSpacing, fs->epubLineSpacing, fs->epubFirstLineIndent,
-                                       fs->epubTextAlignment};
-            if (fs->ebookFontSize > 0.f || layout.paragraphSpacing || layout.lineSpacing || layout.firstLineIndent ||
-                layout.alignment) {
+                                       fs->epubTextAlignment, (EpubParagraphLayoutMode)fs->epubParagraphLayoutMode};
+            if (fs->ebookFontSize > 0.f || layout.HasAdjustments() || layout.mode != EpubParagraphLayoutMode::Inherit) {
                 gBookFontSizes.Append({str::Dup(fs->filePath), fs->ebookFontSize, layout});
             }
         }

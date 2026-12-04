@@ -314,7 +314,10 @@ enum {
     CmdChangeCoverColor = 503,
     CmdDeleteCover = 504,
     CmdCopySelectionAsSingleParagraph = 505,
-    CmdNone = 506,
+    CmdCreateAnnotSquareOutline = 506,
+    CmdTogglePdfSplit = 507,
+    CmdToggleStackedSplit = 508,
+    CmdNone = 509,
 
     /* range for file history */
     CmdFileHistoryFirst,
@@ -419,6 +422,7 @@ extern SeqStrings gCommandDescriptions;
 
 int GetCommandIdByName(const char*);
 int GetCommandIdByDesc(const char*);
+const char* GetCommandDescription(int cmdId);
 
 CustomCommand* CreateCustomCommand(const char* definition, int origCmdId, CommandArg* args);
 CustomCommand* FindCustomCommand(int cmdId);

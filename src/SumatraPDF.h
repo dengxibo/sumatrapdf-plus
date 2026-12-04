@@ -5,6 +5,12 @@ struct AnnotCreateArgs;
 class EngineBase;
 struct MainWindow;
 struct DisplayModel;
+struct DocController;
+bool IsReadingSplitChecked(MainWindow* win, int command);
+DisplayModel* GetPdfSplitDisplayModel(MainWindow* win);
+void ShowEpubParagraphLayoutMenu(MainWindow* win);
+DocController* GetActivePdfPageController(MainWindow* win);
+void ActivatePrimaryPdfPane(MainWindow* win);
 
 #include "OverlayScrollbar.h"
 
@@ -229,9 +235,7 @@ constexpr int kScrollbarHidden = 3;
 extern SeqStrings gScrollbarModeNames;
 int ScrollbarModeFromPrefs();
 
-bool ScrollbarsAreHidden();
 bool ScrollbarsUseOverlay();
-OverlayScrollbar::Mode ScrollbarsOverlayMode();
 void UpdateTabFileDisplayStateForTab(WindowTab* tab);
 void ReloadDocument(MainWindow* win, bool autoRefresh);
 void ReloadDocumentPreservingScroll(MainWindow* win);

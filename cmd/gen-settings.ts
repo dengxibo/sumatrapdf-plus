@@ -479,8 +479,14 @@ const annotations: Field[] = [
   mkField("UnderlineColor", Color, mkRGB(0x00, 0xff, 0x0), "underline annotation color"),
   setVersion(mkField("SquigglyColor", Color, mkRGB(0xff, 0x00, 0xff), "squiggly annotation color"), "3.5"),
   setVersion(mkField("StrikeOutColor", Color, mkRGB(0xff, 0x00, 0x00), "strike out annotation color"), "3.5"),
-  setVersion(mkField("FreeTextColor", Color, "", "text color of free text annotation"), "3.5"),
-  setVersion(mkField("FreeTextBackgroundColor", Color, "", "background color of free text annotation"), "3.6"),
+  setVersion(
+    mkField("FreeTextColor", Color, mkRGB(0x3f, 0x3a, 0x36), "text color of free text annotation"),
+    "3.5",
+  ),
+  setVersion(
+    mkField("FreeTextBackgroundColor", Color, mkRGB(0xf4, 0xef, 0xe6), "background color of free text annotation"),
+    "3.6",
+  ),
   setVersion(
     mkField(
       "FreeTextOpacity",
@@ -490,8 +496,8 @@ const annotations: Field[] = [
     ),
     "3.6",
   ),
-  setVersion(mkField("FreeTextSize", Int, 21, "size of free text annotation"), "3.5"),
-  setVersion(mkField("FreeTextBorderWidth", Int, 1, "width of free text annotation border"), "3.5"),
+  setVersion(mkField("FreeTextSize", Int, 14, "size of free text annotation"), "3.5"),
+  setVersion(mkField("FreeTextBorderWidth", Int, 0, "width of free text annotation border"), "3.5"),
   mkField("TextIconColor", Color, "", "text icon annotation color"),
   mkField(
     "TextIconType",
@@ -517,7 +523,12 @@ const annotations: Field[] = [
     ),
     "3.7",
   ),
-  mkField("FreeTextFont", Str, "Helv", "PDF font for new free text: Helv, Cour, or TiRo"),
+  mkField(
+    "FreeTextFont",
+    Str,
+    "Microsoft YaHei UI",
+    "font for new free text. A Windows family name, or Helv, Cour, TiRo",
+  ),
   mkField("FreeTextWidth", Int, 0, "remembered free-text box width in PDF points; 0 keeps the engine default"),
   mkField("FreeTextHeight", Int, 0, "remembered free-text box height in PDF points; 0 keeps the engine default"),
   mkField("FreeTextRecentFonts", Str, "", "up to three recently chosen free text fonts, newest first, separated by |"),
@@ -638,6 +649,7 @@ const fileSettings: Field[] = [
   mkField("EpubLineSpacing", Int, 0, "per-book EPUB line spacing preset"),
   mkField("EpubFirstLineIndent", Int, 0, "per-book EPUB first-line indent preset"),
   mkField("EpubTextAlignment", Int, 0, "per-book EPUB text alignment preset"),
+  mkField("EpubParagraphLayoutMode", Int, 0, "0 follows saved layout settings, 1 enables enhanced layout, 2 uses original layout"),
   mkField(
     "DisplayR2L",
     Bool,

@@ -13,6 +13,8 @@ constexpr int RENDER_DELAY_FAILED = std::numeric_limits<int>::max() - 2;
 // off-screen callers (e.g. the AI TOC dialog thumbnails) match the canvas.
 void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
                                 const DarkModeProfile* profile);
+void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
+                                const DarkModeProfile* profile, int rotation);
 
 #define MAX_PAGE_REQUESTS 8
 // keep this value reasonably low, else we'll run out of

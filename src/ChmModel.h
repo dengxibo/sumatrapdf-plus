@@ -53,6 +53,8 @@ struct ChmModel : DocController {
 
     bool SetParentHwnd(HWND hwnd);
     void RemoveParentHwnd();
+    Point GetScrollPosition() const;
+    void RestoreSplitPosition(int page, float zoom, Point scroll, bool newPane);
 
     void PrintCurrentPage(bool showUI) const;
     void FindInCurrentPage() const;
@@ -86,6 +88,8 @@ struct ChmModel : DocController {
     // Logical zoom requested by Sumatra. The embedded browser can reset optical
     // zoom while navigating, so this must survive every document load.
     float zoomVirtual = 100.0f;
+    int pendingScrollPage = 0;
+    Point pendingScrollPosition{};
 
     Vec<ChmCacheEntry*> urlDataCache;
     // arena for strings that aren't freed until this ChmModel is deleted

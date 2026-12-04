@@ -23,6 +23,7 @@ bool ShouldShowToolbar(MainWindow*);
 void ShowOrHideToolbar(MainWindow*);
 void UpdateAnnotToolToolbarButtons(MainWindow* win);
 void UpdateToolbarState(MainWindow*);
+void UpdateToolbarViewState(MainWindow*);
 void UpdateToolbarAfterThemeChange(MainWindow*);
 HIMAGELIST BuildStdToolbarImageList(int dx);
 void DrawSvgIcon(HDC hdc, const Rect& dest, TbIcon icon, COLORREF fgCol, COLORREF bgCol);

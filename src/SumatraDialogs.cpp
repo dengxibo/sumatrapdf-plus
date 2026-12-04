@@ -2,12 +2,14 @@
    License: GPLv3 */
 
 #include "utils/BaseUtil.h"
+#include <imm.h>
 #include <uxtheme.h>
 #include <vsstyle.h>
 #include "utils/ScopedWin.h"
 #include "wingui/DialogSizer.h"
 #include "utils/WinUtil.h"
 #include "utils/Dpi.h"
+#include "utils/FileUtil.h"
 #include "utils/ThreadUtil.h"
 #include "utils/UITask.h"
 #include "utils/JsonParser.h"
@@ -15,6 +17,7 @@
 
 #include "Settings.h"
 #include "AppSettings.h"
+#include "Accelerators.h"
 
 #include "GlobalPrefs.h"
 #include "EbookFontConfig.h"
@@ -1014,6 +1017,23 @@ static const int gSettingsAdvancedControls[] = {IDC_GROUP_WINDOW,
                                                 IDC_MORE_EXPERT_SETTINGS,
                                                 IDC_OPEN_ADVANCED_OPTIONS};
 
+static const int gSettingsShortcutControls[] = {IDC_SHORTCUT_SEARCH,
+                                                IDC_SHORTCUT_GROUP,
+                                                IDC_SHORTCUT_GROUP_ALL,
+                                                IDC_SHORTCUT_GROUP_VIEW,
+                                                IDC_SHORTCUT_GROUP_NAVIGATION,
+                                                IDC_SHORTCUT_GROUP_ANNOTATIONS,
+                                                IDC_SHORTCUT_GROUP_BOOKMARKS,
+                                                IDC_SHORTCUT_COMMAND_LABEL,
+                                                IDC_SHORTCUT_BINDING_LABEL,
+                                                IDC_SHORTCUT_COMMANDS,
+                                                IDC_SHORTCUT_HINT,
+                                                IDC_SHORTCUT_CLEAR,
+                                                IDC_SHORTCUT_STATUS};
+static void UpdateShortcutGroupMode(HWND dialog, int availableWidth);
+static COLORREF SettingsCategoryBlend(COLORREF bg, COLORREF foreground, int percent);
+static void UpdateShortcutEditor(HWND dialog);
+static bool gSettingsShortcutsChanged = false;
 static int gSettingsInitialPage = 0;
 
 // long translations (German, Russian) need wider labels: move the controls
@@ -1298,15 +1318,19 @@ static void WidenSettingsPage(HWND hwnd, int extraWidth) {
     // Buttons beside a field follow the right edge; the field fills the space.
     static const int rightIds[] = {IDC_TREE_FONT_SIZE_LABEL, IDC_TREE_FONT_SIZE,   IDC_TRANSLATE_VOLC_TEST,
                                    IDC_AITOC_API_ADD,        IDC_AITOC_API_REMOVE, IDC_AITOC_API_FETCH_MODELS,
-                                   IDC_AITOC_API_TEST,       IDC_AI_CHAT_CHOOSE};
+                                   IDC_AITOC_API_TEST,       IDC_AI_CHAT_CHOOSE,   IDC_SHORTCUT_BINDING_LABEL,
+                                   IDC_SHORTCUT_CLEAR};
     static const int stretchIds[] = {IDC_TRANSLATE_VOLC_SK, IDC_AITOC_API_PROFILE, IDC_AITOC_API_MODEL,
                                      IDC_AI_CHAT_MODEL};
     int right = 0;
     for (const auto& item : gSettingsScrollItems) {
+        int id = GetDlgCtrlID(item.hwnd);
+        if (id >= IDC_SHORTCUT_GROUP_ALL && id <= IDC_SHORTCUT_GROUP_BOOKMARKS) continue;
         if (!IsSettingsGroup(item.hwnd)) right = std::max(right, item.rect.Right());
     }
     for (auto& item : gSettingsScrollItems) {
         int id = GetDlgCtrlID(item.hwnd);
+        if (id >= IDC_SHORTCUT_GROUP_ALL && id <= IDC_SHORTCUT_GROUP_BOOKMARKS) continue;
         bool anchored = false;
         for (int rightId : rightIds) {
             if (id != rightId) continue;
@@ -1342,6 +1366,7 @@ static void LayoutSettingsViewport(HWND hwnd, int pos, bool fromScroll = false) 
     gSettingsViewport.dy = std::max(1, footerY - pad - gSettingsViewport.y);
     int barW = GetSystemMetrics(SM_CXVSCROLL);
     gSettingsViewport.dx = std::max(1, client.dx - barW - gSettingsViewport.x);
+    UpdateShortcutGroupMode(hwnd, std::min(gSettingsViewport.dx - pad, client.dx - gSettingsViewport.x - pad));
     CompactSettingsPage(hwnd);
     WidenSettingsPage(hwnd, std::max(0, client.dx - gSettingsClientWidth - barW));
     int bottom = gSettingsViewport.y;
@@ -1515,6 +1540,7 @@ static void ShowSettingsPage(HWND hDlg, int page) {
                  {gSettingsReadAloudControls, dimof(gSettingsReadAloudControls)},
                  {gSettingsOcrControls, dimof(gSettingsOcrControls)},
                  {gSettingsAiControls, dimof(gSettingsAiControls)},
+                 {gSettingsShortcutControls, dimof(gSettingsShortcutControls)},
                  {gSettingsAdvancedControls, dimof(gSettingsAdvancedControls)}};
     page = limitValue(page, 0, dimof(pages) - 1);
     auto* prefs = (GlobalPrefs*)GetWindowLongPtr(hDlg, GWLP_USERDATA);
@@ -1528,7 +1554,409 @@ static void ShowSettingsPage(HWND hDlg, int page) {
         }
     }
     if (page == 1) UpdateWarmIntensityAvailability(hDlg);
+    if (page == 6) {
+        UpdateShortcutGroupMode(hDlg, WindowRect(GetDlgItem(hDlg, IDC_SHORTCUT_SEARCH)).dx);
+        UpdateShortcutEditor(hDlg);
+    }
     LayoutSettingsViewport(hDlg, 0);
+}
+
+enum ShortcutGroup {
+    ShortcutGroupAll,
+    ShortcutGroupView,
+    ShortcutGroupNavigation,
+    ShortcutGroupAnnotations,
+    ShortcutGroupBookmarks,
+};
+
+static const char* kShortcutGroupLabels[] = {
+    _TRN("All"),         _TRN("View and zoom"),           _TRN("Navigation and search"),
+    _TRN("Annotations"), _TRN("Bookmarks and favorites"),
+};
+
+struct ShortcutOption {
+    ShortcutGroup group;
+    int command;
+    const char* name;
+    const char* label;
+};
+
+#define SHORTCUT_OPTION(group, cmd, label) {ShortcutGroup##group, cmd, #cmd, _TRN(label)}
+static const ShortcutOption kShortcutOptions[] = {
+    SHORTCUT_OPTION(View, CmdSinglePageView, "Single-page layout"),
+    SHORTCUT_OPTION(View, CmdFacingView, "Facing"),
+    SHORTCUT_OPTION(View, CmdBookView, "Book View"),
+    SHORTCUT_OPTION(View, CmdToggleContinuousView, "Toggle Continuous View"),
+    SHORTCUT_OPTION(View, CmdZoomFitPage, "Fit page (zoom)"),
+    SHORTCUT_OPTION(View, CmdZoomFitWidth, "Fit Width"),
+    SHORTCUT_OPTION(View, CmdZoomFitContent, "Fit Content"),
+    SHORTCUT_OPTION(View, CmdZoomActualSize, "Actual Size"),
+    SHORTCUT_OPTION(View, CmdZoomIn, "Zoom In"),
+    SHORTCUT_OPTION(View, CmdZoomOut, "Zoom Out"),
+    SHORTCUT_OPTION(View, CmdRotateLeft, "Rotate Left"),
+    SHORTCUT_OPTION(View, CmdRotateRight, "Rotate Right"),
+    SHORTCUT_OPTION(View, CmdToggleFullscreen, "Fullscreen"),
+    SHORTCUT_OPTION(Navigation, CmdGoToPrevPage, "Previous Page"),
+    SHORTCUT_OPTION(Navigation, CmdGoToNextPage, "Next Page"),
+    SHORTCUT_OPTION(Navigation, CmdGoToFirstPage, "First Page"),
+    SHORTCUT_OPTION(Navigation, CmdGoToLastPage, "Last Page"),
+    SHORTCUT_OPTION(Navigation, CmdGoToPage, "Go to Page"),
+    SHORTCUT_OPTION(Navigation, CmdFindFirst, "Find"),
+    SHORTCUT_OPTION(Navigation, CmdFindPrev, "Find Previous"),
+    SHORTCUT_OPTION(Navigation, CmdFindNext, "Find Next"),
+    SHORTCUT_OPTION(Navigation, CmdNavigateBack, "Back"),
+    SHORTCUT_OPTION(Navigation, CmdNavigateForward, "Forward"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotHighlight, "Highlight"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotUnderline, "Underline"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotStrikeOut, "Strike Out"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotText, "Text Annotation"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotFreeText, "Free Text"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotSquareOutline, "Rectangle Outline"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotSquare, "Rectangle Area"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotCircle, "Circle"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotLine, "Line"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotInk, "Ink"),
+    SHORTCUT_OPTION(Annotations, CmdCreateCover, "Cover Selection"),
+    SHORTCUT_OPTION(Annotations, CmdEditAnnotations, "Edit Annotations"),
+    SHORTCUT_OPTION(Annotations, CmdDeleteAnnotation, "Delete Annotation"),
+    SHORTCUT_OPTION(Annotations, CmdToggleShowAnnotations, "Toggle Annotations"),
+    SHORTCUT_OPTION(Annotations, CmdSaveAnnotations, "Save Annotations"),
+    SHORTCUT_OPTION(Bookmarks, CmdToggleBookmarks, "Show or Hide Bookmarks"),
+    SHORTCUT_OPTION(Bookmarks, CmdTocLocateCurrentChapter, "Locate Current Chapter"),
+    SHORTCUT_OPTION(Bookmarks, CmdFavoriteAdd, "Add to Favorites"),
+    SHORTCUT_OPTION(Bookmarks, CmdFavoriteToggle, "Show or Hide Favorites"),
+};
+#undef SHORTCUT_OPTION
+
+static const WCHAR* kShortcutSettingsState = L"ShortcutSettingsState";
+
+struct ShortcutSettingsState {
+    struct Edit {
+        bool changed = false;
+        char key[24]{};
+    };
+    Edit edits[dimof(kShortcutOptions)];
+    int selected = -1;
+    int stripWidth = 0;
+};
+
+static ShortcutSettingsState* GetShortcutSettingsState(HWND dialog) {
+    return (ShortcutSettingsState*)GetPropW(dialog, kShortcutSettingsState);
+}
+
+static Shortcut* EditableShortcut(int option) {
+    auto& list = *gGlobalPrefs->shortcuts;
+    for (int i = (int)list.Size() - 1; i >= 0; --i) {
+        Shortcut* shortcut = list[i];
+        if (shortcut && str::EqI(shortcut->cmd, kShortcutOptions[option].name)) return shortcut;
+    }
+    return nullptr;
+}
+
+static int FindShortcutOption(int command) {
+    for (int i = 0; i < dimof(kShortcutOptions); ++i) {
+        if (kShortcutOptions[i].command == command) return i;
+    }
+    return -1;
+}
+
+static bool ShortcutKeysMatch(const char* left, const char* right) {
+    ACCEL a{}, b{};
+    return !str::IsEmpty(left) && !str::IsEmpty(right) && ParseShortcutString(left, a) &&
+           ParseShortcutString(right, b) && a.fVirt == b.fVirt && a.key == b.key;
+}
+
+static const char* ShortcutCommandLabel(int command) {
+    if (auto custom = FindCustomCommand(command)) {
+        if (!str::IsEmpty(custom->name)) return custom->name;
+        command = custom->origId;
+    }
+    int option = FindShortcutOption(command);
+    if (option >= 0) return trans::GetTranslation(kShortcutOptions[option].label);
+    const char* description = GetCommandDescription(command);
+    return description ? trans::GetTranslation(description) : _TRA("Another command");
+}
+
+static int ShortcutConflict(ShortcutSettingsState* state, const char* key) {
+    int selected = state->selected;
+    for (int i = 0; i < dimof(kShortcutOptions); ++i) {
+        if (i != selected && state->edits[i].changed && ShortcutKeysMatch(key, state->edits[i].key))
+            return kShortcutOptions[i].command;
+    }
+    Shortcut* edited = EditableShortcut(selected);
+    for (Shortcut* entry : *gGlobalPrefs->shortcuts) {
+        if (!entry || entry == edited || !ShortcutKeysMatch(key, entry->key)) continue;
+        int command = GetCommandIdByName(entry->cmd);
+        int option = FindShortcutOption(command);
+        if (option >= 0 && state->edits[option].changed && EditableShortcut(option) == entry) continue;
+        return entry->cmdId > 0 ? entry->cmdId : CmdNone;
+    }
+    // Named selection handlers, external viewers and global hotkeys may also own a key.
+    for (CustomCommand* command = gFirstCustomCommand; command; command = command->next) {
+        if (command->origId == CmdScreenshot || command->origId == CmdSelectionHandler ||
+            command->origId == CmdViewWithExternalViewer) {
+            if (ShortcutKeysMatch(key, command->key)) return command->id;
+        }
+    }
+    return 0;
+}
+
+static void UpdateShortcutGroupMode(HWND dialog, int availableWidth) {
+    auto* state = GetShortcutSettingsState(dialog);
+    HWND list = GetDlgItem(dialog, IDC_SHORTCUT_COMMANDS);
+    if (!state || !(GetWindowLongPtrW(list, GWL_STYLE) & WS_VISIBLE)) return;
+    bool strip = state->stripWidth > 0 && DpiScale(dialog, state->stripWidth) <= availableWidth;
+    ShowWindow(GetDlgItem(dialog, IDC_SHORTCUT_GROUP), strip ? SW_HIDE : SW_SHOWNA);
+    for (int i = 0; i < dimof(kShortcutGroupLabels); ++i) {
+        ShowWindow(GetDlgItem(dialog, IDC_SHORTCUT_GROUP_ALL + i), strip ? SW_SHOWNA : SW_HIDE);
+    }
+}
+
+static void FitShortcutGroupStrip(HWND dialog) {
+    auto* state = GetShortcutSettingsState(dialog);
+    HWND first = GetDlgItem(dialog, IDC_SHORTCUT_GROUP_ALL);
+    Rect row = MapRectToWindow(WindowRect(first), HWND_DESKTOP, dialog);
+    int x = row.x;
+    for (int i = 0; i < dimof(kShortcutGroupLabels); ++i) {
+        HWND button = GetDlgItem(dialog, IDC_SHORTCUT_GROUP_ALL + i);
+        const char* label = trans::GetTranslation(kShortcutGroupLabels[i]);
+        HwndSetText(button, label);
+        int width = HwndMeasureText(button, label, GetWindowFont(button)).dx + DpiScale(dialog, 16);
+        MoveWindow(button, x, row.y, width, row.dy, FALSE);
+        x += width + DpiScale(dialog, 4);
+    }
+    if (!(GetWindowLongPtrW(dialog, GWL_EXSTYLE) & WS_EX_LAYOUTRTL)) {
+        state->stripWidth = MulDiv(x - row.x, 96, DpiGet(dialog));
+    }
+}
+
+static const char* ShortcutBindingText(ShortcutSettingsState* state, int index) {
+    const auto& edit = state->edits[index];
+    if (edit.changed && edit.key[0]) return edit.key;
+    if (!edit.changed) {
+        Shortcut* saved = EditableShortcut(index);
+        if (saved && !str::IsEmpty(saved->key)) return saved->key;
+    }
+    int command = kShortcutOptions[index].command;
+    const char* key =
+        edit.changed ? GetBuiltInShortcutLabelTemp(command) : AppendAccelKeyToMenuStringTemp(str::DupTemp(""), command);
+    return str::IsEmpty(key) ? "" : key + 1;
+}
+
+static void DrawShortcutOption(HWND dialog, DRAWITEMSTRUCT* item) {
+    auto* state = GetShortcutSettingsState(dialog);
+    int index = (int)item->itemData;
+    if (!state || index < 0 || index >= dimof(kShortcutOptions)) return;
+    bool selected = (item->itemState & ODS_SELECTED) != 0;
+    RECT row = item->rcItem;
+    row.right -= DpiScale(dialog, 16);
+    COLORREF bg = selected ? ThemeInspectorSelectedBackgroundColor() : ThemeSidebarBackgroundColor();
+    ScopedGdiObj<HBRUSH> background(CreateSolidBrush(bg));
+    FillRect(item->hDC, &row, background);
+    const int pad = DpiScale(dialog, 7);
+    RECT label = row;
+    label.left += pad;
+    label.right -= std::min(DpiScale(dialog, 135), (int)(row.right - row.left) / 2);
+    RECT binding = row;
+    binding.left = label.right + pad;
+    binding.right -= pad;
+    SetBkMode(item->hDC, TRANSPARENT);
+    COLORREF text = selected ? ThemeInspectorSelectedTextColor() : ThemeWindowTextColor();
+    SetTextColor(item->hDC, text);
+    UINT flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+    DrawTextW(item->hDC, ToWStrTemp(trans::GetTranslation(kShortcutOptions[index].label)), -1, &label, flags);
+    if (!selected) SetTextColor(item->hDC, ThemeWindowTextDisabledColor());
+    DrawTextW(item->hDC, ToWStrTemp(ShortcutBindingText(state, index)), -1, &binding, flags | DT_RIGHT);
+    if (item->itemState & ODS_FOCUS) DrawFocusRect(item->hDC, &row);
+}
+
+static void DrawShortcutGroup(HWND dialog, DRAWITEMSTRUCT* item) {
+    int selected = (int)SendDlgItemMessageW(dialog, IDC_SHORTCUT_GROUP, CB_GETCURSEL, 0, 0);
+    bool active = (int)item->CtlID == IDC_SHORTCUT_GROUP_ALL + selected;
+    COLORREF bg = AppDialogPanelBackgroundColor();
+    COLORREF text = ThemeWindowTextColor();
+    COLORREF accent = ThemeWindowLinkColor();
+    ScopedGdiObj<HBRUSH> base(CreateSolidBrush(bg));
+    FillRect(item->hDC, &item->rcItem, base);
+    RECT box = item->rcItem;
+    InflateRect(&box, 0, -DpiScale(dialog, 3));
+    int radius = DpiScale(dialog, 6);
+    if (active || (item->itemState & ODS_SELECTED)) {
+        int amount = active ? (ThemeUsesDarkChrome() ? 18 : 10) : 6;
+        ScopedGdiObj<HBRUSH> fill(CreateSolidBrush(SettingsCategoryBlend(bg, active ? accent : text, amount)));
+        ScopedSelectObject selectBrush(item->hDC, fill);
+        ScopedSelectObject selectPen(item->hDC, GetStockObject(NULL_PEN));
+        RoundRect(item->hDC, box.left, box.top, box.right, box.bottom, radius, radius);
+    }
+    if ((item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT) &&
+        !(SendMessageW(item->hwndItem, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        ScopedGdiObj<HPEN> pen(CreatePen(PS_SOLID, DpiScale(dialog, 1), accent));
+        ScopedSelectObject selectBrush(item->hDC, GetStockObject(NULL_BRUSH));
+        ScopedSelectObject selectPen(item->hDC, pen);
+        RoundRect(item->hDC, box.left, box.top, box.right, box.bottom, radius, radius);
+    }
+    SetBkMode(item->hDC, TRANSPARENT);
+    SetTextColor(item->hDC, text);
+    DrawTextW(item->hDC, HwndGetTextWTemp(item->hwndItem), -1, &item->rcItem,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+static void UpdateShortcutEditor(HWND dialog) {
+    auto* state = GetShortcutSettingsState(dialog);
+    if (!state) return;
+    int row = (int)SendDlgItemMessageW(dialog, IDC_SHORTCUT_COMMANDS, LB_GETCURSEL, 0, 0);
+    state->selected =
+        row == LB_ERR ? -1 : (int)SendDlgItemMessageW(dialog, IDC_SHORTCUT_COMMANDS, LB_GETITEMDATA, row, 0);
+    bool hasCustom = false;
+    const char* hint = "";
+    if (state->selected >= 0 && state->selected < dimof(kShortcutOptions)) {
+        auto& edit = state->edits[state->selected];
+        Shortcut* saved = EditableShortcut(state->selected);
+        hasCustom = edit.changed ? edit.key[0] != 0 : saved && !str::IsEmpty(saved->key);
+        hint = str::FormatTemp(_TRA("Selected: %s"), trans::GetTranslation(kShortcutOptions[state->selected].label));
+    }
+    HwndSetDlgItemText(dialog, IDC_SHORTCUT_HINT, hint);
+    HwndSetDlgItemText(dialog, IDC_SHORTCUT_STATUS,
+                       state->selected >= 0 ? _TRA("Select a command and press its shortcut. Click OK to save.")
+                                            : _TRA("No matching commands"));
+    HWND remove = GetDlgItem(dialog, IDC_SHORTCUT_CLEAR);
+    if (!hasCustom && GetFocus() == remove) SetFocus(GetDlgItem(dialog, IDC_SHORTCUT_COMMANDS));
+    EnableWindow(remove, hasCustom);
+    EnableWindow(GetDlgItem(dialog, IDC_SHORTCUT_COMMANDS), state->selected >= 0);
+    for (int i = 0; i < dimof(kShortcutGroupLabels); ++i) {
+        InvalidateRect(GetDlgItem(dialog, IDC_SHORTCUT_GROUP_ALL + i), nullptr, FALSE);
+    }
+}
+
+static void RefreshShortcutOptions(HWND dialog) {
+    auto* state = GetShortcutSettingsState(dialog);
+    int previous = state->selected;
+    HWND list = GetDlgItem(dialog, IDC_SHORTCUT_COMMANDS);
+    TempStr search = HwndGetTextTemp(GetDlgItem(dialog, IDC_SHORTCUT_SEARCH));
+    int group = (int)SendDlgItemMessageW(dialog, IDC_SHORTCUT_GROUP, CB_GETCURSEL, 0, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    int first = -1;
+    for (int i = 0; i < dimof(kShortcutOptions); ++i) {
+        const auto& option = kShortcutOptions[i];
+        if (str::IsEmpty(search) && group > ShortcutGroupAll && option.group != group) continue;
+        const char* label = trans::GetTranslation(option.label);
+        if (!str::IsEmpty(search) && !str::ContainsI(label, search) && !str::ContainsI(option.label, search) &&
+            !str::ContainsI(option.name, search))
+            continue;
+        const char* key = ShortcutBindingText(state, i);
+        const char* caption = str::IsEmpty(key) ? label : str::JoinTemp(label, "\t", key);
+        int row = (int)SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)ToWStrTemp(caption));
+        if (row < 0) continue;
+        SendMessageW(list, LB_SETITEMDATA, row, i);
+        if (first < 0 || i == previous) first = row;
+    }
+    SendMessageW(list, LB_SETCURSEL, first, 0);
+    UpdateShortcutEditor(dialog);
+}
+
+static void CaptureShortcut(HWND dialog, const char* key) {
+    auto* state = GetShortcutSettingsState(dialog);
+    if (!state || state->selected < 0) return;
+    int selected = state->selected;
+    int conflict = ShortcutConflict(state, key);
+    if (conflict) {
+        HwndSetDlgItemText(
+            dialog, IDC_SHORTCUT_STATUS,
+            str::FormatTemp(_TRA("This shortcut is already assigned to %s."), ShortcutCommandLabel(conflict)));
+        return;
+    }
+    auto& edit = state->edits[selected];
+    edit.changed = true;
+    str::BufSet(edit.key, dimof(edit.key), key);
+    RefreshShortcutOptions(dialog);
+    int builtin = FindBuiltInShortcutCommand(key);
+    const char* status = _TRA("Shortcut changed. Click OK to save.");
+    if (builtin && builtin != kShortcutOptions[selected].command) {
+        status = str::FormatTemp(_TRA("The default shortcut for %s will be replaced."), ShortcutCommandLabel(builtin));
+    }
+    HwndSetDlgItemText(dialog, IDC_SHORTCUT_STATUS, status);
+}
+
+static void RemoveShortcut(HWND dialog) {
+    auto* state = GetShortcutSettingsState(dialog);
+    int selected = state->selected;
+    if (selected < 0) return;
+    auto& edit = state->edits[selected];
+    Shortcut* saved = EditableShortcut(selected);
+    bool hasCustom = edit.changed ? edit.key[0] != 0 : saved && !str::IsEmpty(saved->key);
+    if (!hasCustom) {
+        HwndSetDlgItemText(dialog, IDC_SHORTCUT_STATUS, _TRA("This command has no custom shortcut to remove."));
+        return;
+    }
+    edit.changed = true;
+    edit.key[0] = 0;
+    RefreshShortcutOptions(dialog);
+    HwndSetDlgItemText(dialog, IDC_SHORTCUT_STATUS, _TRA("Custom shortcut removed. Click OK to save."));
+}
+
+static bool HandleShortcutCapture(HWND dialog, const MSG& msg) {
+    if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
+    HWND list = GetDlgItem(dialog, IDC_SHORTCUT_COMMANDS);
+    if (msg.hwnd == GetDlgItem(dialog, IDC_SHORTCUT_SEARCH) && msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+        if (IsWindowEnabled(list)) SetFocus(list);
+        return true;
+    }
+    if (msg.hwnd != list || !IsWindowEnabled(list)) return false;
+    bool ctrl = IsCtrlPressed(), alt = IsAltPressed(), shift = IsShiftPressed();
+    if (msg.hwnd == list && !ctrl && !alt && !shift) {
+        switch (msg.wParam) {
+            case VK_UP:
+            case VK_DOWN:
+            case VK_HOME:
+            case VK_END:
+            case VK_PRIOR:
+            case VK_NEXT:
+                return false;
+        }
+    }
+    if (!ctrl && !alt && !shift && (msg.wParam == VK_DELETE || msg.wParam == VK_BACK)) {
+        RemoveShortcut(dialog);
+        return true;
+    }
+    TempStr key = FormatShortcutKeyTemp((UINT)msg.wParam, ctrl, alt, shift);
+    if (!key) return false;
+    if (!(msg.lParam & (1LL << 30))) CaptureShortcut(dialog, key);
+    return true;
+}
+
+static void InitShortcutOptions(HWND dialog) {
+    SetPropW(dialog, kShortcutSettingsState, new ShortcutSettingsState());
+    ImmAssociateContextEx(GetDlgItem(dialog, IDC_SHORTCUT_COMMANDS), nullptr, 0);
+    FitShortcutGroupStrip(dialog);
+    HwndSetDlgItemText(dialog, IDC_SHORTCUT_COMMAND_LABEL, _TRA("Command"));
+    HwndSetDlgItemText(dialog, IDC_SHORTCUT_BINDING_LABEL, _TRA("Shortcut key"));
+    HWND groups = GetDlgItem(dialog, IDC_SHORTCUT_GROUP);
+    for (const char* label : kShortcutGroupLabels) CbAddString(groups, trans::GetTranslation(label));
+    CbSetCurrentSelection(groups, ShortcutGroupAll);
+    SendDlgItemMessageW(dialog, IDC_SHORTCUT_SEARCH, EM_SETCUEBANNER, TRUE,
+                        (LPARAM)ToWStrTemp(_TRA("Search commands:")));
+    HwndSetDlgItemText(dialog, IDC_SHORTCUT_CLEAR, _TRA("Remove custom shortcut"));
+    RefreshShortcutOptions(dialog);
+}
+
+static bool CommitShortcutOptions(HWND dialog) {
+    auto* state = GetShortcutSettingsState(dialog);
+    bool changed = false;
+    for (int i = 0; i < dimof(kShortcutOptions); ++i) {
+        auto& edit = state->edits[i];
+        if (!edit.changed) continue;
+        Shortcut* entry = EditableShortcut(i);
+        if (!entry && edit.key[0]) {
+            entry = new Shortcut{};
+            entry->cmd = str::Dup(kShortcutOptions[i].name);
+            gGlobalPrefs->shortcuts->Append(entry);
+        }
+        if (entry) {
+            str::ReplaceWithCopy(&entry->key, edit.key);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 static constexpr const WCHAR* kAiTocSettingsStateProp = L"AiTocSettingsState";
@@ -2412,14 +2840,6 @@ static void SettingsCategoryDrawItem(HWND category, DRAWITEMSTRUCT* dis) {
         int radius = DpiScale(category, 6);
         RoundRect(hdc, box.left, box.top, box.right, box.bottom, radius, radius);
     }
-    if (selected) {
-        RECT marker = box;
-        marker.right = marker.left + std::max(2, DpiScale(category, 3));
-        marker.top += DpiScale(category, 5);
-        marker.bottom -= DpiScale(category, 5);
-        ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(ThemeWindowLinkColor()));
-        FillRect(hdc, &marker, brush);
-    }
     if ((dis->itemState & ODS_FOCUS) && !(dis->itemState & ODS_NOFOCUSRECT) &&
         !(SendMessageW(category, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
         RECT focus = box;
@@ -2569,8 +2989,10 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                          (LPARAM)ToWStrTemp(SettingsCategoryLabel(_TRN("OCR (settings navigation)"), _TRN("OCR"))));
             SendMessageW(category, LB_ADDSTRING, 0,
                          (LPARAM)ToWStrTemp(SettingsCategoryLabel(_TRN("AI (settings navigation)"), _TRN("AI"))));
+            SendMessageW(category, LB_ADDSTRING, 0, (LPARAM)ToWStrTemp(_TRA("Keyboard shortcuts")));
             SendMessageW(category, LB_ADDSTRING, 0, (LPARAM)(WCHAR*)ToWStrTemp(_TRA("Advanced")));
             ListBox_SetCurSel(category, gSettingsInitialPage);
+            InitShortcutOptions(hDlg);
 
             HWND scrollbars = GetDlgItem(hDlg, IDC_SCROLLBARS);
             CbAddString(scrollbars, _TRA("Standard scrollbars"));
@@ -3027,6 +3449,14 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
 
         case WM_DRAWITEM: {
             DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lp;
+            if (dis && dis->CtlID == IDC_SHORTCUT_COMMANDS) {
+                DrawShortcutOption(hDlg, dis);
+                return TRUE;
+            }
+            if (dis && dis->CtlID >= IDC_SHORTCUT_GROUP_ALL && dis->CtlID <= IDC_SHORTCUT_GROUP_BOOKMARKS) {
+                DrawShortcutGroup(hDlg, dis);
+                return TRUE;
+            }
             if (DrawEbookFontComboItem(dis)) return TRUE;
             if (dis && dis->CtlID == IDC_SETTINGS_CATEGORY) {
                 SettingsCategoryDrawItem(dis->hwndItem, dis);
@@ -3077,6 +3507,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             gSettingsFooter = nullptr;
             gSettingsScrollItems.Reset();
             ReadAloudSettingsPageDestroy();
+            delete (ShortcutSettingsState*)RemovePropW(hDlg, kShortcutSettingsState);
             delete GetAiTocSettingsState(hDlg);
             RemovePropW(hDlg, kAiTocSettingsStateProp);
             gSettingsCategoryHover = -1;
@@ -3117,6 +3548,39 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
 
         case WM_COMMAND:
             switch (LOWORD(wp)) {
+                case IDC_SHORTCUT_GROUP_ALL:
+                case IDC_SHORTCUT_GROUP_VIEW:
+                case IDC_SHORTCUT_GROUP_NAVIGATION:
+                case IDC_SHORTCUT_GROUP_ANNOTATIONS:
+                case IDC_SHORTCUT_GROUP_BOOKMARKS:
+                    if (HIWORD(wp) == BN_CLICKED) {
+                        CbSetCurrentSelection(GetDlgItem(hDlg, IDC_SHORTCUT_GROUP),
+                                              LOWORD(wp) - IDC_SHORTCUT_GROUP_ALL);
+                        SendMessageW(hDlg, WM_COMMAND, MAKEWPARAM(IDC_SHORTCUT_GROUP, CBN_SELCHANGE), 0);
+                    }
+                    return TRUE;
+                case IDC_SHORTCUT_GROUP:
+                    if (HIWORD(wp) == CBN_SELCHANGE) {
+                        if (GetWindowTextLengthW(GetDlgItem(hDlg, IDC_SHORTCUT_SEARCH))) {
+                            SetDlgItemTextW(hDlg, IDC_SHORTCUT_SEARCH, L"");
+                        } else {
+                            RefreshShortcutOptions(hDlg);
+                        }
+                    }
+                    return TRUE;
+                case IDC_SHORTCUT_SEARCH:
+                    if (HIWORD(wp) == EN_CHANGE && GetShortcutSettingsState(hDlg)) {
+                        if (GetWindowTextLengthW(GetDlgItem(hDlg, IDC_SHORTCUT_SEARCH)))
+                            CbSetCurrentSelection(GetDlgItem(hDlg, IDC_SHORTCUT_GROUP), ShortcutGroupAll);
+                        RefreshShortcutOptions(hDlg);
+                    }
+                    return TRUE;
+                case IDC_SHORTCUT_COMMANDS:
+                    if (HIWORD(wp) == LBN_SELCHANGE) UpdateShortcutEditor(hDlg);
+                    return TRUE;
+                case IDC_SHORTCUT_CLEAR:
+                    if (HIWORD(wp) == BN_CLICKED) RemoveShortcut(hDlg);
+                    return TRUE;
                 case IDC_LIGHT_WARM_RESET:
                     if (SettingsUsesCustomLight(hDlg)) {
                         COLORREF presets[16]{};
@@ -3325,6 +3789,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                         char* cmdLine = str::Dup(tmp);
                         str::ReplacePtr(&prefs->inverseSearchCmdLine, cmdLine);
                     }
+                    gSettingsShortcutsChanged = CommitShortcutOptions(hDlg);
                     CloseSettingsDialog(hDlg, IDOK);
                     return TRUE;
                 }
@@ -3541,6 +4006,7 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
         str::Free(darkBefore);
     };
     gSettingsDialogResult = IDCANCEL;
+    gSettingsShortcutsChanged = false;
     // Modeless create + local pump: keep the owner enabled so the toolbar
     // light/dark theme toggle stays clickable while Options is open.
     HWND hDlg = CreateAppDialogModeless(IDD_DIALOG_SETTINGS, hwnd, Dialog_Settings_Proc, (LPARAM)prefs);
@@ -3566,6 +4032,9 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
             break;
         }
         HWND dlg = GetCurrentModelessDialog();
+        if (HandleShortcutCapture(hDlg, msg)) {
+            continue;
+        }
         if (dlg && IsDialogMessageW(dlg, &msg)) {
             if (dlg == hDlg && IsWindow(hDlg) && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
                 EnsureSettingsFocusVisible(hDlg);
@@ -3596,7 +4065,76 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
         str::ReplaceWithCopy(&gGlobalPrefs->lastLightTheme, lightBefore);
         str::ReplaceWithCopy(&gGlobalPrefs->lastDarkTheme, darkBefore);
     }
+    if (gSettingsShortcutsChanged) RefreshShortcutBindings();
     return gSettingsDialogResult;
+}
+
+bool TestShortcutOptions() {
+    gSettingsInitialPage = 6;
+    HWND dialog = CreateAppDialogModeless(IDD_DIALOG_SETTINGS, nullptr, Dialog_Settings_Proc, (LPARAM)gGlobalPrefs);
+    gSettingsInitialPage = 0;
+    if (!dialog) return false;
+    defer {
+        DestroyWindow(dialog);
+    };
+    auto* state = GetShortcutSettingsState(dialog);
+    HWND categories = GetDlgItem(dialog, IDC_SETTINGS_CATEGORY);
+    WCHAR category[128]{};
+    SendMessageW(categories, LB_GETTEXT, 6, (LPARAM)category);
+    HWND list = GetDlgItem(dialog, IDC_SHORTCUT_COMMANDS);
+    bool ok = str::Eq(category, ToWStrTemp(_TRA("Keyboard shortcuts"))) && IsWindowEnabled(list);
+    HWND search = GetDlgItem(dialog, IDC_SHORTCUT_SEARCH);
+    Rect searchRect = WindowRect(search);
+    Rect listRect = WindowRect(list);
+    ok = searchRect.dx == listRect.dx && searchRect.Bottom() < listRect.y && ok;
+    HWND groups = GetDlgItem(dialog, IDC_SHORTCUT_GROUP);
+    UpdateShortcutGroupMode(dialog, 1);
+    ok = (GetWindowLongPtrW(groups, GWL_STYLE) & WS_VISIBLE) &&
+         !(GetWindowLongPtrW(GetDlgItem(dialog, IDC_SHORTCUT_GROUP_ALL), GWL_STYLE) & WS_VISIBLE) && ok;
+    UpdateShortcutGroupMode(dialog, searchRect.dx);
+    if (const char* snapshot = getenv("SUMATRA_TEST_SHORTCUT_SNAPSHOT")) {
+        Rect client = ClientRect(dialog);
+        HDC dc = CreateCompatibleDC(nullptr);
+        HBITMAP image = CreateMemoryBitmap(client.Size());
+        if (dc && image) {
+            HGDIOBJ previous = SelectObject(dc, image);
+            SendMessageW(dialog, WM_PRINT, (WPARAM)dc, PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
+            SelectObject(dc, previous);
+            ByteSlice bytes = SerializeBitmap(image);
+            ok = !bytes.empty() && file::WriteFile(snapshot, bytes) && ok;
+            bytes.Free();
+        } else {
+            ok = false;
+        }
+        if (image) DeleteObject(image);
+        if (dc) DeleteDC(dc);
+    }
+    CbSetCurrentSelection(groups, ShortcutGroupNavigation);
+    SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDC_SHORTCUT_GROUP, CBN_SELCHANGE), (LPARAM)groups);
+    int visible = (int)SendMessageW(list, LB_GETCOUNT, 0, 0);
+    ok = visible > 0 && visible < dimof(kShortcutOptions) && ok;
+    for (int row = 0; row < visible; ++row) {
+        int option = (int)SendMessageW(list, LB_GETITEMDATA, row, 0);
+        ok = option >= 0 && option < dimof(kShortcutOptions) &&
+             kShortcutOptions[option].group == ShortcutGroupNavigation && ok;
+    }
+    SetDlgItemTextW(dialog, IDC_SHORTCUT_SEARCH, L"CmdZoomFitWidth");
+    ok = SendMessageW(groups, CB_GETCURSEL, 0, 0) == ShortcutGroupAll && ok;
+    ok = SendMessageW(list, LB_GETCOUNT, 0, 0) == 1 && state->selected == FindShortcutOption(CmdZoomFitWidth) && ok;
+    MSG msg{};
+    msg.hwnd = list;
+    msg.message = WM_KEYDOWN;
+    msg.wParam = VK_DOWN;
+    ok = !HandleShortcutCapture(dialog, msg) && ok;
+    msg.wParam = VK_F8;
+    ok = HandleShortcutCapture(dialog, msg) && str::Eq(state->edits[state->selected].key, "F8") && ok;
+    ok = CommitShortcutOptions(dialog) && ok;
+    Shortcut* saved = EditableShortcut(state->selected);
+    ok = saved && str::Eq(saved->key, "F8") && ok;
+    SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDC_SHORTCUT_CLEAR, BN_CLICKED), 0);
+    ok = state->edits[state->selected].changed && !state->edits[state->selected].key[0] && ok;
+    ok = CommitShortcutOptions(dialog) && saved && str::IsEmpty(saved->key) && ok;
+    return ok;
 }
 
 #ifndef ID_APPLY_NOW

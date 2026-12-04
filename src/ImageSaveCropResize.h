@@ -6,6 +6,7 @@ struct RenderedBitmap;
 struct IPageElement;
 
 bool ShowPageImagePreview(MainWindow* win, IPageElement* element, int pageNo);
+bool ShowEmbeddedImagePreview(HWND canvas, const ByteSlice& data);
 void ClosePageImagePreview(HWND canvas);
 void ResizePageImagePreview(HWND canvas);
 

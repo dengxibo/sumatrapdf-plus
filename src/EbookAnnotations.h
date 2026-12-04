@@ -55,6 +55,7 @@ time_t EbookAnnotationGetModified(EbookAnnotation* annotation);
 COLORREF GetDefaultEbookPointAnnotationColor(AnnotationType type);
 COLORREF EbookAnnotationGetColor(EbookAnnotation* annotation);
 int EbookAnnotationGetOpacity(EbookAnnotation* annotation);
+bool IsEbookRectangleOutline(EbookAnnotation* annotation);
 bool EbookAnnotationSetNote(WindowTab* tab, EbookAnnotation* annotation, const char* note);
 bool EbookAnnotationSetAuthor(WindowTab* tab, EbookAnnotation* annotation, const char* author);
 bool EbookAnnotationSetIcon(WindowTab* tab, EbookAnnotation* annotation, const char* icon);
@@ -67,6 +68,8 @@ int EbookAnnotationGetFreeTextBorderWidth(EbookAnnotation* annotation);
 COLORREF EbookAnnotationGetFreeTextBorderColor(EbookAnnotation* annotation);
 bool EbookAnnotationSetFreeTextBorderColor(WindowTab* tab, EbookAnnotation* annotation, COLORREF color);
 bool EbookAnnotationGetFreeTextBackground(EbookAnnotation* annotation, COLORREF* colorOut);
+// Same tint the page overlay uses, so the in-place editor matches the drawn note.
+COLORREF EbookAnnotationDisplayColor(COLORREF color);
 bool EbookAnnotationSetFreeTextAlignment(WindowTab* tab, EbookAnnotation* annotation, int alignment);
 bool EbookAnnotationSetFreeTextFont(WindowTab* tab, EbookAnnotation* annotation, const char* font);
 bool EbookAnnotationSetFreeTextSize(WindowTab* tab, EbookAnnotation* annotation, int size);

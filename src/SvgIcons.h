@@ -85,6 +85,8 @@ enum class TbIcon {
     EpubTextAlign,
     EpubLayoutReset,
     InsertPage,
+    PdfSplitView,
+    StackedSplitView,
     kMax
 };
 

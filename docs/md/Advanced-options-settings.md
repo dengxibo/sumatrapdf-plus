@@ -529,10 +529,10 @@ Annotations [
     StrikeOutColor = #ff0000
 
     ; text color of free text annotation (introduced in version 3.5)
-    FreeTextColor = 
+    FreeTextColor = #3f3a36
 
     ; background color of free text annotation (introduced in version 3.6)
-    FreeTextBackgroundColor = 
+    FreeTextBackgroundColor = #f4efe6
 
     ; opacity of free text annotation in percent (0-100); 0 - fully transparent
     ; (invisible), 50 - half transparent, 100 - fully opaque (introduced in
@@ -540,10 +540,10 @@ Annotations [
     FreeTextOpacity = 100
 
     ; size of free text annotation (introduced in version 3.5)
-    FreeTextSize = 21
+    FreeTextSize = 14
 
     ; width of free text annotation border (introduced in version 3.5)
-    FreeTextBorderWidth = 1
+    FreeTextBorderWidth = 0
 
     ; text icon annotation color
     TextIconColor = 
@@ -562,8 +562,8 @@ Annotations [
     ; 3.7)
     SelectionToolbar = true
 
-    ; PDF font for new free text: Helv, Cour, or TiRo
-    FreeTextFont = Helv
+    ; font for new free text. A Windows family name, or Helv, Cour, TiRo
+    FreeTextFont = Microsoft YaHei UI
 
     ; remembered free-text box width in PDF points; 0 keeps the engine default
     FreeTextWidth = 0
@@ -902,6 +902,10 @@ FileStates [
 
     ; per-book EPUB text alignment preset
     EpubTextAlignment = 0
+
+    ; 0 follows saved layout settings, 1 enables enhanced layout, 2 uses
+    ; original layout
+    EpubParagraphLayoutMode = 0
 
     ; if true, the document is displayed right-to-left in facing and book view
     ; modes (only used for comic book documents)

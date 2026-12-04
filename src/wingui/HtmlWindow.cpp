@@ -13,6 +13,8 @@
 #include <exdispid.h>
 
 #include "HtmlWindow.h"
+#include "ImageSaveCropResize.h"
+#include "OverlayScrollbar.h"
 
 // An important (to Sumatra) use case is displaying CHM documents. First we used
 // IE's built-in support form CHM documents (using its: protocol
@@ -1153,6 +1155,18 @@ ULONG STDMETHODCALLTYPE HtmlMoniker::Release() {
 }
 
 static HWND GetBrowserControlHwnd(HWND hwndControlParent) {
+    HWND browser = nullptr;
+    EnumChildWindows(
+        hwndControlParent,
+        [](HWND child, LPARAM arg) -> BOOL {
+            WCHAR cls[32]{};
+            GetClassNameW(child, cls, dimof(cls));
+            if (!str::Eq(cls, L"Internet Explorer_Server")) return TRUE;
+            *(HWND*)arg = child;
+            return FALSE;
+        },
+        (LPARAM)&browser);
+    if (browser) return browser;
     // This is a fragile way to get the actual hwnd of the browser control
     // that is responsible for processing keyboard messages (I believe the
     // hierarchy might change depending on how the browser control is configured
@@ -1162,6 +1176,22 @@ static HWND GetBrowserControlHwnd(HWND hwndControlParent) {
     HWND w2 = GetWindow(w1, GW_CHILD);
     HWND w3 = GetWindow(w2, GW_CHILD);
     return w3;
+}
+
+constexpr UINT_PTR kAppHtmlScrollTimer = 0xC204;
+constexpr UINT_PTR kAppHtmlScrollSubclass = 0xC205;
+
+static LRESULT CALLBACK AppHtmlScrollBrowserProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                                 DWORD_PTR data) {
+    auto* win = (HtmlWindow*)data;
+    if ((msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && win->HandleAppScroll(msg, wp)) return 0;
+    if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK) && win->HandleImageClick(msg, wp, lp))
+        return 0;
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, AppHtmlScrollBrowserProc, id);
+        win->appScrollBrowser = nullptr;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 // WndProc of the window that is a parent hwnd of embedded browser control.
@@ -1174,6 +1204,7 @@ static LRESULT CALLBACK WndProcParent(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         case WM_SIZE:
             if (SIZE_MINIMIZED != wp) {
                 win->OnSize(Size(LOWORD(lp), HIWORD(lp)));
+                win->UpdateAppScrollbars();
                 return 0;
             }
             break;
@@ -1193,7 +1224,16 @@ static LRESULT CALLBACK WndProcParent(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         case WM_DROPFILES:
             return ::DefWindowProc(hwnd, msg, wp, lp);
 
+        case WM_TIMER:
+            if (wp == kAppHtmlScrollTimer) {
+                win->UpdateAppScrollbars();
+                return 0;
+            }
+            break;
+
         case WM_VSCROLL:
+        case WM_HSCROLL:
+            if (win->HandleAppScroll(msg, wp)) return 0;
             win->SendMsg(msg, wp, lp);
             return 0;
     }
@@ -1345,6 +1385,11 @@ HtmlWindow* HtmlWindow::Create(HWND hwndParent, HtmlWindowCallback* cb) {
 }
 
 HtmlWindow::~HtmlWindow() {
+    if (appScrollV) ClosePageImagePreview(hwndParent);
+    KillTimer(hwndParent, kAppHtmlScrollTimer);
+    if (appScrollBrowser) RemoveWindowSubclass(appScrollBrowser, AppHtmlScrollBrowserProc, kAppHtmlScrollSubclass);
+    OverlayScrollbarDestroy(appScrollV);
+    OverlayScrollbarDestroy(appScrollH);
     UnsubclassHwnd();
     auto inPlaceObj = oleInPlaceObject;
     auto cp = connectionPoint;
@@ -1393,6 +1438,13 @@ HtmlWindow::~HtmlWindow() {
 }
 
 void HtmlWindow::OnSize(Size size) {
+    if (appScrollV) ResizePageImagePreview(hwndParent);
+    if (appScrollV && appScrollHostSize != size) {
+        appScrollHostSize = size;
+        appScrollGutterX = appScrollGutterY = 0;
+    }
+    size.dx = std::max(0, size.dx - appScrollGutterX);
+    size.dy = std::max(0, size.dy - appScrollGutterY);
     if (webBrowser) {
         webBrowser->put_Width(size.dx);
         webBrowser->put_Height(size.dy);
@@ -1535,6 +1587,7 @@ void HtmlWindow::SetHtmlReal(const ByteSlice& d) {
 // This is equivalent of <body scroll=auto> but for any html
 // This seems to be the only way to hide vertical scrollbar if it's not necessary
 void HtmlWindow::SetScrollbarToAuto() {
+    appScrollEnabledForPage = false;
     ScopedComPtr<IDispatch> docDispatch;
     HRESULT hr = webBrowser->get_Document(&docDispatch);
     if (FAILED(hr) || !docDispatch) {
@@ -1557,10 +1610,14 @@ void HtmlWindow::SetScrollbarToAuto() {
         return;
     }
 
-    BSTR s = SysAllocString(L"auto");
+    BSTR s = SysAllocString(appScrollV ? L"no" : L"auto");
     hr = body->put_scroll(s);
-    ReportIf(FAILED(hr));
     SysFreeString(s);
+    appScrollEnabledForPage = appScrollV && SUCCEEDED(hr);
+    if (appScrollV && (appScrollGutterX || appScrollGutterY)) {
+        appScrollGutterX = appScrollGutterY = 0;
+        OnSize(ClientRect(hwndParent).Size());
+    }
 }
 
 // Take a screenshot of a given <area> inside an html window and resize
@@ -1609,6 +1666,11 @@ HBITMAP HtmlWindow::TakeScreenshot(Rect area, Size finalSize) {
 // called before an url is shown. If returns false, will cancel
 // the navigation.
 bool HtmlWindow::OnBeforeNavigate(const WCHAR* urlW, bool newWindow) {
+    if (appScrollV && !newWindow) {
+        ClosePageImagePreview(hwndParent);
+        imageClickPending = false;
+        imageClickTime = 0;
+    }
     currentURL.Reset();
     if (!htmlWinCb) {
         return true;
@@ -1650,6 +1712,7 @@ void HtmlWindow::OnDocumentComplete(const WCHAR* urlW) {
 
             FreeHtmlSetInProgressData();
             SetScrollbarToAuto();
+            UpdateAppScrollbars();
             return;
         }
     }
@@ -1662,10 +1725,11 @@ void HtmlWindow::OnDocumentComplete(const WCHAR* urlW) {
     ReportIf(ok && (protoWindowId != windowId));
 
     currentURL.Set(urlReal.StealData());
+    SetScrollbarToAuto();
     if (htmlWinCb) {
         htmlWinCb->OnDocumentComplete(currentURL);
     }
-    SetScrollbarToAuto();
+    UpdateAppScrollbars();
 }
 
 HRESULT HtmlWindow::OnDragEnter(IDataObject* dataObj) {
@@ -1702,7 +1766,234 @@ HRESULT HtmlWindow::OnDragDrop(IDataObject* dataObj) {
     return hDrop != nullptr ? S_OK : E_FAIL;
 }
 
+struct HtmlScrollMetrics {
+    Point position{};
+    Size viewport{};
+    Size content{};
+};
+
+static HtmlScrollMetrics ReadHtmlScrollMetrics(IWebBrowser2* browser) {
+    if (!browser) return {};
+    ScopedComPtr<IDispatch> dispatch;
+    if (FAILED(browser->get_Document(&dispatch)) || !dispatch) return {};
+    auto read = [](IHTMLElement* element) -> HtmlScrollMetrics {
+        if (!element) return {};
+        ScopedComQIPtr<IHTMLElement2> scroll(element);
+        if (!scroll) return {};
+        long x = 0, y = 0, width = 0, height = 0, clientWidth = 0, clientHeight = 0;
+        scroll->get_scrollLeft(&x);
+        scroll->get_scrollTop(&y);
+        scroll->get_scrollWidth(&width);
+        scroll->get_scrollHeight(&height);
+        scroll->get_clientWidth(&clientWidth);
+        scroll->get_clientHeight(&clientHeight);
+        return {{(int)x, (int)y}, {(int)clientWidth, (int)clientHeight}, {(int)width, (int)height}};
+    };
+    // Compare dimensions on the same scrolling element. Mixing the smaller body
+    // box with the root's full width turns ordinary HTML margins into overflow.
+    bool quirks = false;
+    ScopedComQIPtr<IHTMLDocument5> doc5(dispatch);
+    if (doc5) {
+        BSTR mode = nullptr;
+        if (SUCCEEDED(doc5->get_compatMode(&mode))) quirks = str::Eq(mode, L"BackCompat");
+        SysFreeString(mode);
+    }
+    HtmlScrollMetrics bodyMetrics;
+    ScopedComQIPtr<IHTMLDocument2> doc(dispatch);
+    if (doc) {
+        ScopedComPtr<IHTMLElement> body;
+        doc->get_body(&body);
+        bodyMetrics = read(body);
+    }
+    if (quirks && bodyMetrics.viewport.dx > 0 && bodyMetrics.viewport.dy > 0) return bodyMetrics;
+    ScopedComQIPtr<IHTMLDocument3> doc3(dispatch);
+    if (doc3) {
+        ScopedComPtr<IHTMLElement> root;
+        doc3->get_documentElement(&root);
+        HtmlScrollMetrics rootMetrics = read(root);
+        if (rootMetrics.viewport.dx > 0 && rootMetrics.viewport.dy > 0) return rootMetrics;
+    }
+    return bodyMetrics;
+}
+
+Point HtmlWindow::GetScrollPosition() const {
+    return ReadHtmlScrollMetrics(webBrowser).position;
+}
+
+void HtmlWindow::EnableAppScrollbars() {
+    if (appScrollV) return;
+    auto mode = ScrollbarsOverlayMode();
+    appScrollV = OverlayScrollbarCreate(hwndParent, OverlayScrollbar::Type::Vert, mode);
+    appScrollH = OverlayScrollbarCreate(hwndParent, OverlayScrollbar::Type::Horz, mode);
+    SetScrollbarToAuto();
+    UpdateAppScrollbars();
+    SetTimer(hwndParent, kAppHtmlScrollTimer, 80, nullptr);
+}
+
+void HtmlWindow::UpdateAppScrollbars() {
+    if (!appScrollV || !IsWindowVisible(hwndParent)) return;
+    HWND browser = appScrollBrowser ? appScrollBrowser : GetBrowserControlHwnd(hwndParent);
+    if (browser && browser != appScrollBrowser) {
+        if (appScrollBrowser) RemoveWindowSubclass(appScrollBrowser, AppHtmlScrollBrowserProc, kAppHtmlScrollSubclass);
+        if (SetWindowSubclass(browser, AppHtmlScrollBrowserProc, kAppHtmlScrollSubclass, (DWORD_PTR)this))
+            appScrollBrowser = browser;
+    }
+    auto mode = ScrollbarsOverlayMode();
+    OverlayScrollbarSetMode(appScrollV, mode);
+    OverlayScrollbarSetMode(appScrollH, mode);
+    HtmlScrollMetrics metrics = ReadHtmlScrollMetrics(webBrowser);
+    bool shown =
+        appScrollEnabledForPage && !ScrollbarsAreHidden() && metrics.viewport.dx > 0 && metrics.viewport.dy > 0;
+    bool vert = shown && metrics.content.dy > metrics.viewport.dy;
+    bool horz = shown && metrics.content.dx > metrics.viewport.dx;
+    int gutterX = vert ? appScrollV->thickWidth : 0;
+    int gutterY = horz ? appScrollH->thickWidth : 0;
+    if (gutterX != appScrollGutterX || gutterY != appScrollGutterY) {
+        appScrollGutterX = gutterX;
+        appScrollGutterY = gutterY;
+        OnSize(ClientRect(hwndParent).Size());
+        metrics = ReadHtmlScrollMetrics(webBrowser);
+    }
+    auto sync = [](OverlayScrollbar* bar, bool show, int position, int viewport, int content) {
+        SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
+        si.nMax = std::max(0, content - 1);
+        si.nPage = std::max(0, viewport);
+        si.nPos = position;
+        OverlayScrollbarSetInfo(bar, &si, true);
+        OverlayScrollbarShow(bar, show);
+        OverlayScrollbarUpdatePos(bar);
+    };
+    sync(appScrollV, vert, metrics.position.y, metrics.viewport.dy, metrics.content.dy);
+    sync(appScrollH, horz, metrics.position.x, metrics.viewport.dx, metrics.content.dx);
+}
+
+bool HtmlWindow::HandleAppScroll(UINT msg, WPARAM wp) {
+    if (!appScrollEnabledForPage) return false;
+    bool wheel = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
+    bool vert = msg == WM_VSCROLL || msg == WM_MOUSEWHEEL;
+    auto* bar = vert ? appScrollV : appScrollH;
+    if (!wheel && !IsOverlayScrollbarActive(bar)) return true;
+    if (wheel && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) return false;
+    HtmlScrollMetrics metrics = ReadHtmlScrollMetrics(webBrowser);
+    int& target = vert ? metrics.position.y : metrics.position.x;
+    int viewport = vert ? metrics.viewport.dy : metrics.viewport.dx;
+    int content = vert ? metrics.content.dy : metrics.content.dx;
+    constexpr int line = 40;
+    if (wheel) {
+        int& delta = vert ? appScrollWheelDelta.y : appScrollWheelDelta.x;
+        delta += GET_WHEEL_DELTA_WPARAM(wp);
+        int steps = delta / WHEEL_DELTA;
+        delta %= WHEEL_DELTA;
+        if (!steps) return true;
+        UINT lines = 3;
+        SystemParametersInfoW(vert ? SPI_GETWHEELSCROLLLINES : SPI_GETWHEELSCROLLCHARS, 0, &lines, 0);
+        int step = lines == WHEEL_PAGESCROLL ? viewport : (int)lines * line;
+        target += (vert ? -steps : steps) * step;
+    } else {
+        SCROLLINFO si{sizeof(si), SIF_TRACKPOS};
+        OverlayScrollbarGetInfo(bar, &si);
+        switch (LOWORD(wp)) {
+            case SB_LINEUP:
+                target -= line;
+                break;
+            case SB_LINEDOWN:
+                target += line;
+                break;
+            case SB_PAGEUP:
+                target -= viewport;
+                break;
+            case SB_PAGEDOWN:
+                target += viewport;
+                break;
+            case SB_TOP:
+                target = 0;
+                break;
+            case SB_BOTTOM:
+                target = content;
+                break;
+            case SB_THUMBPOSITION:
+            case SB_THUMBTRACK:
+                target = si.nTrackPos;
+                break;
+            default:
+                return true;
+        }
+        OnLButtonDown();
+    }
+    target = std::clamp(target, 0, std::max(0, content - viewport));
+    SetScrollPosition(metrics.position);
+    UpdateAppScrollbars();
+    return true;
+}
+
+bool HtmlWindow::HandleImageClick(UINT msg, WPARAM wp, LPARAM lp) {
+    if (hasDocumentImageViewer) return false;
+    if (msg == WM_LBUTTONUP) {
+        bool handled = imageClickPending;
+        imageClickPending = false;
+        return handled;
+    }
+    imageClickPending = false;
+    if (!webBrowser || !htmlWinCb || (wp & (MK_SHIFT | MK_CONTROL))) return false;
+    ScopedComPtr<IDispatch> dispatch;
+    if (FAILED(webBrowser->get_Document(&dispatch)) || !dispatch) return false;
+    ScopedComQIPtr<IHTMLDocument2> doc(dispatch);
+    if (!doc) return false;
+    Point pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    int opticalZoom = std::max(1, GetZoomPercent() * zoomDPI);
+    ScopedComPtr<IHTMLElement> element;
+    if (FAILED(doc->elementFromPoint(MulDiv(pt.x, 9600, opticalZoom), MulDiv(pt.y, 9600, opticalZoom), &element)))
+        return false;
+    ScopedComQIPtr<IHTMLImgElement> image(element);
+    if (!image) {
+        imageClickTime = 0;
+        return false;
+    }
+    long width = 0, height = 0;
+    image->get_width(&width);
+    image->get_height(&height);
+    // The same CHM pages use tiny images for disclosure and other inline controls.
+    if (width < 24 || height < 24) {
+        imageClickTime = 0;
+        return false;
+    }
+    BSTR source = nullptr;
+    image->get_src(&source);
+    int owner = -1;
+    AutoFreeWStr path;
+    bool local = source && ParseProtoUrl(source, &owner, &path) && owner == windowId;
+    SysFreeString(source);
+    if (!local) return false;
+
+    DWORD now = GetTickCount();
+    bool doubleClick =
+        msg == WM_LBUTTONDBLCLK || (imageClickTime && now - imageClickTime <= GetDoubleClickTime() &&
+                                    abs(pt.x - imageClickPosition.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
+                                    abs(pt.y - imageClickPosition.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2);
+    imageClickTime = doubleClick ? 0 : now;
+    imageClickPosition = pt;
+    // Pass single clicks through so links and document scripts can still act.
+    if (!doubleClick) return false;
+    ByteSlice bytes = htmlWinCb->GetDataForUrl(ToUtf8Temp(path.Get()));
+    if (bytes.empty()) return false;
+    OnLButtonDown();
+    imageClickPending = ShowEmbeddedImagePreview(hwndParent, bytes);
+    return imageClickPending;
+}
+
+void HtmlWindow::SetScrollPosition(Point position) {
+    ScopedComPtr<IDispatch> dispatch;
+    if (FAILED(webBrowser->get_Document(&dispatch)) || !dispatch) return;
+    ScopedComQIPtr<IHTMLDocument2> doc(dispatch);
+    if (!doc) return;
+    ScopedComPtr<IHTMLWindow2> window;
+    if (SUCCEEDED(doc->get_parentWindow(&window)) && window) {
+        window->scrollTo(position.x, position.y);
+    }
+}
+
 LRESULT HtmlWindow::SendMsg(UINT msg, WPARAM wp, LPARAM lp) {
+    if ((msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && HandleAppScroll(msg, wp)) return 0;
     HWND hwndBrowser = GetBrowserControlHwnd(hwndParent);
     return SendMessageW(hwndBrowser, msg, wp, lp);
 }

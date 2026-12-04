@@ -136,7 +136,7 @@ static void RecolorEnhancedOriginalForTheme(RenderedBitmap* bmp) {
 }
 
 void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
-                                const DarkModeProfile* profile) {
+                                const DarkModeProfile* profile, int rotation) {
     if (!bmp) {
         return;
     }
@@ -165,7 +165,8 @@ void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pag
         if (enginePageNo < 1) {
             enginePageNo = pageNo;
         }
-        engine->GetBitmapRecolorSkipRects(enginePageNo, zoom, 0, pageRect ? *pageRect : RectF(), bmpSize, skipRects);
+        engine->GetBitmapRecolorSkipRects(enginePageNo, zoom, rotation, pageRect ? *pageRect : RectF(), bmpSize,
+                                          skipRects);
         FinalizeTileSkipRects(skipRects, bmpSize);
         if (skipRects.Size() > 0) {
             skipRectsPtr = &skipRects;
@@ -183,6 +184,11 @@ void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pag
     }
     COLORREF linkCol = prof ? prof->linkColor : (ThemeUsesDarkChrome() ? ThemeWindowLinkColor() : 0);
     UpdateBitmapColors(bmp->GetBitmap(), textCol, bgCol, linkCol, skipRectsPtr);
+}
+
+void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
+                                const DarkModeProfile* profile) {
+    ApplyRenderThemePostColors(engine, bmp, pageNo, zoom, pageRect, profile, 0);
 }
 
 static bool ShouldUpdateBitmapColorsLegacy(EngineBase* engine) {
@@ -1122,6 +1128,7 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
         EngineBase* engine = req.dm->GetEngine();
 
         RenderPageArgs args(req.pageNo, req.zoom, req.rotation, &req.pageRect, RenderTarget::View, &req.abortCookie);
+        args.sharpenText = !req.allowOffscreen;
         DarkModeProfile darkProfile;
         BuildViewDarkModeProfile(engine, &darkProfile);
         // Enhancement must see the original page, not theme-tinted pixels.
@@ -1129,6 +1136,8 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
         if (!renderOriginal && darkProfile.mode != PageColorMode::Normal) {
             args.darkProfile = &darkProfile;
         }
+        bool appliedLegacyPdfColors = false;
+        args.appliedLegacyPdfColors = &appliedLegacyPdfColors;
         auto timeStart = TimeGet();
         bmp = engine->RenderPage(args);
         if (req.abort || req.darkModeEpoch != cache->darkModeEpoch) {
@@ -1149,7 +1158,7 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
                 delete bmp;
                 continue;
             }
-            if (!renderOriginal) {
+            if (!renderOriginal && !appliedLegacyPdfColors) {
                 const DarkModeProfile* profile = args.darkProfile;
                 bool legacyPost = false;
                 if (engine->kind == kindEngineDjVu && ThemeUsesDarkChrome() &&

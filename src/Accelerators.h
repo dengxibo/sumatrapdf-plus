@@ -7,3 +7,6 @@ HACCEL* GetAcceleratorTables();
 TempStr AppendAccelKeyToMenuStringTemp(TempStr str, int cmdId);
 bool IsValidShortcutString(const char* shortcut);
 bool ParseShortcutString(const char* shortcut, ACCEL& accel);
+int FindBuiltInShortcutCommand(const char* shortcut);
+TempStr FormatShortcutKeyTemp(UINT key, bool ctrl, bool alt, bool shift);
+TempStr GetBuiltInShortcutLabelTemp(int command);

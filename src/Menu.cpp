@@ -262,6 +262,13 @@ static MenuDef menuDefView[] = {
         _TRN("Show &Pages Continuously"),
         CmdToggleContinuousView,
     },
+    {
+        _TRN("Split Left and Right"),
+        CmdTogglePdfSplit,
+    }, {
+        _TRN("Split Top and Bottom"),
+        CmdToggleStackedSplit,
+    },
     // TODO: "&Inverse Reading Direction" (since some Mangas might be read left-to-right)?
     {
         _TRN("Man&ga Mode"),
@@ -756,7 +763,11 @@ static MenuDef menuDefCreateAnnotUnderCursor[] = {
         CmdCreateAnnotLine,
     },
     {
-        _TRN("Square"),
+        _TRN("Rectangle Outline"),
+        CmdCreateAnnotSquareOutline,
+    },
+    {
+        _TRN("Rectangle Area"),
         CmdCreateAnnotSquare,
     },
     {
@@ -1546,8 +1557,9 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, UINT_PTR cmdId) {
             cmdId == CmdCreateAnnotUnderline || cmdId == CmdCreateAnnotSquiggly || cmdId == CmdCreateAnnotStrikeOut ||
             cmdId == CmdCreateAnnotText || cmdId == CmdCreateAnnotFreeText || cmdId == CmdCreateAnnotStamp ||
             cmdId == CmdCreateAnnotCaret || cmdId == CmdCreateAnnotLine || cmdId == CmdCreateAnnotSquare ||
-            cmdId == CmdCreateAnnotCircle || cmdId == CmdCreateAnnotInk || cmdId == CmdAddHandwrittenSignature ||
-            cmdId == (UINT_PTR)menuDefCreateAnnotFromSelection || cmdId == (UINT_PTR)menuDefCreateAnnotUnderCursor;
+            cmdId == CmdCreateAnnotSquareOutline || cmdId == CmdCreateAnnotCircle || cmdId == CmdCreateAnnotInk ||
+            cmdId == CmdAddHandwrittenSignature || cmdId == (UINT_PTR)menuDefCreateAnnotFromSelection ||
+            cmdId == (UINT_PTR)menuDefCreateAnnotUnderCursor;
         if (isEbookAnnotationCommand) {
             centralizedRemove = false;
         }
@@ -1929,6 +1941,10 @@ void MenuUpdateDisplayMode(MainWindow* win) {
     MenuSetChecked(win->menu, CmdToggleContinuousView, IsContinuous(displayMode));
 
     DisplayModel* dm = win->AsFixed();
+    MenuSetEnabled(win->menu, CmdTogglePdfSplit, dm != nullptr || win->AsChm());
+    MenuSetChecked(win->menu, CmdTogglePdfSplit, IsReadingSplitChecked(win, CmdTogglePdfSplit));
+    MenuSetEnabled(win->menu, CmdToggleStackedSplit, dm != nullptr || win->AsChm());
+    MenuSetChecked(win->menu, CmdToggleStackedSplit, IsReadingSplitChecked(win, CmdToggleStackedSplit));
     if (dm && win->CurrentTab()) {
         bool mangaMode = dm->GetDisplayR2L();
         MenuSetChecked(win->menu, CmdToggleMangaMode, mangaMode);

@@ -582,6 +582,7 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
                                     window->currTextColor);
         int border = EbookAnnotationGetFreeTextBorderWidth(annotation);
         window->staticBorder->SetText(str::FormatTemp(_TRA("Border: %d"), border));
+        window->trackbarBorder->SetRange(0, 12);
         window->trackbarBorder->SetValue(border);
         COLORREF background = 0;
         if (EbookAnnotationGetFreeTextBackground(annotation, &background)) {
@@ -625,6 +626,7 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
         }
         int border = EbookAnnotationGetBorderWidth(annotation);
         window->staticBorder->SetText(str::FormatTemp(_TRA("Border: %d"), border));
+        window->trackbarBorder->SetRange(IsEbookRectangleOutline(annotation) ? 1 : 0, 12);
         window->trackbarBorder->SetValue(border);
         COLORREF interior = 0;
         if (EbookAnnotationGetInteriorColor(annotation, &interior)) {
@@ -640,9 +642,9 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
         window->dropDownLineEnd->SetIsVisible(isLine);
         window->staticBorder->SetIsVisible(true);
         window->trackbarBorder->SetIsVisible(true);
-        // Ink is a stroke, same as PDF: border width, no interior fill.
-        window->staticInteriorColor->SetIsVisible(!isInk);
-        window->dropDownInteriorColor->SetIsVisible(!isInk);
+        bool showFill = !isInk && !IsEbookRectangleOutline(annotation);
+        window->staticInteriorColor->SetIsVisible(showFill);
+        window->dropDownInteriorColor->SetIsVisible(showFill);
     } else {
         window->staticColor->SetText(_TRA("Color"));
     }
@@ -651,7 +653,8 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
         window->staticColor->SetIsVisible(true);
         window->dropDownColor->SetIsVisible(true);
     }
-    if (EbookAnnotationGetType(annotation) == AnnotationType::Highlight) {
+    if (EbookAnnotationGetType(annotation) == AnnotationType::Highlight ||
+        EbookAnnotationGetType(annotation) == AnnotationType::Square) {
         int opacity = EbookAnnotationGetOpacity(annotation);
         window->staticOpacity->SetText(str::FormatTemp(_TRA("Opacity: %d"), opacity));
         window->trackbarOpacity->SetValue(opacity);
@@ -873,7 +876,7 @@ static void ColorSelectionChanged(EbookAnnotationsWindow* window) {
     }
 }
 
-static void HighlightOpacityChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event) {
+static void AnnotationOpacityChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event) {
     if (window->updatingControls || !window->selected) return;
     if (RecordEbookMutation(window, EbookAnnotationSetOpacity(window->tab, window->selected, event->pos))) {
         window->staticOpacity->SetText(str::FormatTemp(_TRA("Opacity: %d"), event->pos));
@@ -901,13 +904,18 @@ static void RestoreEbookFreeTextDefaults(EbookAnnotationsWindow* window) {
         return;
     }
     EbookAnnotation* annotation = window->selected;
-    RecordEbookMutation(window, EbookAnnotationSetFreeTextFont(window->tab, annotation, "Helv"));
-    RecordEbookMutation(window, EbookAnnotationSetFreeTextSize(window->tab, annotation, 21));
+    auto& preset = gGlobalPrefs->annotations;
+    RecordEbookMutation(window, EbookAnnotationSetFreeTextFont(window->tab, annotation, FreeTextPresetFont()));
+    RecordEbookMutation(window, EbookAnnotationSetFreeTextSize(window->tab, annotation, preset.freeTextSize));
     RecordEbookMutation(window, EbookAnnotationSetFreeTextAlignment(window->tab, annotation, 0));
-    RecordEbookMutation(window, EbookAnnotationSetFreeTextBorderWidth(window->tab, annotation, 1));
-    RecordEbookMutation(window, EbookAnnotationSetFreeTextBorderColor(window->tab, annotation, RGB(0, 0, 0)));
-    RecordEbookMutation(window, EbookAnnotationSetColor(window->tab, annotation, RGB(0, 0, 0)));
-    RecordEbookMutation(window, EbookAnnotationSetFreeTextBackground(window->tab, annotation, true, 0));
+    RecordEbookMutation(window,
+                        EbookAnnotationSetFreeTextBorderWidth(window->tab, annotation, preset.freeTextBorderWidth));
+    RecordEbookMutation(window, EbookAnnotationSetFreeTextBorderColor(window->tab, annotation, kFreeTextPresetRule));
+    COLORREF ink = preset.freeTextColorParsed.parsedOk ? preset.freeTextColorParsed.col : kFreeTextPresetInk;
+    COLORREF paper =
+        preset.freeTextBackgroundColorParsed.parsedOk ? preset.freeTextBackgroundColorParsed.col : kFreeTextPresetPaper;
+    RecordEbookMutation(window, EbookAnnotationSetColor(window->tab, annotation, ink));
+    RecordEbookMutation(window, EbookAnnotationSetFreeTextBackground(window->tab, annotation, false, paper));
     UpdateSelectedAnnotation(window, annotation, EditAnnotFocus::Default, false);
     RememberEbookDrawStyle(annotation);
     RefreshAnnotationOverlay(window->tab->win);
@@ -942,7 +950,7 @@ static void RestoreEbookAppearance(EbookAnnotationsWindow* window) {
     } else if (type == AnnotationType::Stamp) {
         RecordEbookMutation(window, EbookAnnotationSetIcon(window->tab, annotation, "Final"));
     }
-    if (type == AnnotationType::Highlight) {
+    if (type == AnnotationType::Highlight || type == AnnotationType::Square) {
         RecordEbookMutation(window, EbookAnnotationSetOpacity(window->tab, annotation, 100));
     }
     UpdateSelectedAnnotation(window, annotation, EditAnnotFocus::Default, false);
@@ -1452,7 +1460,7 @@ static void CreateMainLayout(EbookAnnotationsWindow* window) {
         auto trackbar = new Trackbar();
         trackbar->SetInsetsPt(4, 0, 0, 0);
         ReportIf(!trackbar->Create(args));
-        trackbar->onPositionChanging = MkFunc1(HighlightOpacityChanging, window);
+        trackbar->onPositionChanging = MkFunc1(AnnotationOpacityChanging, window);
         window->trackbarOpacity = trackbar;
         vbox->AddChild(trackbar);
     }

@@ -322,6 +322,7 @@ static void PaintPdfFreeTextOverlay(HDC hdc, DisplayModel* dm, int pageNo, Annot
     PdfColor fill = GetColor(annot);
     PdfColor textCol = DefaultAppearanceTextColor(annot);
     COLORREF fg = textCol == 0 ? RGB(0, 0, 0) : ColorRefFromPdfColor(textCol);
+    fg = EbookAnnotationDisplayColor(fg);
     RECT rc = ToRECT(screen);
     // 0 is a real transparent fill. ColorRefFromPdfColor maps 0 to yellow, which
     // flashed a solid block over the box while the page tile caught up.
@@ -330,6 +331,9 @@ static void PaintPdfFreeTextOverlay(HDC hdc, DisplayModel* dm, int pageNo, Annot
     // sit on top of each other for as long as the tile takes.
     if (fill != 0) {
         COLORREF bg = fill == kColorUnset ? DeletedAnnotCoverColor() : ColorRefFromPdfColor(fill);
+        if (fill != kColorUnset) {
+            bg = EbookAnnotationDisplayColor(bg);
+        }
         HBRUSH brush = CreateSolidBrush(bg);
         FillRect(hdc, &rc, brush);
         DeleteObject(brush);
@@ -362,7 +366,7 @@ static void PaintPdfFreeTextOverlay(HDC hdc, DisplayModel* dm, int pageNo, Annot
     int box = std::min(screen.dx, screen.dy);
     int penW = FreeTextBorderPixels(border, dm->GetZoomReal(pageNo), box);
     if (penW > 0) {
-        COLORREF frame = ColorRefFromPdfColor(FreeTextBorderColor(annot));
+        COLORREF frame = EbookAnnotationDisplayColor(ColorRefFromPdfColor(FreeTextBorderColor(annot)));
         FillOuterBorderBand(hdc, rc, penW, frame);
     }
     int sizePt = DefaultAppearanceTextSize(annot);
@@ -441,19 +445,20 @@ void PaintPdfMarkupOverlayPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
             int rotation = dm->GetRotation();
             if (!entry.appearanceBitmap || entry.appearanceZoom != zoom || entry.appearanceRotation != rotation) {
                 DeleteObject(entry.appearanceBitmap);
-                entry.appearanceBitmap = RenderAnnotationPreviewBitmap(entry.annot, zoom, rotation);
+                entry.appearanceBitmap =
+                    RenderAnnotationPreviewBitmap(entry.annot, zoom, rotation, &entry.appearanceOrigin);
                 entry.appearanceZoom = zoom;
                 entry.appearanceRotation = rotation;
             }
             BITMAP bm{};
             if (entry.appearanceBitmap && GetObject(entry.appearanceBitmap, sizeof(bm), &bm)) {
-                Rect screen = dm->CvtToScreen(pageNo, GetRect(entry.annot));
+                Rect page = dm->GetPageInfo(pageNo)->pageOnScreen;
                 HDC mem = CreateCompatibleDC(hdc);
                 if (mem) {
                     HGDIOBJ old = SelectObject(mem, entry.appearanceBitmap);
                     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-                    AlphaBlend(hdc, screen.x + (screen.dx - bm.bmWidth) / 2, screen.y + (screen.dy - bm.bmHeight) / 2,
-                               bm.bmWidth, bm.bmHeight, mem, 0, 0, bm.bmWidth, bm.bmHeight, blend);
+                    AlphaBlend(hdc, page.x + entry.appearanceOrigin.x, page.y + entry.appearanceOrigin.y, bm.bmWidth,
+                               bm.bmHeight, mem, 0, 0, bm.bmWidth, bm.bmHeight, blend);
                     SelectObject(mem, old);
                     DeleteDC(mem);
                 }
@@ -2285,15 +2290,20 @@ static void ButtonRestoreFreeTextDefaults(EditAnnotationsWindow* ew) {
     if (!annot || Type(annot) != AnnotationType::FreeText) {
         return;
     }
-    SetDefaultAppearanceTextFont(annot, "Helv");
-    SetDefaultAppearanceTextSize(annot, 21);
-    SetDefaultAppearanceTextColor(annot, 0xff000000);
+    auto& preset = gGlobalPrefs->annotations;
+    SetDefaultAppearanceTextFont(annot, FreeTextPresetFont());
+    SetDefaultAppearanceTextSize(annot, preset.freeTextSize);
+    if (preset.freeTextColorParsed.parsedOk) {
+        SetDefaultAppearanceTextColor(annot, preset.freeTextColorParsed.pdfCol);
+    }
     SetQuadding(annot, 0);
-    SetBorderWidth(annot, 1);
-    SetFreeTextBorderColor(annot, 0xff000000);
-    SetColor(annot, 0);
+    SetBorderWidth(annot, preset.freeTextBorderWidth);
+    SetFreeTextBorderColor(annot, MkPdfColor(0xD9, 0xD0, 0xC3, 0xff));
+    if (preset.freeTextBackgroundColorParsed.parsedOk) {
+        SetColor(annot, preset.freeTextBackgroundColorParsed.pdfCol);
+    }
     SetOpacity(annot, 255);
-    SyncInPlaceFreeTextBorder(annot, 1);
+    SyncInPlaceFreeTextBorder(annot, (float)preset.freeTextBorderWidth);
     EnableSaveIfAnnotationsChanged(ew);
     RefreshInPlaceFreeTextStyle(annot);
     ew->updatingControls = true;
@@ -2657,7 +2667,7 @@ static void ColorSelectionChanged(EditAnnotationsWindow* ew) {
 }
 
 static void DoInteriorColor(EditAnnotationsWindow* ew, Annotation* annot) {
-    if (!AnnotationSupportsInteriorColor(annot->type)) {
+    if (!AnnotationSupportsInteriorColor(annot->type) || IsPdfRectangleOutline(annot)) {
         return;
     }
     PdfColor col = InteriorColor(annot);
@@ -4025,6 +4035,15 @@ static bool gInPlaceSyncing = false;
 // the outermost mutation returns, then the whole box is erased and painted once.
 static int gInPlaceRedrawFreeze = 0;
 
+// Center and right move every glyph when the line changes. Left only appends.
+static bool InPlaceAlignShifts() {
+    if (!gInPlace.hwnd) {
+        return false;
+    }
+    LONG style = GetWindowLongW(gInPlace.hwnd, GWL_STYLE);
+    return (style & (ES_CENTER | ES_RIGHT)) != 0;
+}
+
 static void FreezeInPlaceRedraw(HWND hwnd) {
     if (gInPlaceRedrawFreeze++ == 0) {
         SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
@@ -4040,13 +4059,24 @@ static void ThawInPlaceRedraw(HWND hwnd) {
         // Backspace and Delete scroll the existing pixels. Over a transparent
         // box that leaves the previous glyphs in place, so the line shifts or
         // piles up. One full erase paints the page, then the current text.
-        InvalidateRect(hwnd, nullptr, TRUE);
+        // Center and right do this on every character, including IME updates.
+        if (InPlaceAlignShifts()) {
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+        } else {
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
     }
 }
 
 static bool InPlaceTextMutation(UINT msg, WPARAM wp) {
-    if (gInPlace.composing || !gInPlace.bgTransparent) {
+    // Left-aligned input only appends, so the IME and an opaque fill can paint
+    // normally. Center and right shift the whole line and must erase it.
+    if (!InPlaceAlignShifts() && (gInPlace.composing || !gInPlace.bgTransparent)) {
         return false;
+    }
+    if (msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION || msg == WM_IME_CHAR ||
+        msg == WM_IME_ENDCOMPOSITION) {
+        return InPlaceAlignShifts();
     }
     if (msg == WM_KEYDOWN) {
         return wp == VK_BACK || wp == VK_DELETE;
@@ -4204,6 +4234,12 @@ static void ApplyInPlaceColors(Annotation* annot) {
             gInPlace.bgCol = bg;
         }
     }
+    // Near-gray paper and ink follow the page tint, on PDF and EPUB alike.
+    gInPlace.textCol = EbookAnnotationDisplayColor(gInPlace.textCol);
+    gInPlace.borderCol = EbookAnnotationDisplayColor(gInPlace.borderCol);
+    if (!gInPlace.bgTransparent) {
+        gInPlace.bgCol = EbookAnnotationDisplayColor(gInPlace.bgCol);
+    }
     DiscardInPlaceBackdrop();
     if (!gInPlace.bgTransparent) {
         gInPlace.bgBrush = CreateSolidBrush(gInPlace.bgCol);
@@ -4272,6 +4308,16 @@ bool IsEditingFreeTextInPlace(MainWindow* win) {
     return !win || gInPlace.win == win;
 }
 
+bool FreeTextInPlaceEditMatches(Annotation* annot, EbookAnnotation* ebook) {
+    if (!gInPlace.hwnd) {
+        return false;
+    }
+    if (annot) {
+        return gInPlace.annot == annot;
+    }
+    return ebook && gInPlace.ebookAnnot == ebook;
+}
+
 // The persisted annotation rectangle is the only geometry authority. Native
 // multiline editing wraps within it and scrolls vertically for overflow.
 static bool InPlacePageBounds(int* pageNo, RectF* bounds) {
@@ -4338,6 +4384,11 @@ void RepositionFreeTextInPlaceEdit(MainWindow* win) {
     bool bgTransparent = annot ? GetColor(annot) == 0 : !EbookAnnotationGetFreeTextBackground(gInPlace.ebookAnnot, &bg);
     if (!bgTransparent && annot) {
         bg = ColorRefFromPdfColor(GetColor(annot));
+    }
+    color = EbookAnnotationDisplayColor(color);
+    borderCol = EbookAnnotationDisplayColor(borderCol);
+    if (!bgTransparent) {
+        bg = EbookAnnotationDisplayColor(bg);
     }
     int alignment = annot ? Quadding(annot) : EbookAnnotationGetFreeTextAlignment(gInPlace.ebookAnnot);
     LONG style = GetWindowLongW(gInPlace.hwnd, GWL_STYLE);
@@ -4477,7 +4528,163 @@ void EndFreeTextInPlaceEdit(bool accept) {
         InvalidateRect(win->hwndCanvas, nullptr, FALSE);
         UpdateWindow(win->hwndCanvas);
     }
+    if (winOk) {
+        RepositionFreeTextInPlaceEdit(win);
+    }
     gInPlaceEnding = false;
+}
+
+static bool InPlaceCharPos(HWND hwnd, int index, int* x, int* y) {
+    LRESULT pos = SendMessageW(hwnd, EM_POSFROMCHAR, index, 0);
+    if (pos == -1) {
+        return false;
+    }
+    *x = (short)LOWORD(pos);
+    *y = (short)HIWORD(pos);
+    return true;
+}
+
+// Page pixels, or the annotation's own fill. The edit's default painter is not
+// used for center and right: it scrolls old glyphs and then draws the line again.
+static void EraseInPlaceClient(HDC hdc, const RECT& rc) {
+    if (!gInPlace.bgTransparent) {
+        HBRUSH br = gInPlace.bgBrush ? gInPlace.bgBrush : (HBRUSH)GetStockObject(WHITE_BRUSH);
+        FillRect(hdc, &rc, br);
+        return;
+    }
+    if (gInPlace.bgBitmap) {
+        HDC mem = CreateCompatibleDC(hdc);
+        HGDIOBJ old = SelectObject(mem, gInPlace.bgBitmap);
+        BITMAP bm{};
+        GetObject(gInPlace.bgBitmap, sizeof(bm), &bm);
+        StretchBlt(hdc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, mem, 0, 0, bm.bmWidth, bm.bmHeight,
+                   SRCCOPY);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+        return;
+    }
+    HBRUSH brush = CreateSolidBrush(RGB(255, 255, 255));
+    FillRect(hdc, &rc, brush);
+    DeleteObject(brush);
+}
+
+// One pass at the positions the edit control already computed. A second pass
+// from the control itself is what piles center and right text on top of itself.
+static void PaintInPlaceShiftedText(HWND hwnd) {
+    PAINTSTRUCT ps{};
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    HRGN clip = CreateRectRgn(rc.left, rc.top, rc.right, rc.bottom);
+    SelectClipRgn(hdc, clip);
+    DeleteObject(clip);
+
+    bool focused = GetFocus() == hwnd;
+    bool hidCaret = focused && HideCaret(hwnd);
+    EraseInPlaceClient(hdc, rc);
+    int caretX = 0;
+    int caretY = 0;
+    bool haveCaret = false;
+
+    TempWStr text = HwndGetTextWTemp(hwnd);
+    int len = text ? (int)str::Len(text) : 0;
+    if (text && len > 0 && gInPlace.font) {
+        HFONT oldFont = (HFONT)SelectObject(hdc, gInPlace.font);
+        SetBkMode(hdc, TRANSPARENT);
+        DWORD selStart = 0;
+        DWORD selEnd = 0;
+        SendMessageW(hwnd, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+        ScopedGdiObj<HBRUSH> highlight(CreateSolidBrush(GetSysColor(COLOR_HIGHLIGHT)));
+        TEXTMETRICW tm{};
+        GetTextMetricsW(hdc, &tm);
+        int lineH = tm.tmHeight > 0 ? tm.tmHeight : gInPlace.fontPx;
+        int lineY = -1;
+        for (int i = 0; i < len; i++) {
+            if (text[i] == L'\r' || text[i] == L'\n') {
+                lineY = -1;
+                continue;
+            }
+            int x = 0;
+            int y = 0;
+            if (!InPlaceCharPos(hwnd, i, &x, &y)) {
+                continue;
+            }
+            // Keep a whole line on one baseline. Per-character y from a centered
+            // edit wanders, and the caret then sits off the glyphs.
+            int dy = y - lineY;
+            if (dy < 0) {
+                dy = -dy;
+            }
+            if (lineY < 0 || dy > lineH / 2) {
+                lineY = y;
+            }
+            int adv = tm.tmAveCharWidth;
+            int nx = 0;
+            int ny = 0;
+            if (i + 1 < len && text[i + 1] != L'\r' && text[i + 1] != L'\n' && InPlaceCharPos(hwnd, i + 1, &nx, &ny) &&
+                ny == y) {
+                adv = nx - x;
+            } else {
+                SIZE sz{};
+                GetTextExtentPoint32W(hdc, text + i, 1, &sz);
+                adv = sz.cx;
+            }
+            if (adv < 1) {
+                adv = 1;
+            }
+            bool selected = (DWORD)i >= selStart && (DWORD)i < selEnd;
+            if (selected) {
+                RECT hr{x, lineY, x + adv, lineY + lineH};
+                FillRect(hdc, &hr, highlight);
+                SetTextColor(hdc, GetSysColor(COLOR_HIGHLIGHTTEXT));
+            } else {
+                SetTextColor(hdc, gInPlace.textCol);
+            }
+            // One glyph at the edit's own position. Drawing the line again is the overlap.
+            ExtTextOutW(hdc, x, lineY, 0, nullptr, text + i, 1, nullptr);
+            if ((DWORD)i == selEnd) {
+                caretX = x;
+                caretY = lineY;
+                haveCaret = true;
+            } else if ((DWORD)(i + 1) == selEnd && (i + 1 == len || text[i + 1] == L'\r' || text[i + 1] == L'\n')) {
+                caretX = x + adv;
+                caretY = lineY;
+                haveCaret = true;
+            }
+        }
+        SelectObject(hdc, oldFont);
+    }
+    if (focused && !haveCaret) {
+        RECT fr{};
+        SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&fr);
+        LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+        caretX = fr.left;
+        if (style & ES_CENTER) {
+            caretX = (fr.left + fr.right) / 2;
+        } else if (style & ES_RIGHT) {
+            caretX = fr.right - 1;
+        }
+        caretY = fr.top;
+        haveCaret = true;
+    }
+    if (haveCaret) {
+        SetCaretPos(caretX, caretY);
+    }
+
+    if (gInPlace.borderPx <= 0) {
+        COLORREF ink = FloatingPopupAccentColor();
+        HPEN pen = CreatePen(PS_DOT, 1, ink);
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, 0, 0, rc.right, rc.bottom);
+        SelectObject(hdc, oldBrush);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+    }
+    if (hidCaret) {
+        ShowCaret(hwnd);
+    }
+    EndPaint(hwnd, &ps);
 }
 
 static LRESULT CALLBACK WndProcFreeTextInPlaceEdit(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -4525,27 +4732,20 @@ static LRESULT CALLBACK WndProcFreeTextInPlaceEdit(HWND hwnd, UINT msg, WPARAM w
             }
             break;
         case WM_ERASEBKGND: {
-            if (!gInPlace.bgTransparent) {
-                break;
-            }
-            HDC hdc = (HDC)wp;
             RECT rc{};
             GetClientRect(hwnd, &rc);
-            if (gInPlace.bgBitmap) {
-                HDC mem = CreateCompatibleDC(hdc);
-                HGDIOBJ old = SelectObject(mem, gInPlace.bgBitmap);
-                BITMAP bm{};
-                GetObject(gInPlace.bgBitmap, sizeof(bm), &bm);
-                StretchBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
-                SelectObject(mem, old);
-                DeleteDC(mem);
-            } else {
-                // No captured page: still cover the annotation that was on screen.
-                HBRUSH brush = CreateSolidBrush(RGB(255, 255, 255));
-                FillRect(hdc, &rc, brush);
-                DeleteObject(brush);
-            }
+            EraseInPlaceClient((HDC)wp, rc);
             return 1;
+        }
+        case WM_PAINT: {
+            // Opaque paper lets the edit draw its own text and caret together.
+            // Custom drawing is only for a transparent box, where the control
+            // leaves the previous centered line on screen.
+            if (!InPlaceAlignShifts() || !gInPlace.bgTransparent) {
+                break;
+            }
+            PaintInPlaceShiftedText(hwnd);
+            return 0;
         }
         case WM_NCCALCSIZE: {
             // Width 0 keeps the client full-bleed. A real border reserves the
@@ -4722,10 +4922,9 @@ static bool StartFreeTextEdit(MainWindow* win, Annotation* annot, EbookAnnotatio
     // caret at the end, nothing selected: this is editing what is there, not
     // replacing it
     int end = (int)SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0);
-    SendMessageW(hwnd, EM_SETSEL,
-                 str::Eq((annot ? Contents(annot) : EbookAnnotationGetNote(ebookAnnot)), "This is a text...") ? 0 : end,
-                 end);
+    SendMessageW(hwnd, EM_SETSEL, end, end);
     SizeInPlaceEditToText();
+    RepositionFreeTextInPlaceEdit(win);
     return true;
 }
 
@@ -4738,7 +4937,6 @@ bool StartEbookFreeTextInPlaceEdit(MainWindow* win, EbookAnnotation* annot) {
     if (!win || !EbookAnnotationsSupported(win->CurrentTab()) ||
         EbookAnnotationGetType(annot) != AnnotationType::FreeText)
         return false;
-    win->CurrentTab()->selectedEbookAnnotation = annot;
     return StartFreeTextEdit(win, nullptr, annot);
 }
 
@@ -4910,6 +5108,20 @@ struct FreeTextPropertyToolbar : Wnd {
         WindowTab* tab = win->CurrentTab();
         if (!tab) return false;
         *outTab = tab;
+        // The box being typed into owns the toolbar, even when it is not selected.
+        if (gInPlace.hwnd && gInPlace.win == win && gInPlace.tab == tab) {
+            if (gInPlace.annot && gInPlace.annot->pdfannot && Type(gInPlace.annot) == AnnotationType::FreeText &&
+                EngineSupportsAnnotations(tab->GetEngine())) {
+                *pdf = gInPlace.annot;
+                *ebook = nullptr;
+                return true;
+            }
+            if (gInPlace.ebookAnnot && EbookAnnotationGetType(gInPlace.ebookAnnot) == AnnotationType::FreeText) {
+                *pdf = nullptr;
+                *ebook = gInPlace.ebookAnnot;
+                return true;
+            }
+        }
         *pdf = tab->selectedAnnotation;
         *ebook = tab->selectedEbookAnnotation;
         if (*pdf && (*pdf)->pdfannot && Type(*pdf) == AnnotationType::FreeText &&

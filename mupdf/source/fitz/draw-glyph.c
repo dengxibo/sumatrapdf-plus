@@ -236,7 +236,7 @@ fz_render_stroked_glyph(fz_context *ctx, fz_font *font, int gid, fz_matrix *trm,
 		(void)fz_subpixel_adjust(ctx, trm, &subpix_trm, &qe, &qf);
 		return fz_render_ft_stroked_glyph(ctx, font, gid, subpix_trm, ctm, stroke, aa);
 	}
-	return fz_render_glyph(ctx, font, gid, trm, model, scissor, 1, aa);
+	return fz_render_glyph(ctx, font, gid, trm, model, scissor, 1, aa, 0);
 }
 
 static unsigned do_hash(unsigned char *s, int len)
@@ -276,7 +276,7 @@ move_to_front(fz_glyph_cache *cache, fz_glyph_cache_entry *entry)
 }
 
 fz_glyph *
-fz_render_glyph(fz_context *ctx, fz_font *font, int gid, fz_matrix *ctm, fz_colorspace *model, const fz_irect *scissor, int alpha, int aa)
+fz_render_glyph(fz_context *ctx, fz_font *font, int gid, fz_matrix *ctm, fz_colorspace *model, const fz_irect *scissor, int alpha, int aa, int sharpen)
 {
 	fz_glyph_cache *cache;
 	fz_glyph_key key;
@@ -320,7 +320,9 @@ fz_render_glyph(fz_context *ctx, fz_font *font, int gid, fz_matrix *ctm, fz_colo
 	key.b = subpix_ctm.b * 65536;
 	key.c = subpix_ctm.c * 65536;
 	key.d = subpix_ctm.d * 65536;
-	key.aa = aa;
+	/* At very small sizes faint pixels may be the only visible part of a stroke. */
+	sharpen = sharpen && is_ft_font && aa >= 8 && size >= 9 && size <= 36;
+	key.aa = aa | (sharpen << 8);
 
 	hash = do_hash((unsigned char *)&key, sizeof(key)) % GLYPH_HASH_LEN;
 	fz_lock(ctx, FZ_LOCK_GLYPHCACHE);
@@ -345,7 +347,7 @@ fz_render_glyph(fz_context *ctx, fz_font *font, int gid, fz_matrix *ctm, fz_colo
 	{
 		if (is_ft_font)
 		{
-			val = fz_render_ft_glyph(ctx, font, gid, subpix_ctm, aa);
+			val = fz_render_ft_glyph(ctx, font, gid, subpix_ctm, aa, sharpen);
 		}
 		else if (fz_font_t3_procs(ctx, font))
 		{

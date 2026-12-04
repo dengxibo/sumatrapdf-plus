@@ -262,6 +262,48 @@ static HFONT CreateScaledFontFrom(HFONT base, int pct, int weight = 0, const WCH
     return CreateFontIndirectW(&lf);
 }
 
+// Segoe UI has no CJK bold master. Raising lfWeight faux-bolds the fallback face.
+// Prefer a family that actually ships the heavier cut.
+static bool LookupSelectedFaceIs(HFONT font, const WCHAR* face, const WCHAR* alt) {
+    if (!font) {
+        return false;
+    }
+    HDC dc = GetDC(nullptr);
+    if (!dc) {
+        return false;
+    }
+    HFONT old = (HFONT)SelectObject(dc, font);
+    WCHAR got[LF_FACESIZE]{};
+    int n = GetTextFaceW(dc, dimof(got), got);
+    SelectObject(dc, old);
+    ReleaseDC(nullptr, dc);
+    if (n <= 0) {
+        return false;
+    }
+    return str::EqI(got, face) || (alt && str::EqI(got, alt));
+}
+
+static HFONT CreateChineseHeadwordFont(HFONT sizeSource) {
+    struct Face {
+        const WCHAR* request;
+        const WCHAR* alt;
+    };
+    const Face faces[] = {
+        {L"Noto Serif SC", nullptr},      {L"Source Han Serif SC", L"思源宋体"}, {L"思源宋体", nullptr},
+        {L"Microsoft YaHei UI", nullptr}, {L"Microsoft YaHei", L"微软雅黑"},
+    };
+    for (const Face& face : faces) {
+        HFONT font = CreateScaledFontFrom(sizeSource, 124, FW_BOLD, face.request);
+        if (font && LookupSelectedFaceIs(font, face.request, face.alt)) {
+            return font;
+        }
+        if (font) {
+            DeleteObject(font);
+        }
+    }
+    return CreateScaledFontFrom(sizeSource, 124);
+}
+
 static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
     if (!wnd || dpi < 72 || (wnd->dpi == dpi && wnd->font)) {
         return;
@@ -293,8 +335,8 @@ static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
         wnd->font = base;
     }
     HFONT bigger = GetAppBiggerFontForDpi(dpi);
-    wnd->chineseHeadwordFont = CreateScaledFontFrom(bigger, 110);
-    wnd->headwordFont = CreateScaledFontFrom(bigger, 120);
+    wnd->chineseHeadwordFont = CreateChineseHeadwordFont(bigger);
+    wnd->headwordFont = CreateScaledFontFrom(bigger, 134, FW_SEMIBOLD);
     wnd->headwordFontOwned = wnd->headwordFont && wnd->headwordFont != bigger;
     if (!wnd->headwordFont) {
         wnd->headwordFont = bigger;
@@ -1629,11 +1671,10 @@ static int LayoutLookupSense(WordLookupWnd* wnd, HDC dc, const DictSense* sense,
 
     if (!str::IsEmpty(sense->exampleEn) || !str::IsEmpty(sense->exampleZh)) {
         int gap = LookupPx(wnd->hwnd, 8);
-        int labelGap = LookupPx(wnd->hwnd, 4);
-        HFONT label = bodyFont;
+        int lead = LookupPx(wnd->hwnd, 14);
         HFONT firstExampleFont = str::IsEmpty(sense->exampleEn) ? bodyFont : englishFont;
-        if (y + 2 * gap + labelGap + CalcFontLineDy(dc, label) + CalcFontLineDy(dc, firstExampleFont) <= bottom) {
-            y += gap;
+        if (y + lead + gap + CalcFontLineDy(dc, firstExampleFont) <= bottom) {
+            y += lead;
             if (hits) {
                 COLORREF separator =
                     IsCurrentThemeDefault() ? AccentColor(LookupPopupBg(), 10) : FloatingPopupSeparatorColor();
@@ -1645,16 +1686,14 @@ static int LayoutLookupSense(WordLookupWnd* wnd, HDC dc, const DictSense* sense,
                 DeleteObject(pen);
             }
             y += gap;
-            line(_TRA("Example sentence"), label, usage, false);
-            y += labelGap;
             int usageTop = y;
             int railX = area.x;
             area.x += LookupPx(wnd->hwnd, 10);
             line(sense->exampleEn, englishFont, ThemeUsesDarkChrome() ? text : usage);
             line(sense->exampleZh, bodyFont, muted);
             if (hits) {
-                RECT rail{railX, usageTop, railX + LookupPx(wnd->hwnd, 2), std::min(y, bottom)};
-                HBRUSH brush = CreateSolidBrush(BlendFloatingPopupColors(LookupPopupBg(), usage, 0.32f));
+                RECT rail{railX, usageTop, railX + LookupPx(wnd->hwnd, 3), std::min(y, bottom)};
+                HBRUSH brush = CreateSolidBrush(BlendFloatingPopupColors(LookupPopupBg(), usage, 0.58f));
                 FillRect(dc, &rail, brush);
                 DeleteObject(brush);
             }

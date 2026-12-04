@@ -385,9 +385,13 @@ struct RenderPageArgs {
     AbortCookie** cookie_out = nullptr;
     // When non-null, EngineMupdf may apply object-level Smart Dark rendering (View only).
     const DarkModeProfile* darkProfile = nullptr;
+    // View tiles can request legacy recoloring before PDF annotation replay.
+    bool* appliedLegacyPdfColors = nullptr;
     // When true, use deskewDegOverride instead of the page's stored deskewDeg
     // (OCR can straighten a recognition bitmap without changing display state).
     bool useDeskewOverride = false;
+    // Opt in for PDF reading tiles. Shared previews and print keep the default coverage.
+    bool sharpenText;
     float deskewDegOverride = 0.f;
 
     RenderPageArgs(int pageNo, float zoom, int rotation, RectF* pageRect = nullptr,

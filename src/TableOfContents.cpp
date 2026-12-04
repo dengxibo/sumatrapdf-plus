@@ -597,6 +597,20 @@ static void GoToTocLink(GoToTocLinkData* d) {
         return;
     }
 
+    DocController* active = GetActivePdfPageController(win);
+    if (active != ctrl && !d->url && active->ValidPageNo(d->pageNo)) {
+        win->tocKeepSelection = true;
+        if (d->mupdfDestX != DEST_USE_DEFAULT || d->mupdfDestY != DEST_USE_DEFAULT) {
+            float x = d->mupdfDestX != DEST_USE_DEFAULT ? d->mupdfDestX : 0.f;
+            float y = d->mupdfDestY != DEST_USE_DEFAULT ? d->mupdfDestY : 0.f;
+            active->ScrollTo(d->pageNo, RectF(x, y, 0, 0), 0);
+        } else {
+            active->GoToPage(d->pageNo, true);
+        }
+        win->tocKeepSelection = false;
+        return;
+    }
+
     // A toc jump is a page turn. Follow must not pull the view back to the
     // spoken word; the toolbar Follow button does that.
     defer {

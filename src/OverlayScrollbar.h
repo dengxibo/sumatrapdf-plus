@@ -74,6 +74,8 @@ struct OverlayScrollbar {
 
 OverlayScrollbar* OverlayScrollbarCreate(HWND hwndOwner, OverlayScrollbar::Type type,
                                          OverlayScrollbar::Mode mode = OverlayScrollbar::Mode::Smart);
+bool ScrollbarsAreHidden();
+OverlayScrollbar::Mode ScrollbarsOverlayMode();
 void OverlayScrollbarDestroy(OverlayScrollbar* sb);
 
 // Same API as SetScrollInfo / GetScrollInfo

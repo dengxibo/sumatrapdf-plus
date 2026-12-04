@@ -227,15 +227,27 @@ void SetAnnotCreateTool(MainWindow* win, int cmdId) {
     if (!win) {
         return;
     }
+    if (cmdId != 0) {
+        if (WindowTab* tab = win->CurrentTab()) {
+            ClearPdfAnnotationInteraction(tab);
+        }
+    }
     HandwrittenSignatureCancelPlace(win);
     win->imageRegionPending = false;
     win->imageRegionForAskAi = false;
-    if (cmdId == 0 || win->annotCreateToolCmd == cmdId) {
+    // The toolbar delivers a double-click as two presses of the same command.
+    // The second press locks the tool instead of turning it off.
+    DWORD now = GetTickCount();
+    bool doubleClick = cmdId != 0 && cmdId == win->annotCreateToolClickCmd &&
+                       (now - win->annotCreateToolClickTick) <= (DWORD)GetDoubleClickTime();
+    win->annotCreateToolClickCmd = cmdId;
+    win->annotCreateToolClickTick = now;
+    if (cmdId == 0 || (win->annotCreateToolCmd == cmdId && !doubleClick)) {
         win->annotCreateToolCmd = 0;
         win->annotCreateToolLocked = false;
     } else {
         win->annotCreateToolCmd = cmdId;
-        win->annotCreateToolLocked = IsCtrlPressed();
+        win->annotCreateToolLocked = IsCtrlPressed() || doubleClick;
     }
     win->annotCreateInkPoints.Reset();
     if (win->mouseAction == MouseAction::CreatingAnnotation) {

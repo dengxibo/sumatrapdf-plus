@@ -1601,7 +1601,7 @@ struct PdfRotatePagesDialog {
     HWND hwndCropTitle = nullptr;
     HWND hwndAngleHint = nullptr;
     Tooltip* tooltip = nullptr;
-    HBITMAP iconCache[8][8]{};
+    HBITMAP iconCache[4][4]{};
     int iconCacheDpi = 0;
     int iconCacheEpoch = -1;
     HWND hwndDegLabel = nullptr;
@@ -1994,12 +1994,20 @@ static void PdfRotatePaintPreview(PdfRotatePagesDialog* dlg, HDC hdc, POINT orig
 static Size PdfRotatePagesLayout(PdfRotatePagesDialog* dlg, int dpi, bool fitClient);
 static void PdfRotateStopHold(PdfRotatePagesDialog* dlg);
 
+static void PdfRotateSyncDirectionChecks(PdfRotatePagesDialog* dlg) {
+    int direction = PdfRotateSettings(dlg).angle.direction;
+    SendMessageW(dlg->hwndLeft90, BM_SETCHECK, direction == -90 ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(dlg->hwndRight90, BM_SETCHECK, direction == 90 ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(dlg->hwnd180, BM_SETCHECK, abs(direction) == 180 ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+
 static void PdfRotateSyncControls(PdfRotatePagesDialog* dlg) {
     const auto& settings = PdfRotateSettings(dlg);
     bool hadAngleError = !dlg->angleValid;
     PdfRotateSetAngle(dlg, settings.angle.deskew, true, true);
     if (hadAngleError) PdfRotatePagesLayout(dlg, DpiGet(dlg->hwnd), true);
     SendMessageW(dlg->hwndAutoCrop, BM_SETCHECK, settings.autoCrop ? BST_CHECKED : BST_UNCHECKED, 0);
+    PdfRotateSyncDirectionChecks(dlg);
     SendMessageW(dlg->hwndFlipH, BM_SETCHECK, settings.flipH ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(dlg->hwndFlipV, BM_SETCHECK, settings.flipV ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(dlg->hwndManualCrop, BM_SETCHECK, settings.manualCrop ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -2658,11 +2666,10 @@ static void PdfRotateDrawIconButtonContent(PdfRotatePagesDialog* dlg, DRAWITEMST
                              DpiScale(dlg->hwnd, 10), hot, pressed, GetActiveWindow() == dlg->hwnd);
         return;
     }
-    bool direction = id == idRotateLeft90 || id == idRotateRight90 || id == idRotate180;
     bool disabled = (item->itemState & ODS_DISABLED) != 0;
     COLORREF color = disabled ? ThemeWindowTextDisabledColor() : ThemeWindowTextColor();
     bool navigation = id == idRotatePreviewPrev || id == idRotatePreviewNext;
-    COLORREF base = direction || navigation ? AppDialogPanelBackgroundColor() : PdfRotateWorkspaceColor();
+    COLORREF base = navigation ? AppDialogPanelBackgroundColor() : PdfRotateWorkspaceColor();
     bool zoom = id == idRotateZoomIn || id == idRotateZoomOut;
     if (zoom) {
         // Render clean preview pixels directly; never copy a buffer that could
@@ -2700,21 +2707,14 @@ static void PdfRotateDrawIconButtonContent(PdfRotatePagesDialog* dlg, DRAWITEMST
         dlg->iconCacheDpi = dpi;
         dlg->iconCacheEpoch = ThemeEpoch();
     }
-    int index = id == idRotateZoomIn        ? 0
-                : id == idRotateZoomOut     ? 1
-                : id == idRotateLeft90      ? 3
-                : id == idRotateRight90     ? 4
-                : id == idRotatePreviewPrev ? 6
-                : id == idRotatePreviewNext ? 7
-                                            : 5;
+    int index = id == idRotateZoomIn ? 0 : id == idRotateZoomOut ? 1 : id == idRotatePreviewPrev ? 2 : 3;
     int state = disabled ? 3 : pressed ? 2 : hot ? 1 : 0;
-    int size = DpiScale(dlg->hwnd, direction ? 22 : 18);
+    int size = DpiScale(dlg->hwnd, 18);
     HDC memory = CreateCompatibleDC(item->hDC);
     HBITMAP& bitmap = dlg->iconCache[index][state];
-    const TbIcon icons[] = {TbIcon::ZoomIn,      TbIcon::ZoomOut,   TbIcon::None,     TbIcon::RotateLeft,
-                            TbIcon::RotateRight, TbIcon::Rotate180, TbIcon::PagePrev, TbIcon::PageNext};
+    const TbIcon icons[] = {TbIcon::ZoomIn, TbIcon::ZoomOut, TbIcon::PagePrev, TbIcon::PageNext};
     if (!bitmap) bitmap = CreateSvgIconAlphaBitmap(size, icons[index], color);
-    int ix = direction ? DpiScale(dlg->hwnd, 6) : (r.dx - size) / 2;
+    int ix = (r.dx - size) / 2;
     if (bitmap && memory) {
         HGDIOBJ old = SelectObject(memory, bitmap);
         BLENDFUNCTION blend{AC_SRC_OVER, 0, (BYTE)(zoom && pressed ? 150 : zoom && hot ? 210 : 255), AC_SRC_ALPHA};
@@ -2723,21 +2723,6 @@ static void PdfRotateDrawIconButtonContent(PdfRotatePagesDialog* dlg, DRAWITEMST
         SelectObject(memory, old);
     }
     DeleteDC(memory);
-    if (direction) {
-        RECT text = item->rcItem;
-        text.left += ix + size + DpiScale(dlg->hwnd, 4);
-        text.right -= DpiScale(dlg->hwnd, 4);
-        ScopedSelectObject font(item->hDC, dlg->hFont);
-        SetBkMode(item->hDC, TRANSPARENT);
-        SetTextColor(item->hDC, color);
-        const WCHAR* label = id == idRotate180 ? L"180°" : id == idRotateLeft90 ? _TRW("Left 90°") : _TRW("Right 90°");
-        DrawTextW(item->hDC, label, -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-    }
-    if (direction && (item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) {
-        RECT focus = item->rcItem;
-        InflateRect(&focus, -2, -2);
-        DrawFocusRect(item->hDC, &focus);
-    }
 }
 
 // Render a complete slider frame independently of transparent-parent custom
@@ -3002,8 +2987,7 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                 return TRUE;
             }
             if ((((DRAWITEMSTRUCT*)lp)->CtlID >= idRotateZoomIn && ((DRAWITEMSTRUCT*)lp)->CtlID <= idRotateClose) ||
-                ((DRAWITEMSTRUCT*)lp)->CtlID == idRotateLeft90 || ((DRAWITEMSTRUCT*)lp)->CtlID == idRotateRight90 ||
-                ((DRAWITEMSTRUCT*)lp)->CtlID == idRotate180 || ((DRAWITEMSTRUCT*)lp)->CtlID == idRotatePreviewPrev ||
+                ((DRAWITEMSTRUCT*)lp)->CtlID == idRotatePreviewPrev ||
                 ((DRAWITEMSTRUCT*)lp)->CtlID == idRotatePreviewNext) {
                 PdfRotateDrawIconButton(dlg, (DRAWITEMSTRUCT*)lp);
                 return TRUE;
@@ -3324,11 +3308,11 @@ static LRESULT CALLBACK PdfRotatePagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LP
                     if (code == BN_CLICKED) {
                         if (!dlg->angleValid) return 0;
                         int direction = id == idRotateLeft90 ? -90 : id == idRotateRight90 ? 90 : 180;
-                        PdfRotateSettings(dlg).angle.RotateBy(direction);
+                        auto& angle = PdfRotateSettings(dlg).angle;
+                        bool checked = angle.direction == direction || (direction == 180 && angle.direction == -180);
+                        angle.direction = checked ? 0 : direction;
+                        PdfRotateSyncDirectionChecks(dlg);
                         PdfRotateInvalidatePreview(dlg);
-                        InvalidateRect(dlg->hwndLeft90, nullptr, FALSE);
-                        InvalidateRect(dlg->hwndRight90, nullptr, FALSE);
-                        InvalidateRect(dlg->hwnd180, nullptr, FALSE);
                         PdfRotatePagesUpdateUi(dlg);
                         return 0;
                     }
@@ -3813,9 +3797,15 @@ void ShowPdfRotatePagesDialog(MainWindow* win, const Vec<int>* selectedPages) {
         SendMessageW(dlg->tooltip->hwnd, TTM_ADDTOOLW, 0, (LPARAM)&info);
         return button;
     };
-    dlg->hwndLeft90 = iconButton(idRotateLeft90, _TRW("Left 90°"));
-    dlg->hwndRight90 = iconButton(idRotateRight90, _TRW("Right 90°"));
-    dlg->hwnd180 = iconButton(idRotate180, L"180°");
+    auto rotationCheck = [&](int id, const WCHAR* text) {
+        HWND button = CreateWindowExW(0, L"BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_CHECKBOX, 0, 0, 0, 0,
+                                      hwnd, (HMENU)(INT_PTR)id, h, nullptr);
+        SendMessageW(button, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+        return button;
+    };
+    dlg->hwndLeft90 = rotationCheck(idRotateLeft90, _TRW("Left 90°"));
+    dlg->hwndRight90 = rotationCheck(idRotateRight90, _TRW("Right 90°"));
+    dlg->hwnd180 = rotationCheck(idRotate180, L"180°");
 
     dlg->hwndSidebarPanel =
         CreateWindowExW(WS_EX_CONTROLPARENT, WC_STATICW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,

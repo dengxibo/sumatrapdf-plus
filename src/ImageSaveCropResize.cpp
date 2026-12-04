@@ -51,7 +51,8 @@ constexpr const WCHAR* kImageEditWinClassName = L"SUMATRA_PDF_IMAGE_EDIT";
 constexpr const WCHAR* kImagePreviewClassName = L"SUMATRA_PDF_IMAGE_PREVIEW";
 enum ImagePreviewButton {
     PreviewPrevious = 1,
-    PreviewNext
+    PreviewNext,
+    PreviewClose
 };
 constexpr UINT_PTR kImagePreviewBrowseTimer = 1;
 constexpr UINT_PTR kImagePreviewMotionTimer = 2;
@@ -82,7 +83,7 @@ struct PageImagePreview {
     DoubleBuffer* frame = nullptr;
     Rect frameImage;
     bool frameReady = false;
-    HWND buttons[PreviewNext]{};
+    HWND buttons[PreviewClose]{};
     RectF imagePosition;
     int imageId = -1;
     int pageNo = 0;
@@ -299,7 +300,13 @@ static void PaintPageImageButton(const DRAWITEMSTRUCT& item, const PageImagePrev
     arrow.SetLineJoin(Gdiplus::LineJoinRound);
     arrow.SetStartCap(Gdiplus::LineCapRound);
     arrow.SetEndCap(Gdiplus::LineCapRound);
-    graphics.DrawLines(&arrow, points, dimof(points));
+    if (item.CtlID == PreviewClose) {
+        float arm = 4.f * scale;
+        graphics.DrawLine(&arrow, x - arm, y - arm, x + arm, y + arm);
+        graphics.DrawLine(&arrow, x - arm, y + arm, x + arm, y - arm);
+    } else {
+        graphics.DrawLines(&arrow, points, dimof(points));
+    }
 }
 
 static LRESULT CALLBACK PageImageButtonProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
@@ -351,22 +358,27 @@ static LRESULT CALLBACK WndProcPageImagePreview(HWND hwnd, UINT msg, WPARAM wp, 
             Rect client = ClientRect(hwnd);
             int x = std::max(0, client.dx - edge - size);
             int middle = std::max(0, (client.dy - size) / 2);
-            for (int id = PreviewPrevious; id <= PreviewNext; ++id) {
+            for (int id = PreviewPrevious; id <= PreviewClose; ++id) {
                 HWND button = preview->buttons[id - 1];
                 if (!button) continue;
-                MoveWindow(button, id == PreviewPrevious ? edge : x, middle, size, size, TRUE);
+                MoveWindow(button, id == PreviewPrevious ? edge : x, id == PreviewClose ? edge : middle, size, size,
+                           TRUE);
             }
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         case WM_DRAWITEM:
-            if (wp < PreviewPrevious || wp > PreviewNext) break;
+            if (wp < PreviewPrevious || wp > PreviewClose) break;
             PaintPageImageButton(*(DRAWITEMSTRUCT*)lp, *preview);
             return TRUE;
         case WM_COMMAND: {
             int id = LOWORD(wp);
-            if (HIWORD(wp) != BN_CLICKED || id < PreviewPrevious || id > PreviewNext) break;
-            preview->Browse(hwnd, id == PreviewPrevious ? -1 : 1);
+            if (HIWORD(wp) != BN_CLICKED || id < PreviewPrevious || id > PreviewClose) break;
+            if (id == PreviewClose) {
+                ClosePageImagePreview(GetParent(hwnd));
+            } else if (preview->engine) {
+                preview->Browse(hwnd, id == PreviewPrevious ? -1 : 1);
+            }
             return 0;
         }
         case WM_TIMER: {
@@ -384,13 +396,16 @@ static LRESULT CALLBACK WndProcPageImagePreview(HWND hwnd, UINT msg, WPARAM wp, 
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) {
                 ClosePageImagePreview(GetParent(hwnd));
-            } else if (wp == VK_LEFT || wp == VK_RIGHT) {
+            } else if ((wp == VK_LEFT || wp == VK_RIGHT) && preview->engine) {
                 preview->Browse(hwnd, wp == VK_LEFT ? -1 : 1);
             } else if (wp == VK_TAB) {
                 preview->keyboardButtonFocus = true;
                 int id = GetDlgCtrlID(GetFocus());
-                int next = id >= PreviewPrevious && id <= PreviewNext ? id : 0;
-                next = (next + (IsShiftPressed() ? PreviewNext : 1)) % (PreviewNext + 1);
+                int next = id >= PreviewPrevious && id <= PreviewClose ? id : 0;
+                int step = IsShiftPressed() ? PreviewClose : 1;
+                do {
+                    next = (next + step) % (PreviewClose + 1);
+                } while (next && !preview->buttons[next - 1]);
                 HWND button = next ? preview->buttons[next - 1] : nullptr;
                 SetFocus(button ? button : hwnd);
             }
@@ -444,16 +459,7 @@ static LRESULT CALLBACK WndProcPageImagePreview(HWND hwnd, UINT msg, WPARAM wp, 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-bool ShowPageImagePreview(MainWindow* win, IPageElement* element, int pageNo) {
-    DisplayModel* dm = win ? win->AsFixed() : nullptr;
-    if (!dm || !element || !element->Is(kindPageElementImage)) return false;
-    auto* preview = new PageImagePreview();
-    preview->win = win;
-    preview->engine = dm->GetEngine();
-    preview->pageNo = pageNo;
-    preview->imagePosition = element->rect;
-    preview->imageId = ((PageElementImage*)element)->imageID;
-    preview->bitmap = preview->engine->GetImageForPageElement(element);
+static bool OpenPageImagePreview(HWND canvas, PageImagePreview* preview) {
     if (!preview->bitmap || !preview->bitmap->GetBitmap() || preview->bitmap->GetSize().IsEmpty()) {
         delete preview;
         return false;
@@ -467,7 +473,6 @@ bool ShowPageImagePreview(MainWindow* win, IPageElement* element, int pageNo) {
         delete preview;
         return false;
     }
-    HWND canvas = win->hwndCanvas;
     Rect area = ClientRect(canvas);
     ClosePageImagePreview(canvas);
     HWND hwnd = CreateWindowExW(0, kImagePreviewClassName, _TRW("View Image"), WS_CHILD | WS_CLIPCHILDREN, 0, 0,
@@ -477,8 +482,9 @@ bool ShowPageImagePreview(MainWindow* win, IPageElement* element, int pageNo) {
         return false;
     }
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)preview);
-    const char* names[] = {_TRN("Previous Image"), _TRN("Next Image")};
-    for (int id = PreviewPrevious; id <= PreviewNext; ++id) {
+    const char* names[] = {_TRN("Previous Image"), _TRN("Next Image"), _TRN("Close")};
+    int first = preview->engine ? PreviewPrevious : PreviewClose;
+    for (int id = first; id <= PreviewClose; ++id) {
         preview->buttons[id - 1] =
             CreateWindowExW(0, WC_BUTTONW, _TRW(names[id - 1]), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0,
                             0, 0, hwnd, (HMENU)(INT_PTR)id, wc.hInstance, nullptr);
@@ -490,6 +496,30 @@ bool ShowPageImagePreview(MainWindow* win, IPageElement* element, int pageNo) {
     SendMessageW(hwnd, WM_SIZE, 0, 0);
     SetFocus(hwnd);
     return true;
+}
+
+bool ShowPageImagePreview(MainWindow* win, IPageElement* element, int pageNo) {
+    DisplayModel* dm = win ? win->AsFixed() : nullptr;
+    if (!dm || !element || !element->Is(kindPageElementImage)) return false;
+    auto* preview = new PageImagePreview();
+    preview->win = win;
+    preview->engine = dm->GetEngine();
+    preview->pageNo = pageNo;
+    preview->imagePosition = element->rect;
+    preview->imageId = ((PageElementImage*)element)->imageID;
+    preview->bitmap = preview->engine->GetImageForPageElement(element);
+    return OpenPageImagePreview(win->hwndCanvas, preview);
+}
+
+bool ShowEmbeddedImagePreview(HWND canvas, const ByteSlice& data) {
+    if (!canvas || data.empty()) return false;
+    AutoDelete image(BitmapFromData(data));
+    if (!image) return false;
+    HBITMAP bitmap = nullptr;
+    if (image->GetHBITMAP(Color(255, 255, 255, 255), &bitmap) != Ok) return false;
+    auto* preview = new PageImagePreview();
+    preview->bitmap = new RenderedBitmap(bitmap, Size(image->GetWidth(), image->GetHeight()));
+    return OpenPageImagePreview(canvas, preview);
 }
 
 constexpr int kMinWindowWidth = 640;

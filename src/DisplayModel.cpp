@@ -739,6 +739,7 @@ bool DisplayModelIsAlive(const DisplayModel* dm) {
         return false;
     }
     for (MainWindow* win : gWindows) {
+        if (GetPdfSplitDisplayModel(win) == dm) return true;
         for (WindowTab* tab : win->Tabs()) {
             if (tab->AsFixed() == dm) {
                 return true;
@@ -755,7 +756,7 @@ static bool IsDisplayModelValid(DisplayModel* dm) {
 static bool IsDisplayModelCurrentTab(DisplayModel* dm) {
     for (MainWindow* win : gWindows) {
         WindowTab* tab = win->CurrentTab();
-        if (tab && tab->AsFixed() == dm) {
+        if ((tab && tab->AsFixed() == dm) || GetPdfSplitDisplayModel(win) == dm) {
             return true;
         }
     }

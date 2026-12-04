@@ -5,6 +5,7 @@ struct EditAnnotationsWindow;
 struct MainWindow;
 struct WindowTab;
 struct Annotation;
+struct EbookAnnotation;
 struct StrBuilder;
 struct DropDown;
 enum class AnnotationType;
@@ -56,11 +57,12 @@ COLORREF GetDefaultAnnotationColor(AnnotationType type);
 bool StartFreeTextInPlaceEdit(MainWindow*, Annotation*);
 bool StartFreeTextInPlaceEditAt(MainWindow*, Point);
 bool IsEditingFreeTextInPlace(MainWindow* win = nullptr);
+// True while the in-place editor is the given PDF or ebook free-text box.
+bool FreeTextInPlaceEditMatches(Annotation* annot, EbookAnnotation* ebook);
 bool IsFreeTextInPlaceEditFocused(HWND hwnd = nullptr);
 void EndFreeTextInPlaceEdit(bool accept);
 void EndFreeTextInPlaceEditForTab(WindowTab*, bool accept);
 void RepositionFreeTextInPlaceEdit(MainWindow*);
 HBRUSH FreeTextInPlaceEditCtlColor(HWND, HDC);
 
-struct EbookAnnotation;
 bool StartEbookFreeTextInPlaceEdit(MainWindow*, EbookAnnotation*);

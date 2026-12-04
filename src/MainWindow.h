@@ -148,6 +148,7 @@ struct MainWindow {
 
     HWND hwndFrame = nullptr;
     HWND hwndCanvas = nullptr;
+    HWND hwndPdfSplit = nullptr;
 
     HWND hwndReBar = nullptr;
     HWND hwndToolbar = nullptr;
@@ -299,6 +300,10 @@ struct MainWindow {
     // Toolbar quick-annotation tool (CmdCreateAnnotSquare etc.; 0 = inactive)
     int annotCreateToolCmd = 0;
     bool annotCreateToolLocked = false;
+    // Previous toolbar press, so a second press inside the system double-click
+    // time locks the tool the same way Ctrl+click does.
+    int annotCreateToolClickCmd = 0;
+    DWORD annotCreateToolClickTick = 0;
     Point annotCreateDragStart;
     Vec<PointF> annotCreateInkPoints;
     bool ocrRegionPending = false;

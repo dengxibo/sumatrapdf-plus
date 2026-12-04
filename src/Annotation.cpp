@@ -99,12 +99,20 @@ const WCHAR* FreeTextWindowsFace(const char* font) {
     return ToWStrTemp(font);
 }
 
+static bool FreeTextFamilyInstalled(const char* family);
+
 const char* FreeTextPresetFont() {
-    const char* font = gGlobalPrefs->annotations.freeTextFont;
-    if (!IsFreeTextFontName(font)) {
-        return "Helv";
+    const char* font = gGlobalPrefs ? gGlobalPrefs->annotations.freeTextFont : nullptr;
+    if (IsFreeTextFontName(font) && FreeTextFamilyInstalled(font)) {
+        return font;
     }
-    return font;
+    if (FreeTextFamilyInstalled(kFreeTextPresetFont)) {
+        return kFreeTextPresetFont;
+    }
+    if (FreeTextFamilyInstalled(kFreeTextPresetFontFallback)) {
+        return kFreeTextPresetFontFallback;
+    }
+    return "Helv";
 }
 
 static bool FreeTextFamilyInstalled(const char* family) {
@@ -173,18 +181,25 @@ void RememberFreeTextPreset(const char* font, int size, float width, float heigh
     }
 }
 
+static void ClearFreeTextDrawStyle();
+
 void ResetFreeTextPreset() {
     auto& a = gGlobalPrefs->annotations;
-    str::ReplaceWithCopy(&a.freeTextFont, "Helv");
-    a.freeTextSize = 21;
+    const char* font = kFreeTextPresetFont;
+    if (!FreeTextFamilyInstalled(font)) {
+        font = FreeTextFamilyInstalled(kFreeTextPresetFontFallback) ? kFreeTextPresetFontFallback : "Helv";
+    }
+    str::ReplaceWithCopy(&a.freeTextFont, font);
+    a.freeTextSize = kFreeTextPresetSize;
     a.freeTextWidth = 0;
     a.freeTextHeight = 0;
-    a.freeTextBorderWidth = 1;
+    a.freeTextBorderWidth = kFreeTextPresetBorderWidth;
     a.freeTextOpacity = 100;
-    str::ReplaceWithCopy(&a.freeTextColor, "");
-    a.freeTextColorParsed = {};
-    str::ReplaceWithCopy(&a.freeTextBackgroundColor, "");
-    a.freeTextBackgroundColorParsed = {};
+    str::ReplaceWithCopy(&a.freeTextColor, "#3f3a36");
+    ParseColor(a.freeTextColorParsed, a.freeTextColor);
+    str::ReplaceWithCopy(&a.freeTextBackgroundColor, "#f4efe6");
+    ParseColor(a.freeTextBackgroundColorParsed, a.freeTextBackgroundColor);
+    ClearFreeTextDrawStyle();
 }
 
 void RememberStampIconName(const char* name) {
@@ -259,6 +274,8 @@ static const char* DrawStyleTypeName(AnnotationType type) {
             return "Line";
         case AnnotationType::Square:
             return "Square";
+        case AnnotationType::SquareOutline:
+            return "SquareOutline";
         case AnnotationType::Circle:
             return "Circle";
         case AnnotationType::Highlight:
@@ -289,10 +306,11 @@ static AnnotationType DrawStyleTypeFromName(const char* name) {
         return AnnotationType::Unknown;
     }
     AnnotationType types[] = {
-        AnnotationType::Text,           AnnotationType::FreeText,  AnnotationType::Line,      AnnotationType::Square,
-        AnnotationType::Circle,         AnnotationType::Highlight, AnnotationType::Underline, AnnotationType::Squiggly,
-        AnnotationType::StrikeOut,      AnnotationType::Stamp,     AnnotationType::Caret,     AnnotationType::Ink,
-        AnnotationType::FileAttachment, AnnotationType::Sound,
+        AnnotationType::Text,           AnnotationType::FreeText, AnnotationType::Line,
+        AnnotationType::Square,         AnnotationType::Circle,   AnnotationType::Highlight,
+        AnnotationType::Underline,      AnnotationType::Squiggly, AnnotationType::StrikeOut,
+        AnnotationType::Stamp,          AnnotationType::Caret,    AnnotationType::Ink,
+        AnnotationType::FileAttachment, AnnotationType::Sound,    AnnotationType::SquareOutline,
     };
     for (AnnotationType type : types) {
         if (str::Eq(name, DrawStyleTypeName(type))) {
@@ -302,7 +320,7 @@ static AnnotationType DrawStyleTypeFromName(const char* name) {
     return AnnotationType::Unknown;
 }
 
-static AnnotDrawStyle gDrawStyles[40];
+static AnnotDrawStyle gDrawStyles[(int)AnnotationType::SquareOutline + 1];
 static bool gDrawStylesLoaded = false;
 
 static int HexNibble(char c) {
@@ -508,14 +526,33 @@ static void PersistDrawStyles() {
     str::ReplaceWithCopy(&gGlobalPrefs->annotations.lastDrawStyle, out.Get());
 }
 
+static void ClearFreeTextDrawStyle() {
+    LoadDrawStyles();
+    int idx = (int)AnnotationType::FreeText;
+    if (idx < 0 || idx >= dimof(gDrawStyles)) {
+        return;
+    }
+    gDrawStyles[idx] = {};
+    PersistDrawStyles();
+}
+
 bool FindAnnotDrawStyle(AnnotationType type, AnnotDrawStyle* out) {
     LoadDrawStyles();
     int idx = (int)type;
-    if (!out || idx < 0 || idx >= dimof(gDrawStyles) || !gDrawStyles[idx].flags) {
+    if (!out || idx < 0 || idx >= dimof(gDrawStyles)) {
         return false;
     }
     *out = gDrawStyles[idx];
-    return true;
+    if (!out->flags && type == AnnotationType::Square) {
+        out->type = type;
+        out->flags = kDrawStyleColor | kDrawStyleBorder | kDrawStyleOpacity | kDrawStyleInterior;
+        out->color = RGB(255, 255, 0);
+        out->border = 1.58f;
+        out->opacityPercent = 64;
+        out->interiorTransparent = false;
+        out->interior = out->color;
+    }
+    return out->flags != 0;
 }
 
 void SaveAnnotDrawStyle(const AnnotDrawStyle& style) {
@@ -535,12 +572,36 @@ static int EbookBorderFromPoints(float points) {
     return std::clamp((int)(points + 0.5f), 0, 12);
 }
 
+static const char* kRectangleOutlineKey = "SumatraRectangleOutline";
+
+bool IsPdfRectangleOutline(Annotation* annot) {
+    if (!annot || annot->type != AnnotationType::Square || !annot->pdfannot) {
+        return false;
+    }
+    auto e = annot->engine;
+    ScopedCritSec lock(&e->docLock);
+    auto ctx = e->Ctx();
+    bool outline = false;
+    fz_var(outline);
+    fz_try(ctx) {
+        outline = pdf_to_bool(ctx, pdf_dict_gets(ctx, pdf_annot_obj(ctx, annot->pdfannot), kRectangleOutlineKey));
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+    }
+    return outline;
+}
+
+static AnnotationType PdfDrawStyleType(Annotation* annot) {
+    return IsPdfRectangleOutline(annot) ? AnnotationType::SquareOutline : annot->type;
+}
+
 void RememberPdfDrawStyle(Annotation* annot) {
     if (!annot) {
         return;
     }
     AnnotDrawStyle style{};
-    style.type = annot->type;
+    style.type = PdfDrawStyleType(annot);
     if (annot->type == AnnotationType::FreeText) {
         PdfColor text = DefaultAppearanceTextColor(annot);
         style.color = text ? ColorRefFromDrawPdf(text) : RGB(0, 0, 0);
@@ -581,7 +642,7 @@ void RememberPdfDrawStyle(Annotation* annot) {
             style.opacityPercent = std::clamp((opacity * 100 + 127) / 255, 0, 100);
             style.flags |= kDrawStyleOpacity;
         }
-        if (AnnotationSupportsInteriorColor(annot->type)) {
+        if (style.type != AnnotationType::SquareOutline && AnnotationSupportsInteriorColor(annot->type)) {
             PdfColor interior = InteriorColor(annot);
             style.interiorTransparent = interior == 0;
             if (!style.interiorTransparent) {
@@ -612,7 +673,7 @@ void RememberPdfDrawStyle(Annotation* annot) {
 
 void ApplyRememberedPdfDrawStyle(Annotation* annot) {
     AnnotDrawStyle style;
-    if (!annot || !FindAnnotDrawStyle(annot->type, &style)) {
+    if (!annot || !FindAnnotDrawStyle(PdfDrawStyleType(annot), &style)) {
         return;
     }
     if (annot->type == AnnotationType::FreeText) {
@@ -648,7 +709,8 @@ void ApplyRememberedPdfDrawStyle(Annotation* annot) {
     if ((style.flags & kDrawStyleOpacity) && AnnotationSupportsOpacity(annot->type)) {
         SetOpacity(annot, std::clamp((style.opacityPercent * 255 + 50) / 100, 0, 255));
     }
-    if ((style.flags & kDrawStyleInterior) && AnnotationSupportsInteriorColor(annot->type)) {
+    if (style.type != AnnotationType::SquareOutline && (style.flags & kDrawStyleInterior) &&
+        AnnotationSupportsInteriorColor(annot->type)) {
         SetInteriorColor(annot, style.interiorTransparent ? 0 : DrawPdfFromColorRef(style.interior));
     }
     if ((style.flags & kDrawStyleLineEnds) && annot->type == AnnotationType::Line) {
@@ -792,7 +854,7 @@ RectF GetRect(Annotation* annot) {
     return annot->bounds;
 }
 
-HBITMAP RenderAnnotationPreviewBitmap(Annotation* annot, float zoom, int rotation) {
+HBITMAP RenderAnnotationPreviewBitmap(Annotation* annot, float zoom, int rotation, Point* bitmapOrigin) {
     if (!annot || !annot->engine || !annot->pdfannot || zoom <= 0.f) {
         return nullptr;
     }
@@ -820,15 +882,26 @@ HBITMAP RenderAnnotationPreviewBitmap(Annotation* annot, float zoom, int rotatio
                 void* bits = nullptr;
                 hbmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
                 if (hbmp && bits) {
+                    if (bitmapOrigin) {
+                        *bitmapOrigin = {pix->x, pix->y};
+                    }
                     const char* contents = pdf_annot_contents(ctx, annot->pdfannot);
                     bool remapSignature = str::Eq(contents, "Signature");
+                    // The page paints free text through the theme map. The drag
+                    // bitmap is the raw appearance, so near-gray paper stays white.
+                    bool remapFreeText = annot->type == AnnotationType::FreeText;
                     u8 tr = 0, tg = 0, tb = 0, br = 255, bgg = 255, bb = 255;
-                    if (remapSignature) {
+                    if (remapSignature || remapFreeText) {
                         COLORREF bg = 0;
                         COLORREF text = ThemePageRenderColors(bg, true);
                         UnpackColor(text, tr, tg, tb);
                         UnpackColor(bg, br, bgg, bb);
-                        remapSignature = (int)tr + (int)tg + (int)tb > (int)br + (int)bgg + (int)bb;
+                        if (remapSignature) {
+                            remapSignature = (int)tr + (int)tg + (int)tb > (int)br + (int)bgg + (int)bb;
+                        }
+                        if (tr == 0 && tg == 0 && tb == 0 && br == 255 && bgg == 255 && bb == 255) {
+                            remapFreeText = false;
+                        }
                     }
                     auto mapSample = [](int src, int textC, int bgC) -> u8 {
                         int diff = bgC - textC;
@@ -885,6 +958,17 @@ HBITMAP RenderAnnotationPreviewBitmap(Annotation* annot, float zoom, int rotatio
                                 r = (u8)((int)mapSample(srcR, tr, br) * a / 255);
                                 g = (u8)((int)mapSample(srcG, tg, bgg) * a / 255);
                                 b = (u8)((int)mapSample(srcB, tb, bb) * a / 255);
+                            } else if (remapFreeText && a) {
+                                int ur = (int)r * 255 / a;
+                                int ug = (int)g * 255 / a;
+                                int ub = (int)b * 255 / a;
+                                int maxC = ur > ug ? (ur > ub ? ur : ub) : (ug > ub ? ug : ub);
+                                int minC = ur < ug ? (ur < ub ? ur : ub) : (ug < ub ? ug : ub);
+                                if (maxC - minC < 40) {
+                                    r = (u8)((int)mapSample(ur, tr, br) * a / 255);
+                                    g = (u8)((int)mapSample(ug, tg, bgg) * a / 255);
+                                    b = (u8)((int)mapSample(ub, tb, bb) * a / 255);
+                                }
                             }
                             // MuPDF draw output is premultiplied; AlphaBlend wants the same, BGRA.
                             out[0] = b;
@@ -1770,6 +1854,9 @@ PdfColor InteriorColor(Annotation* annot) {
 }
 
 bool SetInteriorColor(Annotation* annot, PdfColor c) {
+    if (c && IsPdfRectangleOutline(annot)) {
+        return false;
+    }
     EngineMupdf* e = annot->engine;
     auto a = annot->pdfannot;
     {
@@ -2432,20 +2519,25 @@ TempStr MarkupTextTemp(Annotation* annot) {
 }
 
 Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF pos, AnnotCreateArgs* args) {
-    static const float black[3] = {0, 0, 0};
-
     EngineMupdf* epdf = AsEngineMupdf(engine);
+    if (!epdf || !epdf->pdfdoc) {
+        return nullptr;
+    }
     fz_context* ctx = epdf->Ctx();
 
+    ScopedCritSec cs(&epdf->docLock);
     auto pageInfo = epdf->GetFzPageInfo(pageNo, true);
+    if (!pageInfo || !pageInfo->page) {
+        return nullptr;
+    }
     pdf_annot* annot = nullptr;
-    auto typ = args->annotType;
+    bool outline = args->annotType == AnnotationType::SquareOutline;
+    auto typ = outline ? AnnotationType::Square : args->annotType;
     auto col = args->col;
     auto bgCol = args->bgCol;
     auto interiorCol = args->interiorCol;
+    fz_var(annot);
     {
-        ScopedCritSec cs(&epdf->docLock);
-
         fz_try(ctx) {
             auto page = pdf_page_from_fz_page(ctx, pageInfo->page);
             enum pdf_annot_type atyp = (enum pdf_annot_type)typ;
@@ -2529,17 +2621,15 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                 if (args->borderWidth >= 0) {
                     pdf_set_annot_border_width(ctx, annot, (float)args->borderWidth);
                 }
-                if (!str::IsEmptyOrWhiteSpace(args->content)) {
-                    pdf_set_annot_contents(ctx, annot, args->content);
-                } else {
-                    pdf_set_annot_contents(ctx, annot, "This is a text...");
-                }
+                pdf_set_annot_contents(ctx, annot, str::IsEmptyOrWhiteSpace(args->content) ? "" : args->content);
                 int fontSize = args->textSize;
                 if (fontSize <= 0) {
-                    fontSize = 21;
+                    fontSize = kFreeTextPresetSize;
                 }
                 int nCol = 3;
-                const float* fcol = black;
+                float ink[3];
+                PdfColorToFloat(MkPdfColor(0x3F, 0x3A, 0x36, 0xff), ink);
+                const float* fcol = ink;
                 float textColor[3]{};
 
                 if (col.parsedOk) {
@@ -2556,9 +2646,11 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                 {
                     pdf_document* doc = epdf->pdfdoc;
                     pdf_obj* border = pdf_new_array(ctx, doc, 3);
-                    pdf_array_push_real(ctx, border, 0);
-                    pdf_array_push_real(ctx, border, 0);
-                    pdf_array_push_real(ctx, border, 0);
+                    float rule[3];
+                    PdfColorToFloat(MkPdfColor(0xD9, 0xD0, 0xC3, 0xff), rule);
+                    pdf_array_push_real(ctx, border, rule[0]);
+                    pdf_array_push_real(ctx, border, rule[1]);
+                    pdf_array_push_real(ctx, border, rule[2]);
                     pdf_dict_puts_drop(ctx, pdf_annot_obj(ctx, annot), "SumatraBorder", border);
                 }
                 int boxW = gGlobalPrefs->annotations.freeTextWidth;
@@ -2581,7 +2673,17 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                 }
             }
 
-            if (interiorCol.parsedOk && AnnotationSupportsInteriorColor(typ)) {
+            if (outline) {
+                pdf_begin_operation(ctx, epdf->pdfdoc, "Set rectangle outline tool");
+                fz_try(ctx) {
+                    pdf_dict_puts(ctx, pdf_annot_obj(ctx, annot), kRectangleOutlineKey, PDF_TRUE);
+                    pdf_end_operation(ctx, epdf->pdfdoc);
+                }
+                fz_catch(ctx) {
+                    pdf_abandon_operation(ctx, epdf->pdfdoc);
+                    fz_rethrow(ctx);
+                }
+            } else if (interiorCol.parsedOk && AnnotationSupportsInteriorColor(typ)) {
                 float interiorColor[3]{};
                 PdfColorToFloat(interiorCol.pdfCol, interiorColor);
                 pdf_set_annot_interior_color(ctx, annot, 3, interiorColor);
@@ -2592,6 +2694,7 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
             fz_report_error(ctx);
             if (annot) {
                 pdf_drop_annot(ctx, annot);
+                annot = nullptr;
             }
         }
         if (!annot) {
@@ -2671,13 +2774,13 @@ Annotation* EngineMupdfCreateAnnotationInkStrokes(EngineBase* engine, int pageNo
         return nullptr;
     }
     fz_context* ctx = epdf->Ctx();
+    ScopedCritSec cs(&epdf->docLock);
     auto pageInfo = epdf->GetFzPageInfo(pageNo, true);
     if (!pageInfo || !pageInfo->page) {
         return nullptr;
     }
     pdf_annot* annot = nullptr;
     {
-        ScopedCritSec cs(&epdf->docLock);
         fz_try(ctx) {
             auto page = pdf_page_from_fz_page(ctx, pageInfo->page);
             annot = pdf_create_annot(ctx, page, PDF_ANNOT_INK);
@@ -2746,13 +2849,13 @@ Annotation* EngineMupdfCreateAnnotationStampPng(EngineBase* engine, int pageNo, 
         return nullptr;
     }
     fz_context* ctx = epdf->Ctx();
+    ScopedCritSec cs(&epdf->docLock);
     auto pageInfo = epdf->GetFzPageInfo(pageNo, true);
     if (!pageInfo || !pageInfo->page) {
         return nullptr;
     }
     pdf_annot* annot = nullptr;
     {
-        ScopedCritSec cs(&epdf->docLock);
         fz_image* img = nullptr;
         fz_buffer* buf = nullptr;
         fz_var(img);
@@ -2810,6 +2913,7 @@ AnnotationType CmdIdToAnnotationType(int cmdId) {
         case CmdCreateAnnotLink:           return AnnotationType::Link;
         case CmdCreateAnnotFreeText:       return AnnotationType::FreeText;
         case CmdCreateAnnotLine:           return AnnotationType::Line;
+        case CmdCreateAnnotSquareOutline:
         case CmdCreateAnnotSquare:         return AnnotationType::Square;
         case CmdCreateAnnotCircle:         return AnnotationType::Circle;
         case CmdCreateAnnotPolygon:        return AnnotationType::Polygon;

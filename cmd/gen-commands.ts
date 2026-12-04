@@ -146,7 +146,7 @@ export const commands = [
     "CmdCreateAnnotLink", "Create Link Annotation",
     "CmdCreateAnnotFreeText", "Create Free Text Annotation",
     "CmdCreateAnnotLine", "Create Line Annotation",
-    "CmdCreateAnnotSquare", "Create Square Annotation",
+    "CmdCreateAnnotSquare", "Create Rectangle Area",
     "CmdCreateAnnotCircle", "Create Circle Annotation",
     "CmdCreateAnnotPolygon", "Create Polygon Annotation",
     "CmdCreateAnnotPolyLine", "Create Poly Line Annotation",
@@ -309,6 +309,9 @@ export const commands = [
     "CmdChangeCoverColor", "Change cover color",
     "CmdDeleteCover", "Delete cover",
     "CmdCopySelectionAsSingleParagraph", "Copy as One Paragraph",
+    "CmdCreateAnnotSquareOutline", "Create Rectangle Outline",
+    "CmdTogglePdfSplit", "Split View",
+    "CmdToggleStackedSplit", "Split Top and Bottom",
     "CmdNone", "Do nothing",
 ];
 

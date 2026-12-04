@@ -35,7 +35,8 @@ enum class AnnotationType {
     ThreeD,
     Projection,
     Last = Projection,
-    Cover, // Reader annotation, never passed to the PDF annotation API.
+    Cover,         // Reader annotation, never passed to the PDF annotation API.
+    SquareOutline, // PDF rectangle outline tool and style key, stored as a Square.
     Unknown = -1
 };
 
@@ -95,7 +96,7 @@ RectF GetRect(Annotation*);
 void SetRect(Annotation*, RectF, bool resetRectDiff = false);
 // The annotation by itself, at the page zoom. 32bpp top-down BGRA, premultiplied
 // alpha. Caller DeleteObject. nullptr if it cannot be drawn quickly.
-HBITMAP RenderAnnotationPreviewBitmap(Annotation* annot, float zoom, int rotation);
+HBITMAP RenderAnnotationPreviewBitmap(Annotation* annot, float zoom, int rotation, Point* bitmapOrigin = nullptr);
 // Page pixels for pageRect with this annotation left out. 32bpp top-down.
 // Caller DeleteObject. nullptr if it cannot be rendered.
 HBITMAP RenderPagePatchHidingAnnotation(Annotation* annot, float zoom, int rotation, RectF pageRect);
@@ -222,6 +223,7 @@ struct AnnotDrawStyle {
 
 bool FindAnnotDrawStyle(AnnotationType type, AnnotDrawStyle* out);
 void SaveAnnotDrawStyle(const AnnotDrawStyle& style);
+bool IsPdfRectangleOutline(Annotation* annot);
 void RememberPdfDrawStyle(Annotation* annot);
 void ApplyRememberedPdfDrawStyle(Annotation* annot);
 // font is Helv/Cour/TiRo; size 0 leaves size; width and height below 8 leave the box size
@@ -230,4 +232,13 @@ const char* FreeTextFontLabel(const char* font);
 const WCHAR* FreeTextWindowsFace(const char* font);
 void RememberFreeTextPreset(const char* font, int size, float width, float height);
 void ResetFreeTextPreset();
+
+// Margin note. Quiet type on a warm paper card, with no frame.
+constexpr const char* kFreeTextPresetFont = "Microsoft YaHei UI";
+constexpr const char* kFreeTextPresetFontFallback = "Microsoft YaHei";
+constexpr int kFreeTextPresetSize = 14;
+constexpr int kFreeTextPresetBorderWidth = 0;
+constexpr COLORREF kFreeTextPresetInk = RGB(0x3F, 0x3A, 0x36);
+constexpr COLORREF kFreeTextPresetPaper = RGB(0xF4, 0xEF, 0xE6);
+constexpr COLORREF kFreeTextPresetRule = RGB(0xD9, 0xD0, 0xC3);
 SizeF GetDefaultStampSize();

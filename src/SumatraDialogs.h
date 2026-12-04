@@ -16,6 +16,7 @@ bool Dialog_ChangeScrollbar(HWND hwnd);
 constexpr int kSettingsPageReadAloud = 3;
 constexpr int kSettingsPageAi = 5;
 INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage = 0);
+bool TestShortcutOptions();
 bool Dialog_AddFavorite(HWND hwnd, const char* pageNo, AutoFreeStr& favName);
 bool Dialog_PdfTocTitle(HWND hwnd, const char* dialogTitle, const char* prompt, AutoFreeStr& title,
                         bool* setTargetToCurrentView);

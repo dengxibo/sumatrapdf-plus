@@ -206,10 +206,10 @@ ACCEL gBuiltInAccelerators[] = {
     {FVIRTKEY, VK_END, CmdGoToLastPage},
     {FCONTROL | FVIRTKEY, VK_END, CmdGoToLastPage},
 
-    {FVIRTKEY, VK_BACK, CmdNavigateBack},
     {FALT | FVIRTKEY, VK_LEFT, CmdNavigateBack},
-    {FSHIFT | FVIRTKEY, VK_BACK, CmdNavigateForward},
     {FALT | FVIRTKEY, VK_RIGHT, CmdNavigateForward},
+    {FVIRTKEY, VK_BACK, CmdNavigateBack},
+    {FSHIFT | FVIRTKEY, VK_BACK, CmdNavigateForward},
 
     {FCONTROL | FVIRTKEY, 'O', CmdOpenFile},
     // OCR region (框选识别): Ctrl+Shift+X (left-hand); keep Ctrl+Shift+O for compatibility.
@@ -272,7 +272,6 @@ ACCEL gBuiltInAccelerators[] = {
     {FCONTROL | FVIRTKEY, 'L', CmdTogglePresentationMode},
     {FVIRTKEY, VK_F5, CmdTogglePresentationMode},
     {FSHIFT | FVIRTKEY, VK_F11, CmdTogglePresentationMode},
-    {FSHIFT | FCONTROL | FVIRTKEY, 'L', CmdToggleFullscreen},
     {FVIRTKEY, VK_F11, CmdToggleFullscreen},
     {FVIRTKEY, VK_F12, CmdToggleBookmarks},
     {FSHIFT | FVIRTKEY, VK_F12, CmdToggleBookmarks},
@@ -607,6 +606,43 @@ static bool sameAccelKey(const ACCEL& a1, const ACCEL& a2) {
     return true;
 }
 
+int FindBuiltInShortcutCommand(const char* shortcut) {
+    ACCEL key{};
+    if (!ParseShortcutString(shortcut, key)) return 0;
+    for (const ACCEL& accel : gBuiltInAccelerators) {
+        if (sameAccelKey(key, accel)) return accel.cmd;
+    }
+    return 0;
+}
+
+TempStr GetBuiltInShortcutLabelTemp(int command) {
+    for (const ACCEL& accel : gBuiltInAccelerators) {
+        if (accel.cmd == command) return appendAccelKeyToMenuStringTemp(str::DupTemp(""), accel);
+    }
+    return nullptr;
+}
+
+TempStr FormatShortcutKeyTemp(UINT key, bool ctrl, bool alt, bool shift) {
+    if (key > 0xff || key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU || key == VK_LWIN || key == VK_RWIN ||
+        (!ctrl && !alt && key == VK_TAB) || (!ctrl && !alt && !shift && (key == VK_ESCAPE || key == VK_RETURN))) {
+        return nullptr;
+    }
+    char letter[2]{};
+    const char* name = nullptr;
+    if (key >= 'A' && key <= 'Z') {
+        letter[0] = (char)(key + ('a' - 'A'));
+        name = letter;
+    } else if (key >= '0' && key <= '9') {
+        letter[0] = (char)key;
+        name = letter;
+    } else {
+        name = getVirt((BYTE)key, true);
+    }
+    if (!name) return nullptr;
+    TempStr shortcut = str::JoinTemp(ctrl ? "Ctrl+" : "", alt ? "Alt+" : "", shift ? "Shift+" : "", name);
+    return IsValidShortcutString(shortcut) ? shortcut : nullptr;
+}
+
 // clang-format off
 static WORD gNotSafeKeys[] = {
     VK_LEFT,
@@ -719,7 +755,7 @@ void CreateSumatraAcceleratorTable() {
             editAccels[nEditAccels++] = accel;
             treeViewAccels[nTreeViewAccels++] = accel;
         }
-        if (((int)accel.cmd == (int)CmdToggleBookmarks) && !isSafeAccel(accel)) {
+        if (accel.cmd == CmdToggleBookmarks && accel.key == VK_F12 && !isSafeAccel(accel)) {
             // https://github.com/sumatrapdfreader/sumatrapdf/issues/2832
             treeViewAccels[nTreeViewAccels++] = accel;
         }

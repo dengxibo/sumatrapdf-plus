@@ -68,6 +68,7 @@ int fz_epub_fragment_rects(fz_context* ctx, fz_document* doc, int chapter, const
 #include "PdfPaperPlateDevice.h"
 #include "PdfJoinSplitImages.h"
 #include "DisplayModel.h"
+#include "RenderCache.h"
 #include "GlobalPrefs.h"
 #include "AppTools.h"
 
@@ -6327,8 +6328,9 @@ void EngineMupdfTrimPageCaches(EngineBase* engine, int keepPage, int radius) {
         return;
     }
     auto ctx = e->Ctx();
-    ScopedCritSec scopePages(&e->pagesLock);
+    ScopedCritSec scopeDoc(&e->docLock);
     ScopedCritSec scopeRender(&e->renderLock);
+    ScopedCritSec scopePages(&e->pagesLock);
     int n = e->pages.Size();
     int lo = keepPage - radius;
     int hi = keepPage + radius;
@@ -6343,7 +6345,8 @@ void EngineMupdfTrimPageCaches(EngineBase* engine, int keepPage, int radius) {
             continue;
         }
         FzPageInfo* pi = e->pages[i - 1];
-        if (!pi || !pi->page || pi->renderHold > 0) {
+        // Annotation wrappers borrow pdf_annot objects from the loaded page.
+        if (!pi || !pi->page || pi->renderHold > 0 || pi->annotations.Size() > 0) {
             continue;
         }
         DropSingleFzPageCache(ctx, pi);
@@ -7037,8 +7040,8 @@ struct ReflowUiDocLock {
 
 // During progressive reflow, ReflowUiDocLock already serializes mupdf document
 // access with background chapter counting. Skip renderLock then, or threads
-// deadlock (GetFzPageInfo holds docLock then renderLock while a render worker
-// waits on docLock).
+// deadlock. PDF rendering takes docLock before renderLock, sharing the document
+// lock with annotation edits and saves while keeping rendering caches serialized.
 struct ReflowRenderLock {
     EngineMupdf* e = nullptr;
     bool active = false;
@@ -7049,6 +7052,7 @@ struct ReflowRenderLock {
         }
         e = engine;
         active = true;
+        EnterCriticalSection(&e->docLock);
         EnterCriticalSection(&e->renderLock);
     }
 
@@ -7057,6 +7061,7 @@ struct ReflowRenderLock {
             return;
         }
         LeaveCriticalSection(&e->renderLock);
+        LeaveCriticalSection(&e->docLock);
     }
 };
 
@@ -9949,13 +9954,22 @@ static fz_matrix WithPageDeskew(fz_matrix ctm, fz_rect pageBox, float deg) {
     return fz_concat(ctm, deskew);
 }
 
+static fz_device* NewPageDrawDevice(fz_context* ctx, fz_matrix ctm, fz_pixmap* pix, bool sharpenText) {
+    fz_device* dev = fz_new_draw_device(ctx, ctm, pix);
+    if (sharpenText) {
+        fz_enable_device_hints(ctx, dev, FZ_SHARPEN_TEXT);
+    }
+    return dev;
+}
+
 static RenderedBitmap* GetOrBuildLaTeXFollowThemePageBitmap(EngineMupdf* engine, FzPageInfo* pageInfo, fz_context* ctx,
                                                             fz_page* page, fz_display_list* list, float zoom,
-                                                            int rotation, const DarkModeProfile* darkProfile) {
+                                                            int rotation, const DarkModeProfile* darkProfile,
+                                                            bool sharpenText) {
     if (!engine || !pageInfo || !page || !list || !darkProfile) {
         return nullptr;
     }
-    u32 profileHash = PdfDarkModeComputeProfileHash(darkProfile);
+    u32 profileHash = PdfDarkModeComputeProfileHash(darkProfile) * 2 + (u32)sharpenText;
     float deskew = pageInfo->deskewDeg;
     if (pageInfo->followThemePageBitmap && pageInfo->followThemePageBitmapZoom == zoom &&
         pageInfo->followThemePageBitmapDeskew == deskew && pageInfo->followThemePageBitmapRotation == rotation &&
@@ -9984,7 +9998,7 @@ static RenderedBitmap* GetOrBuildLaTeXFollowThemePageBitmap(EngineMupdf* engine,
     fz_try(ctx) {
         pix = fz_new_pixmap_with_bbox(ctx, csRgb, ibounds, nullptr, 1);
         fz_clear_pixmap_with_value(ctx, pix, 0xff);
-        dev = fz_new_draw_device(ctx, ctm, pix);
+        dev = NewPageDrawDevice(ctx, ctm, pix, sharpenText);
         fz_run_display_list(ctx, list, dev, fz_identity, pRect, nullptr);
         fz_close_device(ctx, dev);
         dev = nullptr;
@@ -11977,6 +11991,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
     // so relayout cannot invalidate the object in the gap between the nested
     // GetFzPageInfo() lock and the later rendering locks.
     ReflowUiDocLock pageLifetimeGuard(this, reflowLoading);
+    ReflowRenderLock pdfPageLifetimeGuard(this, reflowLoading);
 
     fz_cookie* fzcookie = nullptr;
     FitzAbortCookie* cookie = nullptr;
@@ -12034,6 +12049,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
         fz_set_aa_level(ctx, aa);
     }
 
+    bool sharpenText = pdfdoc && args.target == RenderTarget::View && args.sharpenText && fz_text_aa_level(ctx) >= 8;
     auto pageRect = args.pageRect;
     auto zoom = args.zoom;
     auto rotation = args.rotation;
@@ -12140,8 +12156,8 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
             if (useBitmapTexList && !useSmartDarkList) {
                 bool blockOfficePaperBmp = FollowThemeWholeTileBitmapBlockedForPaperScan(ctx, this, pageInfo, page);
                 if (followThemeBitmapDoc && !blockOfficePaperBmp) {
-                    RenderedBitmap* pageBmp = GetOrBuildLaTeXFollowThemePageBitmap(this, pageInfo, ctx, page, keptList,
-                                                                                   zoom, rotation, darkProfile);
+                    RenderedBitmap* pageBmp = GetOrBuildLaTeXFollowThemePageBitmap(
+                        this, pageInfo, ctx, page, keptList, zoom, rotation, darkProfile, sharpenText);
                     if (pageBmp) {
                         bitmap = BlitRegionFromFollowThemePageBitmap(pageBmp, pageInfo->followThemePageBitmapDevBounds,
                                                                      ibounds);
@@ -12149,7 +12165,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                 }
                 if (!bitmap) {
                     fz_clear_pixmap_with_value(ctx, pix, 0xff);
-                    dev = fz_new_draw_device(ctx, ctm, pix);
+                    dev = NewPageDrawDevice(ctx, ctm, pix, sharpenText);
                     fz_run_display_list(ctx, keptList, dev, fz_identity, pRect, fzcookie);
                     fz_close_device(ctx, dev);
                     dev = nullptr;
@@ -12195,7 +12211,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                 } else {
                     fz_clear_pixmap_with_value(ctx, pix, 0xff);
                 }
-                fz_device* baseDev = fz_new_draw_device(ctx, ctm, pix);
+                fz_device* baseDev = NewPageDrawDevice(ctx, ctm, pix, sharpenText);
                 DarkModeReplayState replayState{};
                 dev = WrapViewRenderDevice(ctx, this, baseDev, darkProfile, pageInfo, keptList, &replayState, zoom);
                 fz_run_display_list(ctx, keptList, dev, fz_identity, pRect, fzcookie);
@@ -12244,6 +12260,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
     pdf_page* pdfpage = nullptr;
     fz_var(pdfpage);
     if (pdfdoc) {
+        bool legacyTileRecolor = args.appliedLegacyPdfColors && DarkModeProfileUsesLegacyPostProcess(darkProfile);
         bool followDirect = DarkModeProfileUsesFollowThemeDirect(darkProfile);
         bool followV2 = DarkModeProfileUsesFollowThemeV2(darkProfile);
         bool paperScanBinarize = GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Original &&
@@ -12261,7 +12278,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
             } else {
                 fz_clear_pixmap_with_value(ctx, pix, 0xff);
             }
-            fz_device* baseDev = fz_new_draw_device(ctx, ctm, pix);
+            fz_device* baseDev = NewPageDrawDevice(ctx, ctm, pix, sharpenText);
             dev = baseDev;
             // Full-page scan packs (FreePic2Pdf 连环画, DuXiu, …): whole-tile UpdateBitmapColors
             // like main — do not run FollowThemeV2 photo-rect protect (white patchwork on line art).
@@ -12317,12 +12334,19 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                     pix = bin;
                 }
             }
-            if (!hideAnnotations && darkProfile && (!followBitmapRecolor || paperScanBinarize)) {
+            if (!hideAnnotations && darkProfile && !legacyTileRecolor && (!followBitmapRecolor || paperScanBinarize)) {
                 RestorePdfAnnotOriginalColorsFromPage(ctx, page, pdfpage, ctm, ibounds, pix, usage, fzcookie);
             }
             bool allowPalette = hideAnnotations || !darkProfile || !pdf_first_annot(ctx, pdfpage);
             bitmap = NewRenderedFzPixmap(ctx, pix, allowPalette);
-            if (bitmap && followBitmapRecolor && darkProfile && !paperScanBinarize) {
+            if (bitmap && legacyTileRecolor) {
+                RectF renderRect = ToRectF(pRect);
+                ApplyRenderThemePostColors(this, bitmap, args.pageNo, zoom, &renderRect, darkProfile, rotation);
+                if (!hideAnnotations && pdf_first_annot(ctx, pdfpage)) {
+                    RestorePdfAnnotOriginalColorsOnBitmap(ctx, page, ctm, pix, bitmap->GetBitmap());
+                }
+                *args.appliedLegacyPdfColors = true;
+            } else if (bitmap && followBitmapRecolor && darkProfile && !paperScanBinarize) {
                 Vec<Rect> skipRects;
                 Vec<Rect>* skipPtr = nullptr;
                 if (PdfFollowThemePreservesEmbeddedImageColors()) {
@@ -12360,7 +12384,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                 }
                 pix = fz_new_pixmap_with_bbox(ctx, csRgb, ibounds, nullptr, 1);
                 fz_clear_pixmap_with_value(ctx, pix, 0xff);
-                dev = fz_new_draw_device(ctx, ctm, pix);
+                dev = NewPageDrawDevice(ctx, ctm, pix, sharpenText);
                 if (hideAnnotations) {
                     pdf_run_page_contents_with_usage(ctx, pdfpage, dev, fz_identity, usage, fzcookie);
                     pdf_run_page_widgets_with_usage(ctx, pdfpage, dev, fz_identity, usage, fzcookie);
@@ -13023,6 +13047,12 @@ bool EngineMupdf::TryExtractPageText(int pageNo, PageText* out) {
     bool reflowLoading = InterlockedCompareExchange(&reflowableLoadingInProgress, 0, 0) != 0;
 
     if (pdfdoc) {
+        if (!TryEnterCriticalSection(&docLock)) {
+            return false;
+        }
+        defer {
+            LeaveCriticalSection(&docLock);
+        };
         if (!TryEnterCriticalSection(&pagesLock)) {
             return false;
         }
@@ -13084,6 +13114,12 @@ bool EngineMupdf::TryExtractPageTextUtf8(int pageNo, PageTextUtf8* out) {
     bool reflowLoading = InterlockedCompareExchange(&reflowableLoadingInProgress, 0, 0) != 0;
 
     if (pdfdoc) {
+        if (!TryEnterCriticalSection(&docLock)) {
+            return false;
+        }
+        defer {
+            LeaveCriticalSection(&docLock);
+        };
         if (!TryEnterCriticalSection(&pagesLock)) {
             return false;
         }
@@ -15369,7 +15405,13 @@ static void EngineMupdfBakeDeskewIntoPdf(EngineMupdf* epdf) {
         if (ok) {
             pi->deskewDeg = 0;
             pi->deskewDirty = false;
-            DropSingleFzPageCache(ctx, pi);
+            // The current engine may survive a failed save. Keep the page
+            // alive while its annotation wrappers still borrow from it.
+            if (pi->annotations.Size() == 0) {
+                DropSingleFzPageCache(ctx, pi);
+            } else {
+                DropAnnotRenderCacheUnderRenderLock(ctx, pi);
+            }
             logf("baked deskew %.2f deg into page %d\n", deg, i + 1);
         }
     }
@@ -15531,6 +15573,7 @@ bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErro
     }
     auto ctx = epdf->Ctx();
     ScopedCritSec scope(&epdf->docLock);
+    ScopedCritSec renderScope(&epdf->renderLock);
 
     // Bake display-only deskew into page content streams before writing so a
     // manual Save persists the straighten (never auto-saved on Deskew itself).
@@ -17596,6 +17639,7 @@ NO_INLINE void MarkNotificationAsModified(EngineMupdf* e, Annotation* annot, Ann
     // to annotations inside mupdf but we don't want loose the identity
     // so on add /remove we update the list manually
     // on change we assume Annotation* lives inside EngineMupdf
+    ScopedCritSec docScope(&e->docLock);
     ScopedCritSec scope(&e->pagesLock);
     FzPageInfo* pageInfo = e->pages[pageIdx];
 
@@ -17617,11 +17661,7 @@ NO_INLINE void MarkNotificationAsModified(EngineMupdf* e, Annotation* annot, Ann
     } else {
         ReportIf(change != AnnotationChange::Modify);
     }
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec ctxScope(&e->docLock);
-        RebuildCommentsFromAnnotations(ctx, pageInfo);
-    }
+    RebuildCommentsFromAnnotations(e->Ctx(), pageInfo);
     pageInfo->elementsNeedRebuilding = true;
 
     // cached display list / dark-mode bitmaps captured the old annotations.

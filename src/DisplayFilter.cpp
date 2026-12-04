@@ -145,14 +145,19 @@ DisplayFilterParams GetDisplayFilterForController(DocController* ctrl) {
     if (!ctrl) {
         return {};
     }
+    DisplayModel* dm = ctrl->AsFixed();
+    EngineBase* engine = dm ? dm->GetEngine() : nullptr;
+    WindowTab* sharedEngineTab = nullptr;
     for (MainWindow* win : gWindows) {
         for (WindowTab* tab : win->Tabs()) {
             if (tab->ctrl == ctrl) {
                 return GetDisplayFilterForTab(tab);
             }
+            // The other split pane has its own controller but uses the same document engine.
+            if (engine && tab->GetEngine() == engine) sharedEngineTab = tab;
         }
     }
-    return {};
+    return GetDisplayFilterForTab(sharedEngineTab);
 }
 
 static void SaveDisplayFilterToFileState(WindowTab* tab) {
@@ -227,6 +232,9 @@ void SetDisplayFilterForTab(WindowTab* tab, const DisplayFilterParams& pIn, bool
         SaveDisplayFilterToFileState(tab);
         if (tab->win) {
             InvalidateRect(tab->win->hwndCanvas, nullptr, FALSE);
+            if (tab->win->hwndPdfSplit && tab->win->CurrentTab() == tab) {
+                InvalidateRect(tab->win->hwndPdfSplit, nullptr, FALSE);
+            }
             UpdateDisplayFilterToolbarButton(tab->win);
         }
         SaveSettings();
@@ -451,6 +459,7 @@ void InvalidateDisplayFilterViews() {
     for (MainWindow* win : gWindows) {
         if (win && win->hwndCanvas) {
             InvalidateRect(win->hwndCanvas, nullptr, FALSE);
+            if (win->hwndPdfSplit) InvalidateRect(win->hwndPdfSplit, nullptr, FALSE);
         }
         UpdateDisplayFilterToolbarButton(win);
     }

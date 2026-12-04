@@ -188,7 +188,7 @@ CmdCreateAnnotPolygon,,Create Polygon Annotation,
 CmdCreateAnnotPolyLine,,Create Poly Line Annotation,
 CmdCreateAnnotPopup,,Create Popup Annotation,
 CmdCreateAnnotRedact,,Create Redact Annotation,
-CmdCreateAnnotSquare,,Create Square Annotation,
+CmdCreateAnnotSquare,,Create Rectangle Area,
 CmdCreateAnnotSquiggly,,Create Squiggly Annotation,
 CmdCreateAnnotStamp,,Create Stamp Annotation,page context menu (click to place built-in Final/Approved/…)
 CmdAddHandwrittenSignature,,Add Handwritten Signature,toolbar button and page menu: draw a signature, then click the page to place it as ink
@@ -372,6 +372,7 @@ CmdDebugStartStressTest,,Debug: Start Stress Test,
 CmdDebugTestApp,,Debug: Test App,
 CmdDebugTogglePredictiveRender,,Debug: Toggle Predictive Rendering,
 CmdDebugToggleRtl,,Debug: Toggle Rtl,
+CmdCreateAnnotSquareOutline,,Create Rectangle Outline,
 CmdNone,,Do nothing,
 ```
 
@@ -603,3 +604,6 @@ When the window becomes narrow, lower-priority tools move into the **More tools*
 - `CmdChangeCoverColor` changes the cover color.
 
 - `CmdCopySelectionAsSingleParagraph` copies selected document text as one paragraph.
+- `CmdTogglePdfSplit` toggles a second reading pane for the current document in the same tab, including CHM.
+
+- `CmdToggleStackedSplit` toggles an independent lower reading pane within the current tab.

@@ -1056,6 +1056,7 @@ static void StopMouseDrag(MainWindow* win, int x, int y, bool aborted) {
 }
 
 static bool StopEbookAnnotationResize(MainWindow* win, bool aborted);
+static bool StopAnnotationResize(MainWindow* win, int x, int y, bool aborted);
 
 void CancelDrag(MainWindow* win) {
     if (win->mouseAction == MouseAction::ImageRegion) {
@@ -1070,6 +1071,8 @@ void CancelDrag(MainWindow* win) {
     auto [x, y] = pt;
     if (win->ebookAnnotationBeingDragged && win->annotationBeingResized) {
         StopEbookAnnotationResize(win, true);
+    } else if (win->annotationBeingResized) {
+        StopAnnotationResize(win, x, y, true);
     } else {
         StopMouseDrag(win, x, y, true);
     }
@@ -2024,6 +2027,27 @@ static void ClearAnnotResizePreview(MainWindow* win) {
     win->annotMovePreview = false;
 }
 
+void ClearPdfAnnotationInteraction(WindowTab* tab) {
+    MainWindow* win = tab->win;
+    if (win->CurrentTab() == tab) {
+        if (win->mouseAction == MouseAction::CreatingAnnotation || win->annotationBeingDragged) {
+            CancelDrag(win);
+            win->dragStartPending = false;
+            win->selectionRect = {};
+            win->annotCreateInkPoints.Reset();
+        }
+        ClearAnnotResizePreview(win);
+        win->annotResizeFlight = false;
+        win->annotationUnderCursor = nullptr;
+    }
+    if (tab->selectedAnnotation) {
+        SetSelectedAnnotation(tab, nullptr, false, EditAnnotFocus::Default, true);
+    }
+    if (win->CurrentTab() == tab) {
+        ScheduleRepaint(win, 0);
+    }
+}
+
 static void BeginAnnotResizePreview(MainWindow* win, Annotation* annot) {
     ClearAnnotResizePreview(win);
     DisplayModel* dm = win ? win->AsFixed() : nullptr;
@@ -2262,9 +2286,10 @@ static float PreviewStrokePoints(DisplayModel* dm, int pageNo) {
     return NewStrokeWidthPoints(zoom);
 }
 
-static float PreviewShapeStrokePx(MainWindow* win, DisplayModel* dm, bool ebook, AnnotationType type) {
+static float PreviewShapeStrokePx(MainWindow* win, DisplayModel* dm, bool ebook, AnnotationType type,
+                                  AnnotationType styleType) {
     if (ebook) {
-        int border = EbookAnnotationCreationBorderWidth(type);
+        int border = EbookAnnotationCreationBorderWidth(styleType);
         int pixels = DpiScale(win->hwndFrame, 2 * border);
         if (type == AnnotationType::Line || type == AnnotationType::Ink) {
             pixels = std::max(1, pixels);
@@ -2277,8 +2302,9 @@ static float PreviewShapeStrokePx(MainWindow* win, DisplayModel* dm, bool ebook,
         zoom = 1.f;
     }
     AnnotDrawStyle style;
-    float points = FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleBorder) ? style.border
-                                                                                        : NewStrokeWidthPoints(zoom);
+    float points = FindAnnotDrawStyle(styleType, &style) && (style.flags & kDrawStyleBorder)
+                       ? style.border
+                       : NewStrokeWidthPoints(zoom);
     return points > 0 ? points * zoom : 1.f;
 }
 
@@ -2293,6 +2319,7 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
     if (WindowTab* tab = win->CurrentTab()) {
         ebook = EbookAnnotationsSupported(tab);
     }
+    AnnotationType styleType = cmdId == CmdCreateAnnotSquareOutline ? AnnotationType::SquareOutline : type;
     bool stroked = type == AnnotationType::Square || type == AnnotationType::Circle || type == AnnotationType::Line ||
                    type == AnnotationType::Ink;
     COLORREF rgb = RGB(255, 140, 0);
@@ -2300,10 +2327,11 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
     if (ocrDrag) {
         rgb = RGB(40, 120, 220);
     } else if (stroked) {
-        rgb = ebook ? GetDefaultEbookPointAnnotationColor(type) : RGB(255, 0, 0);
-        strokePx = PreviewShapeStrokePx(win, dm, ebook, type);
+        rgb = ebook ? GetDefaultEbookPointAnnotationColor(type) : FactoryAnnotationColor(type);
+        strokePx = PreviewShapeStrokePx(win, dm, ebook, type, styleType);
         AnnotDrawStyle style;
-        if (!ebook && FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleColor)) {
+        if ((!ebook || type == AnnotationType::Square) && FindAnnotDrawStyle(styleType, &style) &&
+            (style.flags & kDrawStyleColor)) {
             rgb = style.color;
         }
     }
@@ -2326,15 +2354,22 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
         gs.DrawRectangle(&border, rc.x, rc.y, rc.dx, rc.dy);
         return;
     }
-    Gdiplus::Color col(ocrDrag ? 200 : 255, r, g, b);
-    Gdiplus::Pen pen(col, strokePx);
+    int alpha = ocrDrag ? 200 : 255;
+    if (!ebook && !ocrDrag && (type == AnnotationType::Line || type == AnnotationType::Ink)) {
+        AnnotDrawStyle style;
+        if (FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleOpacity)) {
+            alpha = (style.opacityPercent * 255 + 50) / 100;
+        }
+    }
+    Gdiplus::Color col(alpha, r, g, b);
+    Gdiplus::Pen pen(col, strokePx > 0.f ? strokePx : 1.f);
     if (type == AnnotationType::Ink) {
         pen.SetStartCap(Gdiplus::LineCapRound);
         pen.SetEndCap(Gdiplus::LineCapRound);
         pen.SetLineJoin(Gdiplus::LineJoinRound);
     }
     float shapeInset = strokePx / 2.f;
-    if (stroked && strokePx <= 0.f) {
+    if (stroked && strokePx <= 0.f && type != AnnotationType::Square) {
         return;
     }
 
@@ -2357,12 +2392,95 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
         gs.DrawRectangle(&pen, rc.x, rc.y, rc.dx, rc.dy);
         return;
     }
+    if (cmdId == CmdCreateAnnotFreeText) {
+        Rect rc = win->selectionRect;
+        if (rc.dx < 0) {
+            rc.x += rc.dx;
+            rc.dx = -rc.dx;
+        }
+        if (rc.dy < 0) {
+            rc.y += rc.dy;
+            rc.dy = -rc.dy;
+        }
+        if (rc.dx < 4 && rc.dy < 4) {
+            return;
+        }
+        AnnotDrawStyle style;
+        bool remembered = FindAnnotDrawStyle(AnnotationType::FreeText, &style);
+        auto& prefs = gGlobalPrefs->annotations;
+        COLORREF border = RGB(0, 0, 0);
+        if (remembered && (style.flags & kDrawStyleBorderColor)) {
+            border = style.borderColor;
+        } else if (prefs.freeTextColorParsed.parsedOk) {
+            border = prefs.freeTextColorParsed.col;
+        }
+        int opacity = remembered && (style.flags & kDrawStyleOpacity) ? style.opacityPercent : prefs.freeTextOpacity;
+        opacity = std::clamp(opacity, 0, 100);
+        u8 boxAlpha = (u8)(opacity * 255 / 100);
+        bool fillBg = false;
+        COLORREF bg = 0;
+        if (remembered && (style.flags & kDrawStyleBackground) && !style.backgroundTransparent) {
+            fillBg = true;
+            bg = style.background;
+        } else if (prefs.freeTextBackgroundColorParsed.parsedOk) {
+            fillBg = true;
+            bg = prefs.freeTextBackgroundColorParsed.col;
+        }
+        if (fillBg) {
+            bg = EbookAnnotationDisplayColor(bg);
+        }
+        if (fillBg) {
+            u8 br, bgc, bb;
+            UnpackColor(bg, br, bgc, bb);
+            Gdiplus::SolidBrush brush(Gdiplus::Color(boxAlpha, br, bgc, bb));
+            gs.FillRectangle(&brush, rc.x, rc.y, rc.dx, rc.dy);
+        }
+        float points = remembered && (style.flags & kDrawStyleBorder) ? style.border : (float)prefs.freeTextBorderWidth;
+        if (points < 0.f) {
+            points = 0.f;
+        }
+        // A filled card is already visible. A hairline would not match the finished note.
+        if (points <= 0.f && fillBg) {
+            return;
+        }
+        int pageNo = dm ? dm->GetPageNoByPoint(win->annotCreateDragStart) : 0;
+        float zoom = dm && dm->ValidPageNo(pageNo) ? dm->GetZoomReal(pageNo) : 1.f;
+        if (zoom < 0.05f) {
+            zoom = 1.f;
+        }
+        float stroke = ebook ? (float)DpiScale(win->hwndFrame, (int)points) : points * zoom;
+        // A zero-width border would leave the drag invisible. Keep a hairline until release.
+        if (stroke < 1.f) {
+            stroke = 1.f;
+        }
+        float maxStroke = std::max(1.f, (float)std::min(rc.dx, rc.dy));
+        if (stroke > maxStroke) {
+            stroke = maxStroke;
+        }
+        border = EbookAnnotationDisplayColor(border);
+        u8 fr, fg, fb;
+        UnpackColor(border, fr, fg, fb);
+        Gdiplus::Pen borderPen(Gdiplus::Color(boxAlpha, fr, fg, fb), stroke);
+        float half = stroke / 2.f;
+        gs.DrawRectangle(&borderPen, (float)rc.x + half, (float)rc.y + half, std::max(1.f, (float)rc.dx - stroke),
+                         std::max(1.f, (float)rc.dy - stroke));
+        return;
+    }
     if (cmdId == CmdCreateAnnotInk) {
         if (win->annotCreateInkPoints.len < 2) {
             return;
         }
         int pageNo = dm->GetPageNoByPoint(win->annotCreateDragStart);
         if (!dm->ValidPageNo(pageNo)) {
+            return;
+        }
+        if (!ebook) {
+            Vec<Gdiplus::Point> points;
+            for (PointF point : win->annotCreateInkPoints) {
+                Point screen = dm->CvtToScreen(pageNo, point);
+                points.Append(Gdiplus::Point(screen.x, screen.y));
+            }
+            gs.DrawLines(&pen, points.els, points.Size());
             return;
         }
         PointF prev = win->annotCreateInkPoints[0];
@@ -2403,7 +2521,7 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
     float y = (float)rc.y + shapeInset;
     float w = std::max(1.f, (float)rc.dx - 2.f * shapeInset);
     float h = std::max(1.f, (float)rc.dy - 2.f * shapeInset);
-    if (!ebook && (type == AnnotationType::Square || type == AnnotationType::Circle)) {
+    if (type == AnnotationType::Square || (!ebook && type == AnnotationType::Circle)) {
         // Composite fill and border as one transparency group, like the PDF
         // appearance. Drawing two translucent primitives darkens their overlap.
         Rect layerRect = rc.Intersect(win->canvasRc);
@@ -2411,23 +2529,26 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
         Gdiplus::Bitmap layer(layerRect.dx, layerRect.dy, PixelFormat32bppPARGB);
         if (layer.GetLastStatus() != Gdiplus::Ok) return;
         AnnotDrawStyle style;
-        bool remembered = FindAnnotDrawStyle(type, &style);
+        bool remembered = FindAnnotDrawStyle(styleType, &style);
         int opacity = remembered && (style.flags & kDrawStyleOpacity) ? style.opacityPercent : 100;
         {
             Gdiplus::Graphics paint(&layer);
             paint.Clear(Gdiplus::Color(0, 0, 0, 0));
             paint.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            paint.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
             paint.TranslateTransform((float)-layerRect.x, (float)-layerRect.y);
             Gdiplus::SolidBrush fill(
                 Gdiplus::Color(255, GetRValue(style.interior), GetGValue(style.interior), GetBValue(style.interior)));
-            bool filled = remembered && (style.flags & kDrawStyleInterior) && !style.interiorTransparent;
+            bool filled = styleType != AnnotationType::SquareOutline && remembered &&
+                          (style.flags & kDrawStyleInterior) && !style.interiorTransparent;
             if (type == AnnotationType::Circle) {
                 if (filled) paint.FillEllipse(&fill, x, y, w, h);
                 paint.DrawEllipse(&pen, x, y, w, h);
             } else {
                 int pageNo = dm->GetPageNoByPoint(win->annotCreateDragStart);
                 float zoom = dm->ValidPageNo(pageNo) ? dm->GetZoomSafe(pageNo) : 1.f;
-                float radius = std::min(6.f * zoom, std::min(w, h) / 4.f);
+                float corner = ebook ? (float)DpiScale(win->hwndFrame, 6) : 6.f * zoom;
+                float radius = std::min(corner, std::min(w, h) / 4.f);
                 float diameter = radius * 2.f;
                 Gdiplus::GraphicsPath path;
                 path.AddArc(x, y, diameter, diameter, 180.f, 90.f);
@@ -2436,7 +2557,7 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
                 path.AddArc(x, y + h - diameter, diameter, diameter, 90.f, 90.f);
                 path.CloseFigure();
                 if (filled) paint.FillPath(&fill, &path);
-                paint.DrawPath(&pen, &path);
+                if (strokePx > 0.f) paint.DrawPath(&pen, &path);
             }
             paint.Flush();
         }
@@ -2450,23 +2571,6 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
     }
     if (cmdId == CmdCreateAnnotCircle) {
         gs.DrawEllipse(&pen, x, y, w, h);
-    } else if (cmdId == CmdCreateAnnotSquare) {
-        if (dm) {
-            int pageNo = dm->GetPageNoByPoint(Point{rc.x + rc.dx / 2, rc.y + rc.dy / 2});
-            float zoom =
-                ebook ? (float)DpiScale(win->hwndFrame, 6) / 6.f : (pageNo > 0 ? dm->GetZoomSafe(pageNo) : 1.f);
-            float radius = std::min(6.f * zoom, std::min(w, h) / 4.f);
-            float diameter = radius * 2.f;
-            Gdiplus::GraphicsPath path;
-            path.AddArc(x, y, diameter, diameter, 180.f, 90.f);
-            path.AddArc(x + w - diameter, y, diameter, diameter, 270.f, 90.f);
-            path.AddArc(x + w - diameter, y + h - diameter, diameter, diameter, 0.f, 90.f);
-            path.AddArc(x, y + h - diameter, diameter, diameter, 90.f, 90.f);
-            path.CloseFigure();
-            gs.DrawPath(&pen, &path);
-        } else {
-            gs.DrawRectangle(&pen, x, y, w, h);
-        }
     }
 }
 
@@ -2494,8 +2598,7 @@ static void FinishEbookAnnotCreateDrag(MainWindow* win, WindowTab* tab, DisplayM
         if (!annotation) {
             return;
         }
-        EbookAnnotation* select = AnnotationsSidebarIsShowing(tab) ? annotation : nullptr;
-        UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, select);
+        UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
         RefreshAnnotationOverlay(win);
         ReleaseAnnotCreateToolIfUnlocked(win);
         return;
@@ -2512,11 +2615,12 @@ static void FinishEbookAnnotCreateDrag(MainWindow* win, WindowTab* tab, DisplayM
         if (!annotation) {
             return;
         }
-        tab->selectedEbookAnnotation = annotation;
-        UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, annotation);
+        UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
         RefreshAnnotationOverlay(win);
         ReleaseAnnotCreateToolIfUnlocked(win);
-        if (type == AnnotationType::FreeText) StartEbookFreeTextInPlaceEdit(win, annotation);
+        if (type == AnnotationType::FreeText) {
+            StartEbookFreeTextInPlaceEdit(win, annotation);
+        }
         return;
     }
     if (type == AnnotationType::Ink) {
@@ -2534,8 +2638,7 @@ static void FinishEbookAnnotCreateDrag(MainWindow* win, WindowTab* tab, DisplayM
         if (!annotation) {
             return;
         }
-        EbookAnnotation* select = AnnotationsSidebarIsShowing(tab) ? annotation : nullptr;
-        UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, select);
+        UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
         RefreshAnnotationOverlay(win);
         ReleaseAnnotCreateToolIfUnlocked(win);
         return;
@@ -2544,12 +2647,12 @@ static void FinishEbookAnnotCreateDrag(MainWindow* win, WindowTab* tab, DisplayM
     if (screenRect.dx < 4 && screenRect.dy < 4) {
         return;
     }
-    EbookAnnotation* annotation = EbookAnnotationsCreateDragShape(tab, dm, start, endCanvas, type);
+    AnnotationType shapeType = cmdId == CmdCreateAnnotSquareOutline ? AnnotationType::SquareOutline : type;
+    EbookAnnotation* annotation = EbookAnnotationsCreateDragShape(tab, dm, start, endCanvas, shapeType);
     if (!annotation) {
         return;
     }
-    EbookAnnotation* select = AnnotationsSidebarIsShowing(tab) ? annotation : nullptr;
-    UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, select);
+    UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
     RefreshAnnotationOverlay(win);
     ReleaseAnnotCreateToolIfUnlocked(win);
 }
@@ -2585,7 +2688,8 @@ static void FinishAnnotCreateDrag(MainWindow* win, Point endCanvas) {
     if (!dm->ValidPageNo(pageNo)) {
         return;
     }
-    AnnotCreateArgs args{type};
+    AnnotationType styleType = cmdId == CmdCreateAnnotSquareOutline ? AnnotationType::SquareOutline : type;
+    AnnotCreateArgs args{styleType};
     Annotation* annot = nullptr;
     if (type == AnnotationType::Text) {
         PointF ptOnPage = dm->CvtFromScreen(start, pageNo);
@@ -2618,8 +2722,14 @@ static void FinishAnnotCreateDrag(MainWindow* win, Point endCanvas) {
             annot = EngineMupdfCreateAnnotationInRect(engine, pageNo, pageRect, &args);
         }
     } else {
-        PointF tl = dm->CvtFromScreen({screenRect.x, screenRect.y}, pageNo);
-        PointF br = dm->CvtFromScreen({screenRect.x + screenRect.dx, screenRect.y + screenRect.dy}, pageNo);
+        // Use the same pixel boundaries for the drag outline and the PDF appearance.
+        Rect page = dm->GetPageInfo(pageNo)->pageOnScreen;
+        float zoom = dm->GetZoomSafe(pageNo);
+        int rotation = dm->GetRotation();
+        PointF tl{float(screenRect.x - page.x), float(screenRect.y - page.y)};
+        PointF br{tl.x + screenRect.dx, tl.y + screenRect.dy};
+        tl = engine->Transform(tl, pageNo, zoom, rotation, true);
+        br = engine->Transform(br, pageNo, zoom, rotation, true);
         RectF pageRect = RectF::FromXY(tl, br);
         annot = EngineMupdfCreateAnnotationInRect(engine, pageNo, pageRect, &args);
     }
@@ -2630,7 +2740,7 @@ static void FinishAnnotCreateDrag(MainWindow* win, Point endCanvas) {
     if (type == AnnotationType::Ink || type == AnnotationType::Line || type == AnnotationType::Square ||
         type == AnnotationType::Circle) {
         AnnotDrawStyle remembered;
-        if (!FindAnnotDrawStyle(type, &remembered) || (remembered.flags & kDrawStyleBorder) == 0) {
+        if (!FindAnnotDrawStyle(styleType, &remembered) || (remembered.flags & kDrawStyleBorder) == 0) {
             SetBorderWidthFloat(annot, PreviewStrokePoints(dm, pageNo));
         }
     }
@@ -2641,16 +2751,10 @@ static void FinishAnnotCreateDrag(MainWindow* win, Point endCanvas) {
         SetRect(annot, GetRect(annot), true);
     }
     RememberPdfDrawStyle(annot);
-    // Sidebar updates can paint synchronously. Install the final appearance
-    // before selecting the new mark, so no intermediate frame loses it.
+    // Commit the mark without the resize frame. A later click selects it.
     MainWindowRerenderAnnotationChange(win, pageNo, annot);
     UpdateAnnotationsList(tab->editAnnotsWindow);
-    if (type == AnnotationType::Line || type == AnnotationType::Ink || type == AnnotationType::Square ||
-        type == AnnotationType::Circle) {
-        SetSelectedAnnotation(tab, nullptr, false, EditAnnotFocus::Default, true);
-    } else if (type == AnnotationType::Stamp || type == AnnotationType::FreeText || AnnotationsSidebarIsShowing(tab)) {
-        SetSelectedAnnotation(tab, annot, true, EditAnnotFocus::Default, true);
-    }
+    SetSelectedAnnotation(tab, nullptr, false, EditAnnotFocus::Default, true);
     ToolbarUpdateStateForWindow(win, true);
     ReleaseAnnotCreateToolIfUnlocked(win);
     if (type == AnnotationType::FreeText) {
@@ -2783,6 +2887,9 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
             canDragCreate = true;
         }
         if (canDragCreate) {
+            if (WindowTab* createTab = win->CurrentTab()) {
+                createTab->selectedEbookAnnotation = nullptr;
+            }
             win->annotCreateDragStart = pt;
             win->dragStart = pt;
             win->selectionRect = Rect(pt.x, pt.y, 0, 0);
@@ -2824,6 +2931,11 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
             SetCapture(win->hwndCanvas);
             return;
         }
+        if (!IsCtrlPressed() && AnnotationCanBeResized(EbookAnnotationGetType(ebookAnnotation))) {
+            tab->selectedEbookAnnotation = ebookAnnotation;
+            RefreshAnnotationOverlay(win);
+            return;
+        }
         if (IsCtrlPressed()) {
             win->ebookAnnotationDragPending = ebookAnnotation;
             win->dragStartPending = true;
@@ -2843,8 +2955,11 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
             // dragging the selected annotation. do nothing here, just start dragging in mouse move
         } else if (tab->selectedAnnotation) {
             // Another mark is already in edit. Switch to this one and drag it.
-            // The sidebar staying open is not enough; Ctrl+click or the list enters edit.
             SetSelectedAnnotation(tab, annot);
+        } else if (!IsCtrlPressed() && AnnotationCanBeResized(annot->type)) {
+            // The first click only selects. The next press can move or resize.
+            SetSelectedAnnotation(tab, annot);
+            return;
         } else {
             isMoveableAnnot = false;
         }
@@ -2882,7 +2997,7 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
         // cannot keep the handles up (issue #5933).
         if (tab->selectedAnnotation) {
             SetSelectedAnnotation(tab, nullptr);
-            if (!dm->IsOverText(pt)) {
+            if (!(annot && IsCtrlPressed()) && !dm->IsOverText(pt)) {
                 return;
             }
         }
@@ -3200,7 +3315,12 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
         // A plain click only switches while a mark is already selected.
         // The sidebar page stays open and is not edit mode.
         if (IsCtrlPressed()) {
+            if (tab->selectedEbookAnnotation) {
+                ClearSelectedEbookAnnotation(tab);
+            }
             ShowEditAnnotationsWindow(tab, annotAtClick);
+            // The inspector may focus its contents edit while opening.
+            HwndSetFocus(win->hwndFrame);
             return;
         }
         if (tab->selectedAnnotation) {
@@ -3618,6 +3738,11 @@ NO_INLINE static void PaintCurrentEditAnnotationMark(WindowTab* tab, HDC hdc, Di
     }
     Annotation* annot = tab->selectedAnnotation;
     if (!annot) {
+        return;
+    }
+    // The in-place editor draws the free-text box. The transform frame waits
+    // until editing has ended and the mark is clicked again.
+    if (FreeTextInPlaceEditMatches(annot, nullptr)) {
         return;
     }
     int pageNo = annot->pageNo;
@@ -5031,6 +5156,7 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
 
         case WM_LBUTTONDOWN:
             CloseWordLookup(true);
+            ActivatePrimaryPdfPane(win);
             OnMouseLeftButtonDown(win, x, y, wp);
             return 0;
 
@@ -5039,6 +5165,7 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
             return 0;
 
         case WM_LBUTTONDBLCLK:
+            ActivatePrimaryPdfPane(win);
             OnMouseLeftButtonDblClk(win, x, y, wp);
             return 0;
 

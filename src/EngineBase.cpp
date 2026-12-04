@@ -319,7 +319,8 @@ static bool VisitTocTreeWithParentRecursive(TocItem* ti, TocItem* parent, const 
 }
 
 RenderPageArgs::RenderPageArgs(int pageNo, float zoom, int rotation, RectF* pageRect, RenderTarget target,
-                               AbortCookie** cookie_out) {
+                               AbortCookie** cookie_out)
+    : sharpenText(false) {
     this->pageNo = pageNo;
     this->zoom = zoom;
     this->rotation = rotation;

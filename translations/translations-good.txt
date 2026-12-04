@@ -4986,6 +4986,7 @@ tr:Açıklamalar
 tw:註解
 uk:Анотації
 vn:Chú thích
+ar:التعليقات التوضيحية
 :Any Angle
 af:Any Angle
 am:Any Angle
@@ -7352,6 +7353,7 @@ tr:Kitap Görünümü
 tw:書本檢視
 uk:Книжна розгортка
 vn:Xem dạng sách
+ar:عرض الكتاب
 :Bookmark extraction cancelled.
 af:Bookmark extraction cancelled.
 am:Bookmark extraction cancelled.
@@ -8918,6 +8920,7 @@ tr:Çember
 tw:圓圈
 uk:Коло
 vn:Vòng tròn
+ar:دائرة
 :Circle Annotation (Ctrl+click to lock)
 af:Circle Annotation (Ctrl+click to lock)
 am:Circle Annotation (Ctrl+click to lock)
@@ -13031,6 +13034,7 @@ tr:Açıklamayı Sil
 tw:刪除註解
 uk:Видалити анотацію
 vn:Xóa chú thích
+ar:حذف التعليق التوضيحي
 :Delete Favorite
 am:Ջնջել ընտրյալը
 br:Apagar Favorito
@@ -15662,6 +15666,7 @@ tr:Dipnotları Düzenle
 tw:編輯註解
 uk:Змінити анотації
 vn:Chỉnh Sửa Chú Thích
+ar:تحرير التعليقات التوضيحية
 :Edit PDF TOC Item
 am:Խմբագրել PDF բովանդակության տարրը
 br:Editar item do sumário do PDF
@@ -18056,6 +18061,7 @@ tr:Her İki Yüz
 tw:雙頁檢視
 uk:Дві сторінки
 vn:Trang kép
+ar:صفحتان متقابلتان
 :Facing View
 am:Դեմքով տեսարան
 br:Visualizar em Página Dupla
@@ -19273,6 +19279,7 @@ tr:Bul
 tw:尋找
 uk:Знайти
 vn:Tìm kiếm
+ar:بحث
 :Find in Body and Link
 cn:在正文中定位并关联
 tw:在正文中定位並關聯
@@ -19300,6 +19307,7 @@ tr:Sonrakini Bul
 tw:尋找下一個
 uk:Знайти наступне
 vn:Tìm xuống
+ar:بحث عن النتيجة التالية
 :Find Next Selection
 am:Գտնել հաջորդ ընտրությունը
 br:Localizar a Seleção Seguinte
@@ -19333,6 +19341,7 @@ tr:Öncekini Bul
 tw:尋找上一個
 uk:Знайти попереднє
 vn:Tìm lên
+ar:بحث عن النتيجة السابقة
 :Find Previous Selection
 am:Գտնել նախորդ ընտրությունը
 br:Localizar a Seleção Anterior
@@ -19534,6 +19543,7 @@ tr:Sayfayı Sığdır
 tw:符合頁面
 uk:Припасувати сторінку
 vn:Vừa trang
+ar:ملاءمة الصفحة
 :Fit Width
 am:Ձգել լայնությամբ
 br:Ajustar pela Largura
@@ -19555,6 +19565,7 @@ tr:Genişliğe Sığdır
 tw:符合寬度
 uk:Припасувати до ширини
 vn:Vừa chiều rộng
+ar:ملاءمة العرض
 :Fit Width and Show Pages Continuously
 am:Ձգել լայնությամբ և ցուցադրել էջերը անդադար
 br:Ajustar pela Largura e Mostrar as Páginas Continuamente
@@ -20057,6 +20068,7 @@ tr:Serbest metin
 tw:自由文字
 uk:Вільний текст
 vn:Chữ tự do
+ar:نص حر
 :French
 af:French
 am:French
@@ -21317,6 +21329,7 @@ tr:Vurgula
 tw:螢光筆
 uk:Підсвічування
 vn:Tô sáng
+ar:تمييز
 :Highlight and follow
 af:Highlight and follow
 am:Highlight and follow
@@ -22212,6 +22225,7 @@ tr:Mürekkep
 tw:筆跡
 uk:Чорнила
 vn:Mực
+ar:رسم حر
 :Ink Annotation (Ctrl+click to lock)
 af:Ink Annotation (Ctrl+click to lock)
 am:Ink Annotation (Ctrl+click to lock)
@@ -23461,6 +23475,7 @@ tr:Çizgi
 tw:線條
 uk:Лінія
 vn:Dòng
+ar:خط
 :Line Annotation (Ctrl+click to lock)
 af:Line Annotation (Ctrl+click to lock)
 am:Line Annotation (Ctrl+click to lock)
@@ -25217,6 +25232,7 @@ tr:Sonraki Sayfa
 tw:下一頁
 uk:Наступна сторінка
 vn:Trang sau
+ar:الصفحة التالية
 :Next page recording
 br:Gravação da próxima página
 cn:下一页录音
@@ -31052,6 +31068,7 @@ tr:Önceki Sayfa
 tw:上一頁
 uk:Попередня сторінка
 vn:Trang trước
+ar:الصفحة السابقة
 :Previous page recording
 br:Gravação da página anterior
 cn:上一页录音
@@ -34202,6 +34219,7 @@ tr:Sola döndür
 tw:向左旋轉
 uk:Повернути ліворуч
 vn:Xoay trái
+ar:تدوير إلى اليسار
 :Rotate Pages
 af:Rotate Pages
 am:Rotate Pages
@@ -34439,6 +34457,7 @@ tr:Sağa döndür
 tw:向右旋轉
 uk:Повернути праворуч
 vn:Xoay phải
+ar:تدوير إلى اليمين
 :Rotated %d page(s) and saved to '%s'
 af:Rotated %d page(s) and saved to '%s'
 am:Rotated %d page(s) and saved to '%s'
@@ -38903,6 +38922,7 @@ tr:Tek Sayfa
 tw:單頁檢視
 uk:Одна сторінка
 vn:Trang đơn
+ar:صفحة واحدة
 :Single Page View
 am:Մեկ էջի դիտում
 br:Visualização de Página Única
@@ -40379,6 +40399,9 @@ vn:Dừng đọc
 :Strike Out
 cn:删除线
 tw:刪除線
+de:Durchstreichen
+ja:取り消し線
+ar:يتوسطه خط
 :StrikeOut
 br:Riscado
 cn:删除线
@@ -43474,6 +43497,8 @@ nl:Continue Tonen IN/UIT Schakelen
 pl:Przełącz widok ciągły
 sk:Prepnúť Priebežné zobrazenie
 tw:切換連續檢視
+ja:連続表示を切り替え
+ar:تبديل العرض المستمر
 :Toggle Cursor Position
 am:Ցուցիչի դիրքի փոխարկում
 br:Exibir/Ocultar a Posição do Cursor
@@ -44663,6 +44688,7 @@ tr:Altı çizili
 tw:底線
 uk:Підкреслення
 vn:Gạch dưới
+ar:تسطير
 :Uninstall SumatraPDF
 am:Ջնջել SumatraPDF-ը
 br:Desinstalar o SumatraPDF
@@ -47042,6 +47068,7 @@ tr:Yakınlaştır
 tw:放大
 uk:Збільшити
 vn:Phóng to
+ar:تكبير
 :Zoom Out
 am:Փոքրացնել
 br:Diminuir Zoom
@@ -47063,6 +47090,7 @@ tr:Uzaklaştır
 tw:縮小
 uk:Зменшити
 vn:Thu nhỏ
+ar:تصغير
 :Zoom: 100%
 am:Դիտափոխում՝ 100%
 br:Zoom: 100%
@@ -47966,6 +47994,9 @@ tw:請縮短關鍵詞
 cn:定位当前章节
 tw:定位目前章節
 
+de:Aktuelles Kapitel finden
+ja:現在の章を表示
+ar:تحديد الفصل الحالي
 :The table of contents is still loading. Please try again shortly.
 cn:目录仍在加载，请稍后重试。
 tw:目錄仍在載入，請稍後重試。
@@ -48531,6 +48562,10 @@ tw:亮度：
 cn:遮盖
 :Cover Selection
 cn:遮盖选区
+tw:遮蓋選取範圍
+de:Auswahl abdecken
+ja:選択範囲を覆う
+ar:تغطية التحديد
 :Reveal All Covers
 cn:揭开全部遮盖
 :Restore All Covers
@@ -48646,3 +48681,278 @@ vn:Đọc trực tuyến Edge cần có kết nối Internet.
 :Example sentence
 cn:例句
 tw:例句
+:Rectangle Area
+cn:矩形区域
+tw:矩形區域
+de:Rechteckfläche
+ja:矩形領域
+ar:مساحة مستطيلة
+:Rectangle Outline
+cn:矩形线框
+tw:矩形線框
+de:Rechteckrahmen
+ja:矩形の枠線
+ar:إطار مستطيل
+:Rectangle Area (Ctrl+click to lock)
+cn:矩形区域（Ctrl+单击锁定）
+tw:矩形區域（Ctrl+按一下鎖定）
+:Rectangle Outline (Ctrl+click to lock)
+cn:矩形线框（Ctrl+单击锁定）
+tw:矩形線框（Ctrl+按一下鎖定）
+:Line Annotation (Ctrl+click or double-click to lock)
+cn:直线批注（Ctrl+点击或双击锁定）
+tw:直線註解（Ctrl+點選或按兩下鎖定）
+:Ink Annotation (Ctrl+click or double-click to lock)
+cn:墨迹批注（Ctrl+点击或双击锁定）
+tw:墨跡註解（Ctrl+點選或按兩下鎖定）
+:Circle Annotation (Ctrl+click or double-click to lock)
+cn:圆形批注（Ctrl+点击或双击锁定）
+tw:圓形註解（Ctrl+點選或按兩下鎖定）
+:Rectangle Outline (Ctrl+click or double-click to lock)
+cn:矩形线框（Ctrl+单击或双击锁定）
+tw:矩形線框（Ctrl+按一下或按兩下鎖定）
+:Rectangle Area (Ctrl+click or double-click to lock)
+cn:矩形区域（Ctrl+单击或双击锁定）
+tw:矩形區域（Ctrl+按一下或按兩下鎖定）
+:Free Text (Ctrl+click or double-click to lock)
+cn:自由文本（Ctrl+单击或双击锁定）
+tw:自由文字（Ctrl+按一下或按兩下鎖定）
+:Text Annotation (Ctrl+click or double-click to lock)
+cn:文本批注（Ctrl+点击或双击锁定）
+tw:文字註解（Ctrl+點選或按兩下鎖定）
+:Stamp (Ctrl+click or double-click to lock)
+cn:图章（Ctrl+点击或双击锁定）
+tw:圖章（Ctrl+點選或按兩下鎖定）
+:Create Rectangle Area
+cn:创建矩形区域
+tw:建立矩形區域
+:Create Rectangle Outline
+cn:创建矩形线框
+tw:建立矩形線框
+:Keyboard shortcuts
+cn:键位
+tw:鍵位
+de:Tastenkürzel
+ja:キーボードショートカット
+ar:اختصارات لوحة المفاتيح
+:Search commands:
+cn:搜索命令：
+tw:搜尋命令：
+de:Befehle suchen:
+ja:コマンドを検索：
+ar:ابحث عن أمر:
+:Select a command, then press a shortcut in the field below.
+cn:选择命令，然后在下方输入框中按下快捷键。
+tw:選取命令，然後在下方輸入框中按下快速鍵。
+de:Wählen Sie einen Befehl und drücken Sie im Feld unten eine Tastenkombination.
+ja:コマンドを選び、下の欄でショートカットキーを押してください。
+ar:اختر أمرًا ثم اضغط على الاختصار في الحقل أدناه.
+:Assign
+cn:分配
+tw:指派
+de:Zuweisen
+ja:割り当て
+ar:تعيين
+:Remove custom shortcut
+cn:移除自定义快捷键
+tw:移除自訂快速鍵
+de:Eigenes Kürzel entfernen
+ja:カスタムショートカットを削除
+ar:إزالة الاختصار المخصص
+:This shortcut is already assigned to %s.
+cn:该快捷键已分配给「%s」。
+tw:此快速鍵已指派給「%s」。
+de:Dieses Kürzel ist bereits „%s“ zugewiesen.
+ja:このショートカットは「%s」に割り当てられています。
+ar:هذا الاختصار معيّن بالفعل للأمر «%s».
+:The default shortcut for %s will be replaced.
+cn:分配后将覆盖「%s」的默认快捷键。
+tw:指派後將覆寫「%s」的預設快速鍵。
+de:Das Standardkürzel für „%s“ wird überschrieben.
+ja:「%s」の既定のショートカットが上書きされます。
+ar:سيُستبدل الاختصار الافتراضي للأمر «%s».
+:Another command
+cn:其他命令
+tw:其他命令
+de:Anderer Befehl
+ja:別のコマンド
+ar:أمر آخر
+:Show or Hide Bookmarks
+cn:显示或隐藏书签
+tw:顯示或隱藏書籤
+de:Lesezeichen ein-/ausblenden
+ja:しおりの表示を切り替え
+ar:إظهار الإشارات المرجعية أو إخفاؤها
+:Show or Hide Favorites
+cn:显示或隐藏收藏
+tw:顯示或隱藏我的最愛
+de:Favoriten ein-/ausblenden
+ja:お気に入りの表示を切り替え
+ar:إظهار المفضلة أو إخفاؤها
+:Toggle Annotations
+cn:显示或隐藏标注
+tw:顯示或隱藏註解
+de:Anmerkungen ein-/ausblenden
+ja:注釈の表示を切り替え
+ar:إظهار التعليقات التوضيحية أو إخفاؤها
+:Text Annotation
+cn:文本批注
+tw:文字註解
+de:Textanmerkung
+ja:テキスト注釈
+ar:تعليق نصي
+:Save Annotations
+cn:保存标注
+tw:儲存註解
+de:Anmerkungen speichern
+ja:注釈を保存
+ar:حفظ التعليقات التوضيحية
+:Actual Size
+cn:实际大小
+tw:實際大小
+de:Tatsächliche Größe
+ja:実際のサイズ
+ar:الحجم الفعلي
+:Add to Favorites
+cn:添加到收藏
+tw:加入我的最愛
+de:Zu Favoriten hinzufügen
+ja:お気に入りに追加
+ar:إضافة إلى المفضلة
+:Back
+cn:后退
+tw:返回
+de:Zurück
+ja:戻る
+ar:رجوع
+:Forward
+cn:前进
+tw:前進
+de:Vorwärts
+ja:進む
+ar:تقدم
+:Press a key in the field below. Click OK to save.
+cn:在下方输入框中按键，点「确定」保存。
+tw:在下方欄位按鍵，按「確定」儲存。
+de:Drücken Sie im Feld unten eine Taste und klicken Sie zum Speichern auf OK.
+ja:下の欄でキーを押し、OK をクリックして保存します。
+ar:اضغط على مفتاح في الحقل أدناه، ثم انقر على موافق للحفظ.
+:Shortcut changed. Click OK to save.
+cn:快捷键已更改，点「确定」保存。
+tw:快速鍵已變更，按「確定」儲存。
+de:Kürzel geändert. Klicken Sie zum Speichern auf OK.
+ja:ショートカットを変更しました。OK をクリックして保存します。
+ar:تم تغيير الاختصار. انقر على موافق للحفظ.
+:This command has no custom shortcut to remove.
+cn:此命令没有可移除的自定义快捷键。
+tw:此命令沒有可移除的自訂快速鍵。
+de:Dieser Befehl hat kein eigenes Kürzel zum Entfernen.
+ja:このコマンドに削除できるカスタムショートカットはありません。
+ar:لا يوجد اختصار مخصص يمكن إزالته لهذا الأمر.
+:Custom shortcut removed. Click OK to save.
+cn:已移除自定义快捷键，点「确定」保存。
+tw:已移除自訂快速鍵，按「確定」儲存。
+de:Eigenes Kürzel entfernt. Klicken Sie zum Speichern auf OK.
+ja:カスタムショートカットを削除しました。OK をクリックして保存します。
+ar:تمت إزالة الاختصار المخصص. انقر على موافق للحفظ.
+
+:Select a command and press its shortcut. Click OK to save.
+cn:选中命令后直接按快捷键，点「确定」保存。
+tw:選取命令後直接按快速鍵，按「確定」儲存。
+de:Wählen Sie einen Befehl und drücken Sie sein Kürzel. Klicken Sie zum Speichern auf OK.
+ja:コマンドを選んでショートカットキーを押し、OK をクリックして保存します。
+ar:اختر أمرًا واضغط على اختصاره، ثم انقر على موافق للحفظ.
+:Category:
+cn:分类：
+tw:分類：
+de:Kategorie:
+ja:カテゴリ：
+ar:الفئة:
+:All commands
+cn:全部命令
+tw:所有命令
+de:Alle Befehle
+ja:すべてのコマンド
+ar:كل الأوامر
+:View and zoom
+cn:视图与缩放
+tw:檢視與縮放
+de:Ansicht und Zoom
+ja:表示とズーム
+ar:العرض والتكبير
+:Navigation and search
+cn:翻页与查找
+tw:翻頁與搜尋
+de:Navigation und Suche
+ja:ページ移動と検索
+ar:التنقل والبحث
+:Bookmarks and favorites
+cn:书签与收藏
+tw:書籤與我的最愛
+de:Lesezeichen und Favoriten
+ja:しおりとお気に入り
+ar:الإشارات المرجعية والمفضلة
+:Go to Page
+cn:跳到指定页
+tw:跳到指定頁
+de:Zu Seite wechseln
+ja:指定ページへ移動
+ar:الانتقال إلى صفحة
+:All
+cn:全部
+tw:全部
+de:Alle
+ja:すべて
+ar:الكل
+:Command
+cn:命令
+tw:命令
+de:Befehl
+ja:コマンド
+ar:الأمر
+:Shortcut key
+cn:快捷键
+tw:快速鍵
+de:Tastenkürzel
+ja:ショートカットキー
+ar:مفتاح الاختصار
+:Selected: %s
+cn:已选中：%s
+tw:已選取：%s
+de:Ausgewählt: %s
+ja:選択中：%s
+ar:المحدد: %s
+:No matching commands
+cn:没有匹配的命令
+tw:找不到符合的命令
+de:Keine passenden Befehle
+ja:一致するコマンドがありません
+ar:لا توجد أوامر مطابقة
+:Split View
+cn:拆分视图
+tw:分割檢視
+de:Ansicht teilen
+ja:ビューを分割
+:Single-page layout
+cn:单页布局
+tw:單頁版面
+de:Einzelseitenlayout
+ja:単ページレイアウト
+ar:تخطيط صفحة واحدة
+:Fit page (zoom)
+cn:适合页面
+tw:符合頁面
+de:Ganze Seite einpassen
+ja:ページ全体に合わせる
+ar:ملاءمة الصفحة بالكامل
+
+:Split Left and Right
+cn:左右拆分
+tw:左右分割
+de:Links und rechts teilen
+ja:左右に分割
+:Split Top and Bottom
+cn:上下拆分
+tw:上下分割
+de:Oben und unten teilen
+ja:上下に分割

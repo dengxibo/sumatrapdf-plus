@@ -319,6 +319,9 @@ static SeqStrings gCommandNames =
     "CmdChangeCoverColor\0"
     "CmdDeleteCover\0"
     "CmdCopySelectionAsSingleParagraph\0"
+    "CmdCreateAnnotSquareOutline\0"
+    "CmdTogglePdfSplit\0"
+    "CmdToggleStackedSplit\0"
     "CmdNone\0"
     "\0";
 
@@ -628,6 +631,9 @@ static i32 gCommandIds[] = {
     CmdChangeCoverColor,
     CmdDeleteCover,
     CmdCopySelectionAsSingleParagraph,
+    CmdCreateAnnotSquareOutline,
+    CmdTogglePdfSplit,
+    CmdToggleStackedSplit,
     CmdNone,
 };
 
@@ -775,7 +781,7 @@ SeqStrings gCommandDescriptions =
     "Create Link Annotation\0"
     "Create Free Text Annotation\0"
     "Create Line Annotation\0"
-    "Create Square Annotation\0"
+    "Create Rectangle Area\0"
     "Create Circle Annotation\0"
     "Create Polygon Annotation\0"
     "Create Poly Line Annotation\0"
@@ -937,6 +943,9 @@ SeqStrings gCommandDescriptions =
     "Change cover color\0"
     "Delete cover\0"
     "Copy as One Paragraph\0"
+    "Create Rectangle Outline\0"
+    "Split View\0"
+    "Split Top and Bottom\0"
     "Do nothing\0"
     "\0";
 // clang-format on
@@ -1020,6 +1029,13 @@ int GetCommandIdByName(const char* cmdName) {
 }
 
 // returns -1 if not found
+const char* GetCommandDescription(int cmdId) {
+    for (int i = 0; i < dimof(gCommandIds); ++i) {
+        if (gCommandIds[i] == cmdId) return seqstrings::IdxToStr(gCommandDescriptions, i);
+    }
+    return nullptr;
+}
+
 int GetCommandIdByDesc(const char* cmdDesc) {
     int cmdId = GetCommandIdByNameOrDesc(gCommandDescriptions, cmdDesc);
     if (cmdId >= 0) {
@@ -1362,6 +1378,7 @@ CustomCommand* CreateCommandFromDefinition(const char* definition) {
         case CmdCreateAnnotLink:
         case CmdCreateAnnotFreeText:
         case CmdCreateAnnotLine:
+        case CmdCreateAnnotSquareOutline:
         case CmdCreateAnnotSquare:
         case CmdCreateAnnotCircle:
         case CmdCreateAnnotPolygon:
