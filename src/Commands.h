@@ -317,7 +317,10 @@ enum {
     CmdCreateAnnotSquareOutline = 506,
     CmdTogglePdfSplit = 507,
     CmdToggleStackedSplit = 508,
-    CmdNone = 509,
+    CmdDisplayFilterLight = 509,
+    CmdDisplayFilterStandard = 510,
+    CmdDisplayFilterStrong = 511,
+    CmdNone = 512,
 
     /* range for file history */
     CmdFileHistoryFirst,

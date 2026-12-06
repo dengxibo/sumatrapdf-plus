@@ -455,6 +455,9 @@ struct FileState {
     // page display enhancement mode for this document (0=off, 4=auto
     // Mild/Strong; 1/2/3 migrate to auto)
     int displayFilterMode;
+    // page display enhancement strength for this document (0=standard,
+    // 1=light, 2=strong). Kept when enhancement is off
+    int displayFilterStrength;
     // toolbar auto OCR for this document. Never inferred from a missing
     // text layer; the user turns it on per file
     bool autoOcrOn;
@@ -1158,17 +1161,19 @@ static const FieldInfo gFileStateFields[] = {
     {offsetof(FileState, displayFilterSharpness), SettingType::Int, 0, "该文档页面锐度（0..100，0=预设基线）"},
     {offsetof(FileState, displayFilterMode), SettingType::Int, 0,
      "该文档显示增强模式（0=关闭，1=旧版，2=阅读，3=扫描件）"},
+    {offsetof(FileState, displayFilterStrength), SettingType::Int, 0,
+     "该文档显示增强档位（0=标准，1=弱，2=强）。关闭后仍保留"},
     {offsetof(FileState, autoOcrOn), SettingType::Bool, false, nullptr},
     {offsetof(FileState, reparseIdx), SettingType::Int, 0, nullptr},
     {offsetof(FileState, tocState), SettingType::IntArray, 0, nullptr},
 };
 static StructInfo gFileStateInfo = {
-    sizeof(FileState), 36, gFileStateFields,
+    sizeof(FileState), 37, gFileStateFields,
     "FilePath\0Favorites\0IsPinned\0IsMissing\0OpenCount\0DecryptionKey\0UseDefaultState\0DisplayMode\0ScrollPos\0PageN"
     "o\0Zoom\0Rotation\0WindowState\0WindowPos\0ShowToc\0SidebarView\0SidebarVisibilityManual\0SidebarDx\0EbookFontSize"
     "\0EbookSinglePageFontSize\0EbookFacingFontSize\0EpubParagraphSpacing\0EpubLineSpacing\0EpubFirstLineIndent\0EpubTe"
     "xtAlignment\0EpubParagraphLayoutMode\0DisplayR2L\0BgCol\0TabCol\0DisplayFilterBrightness\0DisplayFilterContrast\0D"
-    "isplayFilterSharpness\0DisplayFilterMode\0AutoOcrOn\0ReparseIdx\0TocState"};
+    "isplayFilterSharpness\0DisplayFilterMode\0DisplayFilterStrength\0AutoOcrOn\0ReparseIdx\0TocState"};
 
 static const FieldInfo gPointF_1_Fields[] = {
     {offsetof(PointF, x), SettingType::Float, (intptr_t)"0", nullptr},
@@ -1229,8 +1234,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-129.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-129.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-131.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-131.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},

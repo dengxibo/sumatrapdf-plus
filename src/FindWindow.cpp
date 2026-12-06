@@ -1619,11 +1619,8 @@ bool FindWindowWnd::PreTranslateMessage(MSG& msg) {
             }
             break;
         case VK_ESCAPE:
-            if (!docked) {
-                ToolbarFindCloseDetailed(win, false);
-            } else {
-                HideFindBar(win);
-            }
+            DismissFindResults(win);
+            ToolbarFindCloseDetailed(win, false);
             return true;
         case VK_RETURN:
         case VK_F3: {

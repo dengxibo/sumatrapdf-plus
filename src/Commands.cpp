@@ -322,6 +322,9 @@ static SeqStrings gCommandNames =
     "CmdCreateAnnotSquareOutline\0"
     "CmdTogglePdfSplit\0"
     "CmdToggleStackedSplit\0"
+    "CmdDisplayFilterLight\0"
+    "CmdDisplayFilterStandard\0"
+    "CmdDisplayFilterStrong\0"
     "CmdNone\0"
     "\0";
 
@@ -634,6 +637,9 @@ static i32 gCommandIds[] = {
     CmdCreateAnnotSquareOutline,
     CmdTogglePdfSplit,
     CmdToggleStackedSplit,
+    CmdDisplayFilterLight,
+    CmdDisplayFilterStandard,
+    CmdDisplayFilterStrong,
     CmdNone,
 };
 
@@ -946,6 +952,9 @@ SeqStrings gCommandDescriptions =
     "Create Rectangle Outline\0"
     "Split View\0"
     "Split Top and Bottom\0"
+    "Enhance Display: Light\0"
+    "Enhance Display: Standard\0"
+    "Enhance Display: Strong\0"
     "Do nothing\0"
     "\0";
 // clang-format on

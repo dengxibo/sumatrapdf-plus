@@ -26,7 +26,6 @@
 #include "SumatraConfig.h"
 #include "Theme.h"
 #include "AppDialogTheme.h"
-#include "DarkModeSubclass.h"
 #include "TabGroupsManage.h"
 
 constexpr const WCHAR* kTabGroupsWinClassName = L"SUMATRA_PDF_TAB_GROUPS";
@@ -304,10 +303,11 @@ static void DrawTabGroupItem(TabGroupsDialog* d, ListBox::DrawItemEvent* ev) {
     RECT rc = ev->itemRect;
     ListBox* lb = ev->listBox;
 
-    COLORREF colBg = IsSpecialColor(lb->bgColor) ? GetSysColor(COLOR_WINDOW) : lb->bgColor;
-    COLORREF colText = IsSpecialColor(lb->textColor) ? GetSysColor(COLOR_WINDOWTEXT) : lb->textColor;
+    COLORREF colBg = IsSpecialColor(lb->bgColor) ? ThemeWindowControlBackgroundColor() : lb->bgColor;
+    COLORREF colText = IsSpecialColor(lb->textColor) ? ThemeWindowTextColor() : lb->textColor;
     if (ev->selected) {
-        colBg = AccentColor(colBg, 30);
+        colBg = ThemeInspectorSelectedBackgroundColor();
+        colText = ThemeInspectorSelectedTextColor();
     }
 
     SetBkColor(hdc, colBg);
@@ -336,8 +336,7 @@ static void DrawTabGroupItem(TabGroupsDialog* d, ListBox::DrawItemEvent* ev) {
     char buf[32];
     snprintf(buf, sizeof(buf), "%d tabs", nTabs);
     WCHAR* countW = ToWStrTemp(buf);
-    COLORREF rightCol = AccentColor(colText, 80);
-    SetTextColor(hdc, rightCol);
+    SetTextColor(hdc, ev->selected ? colText : ThemeWindowTextDisabledColor());
     RECT rcRight = rc;
     fmt = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_RIGHT;
     DrawTextW(hdc, countW, -1, &rcRight, fmt);
@@ -377,6 +376,17 @@ static LRESULT CALLBACK WndProcTabGroups(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     TabGroupsDialog* d = FindDialog(hwnd);
 
     switch (msg) {
+        case WM_ERASEBKGND:
+            if (d) {
+                // The class brush is the system button face. Paint the themed
+                // panel here so the button row is not left gray.
+                RECT rc = ToRECT(ClientRect(hwnd));
+                ScopedGdiObj<HBRUSH> br(CreateSolidBrush(AppDialogPanelBackgroundColor()));
+                FillRect((HDC)wp, &rc, br);
+                return 1;
+            }
+            break;
+
         case WM_SIZE:
             if (d) {
                 LayoutControls(d);
@@ -459,6 +469,27 @@ static LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         RemoveWindowSubclass(hwnd, EditSubclassProc, 0);
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static void ApplyTabGroupsListColors(TabGroupsDialog* d) {
+    if (!d || !d->listBox) {
+        return;
+    }
+    d->listBox->SetColors(ThemeWindowTextColor(), ThemeWindowControlBackgroundColor());
+}
+
+static void RefreshTabGroupsDialogTheme(HWND hwnd, void*) {
+    TabGroupsDialog* d = FindDialog(hwnd);
+    if (!d) {
+        return;
+    }
+    ApplyTabGroupsListColors(d);
+    AppDialogApplyChrome(hwnd);
+    if (d->hwndEdit) {
+        AppDialogStyleEdit(d->hwndEdit, true);
+    }
+    AppDialogUseRoundedButtons(hwnd);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
 static void ShowTabGroupsDialog(MainWindow* win, TabGroupDialogMode mode) {
@@ -580,14 +611,20 @@ static void ShowTabGroupsDialog(MainWindow* win, TabGroupDialogMode mode) {
     }
 
     LayoutControls(d);
+    // Theme before the first show. CenterDialog shows the window, and a
+    // late erase leaves the button row on the system gray class brush.
+    SetPropW(hwnd, L"SumatraAppDialogPanel", (HANDLE)1);
+    if (d->hwndEdit) {
+        AppDialogStyleEdit(d->hwndEdit, true);
+    }
+    ApplyTabGroupsListColors(d);
+    RegisterAppDialogForTheme(hwnd, RefreshTabGroupsDialogTheme, nullptr);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogUseRoundedButtons(hwnd);
+    AppDialogApplyChrome(hwnd);
     CenterDialog(hwnd, win->hwndFrame);
     HwndEnsureVisible(hwnd);
-    if (UseDarkModeLib()) {
-        DarkMode::setDarkWndSafe(hwnd);
-        DarkMode::setWindowEraseBgSubclass(hwnd);
-    }
-    UpdateWindowCaptionTheme(hwnd);
-    ShowWindow(hwnd, SW_SHOW);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
 
     if (d->hwndEdit) {
         SetFocus(d->hwndEdit);

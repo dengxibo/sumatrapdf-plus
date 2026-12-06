@@ -85,12 +85,13 @@ MobiFormatter::MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypogra
     styleStack.Last().align = AlignAttr::Left;
     nextPageStyle.align = AlignAttr::Left;
     if (readerStyle) {
+        // Match the EPUB reader CSS for the same script mix.
         if (typographyKind == EbookTypographyKind::Cjk) {
-            lineSpacing *= 1.14f;
+            readerLineHeightEm = 1.68f;
         } else if (typographyKind == EbookTypographyKind::Bilingual) {
-            lineSpacing *= 1.1f;
+            readerLineHeightEm = 1.62f;
         } else {
-            lineSpacing *= 1.04f;
+            readerLineHeightEm = 1.52f;
         }
     }
 
@@ -111,7 +112,7 @@ MobiFormatter::MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypogra
 
     // Scale metadata cover to fill most of the page (EXTH cover is often a low-res thumbnail).
     SizeF coverMax{pageDx * 0.7f, pageDy * 0.7f};
-    EmitImage(img, &coverMax, true);
+    EmitImage(img, &coverMax, true, true);
     // only add a new page if the image isn't broken
     if (currLineInstr.size() > 0) {
         injectedExthCover = true;
@@ -237,13 +238,14 @@ float MobiFormatter::ExtraParagraphDy() {
         return 0.08f * em;
     }
     if (readerStyle) {
+        float emPx = em * gfx->GetDpiY() / 72.f;
         if (typographyKind == EbookTypographyKind::Cjk) {
-            return 0.08f * em;
+            return 0.24f * emPx;
         }
         if (typographyKind == EbookTypographyKind::Bilingual) {
-            return 0.1f * em;
+            return 0.32f * emPx;
         }
-        return 0.12f * em;
+        return 0.42f * emPx;
     }
     // metadata/colophon pages use many short <p> tags; keep gaps tight
     return 0.15f * em;
@@ -301,6 +303,42 @@ void MobiFormatter::LoadEmbeddedKf8Css(const ByteSlice& html) {
 static bool ClassAttrContains(const char* val, size_t valLen, const char* needle) {
     char* buf = str::DupTemp(val, valLen);
     return buf && strstr(buf, needle);
+}
+
+// Whole class tokens only, so "grap" does not match "grap-1".
+static bool ClassHasToken(const char* val, size_t len, const char* token) {
+    size_t n = str::Len(token);
+    size_t i = 0;
+    while (i < len) {
+        while (i < len && (val[i] == ' ' || val[i] == '\t')) {
+            i++;
+        }
+        size_t start = i;
+        while (i < len && val[i] != ' ' && val[i] != '\t') {
+            i++;
+        }
+        if (i > start && (i - start) == n && str::EqNI(val + start, token, n)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool IsMobiFigureCaptionClass(HtmlToken* t) {
+    if (!t || !t->IsStartTag()) {
+        return false;
+    }
+    AttrInfo* attr = t->GetAttrByName("class");
+    if (!attr) {
+        return false;
+    }
+    // .grap / .note_pic / .title_pic are the figure captions in these AZW stylesheets.
+    return ClassHasToken(attr->val, attr->valLen, "grap") || ClassHasToken(attr->val, attr->valLen, "note_pic") ||
+           ClassHasToken(attr->val, attr->valLen, "title_pic");
+}
+
+bool MobiFormatter::IsFigureCaption(HtmlToken* t) {
+    return IsMobiFigureCaptionClass(t);
 }
 
 bool MobiFormatter::IgnoreText() {
@@ -363,7 +401,10 @@ const EpubParagraphLayout* MobiFormatter::GetParagraphLayoutOverride(HtmlToken* 
 }
 
 void MobiFormatter::EnsureCjkParagraphIndent(HtmlToken* t) {
-    if (!readerStyle || !EbookUsesCjkTypography() || !t->IsStartTag()) {
+    if (!readerStyle || typographyKind == EbookTypographyKind::Latin || !t->IsStartTag()) {
+        return;
+    }
+    if (IsMobiFigureCaptionClass(t)) {
         return;
     }
     if (InTocLikeRegion() || MobiParagraphExplicitNoIndent(t)) {
@@ -523,13 +564,10 @@ static bool IsEarlyMobiCoverImage(HtmlToken* t, MobiDoc* doc, ptrdiff_t reparseI
 }
 
 SizeF MobiFormatter::MaxImageSize(HtmlToken* t) {
-    float em = CurrFont()->GetSize();
-    if (em <= 0) {
-        em = 12.f;
-    }
     if (IsInlineMobiImage(t, doc)) {
-        // KF8 heading icons (class="inline1") and classic MOBI recindex images sit beside text
-        return {2.5f * em, 2.f * em};
+        // class="inline_pic" is also used for formula strips (often ~30px tall and much wider).
+        // A 2.5em box crushed those to a few pixels. Keep the bitmap; only the page caps it.
+        return {pageDx * 0.92f, pageDy * 0.45f};
     }
     if (t && t->GetAttrByName("recindex") && doc) {
         ByteSlice* img = MobiImageFromToken(doc, t);

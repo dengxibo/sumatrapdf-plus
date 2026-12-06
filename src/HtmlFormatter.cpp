@@ -13,10 +13,25 @@
 #include "EbookTypography.h"
 #include "EbookFontConfig.h"
 #include "FzImgReader.h"
+#include "PdfDarkMode.h"
 
 #include "HtmlFormatter.h"
 
 #include "utils/Log.h"
+
+// Reader AZW3/MOBI draws with the same unhinted grayscale MuPDF uses for TXT.
+// The shared measure Graphics must use that hint too, or advances and glyphs disagree.
+static void SetFormatterTextGraphics(Graphics* gfx, mui::TextRenderMethod method) {
+    if (!gfx) {
+        return;
+    }
+    if (method == mui::TextRenderMethod::GdiplusTypographic) {
+        gfx->SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+        gfx->SetTextContrast(2);
+    } else {
+        gfx->SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+    }
+}
 
 static bool HasLatinLetters(const WCHAR* s, size_t len) {
     for (size_t i = 0; i < len; i++) {
@@ -165,15 +180,15 @@ static bool IsMonospaceFontName(const char* name, size_t len) {
 }
 
 // MOBI/CJK ebooks often specify Times New Roman etc. in HTML; map those to the reader Latin font.
-static const WCHAR* ResolveReaderFontFaceW(const WCHAR* fontName) {
-    if (!fontName || (!EbookUsesCjkTypography() && !EbookReaderStyleMobi())) {
+static const WCHAR* ResolveReaderFontFaceW(const WCHAR* fontName, bool cjkTypography, bool mobiReaderStyle) {
+    if (!fontName || (!cjkTypography && !mobiReaderStyle)) {
         return fontName;
     }
     if (str::EqI(fontName, GetEbookCjkFontFamilyW()) || str::EqI(fontName, GetEbookLatinFontFamilyW())) {
         return fontName;
     }
     if (str::EqI(fontName, L"Courier New") || str::EqI(fontName, L"Consolas")) {
-        if (EbookReaderStyleMobi() && EbookUsesCjkTypography()) {
+        if (mobiReaderStyle && cjkTypography) {
             return GetEbookLatinFontFamilyW();
         }
         return fontName;
@@ -184,7 +199,7 @@ static const WCHAR* ResolveReaderFontFaceW(const WCHAR* fontName) {
     }
     size_t len = str::Len(utf8);
     if (IsMonospaceFontName(utf8, len)) {
-        if (EbookReaderStyleMobi() && EbookUsesCjkTypography()) {
+        if (mobiReaderStyle && cjkTypography) {
             return GetEbookLatinFontFamilyW();
         }
         return fontName;
@@ -199,8 +214,7 @@ static bool IsReaderLatinFontFaceW(const WCHAR* face) {
     return face && str::EqI(face, GetEbookLatinFontFamilyW());
 }
 
-static TempWStr MapGenericFontFamily(const char* name, size_t len) {
-    EbookTypographyKind kind = GetEbookTypographyKind();
+static TempWStr MapGenericFontFamily(const char* name, size_t len, EbookTypographyKind kind, bool mobiReaderStyle) {
     bool cjkPrimary = kind == EbookTypographyKind::Cjk || kind == EbookTypographyKind::Bilingual;
     const WCHAR* cjkFont = GetEbookCjkFontFamilyW();
     const WCHAR* latinFont = GetEbookLatinFontFamilyW();
@@ -239,7 +253,7 @@ static TempWStr MapGenericFontFamily(const char* name, size_t len) {
     if (str::EqN(name, "SimHei", len) || str::EqN(name, "\xe9\xbb\x91\xe4\xbd\x93", len)) {
         return (TempWStr)L"SimHei";
     }
-    if (EbookUsesCjkTypography() || EbookReaderStyleMobi()) {
+    if (cjkPrimary || mobiReaderStyle) {
         if (FontNameBytesHaveCjk(name, len)) {
             return (TempWStr)cjkFont;
         }
@@ -250,7 +264,7 @@ static TempWStr MapGenericFontFamily(const char* name, size_t len) {
     return ToWStrTemp(name, len);
 }
 
-static TempWStr ParseFirstFontFamily(const char* s, size_t len) {
+static TempWStr ParseFirstFontFamily(const char* s, size_t len, EbookTypographyKind kind, bool mobiReaderStyle) {
     const char* end = s + len;
     const char* cur = s;
     while (cur < end) {
@@ -289,7 +303,7 @@ static TempWStr ParseFirstFontFamily(const char* s, size_t len) {
             nameLen--;
         }
         if (nameLen > 0) {
-            return MapGenericFontFamily(nameStart, nameLen);
+            return MapGenericFontFamily(nameStart, nameLen, kind, mobiReaderStyle);
         }
     }
     return nullptr;
@@ -311,7 +325,7 @@ static void ParseSizeWithUnit(const char* s, size_t len, float* size, StyleRule:
     }
 }
 
-StyleRule StyleRule::Parse(CssPullParser* parser) {
+StyleRule StyleRule::Parse(CssPullParser* parser, EbookTypographyKind kind, bool mobiReaderStyle) {
     StyleRule rule;
     const CssProperty* prop;
     while ((prop = parser->NextProperty()) != nullptr) {
@@ -324,23 +338,50 @@ StyleRule StyleRule::Parse(CssPullParser* parser) {
                 ParseSizeWithUnit(prop->s, prop->sLen, &rule.textIndent, &rule.textIndentUnit);
                 break;
             case Css_Font_Family: {
-                TempWStr family = ParseFirstFontFamily(prop->s, prop->sLen);
+                TempWStr family = ParseFirstFontFamily(prop->s, prop->sLen, kind, mobiReaderStyle);
                 if (family) {
                     str::FreePtr(&rule.fontFamily);
                     rule.fontFamily = str::Dup(family);
                 }
             } break;
             case Css_Font_Size:
-                ParseSizeWithUnit(prop->s, prop->sLen, &rule.fontSize, &rule.fontSizeUnit);
+                if (mobiReaderStyle && str::Parse(prop->s, prop->sLen, "%f%%%$", &rule.fontSize)) {
+                    rule.fontSize /= 100.f;
+                    rule.fontSizeUnit = StyleRule::em;
+                } else {
+                    ParseSizeWithUnit(prop->s, prop->sLen, &rule.fontSize, &rule.fontSizeUnit);
+                }
+                break;
+            case Css_Font_Weight: {
+                if (!mobiReaderStyle) {
+                    break;
+                }
+                int weight = 0;
+                if (str::EqNIx(prop->s, prop->sLen, "bold")) {
+                    rule.fontBold = 1;
+                } else if (str::EqNIx(prop->s, prop->sLen, "normal")) {
+                    rule.fontBold = 0;
+                } else if (str::Parse(prop->s, prop->sLen, "%d%$", &weight) && weight >= 1 && weight <= 1000) {
+                    rule.fontBold = weight >= 600;
+                }
+            } break;
+            case Css_Font_Style:
+                if (mobiReaderStyle) {
+                    if (str::EqNIx(prop->s, prop->sLen, "italic") || str::EqNIx(prop->s, prop->sLen, "oblique")) {
+                        rule.fontItalic = 1;
+                    } else if (str::EqNIx(prop->s, prop->sLen, "normal")) {
+                        rule.fontItalic = 0;
+                    }
+                }
                 break;
         }
     }
     return rule;
 }
 
-StyleRule StyleRule::Parse(const char* s, size_t len) {
+StyleRule StyleRule::Parse(const char* s, size_t len, EbookTypographyKind kind, bool mobiReaderStyle) {
     CssPullParser parser(s, len);
-    return Parse(&parser);
+    return Parse(&parser, kind, mobiReaderStyle);
 }
 
 void StyleRule::Merge(StyleRule& source) {
@@ -359,6 +400,12 @@ void StyleRule::Merge(StyleRule& source) {
         fontSize = source.fontSize;
         fontSizeUnit = source.fontSizeUnit;
     }
+    if (source.fontBold >= 0) {
+        fontBold = source.fontBold;
+    }
+    if (source.fontItalic >= 0) {
+        fontItalic = source.fontItalic;
+    }
 }
 
 HtmlFormatter::HtmlFormatter(HtmlFormatterArgs* args)
@@ -370,9 +417,13 @@ HtmlFormatter::HtmlFormatter(HtmlFormatterArgs* args)
 
     gfx = mui::AllocGraphicsForMeasureText();
     textRenderMethod = args->textRenderMethod;
+    SetFormatterTextGraphics(gfx, textRenderMethod);
     textMeasure = CreateTextRender(args->textRenderMethod, gfx, 10, 10);
     defaultFontName.SetCopy(args->GetFontName());
     defaultFontSize = args->fontSize;
+    readerTypographyKind = GetEbookTypographyKind();
+    cjkTypography = readerTypographyKind != EbookTypographyKind::Latin;
+    mobiReaderStyle = EbookReaderStyleMobi();
 
     DrawStyle style;
     style.font = mui::GetCachedFont(defaultFontName, defaultFontSize, FontStyleRegular);
@@ -408,6 +459,7 @@ void HtmlFormatter::RecreateGfxForCurrentThread() {
     mui::FreeGraphicsForMeasureTextAnyThread(gfx);
     gfx = nullptr;
     gfx = mui::AllocGraphicsForMeasureText();
+    SetFormatterTextGraphics(gfx, textRenderMethod);
     textMeasure = CreateTextRender(textRenderMethod, gfx, 10, 10);
     for (DrawStyle& s : styleStack) {
         mui::CachedFont* f = s.font;
@@ -464,6 +516,10 @@ void HtmlFormatter::AppendStringInstr(const char* s, size_t utf8Len, RectF bbox,
             if (!rtl && textRenderMethod == mui::TextRenderMethod::Gdi) {
                 auto* gdi = static_cast<mui::TextRenderGdi*>(textMeasure);
                 ok = gdi->MeasureCharRelX(measureBuf, (int)measureLen, rel);
+            } else if (!rtl && textRenderMethod == mui::TextRenderMethod::GdiplusTypographic &&
+                       (measureLen == 1 || measureLen >= 8)) {
+                auto* gdiplus = static_cast<mui::TextRenderGdiplus*>(textMeasure);
+                ok = gdiplus->MeasureTypographicCharRelX(measureBuf, (int)measureLen, bbox.dx, rel);
             }
             if (!ok) {
                 rel[0] = 0.f;
@@ -490,7 +546,7 @@ void HtmlFormatter::AppendStringInstr(const char* s, size_t utf8Len, RectF bbox,
                 // widths. Estimate it as (isolated 2nd-char width) - (2nd-char
                 // increment in the prefix measure), which equals P regardless of
                 // whether the first two glyphs differ in width.
-                if (ok && measureLen >= 2) {
+                if (ok && measureLen >= 2 && textRenderMethod != mui::TextRenderMethod::GdiplusTypographic) {
                     float inc1 = rel[2] - rel[1];
                     float iso1 = useStdPrefix ? MeasureTextStandard(gfx, font->font, measureBuf + 1, 1).dx
                                               : textMeasure->Measure(measureBuf + 1, 1).dx;
@@ -511,16 +567,12 @@ void HtmlFormatter::AppendStringInstr(const char* s, size_t utf8Len, RectF bbox,
     AppendInstr(di);
 }
 
-static bool ShouldNormalizeReaderLatinWeight() {
-    return EbookUsesCjkTypography() || EbookReaderStyleMobi();
-}
-
 void HtmlFormatter::SetFont(const WCHAR* fontName, FontStyle fs, float fontSize) {
     if (fontSize < 0) {
         fontSize = CurrFont()->GetSize();
     }
-    const WCHAR* resolved = ResolveReaderFontFaceW(fontName);
-    if (ShouldNormalizeReaderLatinWeight() && IsReaderLatinFontFaceW(resolved) && (fs & FontStyleBold)) {
+    const WCHAR* resolved = ResolveReaderFontFaceW(fontName, cjkTypography, mobiReaderStyle);
+    if (!mobiReaderStyle && cjkTypography && IsReaderLatinFontFaceW(resolved) && (fs & FontStyleBold)) {
         fs = (FontStyle)(fs & ~FontStyleBold);
     }
     mui::CachedFont* newFont = mui::GetCachedFont(resolved, fontSize, fs);
@@ -554,18 +606,29 @@ void HtmlFormatter::ApplyStyleRule(const StyleRule& rule) {
         float factor = defaultFontSize;
         if (rule.fontSizeUnit == StyleRule::em) {
             factor = CurrFont()->GetSize();
-        } else if (rule.fontSizeUnit == StyleRule::px) {
-            factor = 1;
-        } else if (rule.fontSizeUnit == StyleRule::pt) {
+        } else if (mobiReaderStyle && defaultFontSize > 0.f && rule.fontSizeUnit == StyleRule::px) {
+            // 16px is the CSS reference body. Map it onto the reader size, as TXT's
+            // font-size !important does, so a publisher px does not replace it.
+            factor = defaultFontSize / 16.f;
+        } else if (mobiReaderStyle && defaultFontSize > 0.f && rule.fontSizeUnit == StyleRule::pt) {
+            factor = defaultFontSize / 12.f;
+        } else if (rule.fontSizeUnit == StyleRule::px || rule.fontSizeUnit == StyleRule::pt) {
             factor = 1;
         }
         fontSize = rule.fontSize * factor;
     }
-    if (faceName || fontSize >= 0) {
+    int style = CurrFont()->GetStyle();
+    if (rule.fontBold >= 0) {
+        style = (style & ~FontStyleBold) | (rule.fontBold ? FontStyleBold : 0);
+    }
+    if (rule.fontItalic >= 0) {
+        style = (style & ~FontStyleItalic) | (rule.fontItalic ? FontStyleItalic : 0);
+    }
+    if (faceName || fontSize >= 0 || style != CurrFont()->GetStyle()) {
         if (!faceName) {
             faceName = CurrFont()->GetName();
         }
-        SetFont(faceName, (FontStyle)CurrFont()->GetStyle(), fontSize);
+        SetFont(faceName, (FontStyle)style, fontSize);
     }
 }
 
@@ -642,6 +705,10 @@ float HtmlFormatter::CurrLineDx() {
 // return the height of the tallest element on the line
 float HtmlFormatter::CurrLineDy() {
     float dy = lineSpacing;
+    if (readerLineHeightEm > 0) {
+        // GDI+ font sizes are in points, while the formatter lays out in pixels.
+        dy = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f * readerLineHeightEm;
+    }
     if (paragraphLayoutOverride) {
         int spacing = paragraphLayoutOverride->lineSpacing;
         if (spacing >= 1 && spacing <= 3) {
@@ -651,9 +718,7 @@ float HtmlFormatter::CurrLineDy() {
     }
     for (DrawInstr& i : currLineInstr) {
         if (IsVisibleDrawInstr(i)) {
-            if (i.bbox.dy > dy) {
-                dy = i.bbox.dy;
-            }
+            dy = std::max(dy, i.bbox.dy);
         }
     }
     return dy;
@@ -712,9 +777,6 @@ void HtmlFormatter::LayoutLeftStartingAt(float offX) {
     }
 }
 
-// TODO: if elements are of different sizes (e.g. texts using different fonts)
-// we should align them according to the baseline (which we would first need to
-// record for each element)
 static void SetYPos(Vec<DrawInstr>& instr, float y) {
     for (DrawInstr& i : instr) {
         if (IsVisibleDrawInstr(i)) {
@@ -758,7 +820,7 @@ void HtmlFormatter::JustifyLineBoth() {
         spaces--;
     }
     if (0 == spaces) {
-        if (!paragraphLayoutOverride || paragraphLayoutOverride->alignment != 2 || !EbookUsesCjkTypography()) {
+        if (!paragraphLayoutOverride || paragraphLayoutOverride->alignment != 2 || !cjkTypography) {
             return;
         }
         // Chinese text often has no elastic spaces. Use the measured glyph
@@ -1011,7 +1073,7 @@ static bool HasPreviousLineSingleImage(Vec<DrawInstr>& instrs) {
     return imageY != -1;
 }
 
-bool HtmlFormatter::EmitImage(const ByteSlice* img, const SizeF* maxSize, bool center) {
+bool HtmlFormatter::EmitImage(const ByteSlice* img, const SizeF* maxSize, bool center, bool allowEnlarge) {
     ReportIf(img->empty());
     Size imgSize = ImageSizeFromData(*img);
     if (imgSize.IsEmpty()) {
@@ -1019,9 +1081,11 @@ bool HtmlFormatter::EmitImage(const ByteSlice* img, const SizeF* maxSize, bool c
     }
 
     SizeF newSize((float)imgSize.dx, (float)imgSize.dy);
+    // Fit inside the ceiling. Scaling up made a 30px formula as tall as the page,
+    // while a wider one of the same kind stayed near the text.
     if (maxSize && maxSize->dx > 0 && maxSize->dy > 0) {
         float scale = std::min(maxSize->dx / newSize.dx, maxSize->dy / newSize.dy);
-        if (scale != 1.f) {
+        if (scale < 1.f || (allowEnlarge && scale > 1.f)) {
             newSize.dx *= scale;
             newSize.dy *= scale;
         }
@@ -1283,7 +1347,7 @@ void HtmlFormatter::EnsureParagraphCjkScanned() {
 }
 
 bool HtmlFormatter::InlineLatinUsesCjkFont() {
-    if (!EbookUsesCjkTypography()) {
+    if (!cjkTypography) {
         return false;
     }
     EnsureParagraphCjkScanned();
@@ -1291,7 +1355,7 @@ bool HtmlFormatter::InlineLatinUsesCjkFont() {
         return paragraphHasCjk;
     }
     // Text outside explicit <p>/<div> wrappers still needs CJK typography on Chinese MOBI.
-    return GetEbookTypographyKind() != EbookTypographyKind::Latin;
+    return cjkTypography;
 }
 
 void HtmlFormatter::EmitMixedScriptTextRun(const char* s, const char* end) {
@@ -1328,7 +1392,10 @@ void HtmlFormatter::EmitMixedScriptTextRun(const char* s, const char* end) {
             fontName = GetEbookLatinFontFamilyW();
         }
         FontStyle segStyle = (FontStyle)baseFont->GetStyle();
-        mui::CachedFont* segFont = mui::GetCachedFont(fontName, baseFont->GetSize(), segStyle);
+        mui::CachedFont* segFont = baseFont;
+        if (!str::EqI(fontName, baseFont->GetName())) {
+            segFont = mui::GetCachedFont(fontName, baseFont->GetSize(), segStyle);
+        }
         if (!segFont || !segFont->font) {
             segFont = baseFont;
         }
@@ -1371,7 +1438,7 @@ void HtmlFormatter::EmitTextRun(const char* s, const char* end, bool allowScript
         }
         replaceLeadingParagraphWhitespace = false;
     }
-    bool useMixedScript = allowScriptSplit && trackSourcePos && !resolved && EbookUsesCjkTypography();
+    bool useMixedScript = allowScriptSplit && trackSourcePos && !resolved && cjkTypography;
     if (useMixedScript) {
         EmitMixedScriptTextRun(s, end);
         return;
@@ -1553,6 +1620,7 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
         float indent = 0;
 
         StyleRule rule = ComputeStyleRule(t);
+        size_t paragraphStyle = styleStack.size();
         ApplyStyleRule(rule);
         if (rule.textAlign != AlignAttr::NotFound) {
             align = rule.textAlign;
@@ -1581,10 +1649,10 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             }
             indent = rule.textIndent * factor;
             // CJK: publisher em counts characters; each glyph advance ≈ 1.6× font em.
-            if (EbookReaderStyleMobi() && EbookUsesCjkTypography() && rule.textIndentUnit == StyleRule::em) {
+            if (mobiReaderStyle && cjkTypography && rule.textIndentUnit == StyleRule::em) {
                 indent *= kCjkMobiCharAdvanceEm;
             }
-        } else if (!skipDefaultIndent && EbookReaderStyleMobi() && EbookUsesCjkTypography()) {
+        } else if (!skipDefaultIndent && mobiReaderStyle && cjkTypography) {
             indent = CjkMobiIndentForChars(CurrFont()->GetSize());
         }
 
@@ -1595,12 +1663,20 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             }
             if (layout->firstLineIndent == 1 || layout->firstLineIndent == 2) {
                 indent = layout->firstLineIndent == 1 ? 0.f : 2.f * CurrFont()->GetSize();
-                if (indent > 0 && EbookUsesCjkTypography()) {
+                if (indent > 0 && cjkTypography) {
                     indent = CjkMobiIndentForChars(CurrFont()->GetSize());
                 }
             }
         }
+        if (IsFigureCaption(t)) {
+            align = AlignAttr::Center;
+            indent = 0;
+            layout = nullptr;
+        }
         SetAlignment(align);
+        if (mobiReaderStyle && styleStack.size() > paragraphStyle + 1) {
+            styleStack.RemoveAt(paragraphStyle);
+        }
         BeginParagraphScope(isDiv ? Tag_Div : Tag_P);
         EmitParagraph(indent);
         paragraphLayoutOverride = layout;
@@ -1650,7 +1726,7 @@ void HtmlFormatter::HandleTagFont(HtmlToken* t) {
         // multiple font names can be comma separated
         if (strLen > 0 && *buf != ',') {
             str::TransCharsInPlace(buf, L",", L"\0");
-            faceName = ResolveReaderFontFaceW(buf);
+            faceName = ResolveReaderFontFaceW(buf, cjkTypography, mobiReaderStyle);
         }
     }
 
@@ -1709,17 +1785,30 @@ void HtmlFormatter::HandleTagHx(HtmlToken* t) {
     } else {
         BeginParagraphScope(t->tag);
         EmitParagraph(0);
-        float fontSize = defaultFontSize * (float)pow(1.1f, '5' - t->s[1]);
+        StyleRule rule = ComputeStyleRule(t);
+        int level = t->s[1] - '1';
+        float fontSize = defaultFontSize * (float)pow(1.1f, 4 - level);
+        if (mobiReaderStyle) {
+            // Match the default HTML heading sizes used by MuPDF's EPUB layout.
+            const float headingSizes[] = {2.f, 1.5f, 1.17f, 1.f, 0.83f, 0.67f};
+            fontSize = CurrFont()->GetSize();
+            if (rule.fontSizeUnit == StyleRule::inherit) {
+                fontSize *= headingSizes[level];
+            }
+        }
         if (currY > 0) {
             currY += fontSize / 2;
         }
-        FontStyle hxStyle = EbookReaderStyleMobi() ? FontStyleRegular : FontStyleBold;
-        SetFontBasedOn(CurrFont(), hxStyle, fontSize);
+        SetFontBasedOn(CurrFont(), FontStyleBold, fontSize);
 
-        StyleRule rule = ComputeStyleRule(t);
+        size_t headingStyle = styleStack.size() - 1;
         ApplyStyleRule(rule);
+        if (mobiReaderStyle && styleStack.size() > headingStyle + 1) {
+            styleStack.RemoveAt(headingStyle);
+        }
         if (AlignAttr::NotFound == rule.textAlign) {
-            rule.textAlign = GetAlignAttr(t, AlignAttr::Left);
+            bool centerHeading = mobiReaderStyle && (t->tag == Tag_H1 || t->tag == Tag_H2);
+            rule.textAlign = GetAlignAttr(t, centerHeading ? AlignAttr::Center : AlignAttr::Left);
         }
         CurrStyle()->align = rule.textAlign;
     }
@@ -1764,6 +1853,10 @@ StyleRule HtmlFormatter::ComputeStyleRule(HtmlToken* t) {
     StyleRule* prevRule = FindStyleRule(Tag_Body, nullptr, 0);
     if (prevRule) {
         rule.Merge(*prevRule);
+        if (mobiReaderStyle) {
+            // The reader's base size wins on body, as in the EPUB reader CSS.
+            rule.fontSizeUnit = StyleRule::inherit;
+        }
     }
     prevRule = FindStyleRule(Tag_Any, nullptr, 0);
     if (prevRule) {
@@ -1787,7 +1880,7 @@ StyleRule HtmlFormatter::ComputeStyleRule(HtmlToken* t) {
     }
     attr = t->GetAttrByName("style");
     if (attr) {
-        StyleRule newRule = StyleRule::Parse(attr->val, attr->valLen);
+        StyleRule newRule = StyleRule::Parse(attr->val, attr->valLen, readerTypographyKind, mobiReaderStyle);
         rule.Merge(newRule);
     }
     return rule;
@@ -1796,7 +1889,7 @@ StyleRule HtmlFormatter::ComputeStyleRule(HtmlToken* t) {
 void HtmlFormatter::ParseStyleSheet(const char* data, size_t len) {
     CssPullParser parser(data, len);
     while (parser.NextRule()) {
-        StyleRule rule = StyleRule::Parse(&parser);
+        StyleRule rule = StyleRule::Parse(&parser, readerTypographyKind, mobiReaderStyle);
         const CssSelector* sel;
         while ((sel = parser.NextSelector()) != nullptr) {
             if (Tag_NotFound == sel->tag) {
@@ -1966,7 +2059,11 @@ void HtmlFormatter::HandleHtmlTag(HtmlToken* t) {
     } else if (Tag_Span == tag) {
         if (t->IsStartTag()) {
             StyleRule rule = ComputeStyleRule(t);
+            size_t depth = styleStack.size();
             ApplyStyleRule(rule);
+            if (mobiReaderStyle && styleStack.size() == depth) {
+                SetAlignment(CurrStyle()->align);
+            }
         } else if (t->IsEndTag()) {
             RevertStyleChange();
         }
@@ -2206,7 +2303,7 @@ static bool RunNeedsPerGlyphDraw(const WCHAR* s, size_t len) {
 }
 
 void DrawHtmlPage(Graphics* g, mui::ITextRender* textDraw, Vec<DrawInstr>* drawInstructions, float offX, float offY,
-                  bool showBbox, Color textColor, bool* abortCookie, Color linkColor) {
+                  bool showBbox, Color textColor, bool* abortCookie, Color linkColor, bool processDarkImages) {
     if (linkColor.GetValue() == 0) {
         linkColor = textColor;
     }
@@ -2269,6 +2366,11 @@ void DrawHtmlPage(Graphics* g, mui::ITextRender* textDraw, Vec<DrawInstr>* drawI
 #endif
 
     Status status;
+    auto imageStrategy = processDarkImages ? GetPdfImageDarkStrategy() : PdfImageDarkStrategy::Original;
+    DarkModePalette imagePalette{};
+    if (imageStrategy != PdfImageDarkStrategy::Original) {
+        imagePalette = PdfDarkModeThemePalette();
+    }
     for (DrawInstr& i : *drawInstructions) {
         RectF bbox = i.bbox;
         bbox.x += offX;
@@ -2286,7 +2388,10 @@ void DrawHtmlPage(Graphics* g, mui::ITextRender* textDraw, Vec<DrawInstr>* drawI
             ReportIf(status != Ok);
         } else if (DrawInstrType::Image == i.type) {
             // TODO: cache the bitmap somewhere (?)
-            Bitmap* bmp = BitmapFromData(i.GetImage());
+            Bitmap* bmp = BitmapFromDataForDarkEbook(i.GetImage(), imageStrategy, imagePalette);
+            if (!bmp) {
+                bmp = BitmapFromData(i.GetImage());
+            }
             if (bmp) {
                 status = g->DrawImage(bmp, ToGdipRectF(bbox), 0, 0, (float)bmp->GetWidth(), (float)bmp->GetHeight(),
                                       UnitPixel);

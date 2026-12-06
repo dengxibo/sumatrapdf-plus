@@ -703,6 +703,15 @@ const fileSettings: Field[] = [
   ),
   setVersion(
     mkField(
+      "DisplayFilterStrength",
+      Int,
+      0,
+      "page display enhancement strength for this document (0=standard, 1=light, 2=strong). Kept when enhancement is off",
+    ),
+    "3.8",
+  ),
+  setVersion(
+    mkField(
       "AutoOcrOn",
       Bool,
       false,

@@ -888,18 +888,62 @@ static bool EnginePublishesTocCache(EngineBase* engine) {
     return kind == kindEngineMupdf || kind == kindEngineMobi || kind == kindEngineEpub || kind == kindEngineFb2;
 }
 
+// MuPDF deletes the previous tree inside GetToc() once it is stale. MOBI only
+// retires the old tree, so that pointer stays readable until the engine dies.
+static bool EngineFreesReplacedToc(EngineBase* engine) {
+    return engine && engine->kind == kindEngineMupdf;
+}
+
+static void DropDeadTocAlias(MainWindow* win, WindowTab* tab, TocTree* dead) {
+    if (tab && tab->currToc == dead) {
+        tab->currToc = nullptr;
+    }
+    // Clear the loaded flag before TreeView::Clear(). DeleteAllItems can
+    // re-enter the sidebar, and that re-entry must not walk this tree.
+    bool wasLoaded = win->tocLoaded;
+    win->tocLoaded = false;
+    win->tocLastSyncedPageNo = 0;
+    TreeView* tv = win->tocTreeView;
+    bool viewHeldDead =
+        tv && (tv->treeModel == dead || (win->tocFilteredTree && tv->treeModel == win->tocFilteredTree));
+    if (viewHeldDead && tv) {
+        tv->Clear();
+    }
+    if (win->tocFilteredTree) {
+        delete win->tocFilteredTree;
+        win->tocFilteredTree = nullptr;
+    }
+    if (wasLoaded && win->tocVisible && !win->isBeingClosed) {
+        uitask::Post(MkFunc0<MainWindow>(ReloadPdfTocTree, win), "ReloadTocAfterStale");
+    }
+}
+
 static TocTree* LiveTocTree(MainWindow* win) {
     if (!win) {
         return nullptr;
     }
     WindowTab* tab = win->CurrentTab();
     TocTree* toc = tab ? tab->currToc : nullptr;
+    EngineBase* engine = tab ? tab->GetEngine() : nullptr;
+    if (EngineFreesReplacedToc(engine)) {
+        TocTree* cached = engine->PeekCachedToc();
+        if (toc != cached) {
+            // SaveSettings / a tab snapshot called GetToc() and deleted the
+            // tree the sidebar still holds. Do not read it.
+            if (toc) {
+                DropDeadTocAlias(win, tab, toc);
+            }
+            if (tab) {
+                tab->currToc = cached;
+            }
+            return cached;
+        }
+    }
     // A loaded sidebar still displays this tree. Reflow may have retired it
     // without freeing it; keep that alias until ClearTocBox detaches the view.
     if (!toc || win->tocLoaded) {
         return toc;
     }
-    EngineBase* engine = tab->GetEngine();
     if (!EnginePublishesTocCache(engine)) {
         return toc;
     }
@@ -1011,7 +1055,9 @@ void UpdateTocSelection(MainWindow* win, int currPageNo) {
         return;
     }
     if (!IsKnownTocTreeModel(win, treeView->treeModel)) {
-        treeView->treeModel = nullptr;
+        // Items still point into a tree GetToc() already deleted.
+        treeView->Clear();
+        win->tocLoaded = false;
         return;
     }
     WindowTab* tab = win->CurrentTab();
@@ -2726,6 +2772,11 @@ void RestoreTocTreeForTab(MainWindow* win) {
     }
 
     TocTree* tocTree = tab->currToc;
+    EngineBase* engine = tab->GetEngine();
+    if (EngineFreesReplacedToc(engine) && tocTree != engine->PeekCachedToc()) {
+        tocTree = engine->PeekCachedToc();
+        tab->currToc = tocTree;
+    }
     if (!tocTree) {
         tocTree = tab->ctrl->GetToc();
     }
@@ -2757,8 +2808,6 @@ void RestoreTocTreeForTab(MainWindow* win) {
     treeView->onCustomDraw = MkFunc1Void(OnTocCustomDraw);
     UpdateControlsColors(win);
     LayoutTocContainer(win);
-    DisplayModel* dm = win->ctrl ? win->ctrl->AsFixed() : nullptr;
-    EngineBase* engine = dm ? dm->GetEngine() : nullptr;
     if (tab->tocWrapHeightsReady) {
         InvalidateTocTree(win);
     } else if (EngineIsProgressiveEbookLoading(engine)) {
@@ -4442,7 +4491,7 @@ static void LayoutTocContainer(MainWindow* win) {
     setShown(win->favTreeView ? win->favTreeView->hwnd : nullptr, favsOn);
     setShown(win->hwndAiSidebar, aiOn);
     setShown(annotHwnd, annotOn);
-    bool filterOn = bookmarksOn || thumbsOn || favsOn;
+    bool filterOn = bookmarksOn || thumbsOn || favsOn || annotOn;
     setShown(edit ? edit->hwnd : nullptr, filterOn);
     if (edit && edit->hwnd && filterOn) {
         Size editSize = edit->GetIdealSize();
@@ -5235,6 +5284,9 @@ static LRESULT CALLBACK WndProcTocTree(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         SetCursorCached(inHit ? IDC_HAND : IDC_ARROW);
         return TRUE;
     }
+    if (msg == WM_CONTEXTMENU && win && CurrentSidebarView(win) != SidebarView::Bookmarks) {
+        return 0;
+    }
     if (msg == WM_CONTEXTMENU && win && win->tocTreeView) {
         POINT ptScreen = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         POINT ptWindow = ptScreen;
@@ -5298,8 +5350,9 @@ static LRESULT CALLBACK WndProcTocBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         return msg == WM_SETCURSOR ? TRUE : 0;
     }
 
-    if (msg == WM_CONTEXTMENU && CurrentSidebarView(win) == SidebarView::Thumbnails) {
-        // The thumbnail view shares this container, but not its TOC editing menu.
+    if (msg == WM_CONTEXTMENU && CurrentSidebarView(win) != SidebarView::Bookmarks) {
+        // Thumbnails, favorites and annotations share this box. Only the
+        // bookmark page uses the TOC editing menu.
         return 0;
     }
 
@@ -5687,6 +5740,10 @@ static LRESULT CALLBACK WndProcTocFilterEdit(HWND hwnd, UINT msg, WPARAM wp, LPA
                 SetFocus(win->hwndSidebarThumbs);
             } else if (CurrentSidebarView(win) == SidebarView::Favorites && win->favTreeView) {
                 SetFocus(win->favTreeView->hwnd);
+            } else if (CurrentSidebarView(win) == SidebarView::Annotations) {
+                WindowTab* tab = win->CurrentTab();
+                FocusEditAnnotationsList(tab);
+                FocusEbookAnnotationsList(tab);
             } else if (win->tocTreeView) {
                 SetFocus(win->tocTreeView->hwnd);
             }
@@ -5707,7 +5764,7 @@ void UpdateTocFilterForDocumentLoading(MainWindow* win) {
     }
     SidebarView view = CurrentSidebarView(win);
     // Reserve the search row even while a same-book outline is being rebuilt.
-    bool show = win->tocVisible && view != SidebarView::Ai && view != SidebarView::Annotations;
+    bool show = win->tocVisible && view != SidebarView::Ai;
     HwndSetVisibility(win->tocFilterEdit->hwnd, show);
     RelayoutTocContainer(win);
 }

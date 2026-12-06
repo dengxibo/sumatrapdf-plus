@@ -103,11 +103,13 @@ struct CustomListAccessible final : IAccessible {
         if (child.lVal) {
             int index = child.lVal - 1;
             state->lVal |= STATE_SYSTEM_SELECTABLE;
-            if (index == s->selected) state->lVal |= STATE_SYSTEM_SELECTED;
+            if (CustomListIsSelected(s, index)) state->lVal |= STATE_SYSTEM_SELECTED;
             if (index < s->top || index >= s->top + CustomListPage(s)) state->lVal |= STATE_SYSTEM_OFFSCREEN;
             if (index == s->selected && GetFocus() == hwnd) state->lVal |= STATE_SYSTEM_FOCUSED;
-        } else if (GetFocus() == hwnd)
-            state->lVal |= STATE_SYSTEM_FOCUSED;
+        } else {
+            if (s->extended) state->lVal |= STATE_SYSTEM_EXTSELECTABLE | STATE_SYSTEM_MULTISELECTABLE;
+            if (GetFocus() == hwnd) state->lVal |= STATE_SYSTEM_FOCUSED;
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_accFocus(VARIANT* focus) override {
@@ -123,9 +125,16 @@ struct CustomListAccessible final : IAccessible {
         if (!selection) return E_POINTER;
         VariantInit(selection);
         auto* s = State();
-        if (!s || s->selected < 0) return S_FALSE;
+        if (!s) return S_FALSE;
+        int row = s->selected;
+        if (s->extended && !CustomListIsSelected(s, row)) {
+            int first = -1;
+            if (SendMessageW(hwnd, LB_GETSELITEMS, 1, (LPARAM)&first) != 1) return S_FALSE;
+            row = first;
+        }
+        if (row < 0) return S_FALSE;
         selection->vt = VT_I4;
-        selection->lVal = s->selected + 1;
+        selection->lVal = row + 1;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_accDefaultAction(VARIANT child, BSTR* text) override {

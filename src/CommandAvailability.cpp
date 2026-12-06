@@ -32,6 +32,7 @@
 #include "OcrService.h"
 #include "EbookAnnotations.h"
 #include "TableOfContents.h"
+#include "DisplayFilter.h"
 
 // clang-format off
 
@@ -565,7 +566,20 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         return ctx.allowToggleMenuBar ? CommandVisibility::Show : CommandVisibility::Hide;
     }
 
-    if ((cmdId == CmdSaveAnnotations) || (cmdId == CmdSaveAnnotationsNewFile)) {
+    if (cmdId == CmdSaveAnnotations) {
+        bool unsaved = ctx.hasUnsavedAnnotations;
+        if (CanAccessDisk()) {
+            WindowTab* tab = ctx.tab;
+            if (!tab && ctx.win) {
+                tab = ctx.win->CurrentTab();
+            }
+            if (!unsaved && EbookAnnotationsHasUnsavedChanges(tab)) {
+                unsaved = true;
+            }
+        }
+        return unsaved ? CommandVisibility::Show : CommandVisibility::Disable;
+    }
+    if (cmdId == CmdSaveAnnotationsNewFile) {
         return ctx.hasUnsavedAnnotations ? CommandVisibility::Show : CommandVisibility::Disable;
     }
 
@@ -652,6 +666,12 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         }
         if (cmdId == CmdOcrCancel && !OcrHasQueuedJobs()) {
             return CommandVisibility::Disable;
+        }
+    }
+
+    if (cmdId == CmdDisplayFilterLight || cmdId == CmdDisplayFilterStandard || cmdId == CmdDisplayFilterStrong) {
+        if (!DisplayFilterSupportedForTab(ctx.tab)) {
+            return CommandVisibility::Hide;
         }
     }
 

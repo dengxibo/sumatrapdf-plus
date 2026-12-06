@@ -102,6 +102,9 @@ HBITMAP RenderAnnotationPreviewBitmap(Annotation* annot, float zoom, int rotatio
 HBITMAP RenderPagePatchHidingAnnotation(Annotation* annot, float zoom, int rotation, RectF pageRect);
 HBITMAP RenderAnnotationIconPreviewBitmap(EngineMupdf* engine, int pageNo, AnnotationType type, COLORREF color,
                                           const char* iconName, int size, int lineEnding = -1, bool lineStart = false);
+// The icon a click will drop, at the page zoom, so the cursor preview matches the mark.
+HBITMAP RenderPlaceIconBitmap(EngineMupdf* engine, int pageNo, AnnotationType type, const char* iconName,
+                              COLORREF color, float zoom);
 HBITMAP RenderAnnotationIconPreviewBitmap(Annotation* annot, const char* iconName, int size, int lineEnding = -1,
                                           bool lineStart = false);
 void SetLine(Annotation*, PointF a, PointF b);
@@ -112,6 +115,7 @@ void SetQuadPointsAsRect(Annotation*, const Vec<RectF>&, bool followTextDirectio
 const char* Author(Annotation*);
 bool AnnotationHasAuthor(Annotation*);
 bool SetAuthor(Annotation*, const char*);
+void SetModificationDate(Annotation*, time_t);
 time_t ModificationDate(Annotation*);
 int PopupId(Annotation*); // -1 if not exist
 TempStr AnnotationReadableNameTemp(AnnotationType tp);
@@ -130,6 +134,7 @@ float BorderWidthF(Annotation*);
 bool ClearFreeTextHairlineBorder(Annotation*);
 bool GetLinePoints(Annotation*, PointF& a, PointF& b);
 void GetInkStrokes(Annotation*, Vec<PointF>& points, Vec<int>& counts);
+void GetPolyLineVertices(Annotation*, Vec<PointF>& points);
 const char* IconName(Annotation*); // empty() if no icon
 int Opacity(Annotation*);
 void GetLineEndingStyles(Annotation*, int* start, int* end);
@@ -219,9 +224,14 @@ struct AnnotDrawStyle {
     COLORREF borderColor = 0;
     bool backgroundTransparent = true;
     COLORREF background = 0;
+    // Text notes and carets. Set when the user has chosen a plate, including none.
+    bool colorTransparent = false;
+    bool colorPlateKnown = false;
 };
 
 bool FindAnnotDrawStyle(AnnotationType type, AnnotDrawStyle* out);
+// false: a text note or caret has no plate. true: *colorOut is the plate color.
+bool TextNotePlateColor(AnnotationType type, COLORREF* colorOut);
 void SaveAnnotDrawStyle(const AnnotDrawStyle& style);
 bool IsPdfRectangleOutline(Annotation* annot);
 void RememberPdfDrawStyle(Annotation* annot);

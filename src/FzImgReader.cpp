@@ -16,6 +16,7 @@ extern "C" {
 #include "utils/FileUtil.h"
 
 #include "FzImgReader.h"
+#include "PdfDarkMode.h"
 
 struct MupdfContext {
     fz_locks_context fz_locks_ctx{};
@@ -261,6 +262,68 @@ Gdiplus::Bitmap* BitmapFromData(const ByteSlice& bmpData) {
         return res;
     }
     return FzImageFromData(bmpData);
+}
+
+Gdiplus::Bitmap* BitmapFromDataForDarkEbook(const ByteSlice& data, PdfImageDarkStrategy strategy,
+                                            const DarkModePalette& palette) {
+    if (strategy == PdfImageDarkStrategy::Original) {
+        return nullptr;
+    }
+    fz_context* ctx = fz_new_context_windows(kFzStoreDefault);
+    if (!ctx) {
+        return nullptr;
+    }
+    fz_buffer* buffer = nullptr;
+    fz_image* image = nullptr;
+    fz_image* processed = nullptr;
+    fz_pixmap* pixmap = nullptr;
+    fz_pixmap* bgr = nullptr;
+    fz_var(buffer);
+    fz_var(image);
+    fz_var(processed);
+    fz_var(pixmap);
+    fz_var(bgr);
+    fz_try(ctx) {
+        buffer = fz_new_buffer_from_shared_data(ctx, data.data(), data.size());
+        image = fz_new_image_from_buffer(ctx, buffer);
+        if (image->w >= 8 && image->h >= 8) {
+            processed = strategy == PdfImageDarkStrategy::Tone ? PdfDarkModeRecolorImage(ctx, image, palette)
+                                                               : PdfDarkModeAutoProcessImage(ctx, image, palette);
+        }
+        if (processed) {
+            pixmap = fz_get_unscaled_pixmap_from_image(ctx, processed);
+            bgr = fz_convert_pixmap(ctx, pixmap, fz_device_bgr(ctx), nullptr, nullptr, fz_default_color_params, 1);
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_pixmap(ctx, pixmap);
+        fz_drop_image(ctx, processed);
+        fz_drop_image(ctx, image);
+        fz_drop_buffer(ctx, buffer);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+    }
+    Gdiplus::Bitmap* bitmap = nullptr;
+    if (bgr) {
+        auto format = bgr->alpha ? PixelFormat32bppPARGB : PixelFormat24bppRGB;
+        bitmap = new Gdiplus::Bitmap(bgr->w, bgr->h, format);
+        Gdiplus::Rect bounds(0, 0, bgr->w, bgr->h);
+        Gdiplus::BitmapData bits{};
+        if (bitmap->LockBits(&bounds, Gdiplus::ImageLockModeWrite, format, &bits) == Gdiplus::Ok) {
+            for (int y = 0; y < bgr->h; y++) {
+                memcpy((u8*)bits.Scan0 + (ptrdiff_t)y * bits.Stride, bgr->samples + (ptrdiff_t)y * bgr->stride,
+                       (size_t)bgr->w * bgr->n);
+            }
+            bitmap->UnlockBits(&bits);
+        } else {
+            delete bitmap;
+            bitmap = nullptr;
+        }
+    }
+    fz_drop_pixmap(ctx, bgr);
+    fz_drop_context_windows(ctx);
+    return bitmap;
 }
 
 RenderedBitmap* LoadRenderedBitmap(const char* path) {

@@ -350,6 +350,7 @@ struct ListBox : Wnd {
         int itemHeightExtra = 4;
         HFONT font = nullptr;
         bool isRtl = false;
+        bool extendedSelection = false;
     };
 
     struct DrawItemEvent {

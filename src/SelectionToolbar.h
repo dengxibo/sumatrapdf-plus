@@ -16,5 +16,9 @@ void UpdateSelectionToolbarPosition(MainWindow* win);
 // Hide the toolbar but keep it around for reuse.
 void HideSelectionToolbar(MainWindow* win);
 
+// Repaint a visible toolbar after the application theme changes. The popup is
+// not a child of the frame, so the frame redraw does not reach it.
+void RefreshSelectionToolbarTheme();
+
 // Destroy the toolbar window and free its state.
 void DeleteSelectionToolbar(MainWindow* win);

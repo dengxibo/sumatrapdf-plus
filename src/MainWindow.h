@@ -306,6 +306,10 @@ struct MainWindow {
     DWORD annotCreateToolClickTick = 0;
     Point annotCreateDragStart;
     Vec<PointF> annotCreateInkPoints;
+    // Polyline draft stays on this page until Enter or a double-click commits it.
+    int annotCreatePolyPage = 0;
+    bool annotCreatePolyIgnoreUp = false;
+    bool annotCreatePolyRightClick = false;
     bool ocrRegionPending = false;
     bool imageRegionPending = false;
     bool imageRegionForAskAi = false;
@@ -366,6 +370,13 @@ struct MainWindow {
     int windowStateBeforePresentation = 0;
     bool suppressFrameRedraw = false;
     bool inSizeMove = false;
+    // Set while the split divider is down. Painting stretches a frozen frame
+    // so fit-width zooms live without relayouting on every pixel.
+    bool pdfSplitDividerDragging = false;
+    // After the divider is released, the first paint must cover the whole pane.
+    // A page-sized update leaves the scaled drag frame beside the new page.
+    bool pdfSplitSettlePaint = false;
+    DoubleBuffer* pdfSplitDragFrame = nullptr;
     // Preserve the tab grab point throughout a detached-window move, including
     // native move-loop adjustments and monitor DPI changes.
     bool tabDragActive = false;
@@ -439,6 +450,7 @@ struct MainWindow {
     bool findMatchWholeWord = false;
     // true after the user edits the find text and before they press Enter to search
     bool findEnterPending = false;
+    bool findResultsDismissed = false;
     // animated status while find/count runs: "." -> ".." -> "..."
     bool findStatusAnimating = false;
     int findStatusDotPhase = 0;
@@ -577,3 +589,9 @@ void OpenSystemMenu(MainWindow* win);
 
 // Native sidebar scrollbars share a theme class and invalidate their non-client cache.
 void SyncSidebarScrollbarTheme(HWND hwnd);
+
+// Frozen frame used to zoom a split pane live while the divider moves.
+DoubleBuffer* ClonePaintFrame(HWND hwnd, DoubleBuffer* src);
+void PaintSplitDragPreview(HDC hdc, DoubleBuffer* frame, Size dest);
+// Scale the frozen frame into hwnd in one blit. Clears the pending paint.
+void PaintSplitDragPreviewNow(HWND hwnd, DoubleBuffer* frame);

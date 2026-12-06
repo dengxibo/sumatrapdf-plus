@@ -699,6 +699,30 @@ static bool HandleTocCalibUndoShortcut(const MSG& msg) {
     return TocCalibHandleUndoShortcut(win, msg.hwnd, vk, true, IsShiftPressed());
 }
 
+static bool HandleLockedAnnotationEscape(const MSG& msg) {
+    if (msg.message != WM_KEYDOWN || msg.wParam != VK_ESCAPE) {
+        return false;
+    }
+    MainWindow* win = FindMainWindowByHwnd(msg.hwnd);
+    if (!win || win->isBeingClosed || !win->annotCreateToolCmd || !win->annotCreateToolLocked ||
+        win->presentation == PM_BLACK_SCREEN || win->presentation == PM_WHITE_SCREEN) {
+        return false;
+    }
+    // Leave edits, the find UI and popups to their own Escape handlers.
+    if (msg.hwnd != win->hwndFrame && msg.hwnd != win->hwndCanvas && msg.hwnd != win->hwndPdfSplit &&
+        msg.hwnd != win->hwndToolbar) {
+        return false;
+    }
+    if (win->mouseAction == MouseAction::CreatingAnnotation) {
+        CancelDrag(win);
+    } else if (win->mouseAction != MouseAction::None || win->findThread) {
+        return false;
+    }
+    SetAnnotCreateTool(win, 0);
+    SetCursorCached(IDC_ARROW);
+    return true;
+}
+
 // Same dispatch path as the main message loop (Ctrl+F, accelerators, etc.).
 // Returns false if WM_QUIT was posted.
 bool PumpAppMessage(MSG& msg) {
@@ -730,6 +754,10 @@ bool PumpAppMessage(MSG& msg) {
         return true;
     }
     if (SidebarThumbsHandleKey(msg)) return true;
+    if (msg.message == WM_KEYDOWN && msg.wParam == 'A' && IsCtrlPressed() && !IsShiftPressed() && !IsAltPressed() &&
+        SelectAllInAnnotationList(msg.hwnd)) {
+        return true;
+    }
     if (HandleTocCalibUndoShortcut(msg)) {
         return true;
     }
@@ -741,6 +769,9 @@ bool PumpAppMessage(MSG& msg) {
     }
     HWND hwndDialog = GetCurrentModelessDialog();
     if (hwndDialog && IsDialogMessage(hwndDialog, &msg)) {
+        return true;
+    }
+    if (HandleLockedAnnotationEscape(msg)) {
         return true;
     }
     TranslateMessage(&msg);

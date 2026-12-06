@@ -37,5 +37,7 @@ void SidebarThumbsSyncCurrentPage(MainWindow* win);
 void SidebarThumbsApplyFind(MainWindow* win, const char* query);
 void BindSidebarFindEdit(MainWindow* win, SidebarView view);
 void ApplySidebarFindEdit(MainWindow* win);
+// Text in the annotation search box. Empty when that page is not showing.
+const char* AnnotationSidebarFindQuery(MainWindow* win);
 
 bool SidebarThumbsHandleKey(MSG& msg);

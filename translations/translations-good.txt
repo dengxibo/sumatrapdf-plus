@@ -36542,6 +36542,9 @@ tr:Sık kullanılanlarda ara
 tw:搜尋收藏
 uk:Пошук обраного
 vn:Tìm mục yêu thích
+:Search Annotations
+cn:搜索标注
+tw:搜尋標註
 :search files (Ctrl + F)
 br:Pesquisar arquivos (Ctrl + F)
 cn:搜索文件 (Ctrl + F)
@@ -48956,3 +48959,348 @@ cn:上下拆分
 tw:上下分割
 de:Oben und unten teilen
 ja:上下に分割
+
+:Export File
+cn:导出标注
+tw:匯出標註
+
+:Merge…
+cn:合并…
+tw:合併…
+
+:Export annotations to a file that can be merged later
+cn:导出标注，方便以后合并到文档里
+tw:匯出標註，方便之後合併到文件裡
+
+:Merge annotations from a file into this document
+cn:把文件里的标注合并到当前文档
+tw:把檔案裡的標註合併到目前文件
+
+:Added %d annotations.
+cn:已加入 %d 条标注。
+tw:已加入 %d 則標註。
+
+:Added %d annotations. %d were already in this document.
+cn:已加入 %d 条标注。%d 条本来就在文档里。
+tw:已加入 %d 則標註。%d 則本來就在文件裡。
+
+:Those annotations are already in this document.
+cn:这些标注本来就在文档里。
+tw:這些標註本來就在文件裡。
+
+:This file is not an annotation exchange file.
+cn:这个文件不是标注交换文件。
+tw:這個檔案不是標註交換檔。
+
+:This file is for a different kind of document.
+cn:这个文件是给另一种文档用的。
+tw:這個檔案是給另一種文件用的。
+
+:Could not read the annotation file.
+cn:读不了这个标注文件。
+tw:讀不了這個標註檔。
+
+:No annotations were added.
+cn:没有加入标注。
+tw:沒有加入標註。
+
+:Merge
+cn:合并
+tw:合併
+:Key points
+cn:复习要点
+tw:複習要點
+:To recall
+cn:待回忆
+tw:待回憶
+:These passages are covered. Recall them, then open the text.
+cn:遮住的原文。先回忆，再展开。
+tw:遮住的原文。先回憶，再展開。
+:Show the passage
+cn:查看原文
+tw:查看原文
+:Reading notes
+cn:阅读摘录
+tw:閱讀摘錄
+:%d excerpts
+cn:%d 条摘录
+tw:%d 則摘錄
+:Original file
+cn:原文件
+tw:原檔案
+:Other marks
+cn:其他标记
+tw:其他標記
+:%d highlights
+cn:%d 处高亮
+tw:%d 處高亮
+:%d underlines
+cn:%d 处下划线
+tw:%d 處底線
+:%d squiggles
+cn:%d 处波浪线
+tw:%d 處波浪線
+:%d strikeouts
+cn:%d 处删除线
+tw:%d 處刪除線
+:%d notes
+cn:%d 条笔记
+tw:%d 則筆記
+:%d to recall
+cn:%d 处待回忆
+tw:%d 處待回憶
+:%d marks
+cn:%d 处标记
+tw:%d 處標記
+:p. %d
+cn:第 %d 页
+tw:第 %d 頁
+:pp. %d-%d
+cn:第 %d-%d 页
+tw:第 %d-%d 頁
+:Chapter %d
+cn:第 %d 章
+tw:第 %d 章
+:Confirm Save As
+cn:确认另存为
+tw:確認另存新檔
+:This file already exists
+cn:这个文件已经存在
+tw:這個檔案已經存在
+:Don't replace
+cn:不替换
+tw:不取代
+:Replace
+cn:替换
+tw:取代
+:Quote
+cn:原文
+tw:原文
+:Note:
+cn:笔记:
+tw:筆記:
+:Section:
+cn:出处:
+tw:出處:
+:Enhance Display: Light
+af:Enhance Display: Light
+am:Enhance Display: Light
+ar:Enhance Display: Light
+az:Enhance Display: Light
+bg:Enhance Display: Light
+bn:Enhance Display: Light
+br:Enhance Display: Light
+bs:Enhance Display: Light
+by:Enhance Display: Light
+ca:Enhance Display: Light
+ca-xv:Enhance Display: Light
+cn:显示增强：弱
+co:Enhance Display: Light
+cy:Enhance Display: Light
+cz:Enhance Display: Light
+de:Enhance Display: Light
+dk:Enhance Display: Light
+el:Enhance Display: Light
+es:Enhance Display: Light
+et:Enhance Display: Light
+eu:Enhance Display: Light
+fa:Enhance Display: Light
+fi:Enhance Display: Light
+fo:Enhance Display: Light
+fr:Enhance Display: Light
+fy-nl:Enhance Display: Light
+ga:Enhance Display: Light
+gl:Enhance Display: Light
+he:Enhance Display: Light
+hi:Enhance Display: Light
+hr:Enhance Display: Light
+hu:Enhance Display: Light
+id:Enhance Display: Light
+it:Enhance Display: Light
+ja:Enhance Display: Light
+jv:Enhance Display: Light
+ka:Enhance Display: Light
+kr:Enhance Display: Light
+ku:Enhance Display: Light
+kw:Enhance Display: Light
+lt:Enhance Display: Light
+lv:Enhance Display: Light
+mk:Enhance Display: Light
+ml:Enhance Display: Light
+mm:Enhance Display: Light
+my:Enhance Display: Light
+ne:Enhance Display: Light
+nl:Enhance Display: Light
+nn:Enhance Display: Light
+no:Enhance Display: Light
+pa:Enhance Display: Light
+pl:Enhance Display: Light
+pt:Enhance Display: Light
+ro:Enhance Display: Light
+ru:Enhance Display: Light
+si:Enhance Display: Light
+sk:Enhance Display: Light
+sl:Enhance Display: Light
+sn:Enhance Display: Light
+sp-rs:Enhance Display: Light
+sq:Enhance Display: Light
+sr-rs:Enhance Display: Light
+sv:Enhance Display: Light
+ta:Enhance Display: Light
+th:Enhance Display: Light
+tl:Enhance Display: Light
+tr:Enhance Display: Light
+tw:顯示增強：弱
+uk:Enhance Display: Light
+uz:Enhance Display: Light
+vn:Enhance Display: Light
+:Enhance Display: Standard
+af:Enhance Display: Standard
+am:Enhance Display: Standard
+ar:Enhance Display: Standard
+az:Enhance Display: Standard
+bg:Enhance Display: Standard
+bn:Enhance Display: Standard
+br:Enhance Display: Standard
+bs:Enhance Display: Standard
+by:Enhance Display: Standard
+ca:Enhance Display: Standard
+ca-xv:Enhance Display: Standard
+cn:显示增强：标准
+co:Enhance Display: Standard
+cy:Enhance Display: Standard
+cz:Enhance Display: Standard
+de:Enhance Display: Standard
+dk:Enhance Display: Standard
+el:Enhance Display: Standard
+es:Enhance Display: Standard
+et:Enhance Display: Standard
+eu:Enhance Display: Standard
+fa:Enhance Display: Standard
+fi:Enhance Display: Standard
+fo:Enhance Display: Standard
+fr:Enhance Display: Standard
+fy-nl:Enhance Display: Standard
+ga:Enhance Display: Standard
+gl:Enhance Display: Standard
+he:Enhance Display: Standard
+hi:Enhance Display: Standard
+hr:Enhance Display: Standard
+hu:Enhance Display: Standard
+id:Enhance Display: Standard
+it:Enhance Display: Standard
+ja:Enhance Display: Standard
+jv:Enhance Display: Standard
+ka:Enhance Display: Standard
+kr:Enhance Display: Standard
+ku:Enhance Display: Standard
+kw:Enhance Display: Standard
+lt:Enhance Display: Standard
+lv:Enhance Display: Standard
+mk:Enhance Display: Standard
+ml:Enhance Display: Standard
+mm:Enhance Display: Standard
+my:Enhance Display: Standard
+ne:Enhance Display: Standard
+nl:Enhance Display: Standard
+nn:Enhance Display: Standard
+no:Enhance Display: Standard
+pa:Enhance Display: Standard
+pl:Enhance Display: Standard
+pt:Enhance Display: Standard
+ro:Enhance Display: Standard
+ru:Enhance Display: Standard
+si:Enhance Display: Standard
+sk:Enhance Display: Standard
+sl:Enhance Display: Standard
+sn:Enhance Display: Standard
+sp-rs:Enhance Display: Standard
+sq:Enhance Display: Standard
+sr-rs:Enhance Display: Standard
+sv:Enhance Display: Standard
+ta:Enhance Display: Standard
+th:Enhance Display: Standard
+tl:Enhance Display: Standard
+tr:Enhance Display: Standard
+tw:顯示增強：標準
+uk:Enhance Display: Standard
+uz:Enhance Display: Standard
+vn:Enhance Display: Standard
+:Enhance Display: Strong
+af:Enhance Display: Strong
+am:Enhance Display: Strong
+ar:Enhance Display: Strong
+az:Enhance Display: Strong
+bg:Enhance Display: Strong
+bn:Enhance Display: Strong
+br:Enhance Display: Strong
+bs:Enhance Display: Strong
+by:Enhance Display: Strong
+ca:Enhance Display: Strong
+ca-xv:Enhance Display: Strong
+cn:显示增强：强
+co:Enhance Display: Strong
+cy:Enhance Display: Strong
+cz:Enhance Display: Strong
+de:Enhance Display: Strong
+dk:Enhance Display: Strong
+el:Enhance Display: Strong
+es:Enhance Display: Strong
+et:Enhance Display: Strong
+eu:Enhance Display: Strong
+fa:Enhance Display: Strong
+fi:Enhance Display: Strong
+fo:Enhance Display: Strong
+fr:Enhance Display: Strong
+fy-nl:Enhance Display: Strong
+ga:Enhance Display: Strong
+gl:Enhance Display: Strong
+he:Enhance Display: Strong
+hi:Enhance Display: Strong
+hr:Enhance Display: Strong
+hu:Enhance Display: Strong
+id:Enhance Display: Strong
+it:Enhance Display: Strong
+ja:Enhance Display: Strong
+jv:Enhance Display: Strong
+ka:Enhance Display: Strong
+kr:Enhance Display: Strong
+ku:Enhance Display: Strong
+kw:Enhance Display: Strong
+lt:Enhance Display: Strong
+lv:Enhance Display: Strong
+mk:Enhance Display: Strong
+ml:Enhance Display: Strong
+mm:Enhance Display: Strong
+my:Enhance Display: Strong
+ne:Enhance Display: Strong
+nl:Enhance Display: Strong
+nn:Enhance Display: Strong
+no:Enhance Display: Strong
+pa:Enhance Display: Strong
+pl:Enhance Display: Strong
+pt:Enhance Display: Strong
+ro:Enhance Display: Strong
+ru:Enhance Display: Strong
+si:Enhance Display: Strong
+sk:Enhance Display: Strong
+sl:Enhance Display: Strong
+sn:Enhance Display: Strong
+sp-rs:Enhance Display: Strong
+sq:Enhance Display: Strong
+sr-rs:Enhance Display: Strong
+sv:Enhance Display: Strong
+ta:Enhance Display: Strong
+th:Enhance Display: Strong
+tl:Enhance Display: Strong
+tr:Enhance Display: Strong
+tw:顯示增強：強
+uk:Enhance Display: Strong
+uz:Enhance Display: Strong
+vn:Enhance Display: Strong
+:Poly Line
+cn:折线
+tw:折線
+:Poly Line Annotation (Ctrl+click or double-click to lock)
+cn:折线批注（Ctrl+点击或双击锁定）
+tw:折線註解（Ctrl+點選或按兩下鎖定）

@@ -7,6 +7,7 @@
 #include "utils/BaseUtil.h"
 
 struct EpubParagraphLayout;
+enum class EbookTypographyKind;
 
 using Gdiplus::ARGB;
 using Gdiplus::Bitmap;
@@ -116,13 +117,15 @@ struct StyleRule {
     WCHAR* fontFamily = nullptr;
     float fontSize = -1;
     Unit fontSizeUnit = inherit;
+    int fontBold = -1;
+    int fontItalic = -1;
 
     StyleRule() = default;
 
     void Merge(StyleRule& source);
 
-    static StyleRule Parse(CssPullParser* parser);
-    static StyleRule Parse(const char* s, size_t len);
+    static StyleRule Parse(CssPullParser* parser, EbookTypographyKind kind, bool mobiReaderStyle);
+    static StyleRule Parse(const char* s, size_t len, EbookTypographyKind kind, bool mobiReaderStyle);
 };
 
 struct DrawStyle {
@@ -186,6 +189,8 @@ class HtmlFormatter {
     void HandleTagBr();
     void HandleTagP(HtmlToken* t, bool isDiv = false);
     virtual const EpubParagraphLayout* GetParagraphLayoutOverride(HtmlToken*, AlignAttr) { return nullptr; }
+    // 图注 sits under a centered illustration. Body indent would pin it to the left margin.
+    virtual bool IsFigureCaption(HtmlToken*) { return false; }
     const EpubParagraphLayout* paragraphLayoutOverride = nullptr;
     bool replaceLeadingParagraphWhitespace = false;
     bool paragraphHasContent = false;
@@ -220,7 +225,9 @@ class HtmlFormatter {
     bool FlushCurrLine(bool isParagraphBreak);
     void UpdateLinkBboxes(HtmlPage* page);
 
-    bool EmitImage(const ByteSlice* img, const SizeF* maxSize = nullptr, bool center = false);
+    // maxSize is a ceiling. allowEnlarge is only for a low-resolution cover thumbnail.
+    bool EmitImage(const ByteSlice* img, const SizeF* maxSize = nullptr, bool center = false,
+                   bool allowEnlarge = false);
     void EmitHr();
     void EmitTextRun(const char* s, const char* end, bool allowScriptSplit = true, bool trackSourcePos = true);
     void EmitMixedScriptTextRun(const char* s, const char* end);
@@ -261,6 +268,10 @@ class HtmlFormatter {
     float pageDx = 0;
     float pageDy = 0;
     float lineSpacing = 0;
+    float readerLineHeightEm = 0;
+    EbookTypographyKind readerTypographyKind;
+    bool cjkTypography = false;
+    bool mobiReaderStyle = false;
     float spaceDx = 0;
     Graphics* gfx = nullptr; // for measuring text
     AutoFreeWStr defaultFontName;
@@ -348,7 +359,8 @@ class HtmlFormatter {
 };
 
 void DrawHtmlPage(Graphics* g, mui::ITextRender* textDraw, Vec<DrawInstr>* drawInstructions, float offX, float offY,
-                  bool showBbox, Color textColor, bool* abortCookie = nullptr, Color linkColor = Color((ARGB)0));
+                  bool showBbox, Color textColor, bool* abortCookie = nullptr, Color linkColor = Color((ARGB)0),
+                  bool processDarkImages = false);
 
 mui::TextRenderMethod GetTextRenderMethod();
 void SetTextRenderMethod(mui::TextRenderMethod method);

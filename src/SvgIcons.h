@@ -87,6 +87,17 @@ enum class TbIcon {
     InsertPage,
     PdfSplitView,
     StackedSplitView,
+    AnnotPolyLine,
+    SelCopy,
+    SelTranslate,
+    SelSpeak,
+    SelHighlight,
+    SelUnderline,
+    SelSquiggly,
+    SelStrikeOut,
+    SelCover,
+    SelAi,
+    ThemeSun,
     kMax
 };
 

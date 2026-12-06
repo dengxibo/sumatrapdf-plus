@@ -165,6 +165,7 @@ MainWindow::~MainWindow() {
     ClearFindMatches(this);
 
     delete linkHandler;
+    delete pdfSplitDragFrame;
     delete buffer;
     delete tabSelectionHistory;
     DeleteVecMembers(staticLinks);
@@ -218,6 +219,9 @@ void ClearMouseState(MainWindow* win) {
         win->annotCreateToolCmd = 0;
         win->annotCreateToolLocked = false;
         win->annotCreateInkPoints.Reset();
+        win->annotCreatePolyPage = 0;
+        win->annotCreatePolyIgnoreUp = false;
+        win->annotCreatePolyRightClick = false;
         UpdateAnnotToolToolbarButtons(win);
     }
     win->ocrRegionPending = false;
@@ -227,6 +231,7 @@ void SetAnnotCreateTool(MainWindow* win, int cmdId) {
     if (!win) {
         return;
     }
+    int prevTool = win->annotCreateToolCmd;
     if (cmdId != 0) {
         if (WindowTab* tab = win->CurrentTab()) {
             ClearPdfAnnotationInteraction(tab);
@@ -250,6 +255,9 @@ void SetAnnotCreateTool(MainWindow* win, int cmdId) {
         win->annotCreateToolLocked = IsCtrlPressed() || doubleClick;
     }
     win->annotCreateInkPoints.Reset();
+    win->annotCreatePolyPage = 0;
+    win->annotCreatePolyIgnoreUp = false;
+    win->annotCreatePolyRightClick = false;
     if (win->mouseAction == MouseAction::CreatingAnnotation) {
         win->mouseAction = MouseAction::None;
         if (GetCapture() == win->hwndCanvas) {
@@ -257,6 +265,15 @@ void SetAnnotCreateTool(MainWindow* win, int cmdId) {
         }
     }
     UpdateAnnotToolToolbarButtons(win);
+    bool placeNow = win->annotCreateToolCmd == CmdCreateAnnotText || win->annotCreateToolCmd == CmdCreateAnnotStamp;
+    bool placeWas = prevTool == CmdCreateAnnotText || prevTool == CmdCreateAnnotStamp;
+    if (placeNow && win->hwndCanvas) {
+        win->dragPrevPos = HwndGetCursorPos(win->hwndCanvas);
+        ScheduleRepaint(win, 0);
+        SendMessageW(win->hwndCanvas, WM_SETCURSOR, (WPARAM)win->hwndCanvas, MAKELPARAM(HTCLIENT, 0));
+    } else if (placeWas) {
+        ScheduleRepaint(win, 0);
+    }
 }
 
 bool MainWindow::HasDocsLoaded() const {
@@ -367,9 +384,76 @@ ChmModel* MainWindow::AsChm() const {
     return ctrl->AsChm();
 }
 
+DoubleBuffer* ClonePaintFrame(HWND hwnd, DoubleBuffer* src) {
+    if (!hwnd || !src || !src->HasBitmap() || src->rect.IsEmpty()) {
+        return nullptr;
+    }
+    auto* copy = new DoubleBuffer(hwnd, Rect(0, 0, src->rect.dx, src->rect.dy));
+    if (!copy->HasBitmap()) {
+        delete copy;
+        return nullptr;
+    }
+    BitBlt(copy->GetDC(), 0, 0, src->rect.dx, src->rect.dy, src->GetDC(), 0, 0, SRCCOPY);
+    return copy;
+}
+
+void PaintSplitDragPreview(HDC hdc, DoubleBuffer* frame, Size dest) {
+    if (!hdc || dest.dx <= 0 || dest.dy <= 0) {
+        return;
+    }
+    // Fill and scale off screen, then copy once. Doing those steps on the
+    // window DC shows a blank frame between them.
+    HDC mem = CreateCompatibleDC(hdc);
+    if (!mem) {
+        return;
+    }
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, dest.dx, dest.dy);
+    if (!bmp) {
+        DeleteDC(mem);
+        return;
+    }
+    HGDIOBJ old = SelectObject(mem, bmp);
+    RECT client{0, 0, dest.dx, dest.dy};
+    ScopedGdiObj<HBRUSH> bg(CreateSolidBrush(ThemeMainWindowBackgroundColor()));
+    FillRect(mem, &client, bg);
+    if (frame && frame->HasBitmap() && frame->rect.dx > 0 && frame->rect.dy > 0) {
+        // Fit-width zoom follows the pane width. Scale both axes by that ratio so
+        // the page grows and shrinks instead of being pulled sideways.
+        int dw = dest.dx;
+        int dh = MulDiv(frame->rect.dy, dest.dx, frame->rect.dx);
+        SetStretchBltMode(mem, COLORONCOLOR);
+        StretchBlt(mem, 0, 0, dw, dh, frame->GetDC(), 0, 0, frame->rect.dx, frame->rect.dy, SRCCOPY);
+    }
+    BitBlt(hdc, 0, 0, dest.dx, dest.dy, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+void PaintSplitDragPreviewNow(HWND hwnd, DoubleBuffer* frame) {
+    if (!hwnd) {
+        return;
+    }
+    Rect rc = ClientRect(hwnd);
+    if (rc.IsEmpty()) {
+        return;
+    }
+    HDC hdc = GetDC(hwnd);
+    if (hdc) {
+        PaintSplitDragPreview(hdc, frame, rc.Size());
+        ReleaseDC(hwnd, hdc);
+    }
+    ValidateRect(hwnd, nullptr);
+}
+
 // Notify both display model and double-buffer (if they exist)
 // about a potential change of available canvas size
 void MainWindow::UpdateCanvasSize() {
+    // Divider drag paints a scaled copy of the current frame. Relayout here
+    // would restart fit-width on every pixel and fight that preview.
+    if (pdfSplitDividerDragging) {
+        return;
+    }
     Rect rc = ClientRect(hwndCanvas);
     if (buffer && canvasRc == rc) {
         // The find gutter changes the page width without resizing the canvas window.
@@ -408,6 +492,7 @@ void MainWindow::UpdateCanvasSize() {
             FillRect(bufDC, canvasRc, ThemeMainWindowBackgroundColor());
             if (oldBuffer && oldBuffer->HasBitmap() && !oldBuffer->rect.IsEmpty()) {
                 int dx = canvasRc.dx - oldBuffer->rect.dx;
+                // Sidebar drag: the canvas's right edge stays put.
                 int dstX = dx > 0 ? dx : 0;
                 int srcX = dx < 0 ? -dx : 0;
                 int w = std::min(canvasRc.dx - dstX, oldBuffer->rect.dx - srcX);
@@ -435,7 +520,7 @@ void MainWindow::UpdateCanvasSize() {
 
 Size MainWindow::GetViewPortSize() const {
     Size size = canvasRc.Size();
-    // Reserve a separate search overview gutter, including at fit-width zoom.
+    // Search hit marks are drawn inside the scrollbar, not in a page gutter.
     size.dx = std::max(0, size.dx - FindPositionGutterWidth(this));
     // can be empty transiently during RelayoutFrame / EndDeferWindowPos
 

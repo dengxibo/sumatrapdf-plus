@@ -208,6 +208,8 @@ void BuildViewDarkModeProfile(EngineBase* engine, DarkModeProfile* profile) {
 
     if (IsFixedPageMupdfEngine(engine) || IsFixedPageDjVuEngine(engine)) {
         ApplyDocumentColorModeToFixedPageProfile(engine, profile, GetPdfDocumentColorMode());
+    } else if (engine && engine->kind == kindEngineMobi && ReflowEbookUsesThemeBitmapRecolor()) {
+        profile->mode = PageColorMode::LegacyInvert;
     } else if (IsReflowableMupdfEbookEngine(engine)) {
         ApplyDocumentColorModeToReflowMupdfProfile(profile, GetPdfDocumentColorMode());
         if (EngineMupdfTxtUsesRenderPalette(engine) && ThemeUsesDarkChrome() &&

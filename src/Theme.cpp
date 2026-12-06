@@ -87,23 +87,6 @@ _TRN("Set theme 'Dark-Dracula'")
 _TRN("Set theme 'Dark-Black'")
 */
 
-static const char* SetThemeMenuLabel(int themeIdx) {
-    switch (themeIdx) {
-        case 0:
-            return _TRA("Set theme 'Light-Warm'");
-        case 1:
-            return _TRA("Set theme 'Light-White'");
-        case 2:
-            return _TRA("Set theme 'Dark-Dracula'");
-        case 3:
-            return _TRA("Set theme 'Dark-Black'");
-        case 4:
-            return _TRA("Set theme 'Custom Light'");
-        default:
-            return _TRA("Set theme 'Light-Warm'");
-    }
-}
-
 constexpr const char* kThemeLightWarm = "Light-Warm";
 constexpr const char* kThemeLightWhite = "Light-White";
 constexpr const char* kThemeDarkDracula = "Dark-Dracula";
@@ -113,6 +96,7 @@ static constexpr int kThemeIdxLightWhite = 1;
 static constexpr int kThemeIdxDarkDracula = 2;
 static constexpr int kThemeIdxDarkBlack = 3;
 static constexpr int kThemeIdxLightCustom = 4;
+static constexpr int kFirstImportedDarkTheme = kThemeIdxLightCustom + 1;
 static int GetResolvedThemeIndex();
 
 static COLORREF CustomLightTint(int amount, int neutral) {
@@ -275,6 +259,54 @@ static const char* themesTxt = R"(Themes [
         LinkColor = #315f9c
         ColorizeControls = true
     ]
+    [
+        Name = Dark from 3.5
+        TextColor = #bac9d0
+        BackgroundColor = #263238
+        ControlBackgroundColor = #263238
+        LinkColor = #8aa3b0
+        ColorizeControls = true
+    ]
+    [
+        Name = One Dark
+        TextColor = #abb2bf
+        BackgroundColor = #282c34
+        ControlBackgroundColor = #21252b
+        LinkColor = #61afef
+        ColorizeControls = true
+    ]
+    [
+        Name = Nord
+        TextColor = #d8dee9
+        BackgroundColor = #2e3440
+        ControlBackgroundColor = #3b4252
+        LinkColor = #88c0d0
+        ColorizeControls = true
+    ]
+    [
+        Name = GitHub Dark
+        TextColor = #e6edf3
+        BackgroundColor = #0d1117
+        ControlBackgroundColor = #161b22
+        LinkColor = #2f81f7
+        ColorizeControls = true
+    ]
+    [
+        Name = Tokyo Night
+        TextColor = #c0caf5
+        BackgroundColor = #1a1b26
+        ControlBackgroundColor = #16161e
+        LinkColor = #7aa2f7
+        ColorizeControls = true
+    ]
+    [
+        Name = Ayu
+        TextColor = #bfbdb6
+        BackgroundColor = #0b0e14
+        ControlBackgroundColor = #0d1017
+        LinkColor = #59c2ff
+        ColorizeControls = true
+    ]
 ]
 )";
 
@@ -292,12 +324,24 @@ static int gCurrThemeIndex = 0;
 static Theme* gCurrentTheme = nullptr;
 static Theme* gThemeLight = nullptr;
 static Theme* gThemeLightWhite = nullptr;
-static Theme* gThemeDark = nullptr;
 static Theme* gThemeBlack = nullptr;
 static Themes* gParsedThemes = nullptr;
 
 bool IsCurrentThemeDefault() {
     return gCurrThemeIndex == 0;
+}
+
+bool IsDarkThemeIndex(int index) {
+    return index == kThemeIdxDarkDracula || index == kThemeIdxDarkBlack || index >= kFirstImportedDarkTheme;
+}
+
+static int FindImportedDarkTheme(const char* name) {
+    for (int i = kFirstImportedDarkTheme; i < GetThemeCount(); i++) {
+        if (str::EqI(name, GetThemeName(i))) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 static int DarkThemeIndexFromPrefs() {
@@ -306,14 +350,18 @@ static int DarkThemeIndexFromPrefs() {
          str::EqI(gGlobalPrefs->lastDarkTheme, kThemeDarkBlack))) {
         return kThemeIdxDarkBlack;
     }
+    int index = gGlobalPrefs ? FindImportedDarkTheme(gGlobalPrefs->lastDarkTheme) : -1;
+    if (index >= 0) {
+        return index;
+    }
     return kThemeIdxDarkDracula;
 }
 
 static void UpdateLastDarkThemePref(int themeIdx) {
-    if (!gGlobalPrefs || (themeIdx != kThemeIdxDarkDracula && themeIdx != kThemeIdxDarkBlack)) {
+    if (!gGlobalPrefs || !IsDarkThemeIndex(themeIdx)) {
         return;
     }
-    const char* name = themeIdx == kThemeIdxDarkBlack ? kThemeDarkBlack : kThemeDarkDracula;
+    const char* name = GetThemeName(themeIdx);
     if (!str::EqI(gGlobalPrefs->lastDarkTheme, name)) {
         str::ReplaceWithCopy(&gGlobalPrefs->lastDarkTheme, name);
     }
@@ -372,8 +420,7 @@ static Theme* GetResolvedTheme() {
 }
 
 bool ThemeUsesDarkChrome() {
-    Theme* theme = GetResolvedTheme();
-    return theme && (theme == gThemeDark || theme == gThemeBlack);
+    return GetResolvedTheme() && IsDarkThemeIndex(GetResolvedThemeIndex());
 }
 
 bool ThemeUsesBlackChrome() {
@@ -445,7 +492,6 @@ void CreateThemeCommands() {
     InitAppMessageBoxTheme();
     gThemeLight = gThemes->At(kThemeIdxLightWarm);
     gThemeLightWhite = gThemes->At(kThemeIdxLightWhite);
-    gThemeDark = gThemes->At(kThemeIdxDarkDracula);
     gThemeBlack = gThemes->At(kThemeIdxDarkBlack);
 
     CustomCommand* cmd;
@@ -454,7 +500,7 @@ void CreateThemeCommands() {
         const char* themeName = theme->name;
         auto args = NewStringArg(kCmdArgTheme, themeName);
         cmd = CreateCustomCommand(themeName, CmdSetTheme, args);
-        cmd->name = str::Dup(SetThemeMenuLabel(i));
+        cmd->name = str::Dup(str::FormatTemp("Set theme '%s'", themeName));
         if (i == 0) {
             gFirstSetThemeCmdId = cmd->id;
         } else if (i == gThemeCount - 1) {
@@ -473,21 +519,6 @@ const char* GetThemeName(int index) {
         return nullptr;
     }
     return gThemes->At(index)->name;
-}
-
-void UpdateThemeCommandLabels() {
-    if (gFirstSetThemeCmdId <= 0 || gLastSetThemeCmdId < gFirstSetThemeCmdId) {
-        return;
-    }
-    for (int cmdId = gFirstSetThemeCmdId; cmdId <= gLastSetThemeCmdId; cmdId++) {
-        CustomCommand* cmd = FindCustomCommand(cmdId);
-        if (!cmd) {
-            continue;
-        }
-        int themeIdx = cmdId - gFirstSetThemeCmdId;
-        str::Free(cmd->name);
-        cmd->name = str::Dup(SetThemeMenuLabel(themeIdx));
-    }
 }
 
 // bumped whenever the resolved theme changes; see ThemeEpoch() in Theme.h
@@ -517,6 +548,21 @@ MenuThemeColors ThemeMenuColors() {
         return {RGB(23, 23, 23),    RGB(51, 51, 51),    RGB(242, 242, 242), RGB(184, 184, 184),
                 RGB(111, 111, 111), RGB(36, 36, 36),    RGB(44, 44, 44),    RGB(52, 52, 52),
                 RGB(48, 48, 48),    RGB(200, 200, 200), RGB(224, 224, 224)};
+    }
+    if (GetResolvedThemeIndex() >= kFirstImportedDarkTheme) {
+        COLORREF surface = ThemeWindowControlBackgroundColor();
+        COLORREF text = ThemeWindowTextColor();
+        return {surface,
+                AccentColor(surface, 32),
+                text,
+                AdjustLightness2(text, -30),
+                ThemeWindowTextDisabledColor(),
+                AccentColor(surface, 18),
+                AccentColor(surface, 30),
+                AccentColor(surface, 38),
+                AccentColor(surface, 26),
+                text,
+                ThemeWindowLinkColor()};
     }
     return {RGB(52, 55, 70),    RGB(66, 68, 80),    RGB(248, 248, 242), RGB(200, 202, 211),
             RGB(122, 128, 152), RGB(59, 62, 77),    RGB(68, 71, 90),    RGB(75, 78, 98),
@@ -562,7 +608,7 @@ void SetThemeByIndex(int themeIdx) {
         DarkMode::setBackgroundColor(ThemeWindowBackgroundColor());
         COLORREF chromeBg = ThemeChromeBackgroundColor();
         COLORREF ctrlBg =
-            GetResolvedThemeIndex() == kThemeIdxDarkDracula ? ThemeWindowControlBackgroundColor() : chromeBg;
+            ThemeUsesDarkChrome() && !ThemeUsesBlackChrome() ? ThemeWindowControlBackgroundColor() : chromeBg;
         DarkMode::setCtrlBackgroundColor(ctrlBg);
         COLORREF hotBg = AccentColor(ctrlBg, 20);
         COLORREF edgeCol = ThemeUsesDarkChrome() ? AccentColor(ThemeWindowLinkColor(), -20) : AccentColor(ctrlBg, 40);
@@ -631,6 +677,10 @@ static int GetThemeByName(const char* name) {
     if (!name) {
         return -1;
     }
+    int importedIndex = FindImportedDarkTheme(name);
+    if (importedIndex >= 0) {
+        return importedIndex;
+    }
     if (str::EqI(name, "Light-Custom")) {
         return kThemeIdxLightCustom;
     }
@@ -696,9 +746,6 @@ void SetCurrentThemeFromSettings() {
     MigrateThemePrefName(&gGlobalPrefs->lastDarkTheme);
     MigrateThemePrefName(&gGlobalPrefs->lastLightTheme);
     SetTheme(gGlobalPrefs->theme);
-    if (gCurrThemeIndex == kThemeIdxDarkDracula || gCurrThemeIndex == kThemeIdxDarkBlack) {
-        UpdateLastDarkThemePref(gCurrThemeIndex);
-    }
     if (gCurrThemeIndex == kThemeIdxLightWarm || gCurrThemeIndex == kThemeIdxLightWhite) {
         UpdateLastLightThemePref(gCurrThemeIndex);
     }
@@ -951,7 +998,7 @@ COLORREF ThemeWindowTextColor() {
 }
 
 COLORREF ThemeReadingTextColor() {
-    if (!ThemeUsesDarkChrome()) {
+    if (!ThemeUsesDarkChrome() || GetResolvedThemeIndex() >= kFirstImportedDarkTheme) {
         return ThemeWindowTextColor();
     }
     // Dark-Black uses a neutral gray-white (#ECECEC) to match the

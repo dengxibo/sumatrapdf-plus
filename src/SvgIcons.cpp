@@ -252,8 +252,8 @@ static const char* gIconChevronDown =
   <polyline points="6 9 12 15 18 9" />
 </svg>)";
 
-// original PDF colors: portrait page with text lines (matches layout icon style)
-static const char* gIconDocColorOriginal =
+// Document colors follow the theme: portrait page with text lines.
+static const char* gIconDocColorFollowTheme =
     R"DOCORIG(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <g transform="translate(12 12) scale(0.92) translate(-12 -12)">
@@ -273,6 +273,13 @@ static const char* gIconThemeMoon =
   </g>
 </svg>)MOON";
 
+static const char* gIconThemeSun =
+    R"SUN(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4" />
+</svg>)SUN";
+
 // magic wand: smart document color mode
 static const char* gIconDocColorAuto =
     R"DOCAUTO(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
@@ -289,32 +296,34 @@ static const char* gIconDocColorAuto =
   <path d="M19.2 15H20.8" />
 </svg>)DOCAUTO";
 
-// T-shirt (theme): match document colors to the current theme; stroke style after iconfont garment glyph
-static const char* gIconDocColorFollowTheme =
-    R"DOCFOLLOW(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+// Original document colors: broken chain.
+static const char* gIconDocColorOriginal =
+    R"DOCFOLLOW(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
-  <g transform="translate(12 12) scale(0.92) translate(-12 -12)">
-    <path d="M15 4l6 2v5h-3v8a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1v-8h-3v-5l6 -2" />
-    <path d="M10.5 6.5c.6 -.6 1.1 -.9 1.5 -.9s.9 .3 1.5 .9" />
+  <g transform="rotate(-34 12 12)">
+    <path d="M10 9H5.75a3 3 0 0 0 0 6H10M14 9h4.25a3 3 0 0 1 0 6H14" />
   </g>
+  <path d="M8 6.1 6.3 4.4M10.5 4.9 10 2.8M15.8 17.7l1.7 1.7m-4.1-.1v2.1" />
 </svg>)DOCFOLLOW";
 
 // Translate-style word lookup: corner swap arrows + Latin a + hiragana (Tabler language-hiragana, scaled)
 static const char* gIconDictionary =
     R"DICT(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
-  <path d="M9 4.5a4.5 4.5 0 0 0 -4.5 4.5" />
-  <path d="M4.5 9l1.25 0" />
-  <path d="M4.5 9l0 -1.25" />
-  <path d="M15 19.5a4.5 4.5 0 0 0 4.5 -4.5" />
-  <path d="M19.5 15l-1.25 0" />
-  <path d="M19.5 15l0 1.25" />
-  <path d="M4 19v-5a2 2 0 1 1 4 0v5" />
-  <path d="M4 16h4" />
-  <g transform="translate(9.5 0) scale(0.88)">
-    <path d="M4 5h7" />
-    <path d="M7 4c0 4.846 0 7 .5 8" />
-    <path d="M10 8.5c0 2.286 -2 4.5 -3.5 4.5s-2.5 -1.135 -2.5 -2c0 -2 1 -3 3 -3s5 .57 5 2.857c0 1.524 -.667 2.571 -2 3.143" />
+  <g transform="translate(12 12) scale(0.86) translate(-12 -12)" stroke-width="1.16">
+    <path d="M9 4.5a4.5 4.5 0 0 0 -4.5 4.5" />
+    <path d="M4.5 9l1.25 0" />
+    <path d="M4.5 9l0 -1.25" />
+    <path d="M15 19.5a4.5 4.5 0 0 0 4.5 -4.5" />
+    <path d="M19.5 15l-1.25 0" />
+    <path d="M19.5 15l0 1.25" />
+    <path d="M4 19v-5a2 2 0 1 1 4 0v5" />
+    <path d="M4 16h4" />
+    <g transform="translate(9.5 0) scale(0.88)">
+      <path d="M4 5h7" />
+      <path d="M7 4c0 4.846 0 7 .5 8" />
+      <path d="M10 8.5c0 2.286 -2 4.5 -3.5 4.5s-2.5 -1.135 -2.5 -2c0 -2 1 -3 3 -3s5 .57 5 2.857c0 1.524 -.667 2.571 -2 3.143" />
+    </g>
   </g>
 </svg>)DICT";
 
@@ -521,6 +530,12 @@ static const char* gIconAnnotLine =
   <line x1="5" y1="19" x2="19" y2="5" />
 </svg>)";
 
+static const char* gIconAnnotPolyLine =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <polyline points="4 17 9 8 14 15 20 6" />
+</svg>)";
+
 static const char* gIconAnnotInk =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
@@ -721,6 +736,99 @@ static const char* gIconLocateToc =
   <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
 </svg>)";
 
+// Upstream selection-toolbar glyphs (src/shared/SvgIcons.cpp). The full-canvas
+// rect keeps antialiased edges from blending against white.
+// Selection-toolbar glyphs share one ink box (about 4..20) and a 1px stroke.
+// Paths that fill more of the 24px grid are scaled down; the group's
+// stroke-width cancels that scale so the line weight stays the same.
+static const char* gIconSelCopy =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <path d="M16 8v-2a2 2 0 0 0 -2 -2h-8a2 2 0 0 0 -2 2v8a2 2 0 0 0 2 2h2" />
+  <rect x="8" y="8" width="12" height="12" rx="2" />
+</svg>)";
+
+static const char* gIconSelTranslate =
+    R"SEL(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <g transform="translate(12 12) scale(0.88) translate(-12 -11.5)" stroke-width="1.136">
+    <path d="M4 5h7" />
+    <path d="M9 3v2c0 4.418 -2.239 8 -5 8" />
+    <path d="M5 9c0 2.144 2.952 3.908 6.7 4" />
+    <path d="M12 20l4 -9l4 9" />
+    <path d="M19.1 18h-6.2" />
+  </g>
+</svg>)SEL";
+
+static const char* gIconSelSpeak =
+    R"SEL(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <g transform="translate(12 12) scale(0.9) translate(-12 -12)" stroke-width="1.111">
+    <path d="M15 8a5 5 0 0 1 0 8" />
+    <path d="M17.7 5a9 9 0 0 1 0 14" />
+    <path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5" />
+  </g>
+</svg>)SEL";
+
+static const char* gIconSelHighlight =
+    R"SEL(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <g transform="translate(12 12) scale(0.88) translate(-12 -12.5)" stroke-width="1.136">
+    <path d="M4 17l4 3l10 -12a2.8 2.8 0 0 0 -4 -4l-10 13" />
+    <path d="M12.5 6l4 3.5" />
+    <path d="M3 21h18" />
+  </g>
+</svg>)SEL";
+
+static const char* gIconSelUnderline =
+    R"SEL(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <g transform="translate(12 12) scale(0.86) translate(-12 -12.5)" stroke-width="1.163">
+    <path d="M6 4v7a6 6 0 0 0 12 0v-7" />
+    <path d="M4 21h16" />
+  </g>
+</svg>)SEL";
+
+static const char* gIconSelSquiggly =
+    R"SEL(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <g transform="translate(12 12) scale(0.8) translate(-12 -13)" stroke-width="1.25">
+    <path d="M6 3v7a6 6 0 0 0 12 0v-7" />
+    <path d="M3 20c1.5 -3 3 3 4.5 0s3 3 4.5 0s3 3 4.5 0s3 3 4.5 0" />
+  </g>
+</svg>)SEL";
+
+static const char* gIconSelStrikeOut =
+    R"SEL(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <g transform="translate(12 12) scale(1.08) translate(-12 -12)" stroke-width="0.926">
+    <path d="M16 6.5a5 3 0 0 0 -4 -1.5c-2.2 0 -4 1.1 -4 2.7c0 1.2 .9 2 2.8 2.6" />
+    <path d="M13 13.2c2 .5 3 1.3 3 2.7c0 1.8 -1.8 3.1 -4.2 3.1a6 4 0 0 1 -4.8 -2" />
+    <path d="M4 12h16" />
+  </g>
+</svg>)SEL";
+
+static const char* gIconSelCover =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <path d="M4.5 4.5h15" />
+  <rect x="4" y="8" width="16" height="8" rx="1.6" />
+  <path d="M4.5 19.5h15" />
+</svg>)";
+
+// Stroke robot, same weight as the other selection icons. The sidebar keeps
+// the filled glyph.
+static const char* gIconSelAi =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <path d="M12 4v2.6" />
+  <path d="M10.2 4h3.6" />
+  <rect x="4.2" y="7" width="15.6" height="12.2" rx="3.2" />
+  <circle cx="8.8" cy="12.4" r="1.15" fill="currentColor" stroke="none" />
+  <circle cx="15.2" cy="12.4" r="1.15" fill="currentColor" stroke="none" />
+  <path d="M8.6 16.4c1.3 1.1 5.5 1.1 6.8 0" />
+</svg>)";
+
 static const char* gIcons[] = {
     gIconFileOpen,
     gIconPrint,
@@ -802,6 +910,17 @@ static const char* gIcons[] = {
     gIconInsertPage,
     gIconPdfSplitView,
     gIconStackedSplitView,
+    gIconAnnotPolyLine,
+    gIconSelCopy,
+    gIconSelTranslate,
+    gIconSelSpeak,
+    gIconSelHighlight,
+    gIconSelUnderline,
+    gIconSelSquiggly,
+    gIconSelStrikeOut,
+    gIconSelCover,
+    gIconSelAi,
+    gIconThemeSun,
 };
 // clang-format on
 

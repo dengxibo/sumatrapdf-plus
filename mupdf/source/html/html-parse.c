@@ -1845,6 +1845,7 @@ static void capture_printed_toc(fz_context *ctx, fz_html *html, fz_xml *nav)
 
 	if (!html || !nav)
 		return;
+	cap = html->printed_toc_n;
 	for (a = fz_xml_down(nav); a; a = fz_xml_next(a))
 	{
 		const char *href, *lvl;
@@ -1946,6 +1947,12 @@ static void gen2_tag(fz_context *ctx, struct genstate *g, fz_html_box *root_box,
 		if (early_id && !strcmp(early_id, "sumatra-printed-toc"))
 		{
 			capture_printed_toc(ctx, g->html, node);
+			goto end;
+		}
+		if (early_id && !strcmp(early_id, "sumatra-txt-toc"))
+		{
+			capture_printed_toc(ctx, g->html, node);
+			g->html->generated_txt_toc = 1;
 			goto end;
 		}
 	}
@@ -3000,6 +3007,7 @@ fz_parse_html(fz_context *ctx,
 	html->printed_toc_uri = NULL;
 	html->printed_toc_level = NULL;
 	html->printed_toc_n = 0;
+	html->generated_txt_toc = 0;
 	html->id_tab = NULL;
 	html->id_tab_cap = 0;
 	html->id_tab_b = -1;

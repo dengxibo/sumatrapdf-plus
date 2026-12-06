@@ -348,6 +348,7 @@ void RenderCache::ClearFilteredBitmaps() {
         e->filterBrightness = INT_MIN;
         e->filterContrast = INT_MIN;
         e->filterSharpness = INT_MIN;
+        e->filterStrength = -1;
         e->filterVersion = 0;
     }
 }
@@ -1283,7 +1284,7 @@ int RenderCache::PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, T
     if (filter.IsActive() && renderedBmp) {
         bool needRebuild = !entry->filteredBitmap || entry->filterMode != (int)filter.mode ||
                            entry->filterBrightness != filter.brightness || entry->filterContrast != filter.contrast ||
-                           entry->filterSharpness != filter.sharpness ||
+                           entry->filterSharpness != filter.sharpness || entry->filterStrength != filter.strength ||
                            entry->filterVersion != kDocumentEnhancerVersion;
         if (needRebuild) {
             delete entry->filteredBitmap;
@@ -1292,6 +1293,7 @@ int RenderCache::PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, T
             entry->filterBrightness = filter.brightness;
             entry->filterContrast = filter.contrast;
             entry->filterSharpness = filter.sharpness;
+            entry->filterStrength = filter.strength;
             entry->filterVersion = kDocumentEnhancerVersion;
             // PDF/XPS: theme tint after the original page has been enhanced.
             // Native-text books are already themed in the source tile.

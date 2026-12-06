@@ -23,6 +23,8 @@ EbookAnnotation* EbookAnnotationsCreateDragShape(WindowTab* tab, DisplayModel* d
                                                  AnnotationType type);
 EbookAnnotation* EbookAnnotationsCreateInkStroke(WindowTab* tab, DisplayModel* dm, int pageNo, PointF* points,
                                                  int nPoints, COLORREF color);
+EbookAnnotation* EbookAnnotationsCreatePolyLine(WindowTab* tab, DisplayModel* dm, int pageNo, PointF* points,
+                                                int nPoints, COLORREF color);
 // One annotation, several strokes. counts[i] is the point count of stroke i.
 EbookAnnotation* EbookAnnotationsCreateInkStrokes(WindowTab* tab, DisplayModel* dm, int pageNo, PointF* points,
                                                   const int* counts, int nStrokes, COLORREF color, int borderWidth);
@@ -45,6 +47,8 @@ bool EbookAnnotationsSaveCopy(WindowTab* tab, HWND parent);
 bool EbookAnnotationsLastSaveFailed(WindowTab* tab);
 bool EbookAnnotationsRetrySave(WindowTab* tab);
 bool EbookAnnotationsHasUnsavedChanges(WindowTab* tab);
+// PDF engine changes or an unsaved ebook sidecar.
+bool TabHasUnsavedAnnotations(WindowTab* tab);
 const char* EbookAnnotationGetText(EbookAnnotation* annotation);
 TempStr EbookAnnotationExcerptTemp(WindowTab* tab, EbookAnnotation* annotation);
 const char* EbookAnnotationGetNote(EbookAnnotation* annotation);
@@ -54,6 +58,8 @@ time_t EbookAnnotationGetCreated(EbookAnnotation* annotation);
 time_t EbookAnnotationGetModified(EbookAnnotation* annotation);
 COLORREF GetDefaultEbookPointAnnotationColor(AnnotationType type);
 COLORREF EbookAnnotationGetColor(EbookAnnotation* annotation);
+bool EbookAnnotationTextPlateTransparent(EbookAnnotation* annotation);
+bool EbookAnnotationSetTextPlate(WindowTab* tab, EbookAnnotation* annotation, bool transparent, COLORREF color);
 int EbookAnnotationGetOpacity(EbookAnnotation* annotation);
 bool IsEbookRectangleOutline(EbookAnnotation* annotation);
 bool EbookAnnotationSetNote(WindowTab* tab, EbookAnnotation* annotation, const char* note);
@@ -88,7 +94,13 @@ int EbookAnnotationGetPageNo(WindowTab* tab, EbookAnnotation* annotation);
 void RememberEbookDrawStyle(EbookAnnotation* annotation);
 void AdoptEbookDrawStyle(EbookAnnotation* annotation);
 bool EbookAnnotationsExportNotes(WindowTab* tab, HWND hwndParent);
+// Owned JSON for the annotation exchange file. nullptr when there is nothing to export.
+char* EbookAnnotationsBuildExchange(WindowTab* tab);
+// Added count. -1 if the JSON cannot be read, -2 if it belongs to a PDF.
+int EbookAnnotationsMergeExchange(WindowTab* tab, const char* json, int* skippedOut);
 void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pageNo);
+// Text-note or rubber-stamp art in screen pixels, for the click-to-place cursor.
+void PaintEbookPlaceIcon(WindowTab* tab, HDC hdc, Rect screen, AnnotationType type, COLORREF color, const char* icon);
 void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORREF color, Vec<Rect>& screenRects,
                             int opacity = 100, bool underlineBelowText = false);
 // Drop cached page/anchor maps after reflow or theme changes.

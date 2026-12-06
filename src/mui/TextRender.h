@@ -6,6 +6,7 @@ enum class TextRenderMethod {
     GdiplusQuick, // uses MeasureTextQuick
     Gdi,
     Hdc,
+    GdiplusTypographic,
     // TODO: implement TextRenderDirectDraw
     // TextRenderDirectDraw
 };
@@ -128,6 +129,8 @@ class TextRenderGdiplus : public ITextRender {
 
     void Draw(const char* s, size_t sLen, RectF bb, bool isRtl) override;
     void Draw(const WCHAR* s, size_t sLen, RectF bb, bool isRtl) override;
+
+    bool MeasureTypographicCharRelX(const WCHAR* s, int len, float width, float* rel);
 
     // Draw each glyph at its layout-time x (bb.x + rel[k]) so on-screen glyph
     // positions exactly match hit-test / highlight coordinates.

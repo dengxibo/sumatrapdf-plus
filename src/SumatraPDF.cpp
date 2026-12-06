@@ -1022,9 +1022,17 @@ static void UpdateSidebarDisplayState(WindowTab* tab, FileState* fs) {
     fs->showToc = tab->showToc;
     fs->sidebarVisibilityManual = tab->sidebarVisibilityManual;
     str::ReplaceWithCopy(&fs->sidebarView, SidebarViewToStr((SidebarView)tab->sidebarView));
-    if (win->tocLoaded && tab == win->CurrentTab()) {
-        TocTree* tocTree = tab->ctrl->GetToc();
-        UpdateTocExpansionState(tab->tocState, win->tocTreeView, tocTree);
+    if (win->tocLoaded && tab == win->CurrentTab() && tab->currToc) {
+        // Do not call GetToc() here. A stale MuPDF tree is deleted by that
+        // call while currToc and the sidebar still point at it.
+        TocTree* tocTree = tab->currToc;
+        EngineBase* engine = tab->GetEngine();
+        if (engine && engine->kind == kindEngineMupdf && tocTree != engine->PeekCachedToc()) {
+            tocTree = nullptr;
+        }
+        if (tocTree) {
+            UpdateTocExpansionState(tab->tocState, win->tocTreeView, tocTree);
+        }
     }
     *fs->tocState = tab->tocState;
 }
@@ -1048,6 +1056,7 @@ void UpdateTabFileDisplayStateForTab(WindowTab* tab) {
     fs->displayFilterBrightness = tab->displayFilterBrightness;
     fs->displayFilterContrast = tab->displayFilterContrast;
     fs->displayFilterSharpness = tab->displayFilterSharpness;
+    fs->displayFilterStrength = tab->displayFilterStrength;
     fs->autoOcrOn = tab->autoOcrOn;
 }
 
@@ -3260,6 +3269,7 @@ void ReloadDocument(MainWindow* win, bool autoRefresh) {
     fs->displayFilterBrightness = tab->displayFilterBrightness;
     fs->displayFilterContrast = tab->displayFilterContrast;
     fs->displayFilterSharpness = tab->displayFilterSharpness;
+    fs->displayFilterStrength = tab->displayFilterStrength;
 
     LoadArgs args(tab->filePath, win);
     args.showWin = true;
@@ -4295,6 +4305,7 @@ void UpdateAfterThemeChange() {
         0);
     RefreshAllAppDialogsTheme();
     RefreshWordLookupTheme();
+    RefreshSelectionToolbarTheme();
     // Prepare the translation / Ask AI popup while the frame is still frozen,
     // but do not paint it yet. Its controls update together with the frame below.
     RefreshInlineTranslatePopupTheme();
@@ -4666,8 +4677,14 @@ static void ConsumeLoadTabState(WindowTab* currTab, LoadArgs* args) {
 MainWindow* LoadDocumentFinish(LoadArgs* args) {
     MainWindow* win = args->win;
     const char* fullPath = args->FilePath();
+    // Only the tab this load is finishing. Clearing whichever tab is current
+    // dropped asyncLoadPending on a book that was still opening, and the next
+    // tab switch started a second load that reported 载入错误.
     if (win && win->CurrentTab()) {
-        win->CurrentTab()->asyncLoadPending = false;
+        WindowTab* curr = win->CurrentTab();
+        if (curr && (str::IsEmpty(curr->filePath) || str::EqI(curr->filePath, fullPath))) {
+            curr->asyncLoadPending = false;
+        }
     }
 
     WindowTab* reloadTab = win ? win->CurrentTab() : nullptr;
@@ -5210,9 +5227,20 @@ static void LoadDocumentAsyncFinish(LoadDocumentAsyncData* d) {
         d->engine = nullptr;
     }
     if (!args->ctrl) {
+        // Early display can attach the book and drop this task's engine pointer
+        // before we get here. That open succeeded.
+        if (InterlockedCompareExchange(&d->displayedOnUI, 0, 0) != 0) {
+            ReleaseAsyncLoad(d);
+            return;
+        }
         WindowTab* failTab = d->targetTab;
         if (!failTab || !IsWindowTabValid(failTab)) {
             failTab = win->CurrentTab();
+        }
+        if (failTab && failTab->ctrl && path && str::EqI(failTab->filePath, path)) {
+            failTab->asyncLoadPending = false;
+            ReleaseAsyncLoad(d);
+            return;
         }
         if (failTab) {
             failTab->asyncLoadPending = false;
@@ -5920,6 +5948,10 @@ void RefreshAnnotationOverlay(MainWindow* win) {
     }
     InvalidateRect(win->hwndCanvas, nullptr, FALSE);
     UpdateWindow(win->hwndCanvas);
+    if (win->hwndPdfSplit && IsWindowVisible(win->hwndPdfSplit)) {
+        InvalidateRect(win->hwndPdfSplit, nullptr, FALSE);
+        UpdateWindow(win->hwndPdfSplit);
+    }
 }
 
 void MainWindowRerender(MainWindow* win, bool includeNonClientArea) {
@@ -5951,6 +5983,7 @@ static bool AnnotationWantsPendingOverlay(Annotation* annot) {
     }
     switch (annot->type) {
         case AnnotationType::Ink:
+        case AnnotationType::PolyLine:
         case AnnotationType::Line:
         case AnnotationType::Square:
         case AnnotationType::Circle:
@@ -5965,9 +5998,10 @@ static bool AnnotationWantsPendingOverlay(Annotation* annot) {
 static void CachePendingAnnotationPreview(WindowTab* tab, WindowTab::PdfMarkupOverlayAnnot& entry) {
     DisplayModel* dm = tab->AsFixed();
     AnnotationType type = entry.annot->type;
-    if (!dm || (type != AnnotationType::Stamp && type != AnnotationType::Line && type != AnnotationType::Ink &&
-                type != AnnotationType::Square && type != AnnotationType::Circle && type != AnnotationType::Underline &&
-                type != AnnotationType::Squiggly && type != AnnotationType::StrikeOut)) {
+    if (!dm ||
+        (type != AnnotationType::Stamp && type != AnnotationType::Line && type != AnnotationType::Ink &&
+         type != AnnotationType::PolyLine && type != AnnotationType::Square && type != AnnotationType::Circle &&
+         type != AnnotationType::Underline && type != AnnotationType::Squiggly && type != AnnotationType::StrikeOut)) {
         return;
     }
     entry.appearanceZoom = dm->GetZoomSafe(entry.pageNo);
@@ -9138,11 +9172,14 @@ struct PdfSplitView final : DocControllerCallback {
     HWND chmHost = nullptr;
     DoubleBuffer* paintBuffer = nullptr;
     DoubleBuffer* lastCompleteFrame = nullptr;
+    DoubleBuffer* dragScaleFrame = nullptr;
+    bool settlePreview = false;
     OverlayScrollbar* vertical = nullptr;
     OverlayScrollbar* horizontal = nullptr;
     int wheelDelta = 0;
     int firstPaneShare = 500;
     int pendingFirstPaneShare = 500;
+    int dragFirstPanePx = -1;
     int dividerGrabOffset = 0;
     float previousPresetZoom = kInvalidZoom;
     DisplayMode previousPresetMode = DisplayMode::Automatic;
@@ -9494,11 +9531,42 @@ static void TrackSplitDivider(PdfSplitView* split, int clientOffset) {
     int minimum = DpiScale(split->hwnd, 160);
     if (width < minimum * 2) return;
     int leftWidth = limitValue(passive.x + clientOffset - split->dividerGrabOffset - left.x, minimum, width - minimum);
+    // Keep the pixel width. Routing it back through the 0..1000 share rounds
+    // by a pixel and the two panes bounce.
+    split->dragFirstPanePx = leftWidth;
     split->pendingFirstPaneShare = MulDiv(leftWidth, 1000, width);
 }
 
+static void DrawSplitDividerLine(PdfSplitView* split) {
+    Rect screen = ClientRect(split->hwnd);
+    if (screen.IsEmpty()) {
+        return;
+    }
+    HDC hdc = GetDC(split->hwnd);
+    if (!hdc) {
+        return;
+    }
+    RECT divider = ToRECT(screen);
+    if (split->stacked) {
+        if (split->primaryInSecondPane) {
+            divider.top = divider.bottom - 1;
+        } else {
+            divider.bottom = 1;
+        }
+    } else if (split->primaryInSecondPane) {
+        divider.left = divider.right - 1;
+    } else {
+        divider.right = 1;
+    }
+    ScopedGdiObj<HBRUSH> line(CreateSolidBrush(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal)));
+    FillRect(hdc, &divider, line);
+    ReleaseDC(split->hwnd, hdc);
+}
+
 static void ResizeSplitPanesDuringDrag(PdfSplitView* split) {
-    if (split->firstPaneShare == split->pendingFirstPaneShare) return;
+    if (split->dragFirstPanePx < 0) {
+        return;
+    }
     auto* win = split->owner;
     Rect passive = split->AlongAxis(WindowRect(split->hwnd));
     Rect active = split->AlongAxis(WindowRect(win->hwndCanvas));
@@ -9507,8 +9575,11 @@ static void ResizeSplitPanesDuringDrag(PdfSplitView* split) {
     int width = right.Right() - left.x;
     int minimum = DpiScale(split->hwnd, 160);
     if (width < minimum * 2) return;
+    int leftWidth = limitValue(split->dragFirstPanePx, minimum, width - minimum);
     split->firstPaneShare = split->pendingFirstPaneShare;
-    int leftWidth = limitValue(MulDiv(width, split->firstPaneShare, 1000), minimum, width - minimum);
+    if (left.dx == leftWidth) {
+        return;
+    }
     Rect first = split->AlongAxis({left.x, left.y, leftWidth, left.dy});
     Rect second = split->AlongAxis({left.x + leftWidth, left.y, width - leftWidth, right.dy});
     POINT firstOrigin{first.x, first.y};
@@ -9518,10 +9589,33 @@ static void ResizeSplitPanesDuringDrag(PdfSplitView* split) {
     DeferWinPosHelper resize;
     HWND leftHwnd = split->primaryInSecondPane ? split->hwnd : win->hwndCanvas;
     HWND rightHwnd = split->primaryInSecondPane ? win->hwndCanvas : split->hwnd;
-    resize.MoveWindow(leftHwnd, firstOrigin.x, firstOrigin.y, first.dx, first.dy, TRUE, 0);
-    resize.MoveWindow(rightHwnd, secondOrigin.x, secondOrigin.y, second.dx, second.dy, TRUE, 0);
+    // Don't let Windows copy the old pixels into the new size. That blit is
+    // the bright empty frame between scaled paints.
+    resize.MoveWindow(leftHwnd, firstOrigin.x, firstOrigin.y, first.dx, first.dy, FALSE, SWP_NOCOPYBITS);
+    resize.MoveWindow(rightHwnd, secondOrigin.x, secondOrigin.y, second.dx, second.dy, FALSE, SWP_NOCOPYBITS);
     resize.End();
+    // Standard scrollbars are child windows. The pane's left edge moves with
+    // the divider, so a bar left at its old client position slides into the page.
     UpdateOverlayScrollbarPositions(win);
+    OverlayScrollbarUpdatePos(split->vertical);
+    OverlayScrollbarUpdatePos(split->horizontal);
+    if (split->stacked) {
+        // Top/bottom keeps the same width, so the frozen width-scaled frame never
+        // changes and the page waits for mouse-up. Lay the new height out now.
+        if (win->hwndCanvas) {
+            UpdateWindow(win->hwndCanvas);
+        }
+        UpdateWindow(split->hwnd);
+        DrawSplitDividerLine(split);
+        return;
+    }
+    // Scrollbar moves can invalidate the pane after WM_SIZE already painted.
+    // Paint again so that invalidate is not left to show a blank frame.
+    if (win->hwndCanvas) {
+        PaintSplitDragPreviewNow(win->hwndCanvas, win->pdfSplitDragFrame);
+    }
+    PaintSplitDragPreviewNow(split->hwnd, split->dragScaleFrame);
+    DrawSplitDividerLine(split);
 }
 
 static bool IsSplitDividerHit(const PdfSplitView* split, int x) {
@@ -9552,6 +9646,7 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             OverlayScrollbarDestroy(split->horizontal);
             delete split->paintBuffer;
             delete split->lastCompleteFrame;
+            delete split->dragScaleFrame;
             delete dm;
             delete split->chm;
             delete split;
@@ -9560,6 +9655,19 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return 1;
         case WM_SIZE: {
             Size size = ClientRect(hwnd).Size();
+            if (split->draggingDivider && !split->stacked) {
+                // Zoom the frozen frame in paint. Relayout here starts a new
+                // fit-width render that lands a moment later and the page jumps.
+                // Pin the bars before that paint, or the child scrollbar keeps
+                // the previous width and rides in with the divider.
+                // Top/bottom falls through and lays out at the new height, same
+                // as the page does after the button is released.
+                OverlayScrollbarUpdatePos(split->vertical);
+                OverlayScrollbarUpdatePos(split->horizontal);
+                PaintSplitDragPreviewNow(hwnd, split->dragScaleFrame);
+                DrawSplitDividerLine(split);
+                return 0;
+            }
             if (split->chmHost) {
                 Rect host = split->ChmHostRect(size);
                 MoveWindow(split->chmHost, host.x, host.y, host.dx, host.dy, TRUE);
@@ -9583,6 +9691,26 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_LBUTTONDOWN:
             if (IsSplitDividerHit(split, split->Axis({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}))) {
                 split->draggingDivider = true;
+                split->settlePreview = false;
+                split->dragFirstPanePx = -1;
+                delete split->dragScaleFrame;
+                split->dragScaleFrame = nullptr;
+                // Left/right scales a frozen frame because fit-width zoom changes
+                // with every pixel. Top/bottom keeps that width, so it lays out live.
+                if (!split->stacked) {
+                    split->dragScaleFrame =
+                        ClonePaintFrame(hwnd, split->lastCompleteFrame ? split->lastCompleteFrame : split->paintBuffer);
+                }
+                if (split->owner) {
+                    split->owner->pdfSplitDividerDragging = !split->stacked;
+                    split->owner->pdfSplitSettlePaint = false;
+                    delete split->owner->pdfSplitDragFrame;
+                    split->owner->pdfSplitDragFrame = nullptr;
+                    if (!split->stacked) {
+                        split->owner->pdfSplitDragFrame =
+                            ClonePaintFrame(split->owner->hwndCanvas, split->owner->buffer);
+                    }
+                }
                 int boundary = split->primaryInSecondPane ? split->Extent(ClientRect(hwnd).Size()) : 0;
                 split->dividerGrabOffset = split->Axis({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}) - boundary;
                 split->pendingFirstPaneShare = split->firstPaneShare;
@@ -9637,7 +9765,39 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return 0;
         case WM_CAPTURECHANGED:
             KillTimer(hwnd, kSplitDividerTimer);
-            split->draggingDivider = false;
+            if (split->draggingDivider) {
+                split->draggingDivider = false;
+                split->dragFirstPanePx = -1;
+                // Keep the scaled frames until a paint covers the whole pane.
+                // Deleting them first lets a page-sized update leave the preview beside the new page.
+                split->settlePreview = split->dragScaleFrame != nullptr;
+                if (split->owner) {
+                    split->owner->pdfSplitDividerDragging = false;
+                    split->owner->pdfSplitSettlePaint = split->owner->pdfSplitDragFrame != nullptr;
+                }
+                // The drag preview was a scaled copy of the starting frame.
+                // Fit both panes once, at the width where the divider stopped.
+                if (dm && ClientRect(hwnd).dx > 0 && ClientRect(hwnd).dy > 0) {
+                    dm->SetViewPortSize(ClientRect(hwnd).Size());
+                }
+                if (split->chmHost) {
+                    Rect host = split->ChmHostRect(ClientRect(hwnd).Size());
+                    MoveWindow(split->chmHost, host.x, host.y, host.dx, host.dy, TRUE);
+                }
+                split->Repaint();
+                if (split->owner && split->owner->IsDocLoaded()) {
+                    split->owner->UpdateCanvasSize();
+                    ScheduleRepaint(split->owner, 0);
+                }
+                // Paint now, and cover the whole client. A later page-only update
+                // would leave the drag image in the margin.
+                InvalidateRect(hwnd, nullptr, FALSE);
+                UpdateWindow(hwnd);
+                if (split->owner && split->owner->hwndCanvas) {
+                    InvalidateRect(split->owner->hwndCanvas, nullptr, FALSE);
+                    UpdateWindow(split->owner->hwndCanvas);
+                }
+            }
             return 0;
         case WM_MOUSEWHEEL:
             if (split->chm) {
@@ -9721,6 +9881,25 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 EndPaint(hwnd, &ps);
                 return 0;
             }
+            if (split->draggingDivider && !split->stacked && !split->chm) {
+                PaintSplitDragPreview(target, split->dragScaleFrame, screen.Size());
+                RECT divider = ToRECT(screen);
+                if (split->stacked) {
+                    if (split->primaryInSecondPane) {
+                        divider.top = divider.bottom - 1;
+                    } else {
+                        divider.bottom = 1;
+                    }
+                } else if (split->primaryInSecondPane) {
+                    divider.left = divider.right - 1;
+                } else {
+                    divider.right = 1;
+                }
+                ScopedGdiObj<HBRUSH> line(CreateSolidBrush(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal)));
+                FillRect(target, &divider, line);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
             if (!split->chm && (!split->paintBuffer || split->paintBuffer->rect != screen)) {
                 delete split->paintBuffer;
                 split->paintBuffer = new DoubleBuffer(hwnd, screen);
@@ -9730,7 +9909,7 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             RECT client = ToRECT(screen);
             ScopedGdiObj<HBRUSH> bg(CreateSolidBrush(ThemeMainWindowBackgroundColor()));
             FillRect(dc, &client, bg);
-            bool complete = dm != nullptr;
+            bool complete = true;
             bool drewPage = false;
             if (dm) {
                 COLORREF pageBg;
@@ -9744,21 +9923,52 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     RECT rect = ToRECT(bounds);
                     FillRect(dc, &rect, paper);
                     bool stale = false;
-                    if (gRenderCache->Paint(dc, bounds, dm, page, info, &stale) != 0) complete = false;
+                    if (gRenderCache->Paint(dc, bounds, dm, page, info, &stale) != 0) {
+                        complete = false;
+                    } else {
+                        // Ebook marks are painted on top of the page. PDF marks are already in the tile.
+                        WindowTab* tab = split->tab ? split->tab : split->owner->CurrentTab();
+                        EbookAnnotationsPaintPage(tab, dc, dm, page);
+                    }
                 }
             }
             if (buffer && buffer->HasBitmap()) {
                 DoubleBuffer* previous = split->lastCompleteFrame;
-                if (!complete && previous && (split->draggingDivider || previous->rect != screen)) {
-                    // Keep the previous page image visible while resized tiles are pending.
-                    StretchBlt(target, 0, 0, screen.dx, screen.dy, previous->GetDC(), 0, 0, previous->rect.dx,
-                               previous->rect.dy, SRCCOPY);
-                } else {
-                    buffer->Flush(target, &ps.rcPaint);
-                    if (complete && drewPage) {
-                        split->lastCompleteFrame = buffer;
-                        split->paintBuffer = previous;
+                // Tiles are not ready. Keep the same width-scaled frame the drag just showed,
+                // on the whole pane. Stretching the old frame to fill the window, then painting
+                // only the new page, leaves that stretch behind as a ghost.
+                bool holdPreview = split->settlePreview && split->dragScaleFrame && dm && !complete;
+                if (holdPreview) {
+                    HDC raw = GetDC(hwnd);
+                    if (raw) {
+                        PaintSplitDragPreview(raw, split->dragScaleFrame, screen.Size());
+                        ReleaseDC(hwnd, raw);
                     }
+                    DrawSplitDividerLine(split);
+                    EndPaint(hwnd, &ps);
+                    return 0;
+                }
+                HDC present = target;
+                HDC raw = nullptr;
+                if (split->settlePreview) {
+                    // BeginPaint is clipped to the update region. The drag image sits outside it.
+                    raw = GetDC(hwnd);
+                    if (raw) {
+                        present = raw;
+                    }
+                }
+                buffer->Flush(present, split->settlePreview ? nullptr : &ps.rcPaint);
+                if (raw) {
+                    ReleaseDC(hwnd, raw);
+                }
+                if (complete && drewPage) {
+                    split->lastCompleteFrame = buffer;
+                    split->paintBuffer = previous;
+                }
+                if (split->settlePreview) {
+                    split->settlePreview = false;
+                    delete split->dragScaleFrame;
+                    split->dragScaleFrame = nullptr;
                 }
             }
             RECT divider = client;
@@ -10401,7 +10611,6 @@ void SetCurrentLanguageAndRefreshUI(const char* langCode) {
         return;
     }
     SetCurrentLang(langCode);
-    UpdateThemeCommandLabels();
 
     for (MainWindow* win : gWindows) {
         RebuildMenuBarForWindow(win);
@@ -11384,7 +11593,7 @@ static WCHAR SingleCharLowerW(WCHAR c) {
 }
 
 static void OnFrameKeyEsc(MainWindow* win) {
-    if (AbortFinding(win, true)) {
+    if (DismissFindResults(win) || AbortFinding(win, true)) {
         return;
     }
     if (RemoveNotificationsForGroup(win->hwndCanvas, kNotifPersistentWarning)) {
@@ -12267,7 +12476,14 @@ static void DeferredLoadTocTree(MainWindow* win) {
         UpdateWindow(win->hwndCanvas);
     }
     WindowTab* tab = win->CurrentTab();
-    if (tab && tab->currToc && tab->ctrl && tab->ctrl->GetToc() == tab->currToc) {
+    EngineBase* engine = tab ? tab->GetEngine() : nullptr;
+    TocTree* cached = engine ? engine->PeekCachedToc() : nullptr;
+    // GetToc() on a stale MuPDF engine deletes the tree currToc still aliases.
+    // Compare the published cache instead of rebuilding it.
+    if (tab && engine && engine->kind == kindEngineMupdf && tab->currToc && tab->currToc != cached) {
+        tab->currToc = nullptr;
+    }
+    if (tab && tab->currToc && cached && tab->currToc == cached) {
         RestoreTocTreeForTab(win);
     } else {
         LoadTocTree(win);
@@ -13119,7 +13335,7 @@ static COLORREF GetEbookAnnotationColor(AnnotationType type, const AnnotCreateAr
         return GetDefaultAnnotationColor(AnnotationType::Text);
     }
     if (type == AnnotationType::Stamp || type == AnnotationType::Line || type == AnnotationType::Square ||
-        type == AnnotationType::Circle || type == AnnotationType::Ink) {
+        type == AnnotationType::Circle || type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
         return RGB(255, 0, 0);
     }
     return GetDefaultAnnotationColor(type);
@@ -13762,6 +13978,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
 
         case CmdSaveAnnotations: {
+            if (tab && EbookAnnotationsHasUnsavedChanges(tab)) {
+                FlushEbookAnnotationEdits(tab);
+                EbookAnnotationsRetrySave(tab);
+            }
             SaveAnnotationsToExistingFile(tab);
             break;
         }
@@ -14595,6 +14815,19 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
         }
 
+        case CmdDisplayFilterLight:
+        case CmdDisplayFilterStandard:
+        case CmdDisplayFilterStrong: {
+            int strength = kDisplayFilterStrengthStandard;
+            if (cmdId == CmdDisplayFilterLight) {
+                strength = kDisplayFilterStrengthLight;
+            } else if (cmdId == CmdDisplayFilterStrong) {
+                strength = kDisplayFilterStrengthStrong;
+            }
+            SetDisplayFilterStrength(win, strength);
+            break;
+        }
+
         case CmdTogglePreservePdfImages: {
             if (GetPdfDocumentColorMode() != PdfDocumentColorMode::Auto) {
                 SetPdfDocumentColorMode(PdfDocumentColorMode::Auto);
@@ -14897,6 +15130,8 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             [[fallthrough]];
         case CmdCreateAnnotLine:
             [[fallthrough]];
+        case CmdCreateAnnotPolyLine:
+            [[fallthrough]];
         case CmdCreateAnnotCircle:
             [[fallthrough]];
         case CmdCreateAnnotInk: {
@@ -14909,7 +15144,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (fromToolbar &&
                 (cmdId == CmdCreateAnnotFreeText || cmdId == CmdCreateAnnotText || cmdId == CmdCreateAnnotSquare ||
                  outline || cmdId == CmdCreateAnnotCircle || cmdId == CmdCreateAnnotLine ||
-                 cmdId == CmdCreateAnnotInk || cmdId == CmdCreateAnnotStamp)) {
+                 cmdId == CmdCreateAnnotPolyLine || cmdId == CmdCreateAnnotInk || cmdId == CmdCreateAnnotStamp)) {
                 bool canQuickAnnot = EbookAnnotationsSupported(tab);
                 if (!canQuickAnnot) {
                     EngineBase* engine = dm->GetEngine();
@@ -18983,6 +19218,43 @@ static void AppendImageDarkItem(HMENU menu, UINT cmd, const char* label, PdfImag
     AppendMenuW(menu, flags, cmd, ToWStrTemp(_TRA(label)));
 }
 
+static void ShowThemeToolbarMenu(MainWindow* win) {
+    RECT rc{};
+    if (!SendMessageW(win->hwndToolbar, TB_GETRECT, CmdToggleLightDarkTheme, (LPARAM)&rc)) {
+        return;
+    }
+    MapWindowPoints(win->hwndToolbar, HWND_DESKTOP, (POINT*)&rc, 2);
+    HMENU menu = CreatePopupMenu();
+    if (!menu) {
+        return;
+    }
+    bool dark = ThemeUsesDarkChrome();
+    for (int i = 0; i < GetThemeCount(); i++) {
+        if (IsDarkThemeIndex(i) != dark) {
+            continue;
+        }
+        const char* name = GetThemeName(i);
+        int cmd = gFirstSetThemeCmdId + i;
+        AppendMenuW(menu, MF_STRING | (cmd == gCurrSetThemeCmdId ? MF_CHECKED : 0), cmd, ToWStrTemp(name));
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CmdOptions, ToWStrTemp(_TRA("Options...")));
+    MarkMenuOwnerDraw(menu);
+    bool rtl = IsUIRtl();
+    UINT flags = TPM_RETURNCMD | (rtl ? TPM_RIGHTALIGN | TPM_LAYOUTRTL : TPM_LEFTALIGN);
+    int selected = TrackPopupMenu(menu, flags, rtl ? rc.right : rc.left, rc.bottom, 0, win->hwndFrame, nullptr);
+    FreeMenuOwnerDrawInfoData(menu);
+    DestroyMenu(menu);
+    if (!selected || !IsMainWindowValid(win)) {
+        return;
+    }
+    if (selected == CmdOptions) {
+        ShowOptionsDialog(win, kSettingsPageInterface);
+    } else {
+        HwndSendCommand(win->hwndFrame, selected);
+    }
+}
+
 static void ShowDocumentImageDarkMenu(MainWindow* win, NMTOOLBARW* nmtb) {
     if (!win || !nmtb || nmtb->iItem != CmdSetPdfDocumentColorModeBlack) {
         return;
@@ -18994,9 +19266,7 @@ static void ShowDocumentImageDarkMenu(MainWindow* win, NMTOOLBARW* nmtb) {
     if (!menu) {
         return;
     }
-    // Image strategy only applies while Match-theme is on (toolbar button pressed)
-    // under a dark chrome theme. Leave the dropdown items grayed when the button
-    // is up (document colors = original).
+    // Image strategy applies in a dark theme while document colors follow it.
     bool followTheme = GetPdfDocumentColorMode() != PdfDocumentColorMode::Light;
     bool enabled = ThemeUsesDarkChrome() && NeedsDocumentColorModeUI(win) && followTheme;
     PdfImageDarkStrategy current = SavedImageDarkStrategy();
@@ -19047,6 +19317,42 @@ HMENU BuildOcrToolbarMenu(MainWindow* win) {
     AppendMenuW(menu, autoSaveFlags, CmdToggleOcrAutoSave, ToWStrTemp(_TRA("Auto-save")));
 
     return menu;
+}
+
+static void ShowDisplayFilterMenu(MainWindow* win, NMTOOLBARW* nmtb) {
+    if (!win || !nmtb || nmtb->iItem != CmdDisplayFilter) {
+        return;
+    }
+    if (!DisplayFilterSupportedForTab(win->CurrentTab())) {
+        return;
+    }
+    RECT rc{};
+    SendMessageW(nmtb->hdr.hwndFrom, TB_GETRECT, CmdDisplayFilter, (LPARAM)&rc);
+    MapWindowPoints(nmtb->hdr.hwndFrom, HWND_DESKTOP, (POINT*)&rc, 2);
+    HMENU menu = CreatePopupMenu();
+    if (!menu) {
+        return;
+    }
+    DisplayFilterParams current = GetDisplayFilterForTab(win->CurrentTab());
+    int checked = current.IsActive() ? current.strength : -1;
+    auto add = [&](UINT cmd, const char* label, int strength) {
+        UINT flags = MF_STRING;
+        if (strength == checked) {
+            flags |= MF_CHECKED;
+        }
+        AppendMenuW(menu, flags, cmd, ToWStrTemp(_TRA(label)));
+    };
+    add(CmdDisplayFilterLight, "Enhance Display: Light", kDisplayFilterStrengthLight);
+    add(CmdDisplayFilterStandard, "Enhance Display: Standard", kDisplayFilterStrengthStandard);
+    add(CmdDisplayFilterStrong, "Enhance Display: Strong", kDisplayFilterStrengthStrong);
+    SetForegroundWindow(win->hwndFrame);
+    UINT selected = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, rc.left, rc.bottom, 0,
+                                         win->hwndFrame, nullptr);
+    DestroyMenu(menu);
+    if (selected == 0) {
+        return;
+    }
+    SendMessageW(win->hwndFrame, WM_COMMAND, selected, 0);
 }
 
 static void ShowOcrToolbarMenu(MainWindow* win, NMTOOLBARW* nmtb) {
@@ -19604,6 +19910,10 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 NMTOOLBARW* nmtb = (NMTOOLBARW*)lp;
                 if (nmtb->iItem == CmdToggleAutoOcr) {
                     ShowOcrToolbarMenu(win, nmtb);
+                } else if (nmtb->iItem == CmdToggleLightDarkTheme) {
+                    ShowThemeToolbarMenu(win);
+                } else if (nmtb->iItem == CmdDisplayFilter) {
+                    ShowDisplayFilterMenu(win, nmtb);
                 } else if (nmtb->iItem == CmdSetPdfDocumentColorModeBlack) {
                     ShowDocumentImageDarkMenu(win, nmtb);
                 } else if (nmtb->iItem == CmdEpubParagraphLayout) {

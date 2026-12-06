@@ -28,6 +28,7 @@ extern "C" {
 #include "DisplayModel.h"
 #include "MainWindow.h"
 #include "WindowTab.h"
+#include "AnnotationExchange.h"
 #include "EbookAnnotations.h"
 #include "EditAnnotations.h"
 #include "EditEbookAnnotations.h"
@@ -95,7 +96,7 @@ struct EbookAnnotationsWindow : Wnd {
     AnnotHeadingLine* staticMeta = nullptr;
     Button* buttonSaveStatus = nullptr;
     Button* buttonSaveCopy = nullptr;
-    ListBox* listBox = nullptr;
+    AnnotSidebarList* listBox = nullptr;
     Static* staticContents = nullptr;
     AnnotNoteEdit* editContents = nullptr;
     Static* staticColor = nullptr;
@@ -125,7 +126,11 @@ struct EbookAnnotationsWindow : Wnd {
     Static* staticIcon = nullptr;
     AnnotIconDropDown* dropDownIcon = nullptr;
     Button* buttonExport = nullptr;
+    Button* buttonExportFile = nullptr;
+    Button* buttonMerge = nullptr;
     Vec<EbookAnnotation*> annotations;
+    // List row -> index in annotations. Filtering must not reuse the row as that index.
+    Vec<int> listSource;
     StrVec annotationExcerpts;
     int annotationLocationWidth = 0;
     int excerptPageCount = -1;
@@ -183,9 +188,11 @@ static void RenderEbookIconPreview(EbookAnnotationsWindow* window, AnnotationIco
     EngineMupdf* engine = AsEngineMupdf(window->tab->GetEngine());
     int pageNo = EbookAnnotationGetPageNo(window->tab, annotation);
     if (!engine || pageNo < 1) return;
-    request->bitmap = RenderAnnotationIconPreviewBitmap(engine, pageNo, EbookAnnotationGetType(annotation),
-                                                        EbookAnnotationGetColor(annotation), request->name,
-                                                        request->size, request->lineEnding, request->lineStart);
+    COLORREF plate =
+        EbookAnnotationTextPlateTransparent(annotation) ? kColorUnset : EbookAnnotationGetColor(annotation);
+    request->bitmap =
+        RenderAnnotationIconPreviewBitmap(engine, pageNo, EbookAnnotationGetType(annotation), plate, request->name,
+                                          request->size, request->lineEnding, request->lineStart);
 }
 
 static void PrepareEbookIconPreviews(EbookAnnotationsWindow* window, AnnotIconDropDown* control) {
@@ -195,7 +202,9 @@ static void PrepareEbookIconPreviews(EbookAnnotationsWindow* window, AnnotIconDr
                                 : (type != AnnotationType::Text && type != AnnotationType::Stamp))
         return;
     control->renderPreview = MkFunc1(RenderEbookIconPreview, window);
-    control->PreparePreviews(EbookAnnotationGetType(window->selected), EbookAnnotationGetColor(window->selected));
+    COLORREF plate =
+        EbookAnnotationTextPlateTransparent(window->selected) ? kColorUnset : EbookAnnotationGetColor(window->selected);
+    control->PreparePreviews(EbookAnnotationGetType(window->selected), plate);
 }
 
 static void UpdateEbookSaveStatus(EbookAnnotationsWindow* window) {
@@ -275,7 +284,9 @@ static void ApplyEbookAnnotationsWindowTheme(EbookAnnotationsWindow* window, boo
     AppDialogRefreshPalette(window->hwnd);
     // Same push/combo chrome as PDF annotations and Options.
     AppDialogSyncWarmPushButtons(window->hwnd);
-    RemoveWindowSubclass(window->buttonSaveCopy->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
+    if (window->buttonSaveCopy) {
+        RemoveWindowSubclass(window->buttonSaveCopy->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
+    }
     if (window->inspectorPane) {
         HWND pane = window->inspectorPane->hwnd;
         if (UseDarkModeLib() && ThemeUsesDarkChrome()) {
@@ -429,6 +440,9 @@ static void ClearAnnotationDetailControls(EbookAnnotationsWindow* window) {
 static void UpdateExportButton(EbookAnnotationsWindow* window) {
     bool hasAnnotations = window->listBox && window->listBox->GetCount() > 0;
     window->buttonExport->SetIsEnabled(hasAnnotations);
+    if (window->buttonExportFile) {
+        window->buttonExportFile->SetIsEnabled(hasAnnotations);
+    }
 }
 
 static bool IsEbookAnnotContentsEditActive(HWND msgHwnd, HWND editHwnd, HWND windowHwnd) {
@@ -549,6 +563,9 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
     note = str::ReplaceTemp(note, "\n", "\r\n");
     window->editContents->SetText(note);
     FillColorDropDown(window, EbookAnnotationGetColor(annotation));
+    if (EbookAnnotationTextPlateTransparent(annotation)) {
+        window->dropDownColor->SetCurrentSelection(0);
+    }
 
     const char* author = EbookAnnotationGetAuthor(annotation);
     window->staticHeading->SetParts(
@@ -611,9 +628,11 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
     } else if (EbookAnnotationGetType(annotation) == AnnotationType::Line ||
                EbookAnnotationGetType(annotation) == AnnotationType::Square ||
                EbookAnnotationGetType(annotation) == AnnotationType::Circle ||
-               EbookAnnotationGetType(annotation) == AnnotationType::Ink) {
+               EbookAnnotationGetType(annotation) == AnnotationType::Ink ||
+               EbookAnnotationGetType(annotation) == AnnotationType::PolyLine) {
         bool isLine = EbookAnnotationGetType(annotation) == AnnotationType::Line;
-        bool isInk = EbookAnnotationGetType(annotation) == AnnotationType::Ink;
+        bool isInk = EbookAnnotationGetType(annotation) == AnnotationType::Ink ||
+                     EbookAnnotationGetType(annotation) == AnnotationType::PolyLine;
         constexpr const char* endings =
             "None\0Square\0Circle\0Diamond\0OpenArrow\0ClosedArrow\0Butt\0ROpenArrow\0RClosedArrow\0Slash\0";
         if (isLine) {
@@ -677,8 +696,9 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
         window->dropDownColor->SetInsetsPt(12, 0, 0, 0);
     }
 
-    if (window->listBox->GetCurrentSelection() != idx) {
-        window->listBox->SetCurrentSelection(idx);
+    int row = window->listSource.Size() > 0 ? window->listSource.Find(idx) : idx;
+    if (row >= 0 && window->listBox->GetCurrentSelection() != row) {
+        window->listBox->SetCurrentSelection(row);
     }
 
     HWND pane = window->inspectorPane ? window->inspectorPane->hwnd : nullptr;
@@ -687,7 +707,8 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
         RefreshAnnotationDetailPanel(window);
     }
 
-    if (focus == EditAnnotFocus::Edit || EbookAnnotationGetType(annotation) == AnnotationType::Text) {
+    if (focus == EditAnnotFocus::Edit ||
+        (focus == EditAnnotFocus::Default && EbookAnnotationGetType(annotation) == AnnotationType::Text)) {
         HwndSetFocus(window->editContents->hwnd);
         window->editContents->SelectAll();
     } else {
@@ -743,11 +764,54 @@ static const char* EbookAnnotationLocationTemp(EbookAnnotation* annotation) {
     return chapter >= 0 ? str::FormatTemp("§%d", chapter + 1) : "—";
 }
 
+static int EbookListSource(EbookAnnotationsWindow* window, int listIdx) {
+    if (!window || listIdx < 0) {
+        return -1;
+    }
+    if (window->listSource.Size() == 0) {
+        return listIdx;
+    }
+    if (!window->listSource.isValidIndex(listIdx)) {
+        return -1;
+    }
+    return window->listSource.at(listIdx);
+}
+
+static Vec<EbookAnnotation*> SelectedEbookAnnotations(EbookAnnotationsWindow* window) {
+    Vec<EbookAnnotation*> annotations;
+    for (int row : window->listBox->SelectedRows()) {
+        int index = EbookListSource(window, row);
+        if (window->annotations.isValidIndex(index)) annotations.Append(window->annotations.at(index));
+    }
+    return annotations;
+}
+
+static bool EbookBatchSupportsBorder(AnnotationType type) {
+    return type == AnnotationType::FreeText || type == AnnotationType::Line || type == AnnotationType::Square ||
+           type == AnnotationType::Circle || type == AnnotationType::Ink || type == AnnotationType::PolyLine;
+}
+
+static bool EbookBatchSupportsOpacity(AnnotationType type) {
+    return type == AnnotationType::Highlight || type == AnnotationType::Square;
+}
+
+static bool EbookBatchSupportsColor(AnnotationType type) {
+    return AnnotationSupportsColor(type) && type != AnnotationType::Text && type != AnnotationType::Caret &&
+           type != AnnotationType::FreeText;
+}
+
+static void RefreshEbookBatchAppearance(EbookAnnotationsWindow* window) {
+    UpdateEbookSaveStatus(window);
+    InvalidateRect(window->listBox->hwnd, nullptr, FALSE);
+    RefreshAnnotationOverlay(window->tab->win);
+}
+
 static void DrawEbookAnnotListItem(EbookAnnotationsWindow* window, ListBox::DrawItemEvent* ev) {
-    if (!window || !ev || !ev->hdc || ev->itemIndex < 0 || ev->itemIndex >= window->annotations.Size()) return;
-    EbookAnnotation* annotation = window->annotations.at(ev->itemIndex);
-    const char* excerpt =
-        ev->itemIndex < window->annotationExcerpts.Size() ? window->annotationExcerpts.At(ev->itemIndex) : "";
+    if (!window || !ev || !ev->hdc || ev->itemIndex < 0) return;
+    int src = EbookListSource(window, ev->itemIndex);
+    if (!window->annotations.isValidIndex(src)) return;
+    EbookAnnotation* annotation = window->annotations.at(src);
+    const char* excerpt = src < window->annotationExcerpts.Size() ? window->annotationExcerpts.At(src) : "";
     DrawAnnotationSidebarRow(window->hwnd, window->listBox->hwnd, ev, ev->selected || annotation == window->selected,
                              true, EbookAnnotationGetColor(annotation), EbookAnnotationLocationTemp(annotation),
                              trans::GetTranslation(AnnotationReadableNameTemp(EbookAnnotationGetType(annotation))),
@@ -760,6 +824,8 @@ static void RebuildList(EbookAnnotationsWindow* window) {
     EbookAnnotationsGetAll(window->tab, window->annotations);
     CacheEbookAnnotationExcerpts(window);
     auto model = new ListBoxModelStrings();
+    const char* query = AnnotationSidebarFindQuery(window->tab ? window->tab->win : nullptr);
+    window->listSource.Reset();
     StrBuilder text;
     for (int i = 0; i < window->annotations.Size(); i++) {
         EbookAnnotation* annotation = window->annotations.at(i);
@@ -771,20 +837,72 @@ static void RebuildList(EbookAnnotationsWindow* window) {
         if (!str::IsEmpty(excerpt)) {
             text.AppendFmt("  %s", excerpt);
         }
+        // The row draws the chapter mark, not the page number stored above.
+        const char* location = EbookAnnotationLocationTemp(annotation);
+        const char* visible = str::FormatTemp("%s  %s  %s", location ? location : "", name, excerpt ? excerpt : "");
+        const char* note = EbookAnnotationGetNote(annotation);
+        if (!str::IsEmpty(query) && !str::ContainsI(text.Get(), query) && !str::ContainsI(visible, query) &&
+            !(note && str::ContainsI(note, query))) {
+            continue;
+        }
+        window->listSource.Append(i);
         model->strings.Append(text.Get());
     }
     auto topIdx = ListBoxGetTopIndex(window->listBox->hwnd);
     window->listBox->SetModel(model);
     topIdx = std::min(window->listBox->GetCount() - 1, topIdx);
+    if (!str::IsEmpty(query)) {
+        topIdx = 0;
+    }
     if (topIdx >= 0) {
         ListBoxSetTopIndex(window->listBox->hwnd, topIdx);
     }
     int idx = window->annotations.Find(selected);
-    if (idx >= 0) {
-        window->listBox->SetCurrentSelection(idx);
+    int row = idx >= 0 ? window->listSource.Find(idx) : -1;
+    bool wasUpdating = window->updatingControls;
+    window->updatingControls = true;
+    bool showAgain = false;
+    bool clearInspector = false;
+    bool filtering = !str::IsEmpty(query);
+    auto inspectorOpen = [&]() {
+        return (window->editContents && window->editContents->IsVisible()) ||
+               (window->dropDownColor && window->dropDownColor->IsVisible());
+    };
+    if (filtering && window->listSource.Size() > 0) {
+        int src = window->listSource.at(0);
+        EbookAnnotation* first = window->annotations.at(src);
+        window->listBox->SetCurrentSelection(0);
+        if (first != selected || !inspectorOpen()) {
+            showAgain = true;
+            selected = first;
+        }
+    } else if (row >= 0) {
+        window->listBox->SetCurrentSelection(row);
+        showAgain = selected && !inspectorOpen();
+    } else {
+        clearInspector = inspectorOpen();
+    }
+    window->updatingControls = wasUpdating;
+    HWND focusBefore = GetFocus();
+    MainWindow* owner = window->tab ? window->tab->win : nullptr;
+    if (showAgain) {
+        UpdateSelectedAnnotation(window, selected, EditAnnotFocus::List, filtering);
+    } else if (clearInspector) {
+        EbookAnnotation* keep = window->selected;
+        ClearAnnotationDetailControls(window);
+        window->selected = keep;
+        if (window->tab) {
+            window->tab->selectedEbookAnnotation = keep;
+        }
+        RefreshAnnotationDetailPanel(window);
+    }
+    if ((showAgain || clearInspector) && owner && owner->tocFilterEdit && focusBefore == owner->tocFilterEdit->hwnd) {
+        SetFocus(owner->tocFilterEdit->hwnd);
     }
     UpdateExportButton(window);
-    RefreshAnnotationDetailPanel(window);
+    if (!showAgain && !clearInspector) {
+        RefreshAnnotationDetailPanel(window);
+    }
 }
 
 void UpdateEbookAnnotationsList(EbookAnnotationsWindow* window, EbookAnnotation* preferredSelection) {
@@ -803,25 +921,79 @@ void UpdateEbookAnnotationsList(EbookAnnotationsWindow* window, EbookAnnotation*
         return;
     }
     int idx = window->listBox->GetCurrentSelection();
-    if (window->annotations.isValidIndex(idx)) {
-        UpdateSelectedAnnotation(window, window->annotations.at(idx));
+    int src = EbookListSource(window, idx);
+    if (window->annotations.isValidIndex(src)) {
+        UpdateSelectedAnnotation(window, window->annotations.at(src));
         return;
     }
     ClearAnnotationDetailControls(window);
     RefreshAnnotationDetailPanel(window);
 }
 
+void RefilterEbookAnnotationsSidebar(WindowTab* tab) {
+    auto* window = tab ? tab->editEbookAnnotsWindow : nullptr;
+    if (window) {
+        RebuildList(window);
+    }
+}
+
+void FocusEbookAnnotationsList(WindowTab* tab) {
+    auto* window = tab ? tab->editEbookAnnotsWindow : nullptr;
+    if (window && window->listBox && window->listBox->hwnd) {
+        SetFocus(window->listBox->hwnd);
+    }
+}
+
 static void ListSelectionChanged(EbookAnnotationsWindow* window) {
     if (window->updatingControls) {
         return;
     }
-    int idx = window->listBox->GetCurrentSelection();
-    if (!window->annotations.isValidIndex(idx)) {
-        ClearAnnotationDetailControls(window);
+    int count = window->listBox->SelectionCount();
+    if (count > 1) {
+        InspectorUpdateLock hold(window->hwnd, window->inspectorPane ? window->inspectorPane->hwnd : nullptr);
+        window->listBox->keepSelection = true;
+        UpdateSelectedAnnotation(window, nullptr, EditAnnotFocus::List, false);
+        window->listBox->keepSelection = false;
+        window->updatingControls = true;
+        window->staticMeta->SetParts(str::FormatTemp("%s (%d)", _TRA("Annotations"), count), nullptr);
+        window->staticMeta->SetIsVisible(true);
+        for (EbookAnnotation* annotation : SelectedEbookAnnotations(window)) {
+            AnnotationType type = EbookAnnotationGetType(annotation);
+            if (!window->staticBorder->IsVisible() && EbookBatchSupportsBorder(type)) {
+                int width = type == AnnotationType::FreeText ? EbookAnnotationGetFreeTextBorderWidth(annotation)
+                                                             : EbookAnnotationGetBorderWidth(annotation);
+                window->staticBorder->SetText(str::FormatTemp(_TRA("Border: %d"), width));
+                window->trackbarBorder->SetRange(0, 12);
+                window->trackbarBorder->SetValue(width);
+                window->staticBorder->SetIsVisible(true);
+                window->trackbarBorder->SetIsVisible(true);
+            }
+            if (!window->staticColor->IsVisible() && EbookBatchSupportsColor(type)) {
+                FillColorDropDown(window, EbookAnnotationGetColor(annotation));
+                window->staticColor->SetText(_TRA("Color"));
+                window->staticColor->SetIsVisible(true);
+                window->dropDownColor->SetIsVisible(true);
+            }
+            if (!window->staticOpacity->IsVisible() && EbookBatchSupportsOpacity(type)) {
+                int opacity = EbookAnnotationGetOpacity(annotation);
+                window->staticOpacity->SetText(str::FormatTemp(_TRA("Opacity: %d"), opacity));
+                window->trackbarOpacity->SetValue(opacity);
+                window->staticOpacity->SetIsVisible(true);
+                window->trackbarOpacity->SetIsVisible(true);
+            }
+        }
+        window->updatingControls = false;
+        hold.erase = true;
         RefreshAnnotationDetailPanel(window);
         return;
     }
-    UpdateSelectedAnnotation(window, window->annotations.at(idx));
+    int idx = window->listBox->GetCurrentSelection();
+    int src = EbookListSource(window, idx);
+    if (!window->annotations.isValidIndex(src)) {
+        UpdateSelectedAnnotation(window, nullptr, EditAnnotFocus::List, false);
+        return;
+    }
+    UpdateSelectedAnnotation(window, window->annotations.at(src), EditAnnotFocus::List);
 }
 
 void SyncEbookFreeTextDraft(WindowTab* tab, EbookAnnotation* annotation, const char* text) {
@@ -855,7 +1027,30 @@ static void ContentsChanged(EbookAnnotationsWindow* window) {
 }
 
 static void ColorSelectionChanged(EbookAnnotationsWindow* window) {
-    if (window->updatingControls || !window->selected) {
+    if (window->updatingControls) {
+        return;
+    }
+    if (window->listBox->SelectionCount() > 1) {
+        COLORREF color = GetSelectedColor(window);
+        for (EbookAnnotation* annotation : SelectedEbookAnnotations(window)) {
+            if (EbookBatchSupportsColor(EbookAnnotationGetType(annotation))) {
+                EbookAnnotationSetColor(window->tab, annotation, color);
+            }
+        }
+        RefreshEbookBatchAppearance(window);
+        return;
+    }
+    if (!window->selected) return;
+    AnnotationType colorType = EbookAnnotationGetType(window->selected);
+    if (colorType == AnnotationType::Text || colorType == AnnotationType::Caret) {
+        int idx = window->dropDownColor->GetCurrentSelection();
+        const char* item = idx >= 0 ? window->dropDownColor->items.At(idx) : "Transparent";
+        bool transparent = str::EqI(item, "Transparent");
+        if (RecordEbookMutation(window, EbookAnnotationSetTextPlate(window->tab, window->selected, transparent,
+                                                                    transparent ? 0 : GetSelectedColor(window)))) {
+            RememberEbookDrawStyle(window->selected);
+            RefreshAnnotationOverlay(window->tab->win);
+        }
         return;
     }
     if (EbookAnnotationGetType(window->selected) == AnnotationType::FreeText) {
@@ -877,7 +1072,18 @@ static void ColorSelectionChanged(EbookAnnotationsWindow* window) {
 }
 
 static void AnnotationOpacityChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event) {
-    if (window->updatingControls || !window->selected) return;
+    if (window->updatingControls) return;
+    if (window->listBox->SelectionCount() > 1) {
+        for (EbookAnnotation* annotation : SelectedEbookAnnotations(window)) {
+            if (EbookBatchSupportsOpacity(EbookAnnotationGetType(annotation))) {
+                EbookAnnotationSetOpacity(window->tab, annotation, event->pos);
+            }
+        }
+        window->staticOpacity->SetText(str::FormatTemp(_TRA("Opacity: %d"), event->pos));
+        RefreshEbookBatchAppearance(window);
+        return;
+    }
+    if (!window->selected) return;
     if (RecordEbookMutation(window, EbookAnnotationSetOpacity(window->tab, window->selected, event->pos))) {
         window->staticOpacity->SetText(str::FormatTemp(_TRA("Opacity: %d"), event->pos));
         RememberEbookDrawStyle(window->selected);
@@ -931,12 +1137,14 @@ static void RestoreEbookAppearance(EbookAnnotationsWindow* window) {
         return;
     }
     EbookAnnotation* annotation = window->selected;
-    if (AnnotationSupportsColor(type)) {
+    if (type == AnnotationType::Text || type == AnnotationType::Caret) {
+        RecordEbookMutation(window, EbookAnnotationSetTextPlate(window->tab, annotation, true, 0));
+    } else if (AnnotationSupportsColor(type)) {
         RecordEbookMutation(window,
                             EbookAnnotationSetColor(window->tab, annotation, DefaultEbookAppearanceColor(type)));
     }
     if (type == AnnotationType::Line || type == AnnotationType::Square || type == AnnotationType::Circle ||
-        type == AnnotationType::Ink) {
+        type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
         RecordEbookMutation(window, EbookAnnotationSetBorderWidth(window->tab, annotation, 1));
     }
     if (type == AnnotationType::Line || type == AnnotationType::Square || type == AnnotationType::Circle) {
@@ -1028,10 +1236,24 @@ static void FreeTextColorChanged(EbookAnnotationsWindow* window) {
 static void PointBorderChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event);
 
 static void FreeTextBorderChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event) {
-    if (window->updatingControls || !window->selected) return;
+    if (window->updatingControls) return;
+    if (window->listBox->SelectionCount() > 1) {
+        for (EbookAnnotation* annotation : SelectedEbookAnnotations(window)) {
+            AnnotationType type = EbookAnnotationGetType(annotation);
+            if (type == AnnotationType::FreeText) {
+                EbookAnnotationSetFreeTextBorderWidth(window->tab, annotation, event->pos);
+            } else if (EbookBatchSupportsBorder(type)) {
+                EbookAnnotationSetBorderWidth(window->tab, annotation, event->pos);
+            }
+        }
+        window->staticBorder->SetText(str::FormatTemp(_TRA("Border: %d"), event->pos));
+        RefreshEbookBatchAppearance(window);
+        return;
+    }
+    if (!window->selected) return;
     AnnotationType type = EbookAnnotationGetType(window->selected);
     if (type == AnnotationType::Line || type == AnnotationType::Square || type == AnnotationType::Circle ||
-        type == AnnotationType::Ink) {
+        type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
         PointBorderChanging(window, event);
         return;
     }
@@ -1098,9 +1320,10 @@ static void IconSelectionChanged(EbookAnnotationsWindow* window) {
 }
 
 static void DeleteAnnotationListItem(EbookAnnotationsWindow* window, int deletedIdx) {
-    if (!window->annotations.isValidIndex(deletedIdx)) return;
+    int src = EbookListSource(window, deletedIdx);
+    if (!window->annotations.isValidIndex(src)) return;
     FlushContentsFromEdit(window);
-    EbookAnnotation* target = window->annotations.at(deletedIdx);
+    EbookAnnotation* target = window->annotations.at(src);
     EbookAnnotation* keep = window->selected == target ? nullptr : window->selected;
     if (!EbookAnnotationsDelete(window->tab, target)) {
         return;
@@ -1111,14 +1334,16 @@ static void DeleteAnnotationListItem(EbookAnnotationsWindow* window, int deleted
 
     int count = window->listBox->GetCount();
     if (count > 0) {
-        int idx = deletedIdx;
-        if (idx >= count) {
-            idx = count - 1;
+        int row = deletedIdx;
+        if (row >= count) {
+            row = count - 1;
         }
-        if (idx < 0) {
-            idx = 0;
+        if (row < 0) {
+            row = 0;
         }
-        UpdateSelectedAnnotation(window, keep ? keep : window->annotations.at(idx), EditAnnotFocus::List, false);
+        int next = EbookListSource(window, row);
+        EbookAnnotation* fallback = window->annotations.isValidIndex(next) ? window->annotations.at(next) : nullptr;
+        UpdateSelectedAnnotation(window, keep ? keep : fallback, EditAnnotFocus::List, false);
     } else {
         ClearAnnotationDetailControls(window);
         RefreshAnnotationDetailPanel(window);
@@ -1130,12 +1355,27 @@ static void DeleteAnnotationListItem(EbookAnnotationsWindow* window, int deleted
 }
 
 static void DeleteSelected(EbookAnnotationsWindow* window) {
-    DeleteAnnotationListItem(window, window->annotations.Find(window->selected));
+    int row = window->listBox ? window->listBox->GetCurrentSelection() : -1;
+    if (row < 0) {
+        row = window->listSource.Find(window->annotations.Find(window->selected));
+    }
+    DeleteAnnotationListItem(window, row);
 }
 
 static void ExportClicked(EbookAnnotationsWindow* window) {
     FlushContentsFromEdit(window);
     EbookAnnotationsExportNotes(window->tab, window->hwnd);
+}
+
+static void ExportFileClicked(EbookAnnotationsWindow* window) {
+    FlushContentsFromEdit(window);
+    AnnotationExchangeExport(window->tab, window->hwnd);
+}
+
+static void MergeFileClicked(EbookAnnotationsWindow* window) {
+    FlushContentsFromEdit(window);
+    AnnotationExchangeMerge(window->tab, window->hwnd);
+    UpdateEbookSaveStatus(window);
 }
 
 static void OnClose(Wnd::CloseEvent* event) {
@@ -1199,6 +1439,13 @@ bool EbookAnnotationsWindow::PreTranslateMessage(MSG& msg) {
             }
             return false;
         }
+        if (msg.wParam == 'S' && IsCtrlPressed() && IsShiftPressed() && !IsAltPressed()) {
+            if (EbookAnnotationsHasUnsavedChanges(tab)) {
+                FlushEbookAnnotationEdits(tab);
+                EbookAnnotationsRetrySave(tab);
+            }
+            return true;
+        }
         if (msg.wParam == VK_DELETE) {
             DeleteSelected(this);
             return true;
@@ -1226,18 +1473,6 @@ EbookAnnotationsWindow::~EbookAnnotationsWindow() {
     delete mainLayout;
 }
 
-static void SaveCopyClicked(EbookAnnotationsWindow* window) {
-    FlushContentsFromEdit(window);
-    EbookAnnotationsSaveCopy(window->tab, window->hwnd);
-    UpdateEbookSaveStatus(window);
-}
-
-static void RetrySaveClicked(EbookAnnotationsWindow* window) {
-    FlushContentsFromEdit(window);
-    EbookAnnotationsRetrySave(window->tab);
-    UpdateEbookSaveStatus(window);
-}
-
 static void CreateMainLayout(EbookAnnotationsWindow* window) {
     HWND parent = window->hwnd;
     int dpi = window->dpi > 0 ? window->dpi : DpiGet(parent);
@@ -1252,9 +1487,8 @@ static void CreateMainLayout(EbookAnnotationsWindow* window) {
     COLORREF panel = 0;
     GetEditAnnotationsThemeColors(panelText, panel);
 
-    auto shell =
-        CreateAnnotationSidebarShell(parent, font, headFont, IsUIRtl(), MkFunc1(DrawEbookAnnotListItem, window),
-                                     MkFunc0(ListSelectionChanged, window), _TRA("Annotations"));
+    auto shell = CreateAnnotationSidebarShell(parent, font, IsUIRtl(), MkFunc1(DrawEbookAnnotListItem, window),
+                                              MkFunc0(ListSelectionChanged, window));
     auto root = shell.root;
     auto vbox = shell.inspector;
     window->listBox = shell.list;
@@ -1467,20 +1701,20 @@ static void CreateMainLayout(EbookAnnotationsWindow* window) {
 
     auto footer = shell.footer;
     parent = sidebarParent;
-    auto commands = AddAnnotationCommandBar(footer);
-    window->buttonExport = AddAnnotationFooterAction(commands, parent, font, IsUIRtl(), _TRA("Export Notes"), false,
+    auto exchange = AddAnnotationCommandBar(footer);
+    window->buttonExport = AddAnnotationFooterAction(exchange, parent, font, IsUIRtl(), _TRA("Export Notes"), false,
                                                      MkFunc0(ExportClicked, window));
-    window->buttonSaveStatus = AddAnnotationFooterAction(commands, parent, font, IsUIRtl(), _TRA("Save"), false,
-                                                         MkFunc0(RetrySaveClicked, window));
-    window->buttonSaveCopy = AddAnnotationFooterAction(commands, parent, font, IsUIRtl(), _TRA("Save as…"), true,
-                                                       MkFunc0(SaveCopyClicked, window));
-    commands->exportButton = window->buttonExport;
-    commands->saveButton = window->buttonSaveStatus;
-    commands->copyButton = window->buttonSaveCopy;
-    ((AnnotCommandButton*)commands->exportButton)->tooltipText = _TRA("Export Notes");
-    ((AnnotCommandButton*)commands->saveButton)->tooltipText = _TRA("Save");
-    ((AnnotCommandButton*)commands->saveButton)->reserveSaveWidth = true;
-    ((AnnotCommandButton*)commands->copyButton)->tooltipText = _TRA("Save annotation copy…");
+    window->buttonExportFile = AddAnnotationFooterAction(exchange, parent, font, IsUIRtl(), _TRA("Export File"), false,
+                                                         MkFunc0(ExportFileClicked, window));
+    window->buttonMerge = AddAnnotationFooterAction(exchange, parent, font, IsUIRtl(), _TRA("Merge…"), true,
+                                                    MkFunc0(MergeFileClicked, window));
+    exchange->exportButton = window->buttonExport;
+    exchange->fileButton = window->buttonExportFile;
+    exchange->mergeButton = window->buttonMerge;
+    ((AnnotCommandButton*)window->buttonExport)->tooltipText = _TRA("Export Notes");
+    ((AnnotCommandButton*)window->buttonExportFile)->tooltipText =
+        _TRA("Export annotations to a file that can be merged later");
+    ((AnnotCommandButton*)window->buttonMerge)->tooltipText = _TRA("Merge annotations from a file into this document");
     window->mainLayout = new Padding(root, DpiScaledInsets(parent, 8, 12));
     HideAnnotationControls(window);
 }

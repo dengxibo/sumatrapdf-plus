@@ -106,7 +106,7 @@ static bool IsReaderStyledMobiPath(const char* filePath) {
         return false;
     }
     const char* ext = path::GetExtTemp(filePath);
-    return str::EqI(ext, ".mobi") || str::EqI(ext, ".azw") || str::EqI(ext, ".azw3");
+    return str::EqI(ext, ".mobi") || str::EqI(ext, ".azw") || str::EqI(ext, ".azw1") || str::EqI(ext, ".azw3");
 }
 
 /* common classes for EPUB, FictionBook2, Mobi, PalmDOC, CHM, HTML and TXT engines */
@@ -249,7 +249,13 @@ class EngineEbook : public EngineBase {
         const char* htmlEnd = htmlStart + htmlLen;
         int maxOff = pages->at(nFormatted - 1)->reparseIdx;
         if (tocReachCacheNFormatted != nFormatted) {
-            for (int i = 0; i < nFormatted; i++) {
+            int firstUnscannedPage = 0;
+            if (tocReachCacheNFormatted > 0 && tocReachCacheNFormatted < nFormatted) {
+                firstUnscannedPage = tocReachCacheNFormatted;
+                maxOff = std::max(maxOff, tocReachCacheMaxOff);
+            }
+            // Published pages are immutable while progressive formatting appends new pages.
+            for (int i = firstUnscannedPage; i < nFormatted; i++) {
                 HtmlPage* page = pages->at(i);
                 for (DrawInstr& instr : page->instructions) {
                     if (instr.type != DrawInstrType::String && instr.type != DrawInstrType::RtlString) {
@@ -578,10 +584,21 @@ RenderedBitmap* EngineEbook::RenderPage(RenderPageArgs& args) {
 
     Graphics g(hDC);
     mui::InitGraphicsMode(&g);
+    if (readerStyleMobi) {
+        // TXT body is MuPDF FreeType grayscale with no grid fit. ClearType on
+        // a memory bitmap frays CJK stems, and the warm-page tint multiplies
+        // those subpixel fringes into thin gray. Measure uses the same hint.
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+        g.SetTextContrast(2);
+    }
 
     bool exporting = args.target == RenderTarget::Export;
     bool darkTheme = !exporting && IsDarkThemeSelected();
-    PdfDocumentColorMode docMode = exporting ? PdfDocumentColorMode::Light : GetPdfDocumentColorMode();
+    // Like reflowable EPUB, render original pixels for the whole-page eye-care tint.
+    bool recolorBitmap = kind == kindEngineMobi && args.target == RenderTarget::View &&
+                         DarkModeProfileUsesLegacyPostProcess(args.darkProfile);
+    PdfDocumentColorMode docMode =
+        (exporting || recolorBitmap) ? PdfDocumentColorMode::Light : GetPdfDocumentColorMode();
     COLORREF bgCol;
     COLORREF textCol;
     if (docMode == PdfDocumentColorMode::Light) {
@@ -635,9 +652,12 @@ RenderedBitmap* EngineEbook::RenderPage(RenderPageArgs& args) {
         CloseHandle(hMap);
         return nullptr;
     }
-    mui::ITextRender* textDraw = mui::TextRenderGdiplus::Create(&g);
+    auto method = readerStyleMobi ? mui::TextRenderMethod::GdiplusTypographic : mui::TextRenderMethod::Gdiplus;
+    mui::ITextRender* textDraw = mui::CreateTextRender(method, &g, 10, 10);
+    bool processDarkImages = kind == kindEngineMobi && args.target == RenderTarget::View && darkTheme &&
+                             docMode != PdfDocumentColorMode::Light;
     DrawHtmlPage(&g, textDraw, pageInstrs, pageBorder, pageBorder, false, pageText, cookie ? &cookie->abort : nullptr,
-                 pageLink);
+                 pageLink, processDarkImages);
     delete textDraw;
     DeleteDC(hDC);
 
@@ -2285,12 +2305,35 @@ bool EngineMobi::FinishLoading() {
     args.pageDx = (float)pageRect.dx - 2 * pageBorder;
     args.pageDy = (float)pageRect.dy - 2 * pageBorder;
     SetupHtmlFormatterFont(args, FilePath(), typographyKind);
-    args.fontSize = GetDefaultFontSize(FilePath());
-    if (!readerStyleMobi) {
+    if (readerStyleMobi) {
+        // TXT puts userPt on a 560pt page and dpi-scales the page and the CSS
+        // font together, so the em is userPt/560 of the page at any zoom.
+        // The formatter bitmap and this render memory DC are both 96 DPI
+        // (PerMonitorV2 compatible DCs report 96). Dividing by the monitor
+        // DPI shrunk the em while the page stayed at file DPI, so fit-width
+        // AZW3 sat well below the same setting in a TXT. A font of
+        // userPt * pagePt/560 points restores that fraction (CJK page is 600pt).
+        float pt = GetEbookReaderFontSizePt(FilePath());
+        if (pt <= 0.f) {
+            pt = kDefaultEbookReaderFontSizePt;
+        }
+        float txtPagePt = 560.f;
+        auto eBookUI = GetEBookUI();
+        if (eBookUI && eBookUI->layoutDx > 100.f && eBookUI->layoutDx != 560.f) {
+            txtPagePt = eBookUI->layoutDx;
+        }
+        float pagePt = pageRect.dx * 72.f / GetFileDPI();
+        if (pagePt < 1.f) {
+            pagePt = txtPagePt;
+        }
+        args.fontSize = pt * pagePt / txtPagePt;
+    } else {
+        args.fontSize = GetDefaultFontSize(FilePath());
         args.fontSize *= kMobiReaderFontScale;
     }
     args.textAllocator = allocator;
-    args.textRenderMethod = mui::TextRenderMethod::GdiplusQuick;
+    args.textRenderMethod =
+        readerStyleMobi ? mui::TextRenderMethod::GdiplusTypographic : mui::TextRenderMethod::GdiplusQuick;
 
     pages = new Vec<HtmlPage*>();
     pendingFormatter =

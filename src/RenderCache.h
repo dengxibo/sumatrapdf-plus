@@ -62,6 +62,7 @@ struct BitmapCacheEntry {
     int filterBrightness = INT_MIN;
     int filterContrast = INT_MIN;
     int filterSharpness = INT_MIN;
+    int filterStrength = -1;
     uint32_t filterVersion = 0;
     bool outOfDate = false;
     bool colorTransition = false;

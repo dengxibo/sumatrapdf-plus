@@ -340,6 +340,7 @@ struct SidebarThumbJob {
     RectF box;
     DarkModeProfile profile;
     bool hasProfile = false;
+    RenderTarget target = RenderTarget::Export;
     u32 themeHash = 0;
     RenderedBitmap* bmp = nullptr;
 };
@@ -356,7 +357,7 @@ static int ShownIndexOf(SidebarThumbsWnd* t, int pageNo) {
 static void SidebarThumbDeliver(SidebarThumbJob* job);
 
 static void SidebarThumbWorker(SidebarThumbJob* job) {
-    RenderPageArgs args(job->pageNo, job->zoom, 0, nullptr, RenderTarget::Export);
+    RenderPageArgs args(job->pageNo, job->zoom, 0, nullptr, job->target);
     if (job->hasProfile) {
         args.darkProfile = &job->profile;
     }
@@ -447,6 +448,9 @@ static void RenderOneThumb(SidebarThumbsWnd* t) {
     job->box = box;
     job->profile = profile;
     job->hasProfile = profile.mode != PageColorMode::Normal;
+    if (engine->kind == kindEngineMobi && ThemeUsesDarkChrome()) {
+        job->target = RenderTarget::View;
+    }
     job->themeHash = profile.hash;
     engine->AddRef();
     t->rendering = true;
@@ -1409,16 +1413,38 @@ void SidebarThumbsApplyFind(MainWindow* win, const char* query) {
     }
 }
 
-// Bookmarks and thumbnails are two ways to show one title search.
+// Bookmarks and thumbnails share one query. Favorites and annotations keep their own.
+static bool SidebarHasFind(SidebarView view) {
+    return view == SidebarView::Bookmarks || view == SidebarView::Thumbnails || view == SidebarView::Favorites ||
+           view == SidebarView::Annotations;
+}
+
 static int SidebarFindSlot(SidebarView view) {
-    return view == SidebarView::Favorites ? 2 : 0;
+    if (view == SidebarView::Favorites) {
+        return 2;
+    }
+    if (view == SidebarView::Annotations) {
+        return 1;
+    }
+    return 0;
 }
 
 static const char* SidebarFindCue(SidebarView view) {
     if (view == SidebarView::Favorites) {
         return _TRA("Search Favorites");
     }
+    if (view == SidebarView::Annotations) {
+        return _TRA("Search Annotations");
+    }
     return _TRA("Search Bookmarks");
+}
+
+const char* AnnotationSidebarFindQuery(MainWindow* win) {
+    if (!win || CurrentSidebarView(win) != SidebarView::Annotations) {
+        return "";
+    }
+    const char* query = win->sidebarFindText[SidebarFindSlot(SidebarView::Annotations)].Get();
+    return query ? query : "";
 }
 
 void ApplySidebarFindEdit(MainWindow* win) {
@@ -1426,6 +1452,9 @@ void ApplySidebarFindEdit(MainWindow* win) {
         return;
     }
     SidebarView view = CurrentSidebarView(win);
+    if (!SidebarHasFind(view)) {
+        return;
+    }
     const char* query = win->tocFilterEdit->GetTextTemp();
     if (!query) {
         query = "";
@@ -1441,6 +1470,12 @@ void ApplySidebarFindEdit(MainWindow* win) {
         ApplyFavoritesFind(win, query);
         return;
     }
+    if (view == SidebarView::Annotations) {
+        WindowTab* tab = win->CurrentTab();
+        RefilterAnnotationsSidebar(tab);
+        RefilterEbookAnnotationsSidebar(tab);
+        return;
+    }
     if (changed) {
         TocFilterChanged(win);
     }
@@ -1451,23 +1486,24 @@ void BindSidebarFindEdit(MainWindow* win, SidebarView view) {
     if (!win || !win->tocFilterEdit) {
         return;
     }
-    // The AI and annotations pages have no title filter. Leave the bookmark query stored.
-    if (view == SidebarView::Ai || view == SidebarView::Annotations) {
+    Edit* edit = win->tocFilterEdit;
+    if (!SidebarHasFind(view)) {
+        int prev = win->sidebarFindBound;
+        if (prev >= 0 && SidebarHasFind((SidebarView)prev)) {
+            const char* cur = edit->GetTextTemp();
+            win->sidebarFindText[SidebarFindSlot((SidebarView)prev)].SetCopy(cur ? cur : "");
+        }
         win->sidebarFindBound = (int)view;
         return;
     }
-    Edit* edit = win->tocFilterEdit;
     int next = (int)view;
-    if (next < 0 || next > 2) {
-        next = 0;
-    }
     if (win->sidebarFindBound == next) {
         edit->SetCueText(SidebarFindCue(view));
         return;
     }
     int prev = win->sidebarFindBound;
     int prevSlot = -1;
-    if (prev >= 0 && prev <= 2) {
+    if (prev >= 0 && SidebarHasFind((SidebarView)prev)) {
         prevSlot = SidebarFindSlot((SidebarView)prev);
         const char* cur = edit->GetTextTemp();
         win->sidebarFindText[prevSlot].SetCopy(cur ? cur : "");
@@ -1689,7 +1725,7 @@ void ApplySidebarViewLayout(MainWindow* win) {
     SyncEbookAnnotationsSidebar(win, annots);
 
     if (win->tocFilterEdit && win->tocFilterEdit->hwnd) {
-        ShowWindow(win->tocFilterEdit->hwnd, (bookmarks || thumbs || favs) ? SW_SHOW : SW_HIDE);
+        ShowWindow(win->tocFilterEdit->hwnd, (bookmarks || thumbs || favs || annots) ? SW_SHOW : SW_HIDE);
     }
     BindSidebarFindEdit(win, view);
     if (win->tocTreeView && win->tocTreeView->hwnd) {

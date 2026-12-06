@@ -77,7 +77,7 @@ All those commands will open annotation editor:
 
 Here we have a text annotation in the editor.
 
-You can delete annotations, change color, text and other attributes. Use **Export Notes** to save all annotations to a Markdown file (page, excerpt, note, author, and date).
+You can delete annotations, change color, text and other attributes. Use **Export Notes** to save a Markdown review sheet of the marked passages in reading order: the quoted text, then your note, kept together. Covered passages stay in a recall list. Use **Export File** to write a JSON file that **Merge…** can add to this PDF or to another copy. A mark that is already there, with the same place, author, and text, is left as it is. **File → Save changes to existing PDF** writes the merged marks into the PDF. Closing the document asks before discarding them.
 
 ## Select annotation from page in editor
 
@@ -101,7 +101,7 @@ You can also annotate EPUB and MOBI/AZW ebooks. Select text and use the same hig
 
 Markup style and default colors match PDF annotations (`Annotations` \ `HighlightColor`, `UnderlineColor`, `SquigglyColor`, `StrikeOutColor`). Use `Edit Annotations` to list annotations, edit notes, change colors, or delete them. Selecting the same range and highlighting again toggles the annotation off.
 
-Annotation author is the reader, not the book author. Set the default in **Options → Reading → Annotations**. Leave it empty to use the Windows user name, or type `(none)` to leave the author off new annotations. The annotation editor’s Author field changes only the selected annotation. Use **Export Notes** in the annotation editor to save all annotations to a Markdown file (page, excerpt, note, author, and date).
+Annotation author is the reader, not the book author. Set the default in **Options → Reading → Annotations**. Leave it empty to use the Windows user name, or type `(none)` to leave the author off new annotations. The annotation editor’s Author field changes only the selected annotation. Use **Export Notes** in the annotation editor to save a Markdown review sheet of the marked passages in reading order: the quoted text, then your note, kept together. Covered passages stay in a recall list. **Export File** writes a JSON file, and **Merge…** adds those marks to the open EPUB, MOBI, or AZW. Marks already stored for that book, with the same place, author, and text, stay as they are. Unsaved marks light the tab’s red dot. **File → Save Annotations** or `Ctrl+Shift+S` writes them to the sidecar JSON and clears the dot. Closing the book asks before discarding unsaved marks.
 
 ## Missing features
 

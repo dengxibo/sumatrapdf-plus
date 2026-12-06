@@ -73,6 +73,23 @@ static void RebuildDisplayFilterLut(int brightness, int contrast) {
 
 static bool IsNativeTextBookEngine(EngineBase* engine);
 
+static int ClampStrength(int v) {
+    if (v == kDisplayFilterStrengthLight || v == kDisplayFilterStrengthStrong) {
+        return v;
+    }
+    return kDisplayFilterStrengthStandard;
+}
+
+static float StrengthScaleForLevel(int strength) {
+    if (strength == kDisplayFilterStrengthLight) {
+        return 0.35f;
+    }
+    if (strength == kDisplayFilterStrengthStrong) {
+        return 1.85f;
+    }
+    return 1.f;
+}
+
 static DisplayFilterParams ClampParams(DisplayFilterParams p) {
     if ((int)p.mode < 0 || (int)p.mode > (int)DocumentEnhancementMode::Auto) {
         p.mode = DocumentEnhancementMode::Off;
@@ -80,6 +97,7 @@ static DisplayFilterParams ClampParams(DisplayFilterParams p) {
     p.brightness = ClampFilterParam(p.brightness);
     p.contrast = ClampFilterParam(p.contrast);
     p.sharpness = ClampSharpness(p.sharpness);
+    p.strength = ClampStrength(p.strength);
     return p;
 }
 
@@ -97,6 +115,7 @@ DisplayFilterParams GetDisplayFilterForTab(WindowTab* tab) {
     p.brightness = tab->displayFilterBrightness;
     p.contrast = tab->displayFilterContrast;
     p.sharpness = tab->displayFilterSharpness;
+    p.strength = tab->displayFilterStrength;
     DocumentEnhancementMode envMode;
     if (TryParseDocumentEnhancerEnvOverride(&envMode)) {
         p.mode = envMode;
@@ -176,6 +195,7 @@ static void SaveDisplayFilterToFileState(WindowTab* tab) {
     fs->displayFilterBrightness = tab->displayFilterBrightness;
     fs->displayFilterContrast = tab->displayFilterContrast;
     fs->displayFilterSharpness = tab->displayFilterSharpness;
+    fs->displayFilterStrength = tab->displayFilterStrength;
 }
 
 void RestoreDisplayFilterForTab(WindowTab* tab, FileState* fs) {
@@ -186,11 +206,13 @@ void RestoreDisplayFilterForTab(WindowTab* tab, FileState* fs) {
     int brightness = 0;
     int contrast = 0;
     int sharpness = 0;
+    int strength = kDisplayFilterStrengthStandard;
     if (fs && gGlobalPrefs && gGlobalPrefs->rememberStatePerDocument && !fs->useDefaultState) {
         mode = fs->displayFilterMode;
         brightness = fs->displayFilterBrightness;
         contrast = fs->displayFilterContrast;
         sharpness = fs->displayFilterSharpness;
+        strength = fs->displayFilterStrength;
     }
     // Migrate pre-mode FileState: non-zero sliders without a mode → was Legacy.
     if (mode == 0 && (brightness != 0 || contrast != 0 || sharpness != 0)) {
@@ -211,6 +233,7 @@ void RestoreDisplayFilterForTab(WindowTab* tab, FileState* fs) {
     tab->displayFilterBrightness = brightness;
     tab->displayFilterContrast = contrast;
     tab->displayFilterSharpness = sharpness;
+    tab->displayFilterStrength = ClampStrength(strength);
     if (mode == (int)DocumentEnhancementMode::Auto) {
         tab->displayFilterLastMode = (int)DocumentEnhancementMode::Auto;
     }
@@ -225,6 +248,7 @@ void SetDisplayFilterForTab(WindowTab* tab, const DisplayFilterParams& pIn, bool
     tab->displayFilterBrightness = p.brightness;
     tab->displayFilterContrast = p.contrast;
     tab->displayFilterSharpness = p.sharpness;
+    tab->displayFilterStrength = p.strength;
     if (p.IsActive()) {
         tab->displayFilterLastMode = (int)p.mode;
     }
@@ -323,6 +347,7 @@ static void RunDisplayEnhancement(BYTE* bits, int width, int height, int stride,
         return;
     }
     DocumentEnhancementParams ep = BuildEnhancementParams(p.mode, p.brightness, p.contrast, p.sharpness);
+    ep.strengthScale = StrengthScaleForLevel(p.strength);
     if (p.themedBitmap && ThemedBookPageIsDark()) {
         ep.disablePaperNormalize = true;
     }
@@ -542,6 +567,35 @@ void ToggleDisplayFilterActive(MainWindow* win) {
         // Cached tiles may already be theme-tinted. Enhancement reads the
         // original page, so drop them and render 原稿 again.
         if (wasActive != p.IsActive()) {
+            gRenderCache->darkModeEpoch++;
+        }
+    }
+}
+
+void SetDisplayFilterStrength(MainWindow* win, int strength) {
+    if (!win || !win->IsDocLoaded()) {
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    if (!DisplayFilterSupportedForTab(tab)) {
+        return;
+    }
+    strength = ClampStrength(strength);
+    DisplayFilterParams p = GetDisplayFilterForTab(tab);
+    bool wasActive = p.IsActive();
+    if (wasActive && p.strength == strength && p.mode == DocumentEnhancementMode::Auto && p.brightness == 0 &&
+        p.contrast == 0 && p.sharpness == 0) {
+        return;
+    }
+    p.mode = DocumentEnhancementMode::Auto;
+    p.strength = strength;
+    p.brightness = 0;
+    p.contrast = 0;
+    p.sharpness = 0;
+    SetDisplayFilterForTab(tab, p, true);
+    if (gRenderCache) {
+        gRenderCache->ClearFilteredBitmaps();
+        if (!wasActive) {
             gRenderCache->darkModeEpoch++;
         }
     }

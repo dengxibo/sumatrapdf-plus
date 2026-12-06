@@ -202,20 +202,21 @@ class HuffDicDecompressor {
 
     u32 codeLength = 0;
 
-    int recursionDepth = 0;
-
   public:
     HuffDicDecompressor();
 
     bool SetHuffData(u8* huffData, size_t huffDataLen);
     bool AddCdicData(u8* cdicData, u32 cdicDataLen);
-    bool Decompress(u8* src, size_t srcSize, StrBuilder& dst);
-    bool DecodeOne(u32 code, StrBuilder& dst);
+    // depth is per call. Chunk threads share this dictionary, so a member
+    // counter made unrelated records look like infinite recursion and the
+    // whole book was rejected.
+    bool Decompress(u8* src, size_t srcSize, StrBuilder& dst, int depth = 0);
+    bool DecodeOne(u32 code, StrBuilder& dst, int depth);
 };
 
 HuffDicDecompressor::HuffDicDecompressor() {}
 
-bool HuffDicDecompressor::DecodeOne(u32 code, StrBuilder& dst) {
+bool HuffDicDecompressor::DecodeOne(u32 code, StrBuilder& dst, int depth) {
     u16 dict = (u16)(code >> codeLength);
     if (dict >= dictsCount) {
         logf("invalid dict value\n");
@@ -236,16 +237,13 @@ bool HuffDicDecompressor::DecodeOne(u32 code, StrBuilder& dst) {
     }
 
     if (!(symLen & 0x8000)) {
-        if (recursionDepth > 20) {
+        if (depth > 20) {
             logf("infinite recursion\n");
             return false;
         }
-        recursionDepth++;
-        if (!Decompress(p, symLen, dst)) {
-            recursionDepth--;
+        if (!Decompress(p, symLen, dst, depth + 1)) {
             return false;
         }
-        recursionDepth--;
     } else {
         symLen &= 0x7fff;
         if (symLen > 127) {
@@ -257,7 +255,7 @@ bool HuffDicDecompressor::DecodeOne(u32 code, StrBuilder& dst) {
     return true;
 }
 
-bool HuffDicDecompressor::Decompress(u8* src, size_t srcSize, StrBuilder& dst) {
+bool HuffDicDecompressor::Decompress(u8* src, size_t srcSize, StrBuilder& dst, int depth) {
     u32 bitsConsumed = 0;
     u32 bits = 0;
     u32 loopCount = 0;
@@ -305,7 +303,7 @@ bool HuffDicDecompressor::Decompress(u8* src, size_t srcSize, StrBuilder& dst) {
             code = baseTable[codeLen * 2 - 1] - (bits >> (32 - codeLen));
         }
 
-        if (!DecodeOne(code, dst)) {
+        if (!DecodeOne(code, dst, depth)) {
             return false;
         }
         bitsConsumed = codeLen;

@@ -8,6 +8,10 @@
 
 #include "OverlayScrollbar.h"
 #include "Theme.h"
+
+typedef void (*FindScrollbarTickFn)(int x, int y, int dx, int dy, COLORREF col, void* ctx);
+void EnumFindScrollbarTicks(HWND owner, int trackX, int trackY, int trackDx, int trackDy, FindScrollbarTickFn fn,
+                            void* ctx);
 #include <richedit.h>
 
 bool IsSidebarSplitterLiveDrag();
@@ -261,22 +265,106 @@ static Rect ScrollbarThumbPaintRect(OverlayScrollbar* sb) {
     return thumb;
 }
 
+struct FindTickFill {
+    HDC dc = nullptr;
+    DWORD* pixels = nullptr;
+    int w = 0;
+    int h = 0;
+    BYTE alpha = 255;
+    HBRUSH brush = nullptr;
+    COLORREF col = CLR_INVALID;
+    bool any = false;
+};
+
+static void PaintOneFindTick(int x, int y, int dx, int dy, COLORREF col, void* p) {
+    auto* ctx = (FindTickFill*)p;
+    ctx->any = true;
+    if (ctx->pixels) {
+        BYTE a = ctx->alpha;
+        BYTE r = (BYTE)MulDiv(GetRValue(col), a, 255);
+        BYTE g = (BYTE)MulDiv(GetGValue(col), a, 255);
+        BYTE b = (BYTE)MulDiv(GetBValue(col), a, 255);
+        DWORD pixel = (a << 24) | (r << 16) | (g << 8) | b;
+        int x0 = std::max(x, 0);
+        int y0 = std::max(y, 0);
+        int x1 = std::min(x + dx, ctx->w);
+        int y1 = std::min(y + dy, ctx->h);
+        for (int yy = y0; yy < y1; yy++) {
+            for (int xx = x0; xx < x1; xx++) {
+                ctx->pixels[yy * ctx->w + xx] = pixel;
+            }
+        }
+        return;
+    }
+    if (!ctx->brush || ctx->col != col) {
+        if (ctx->brush) {
+            DeleteObject(ctx->brush);
+        }
+        ctx->brush = CreateSolidBrush(col);
+        ctx->col = col;
+    }
+    RECT rc{x, y, x + dx, y + dy};
+    FillRect(ctx->dc, &rc, ctx->brush);
+}
+
+static bool PaintFindTicks(OverlayScrollbar* sb, FindTickFill* ctx) {
+    if (!IsVert(sb)) {
+        return false;
+    }
+    // A fine ribbon on the same center as the thumb: two pixels of color past
+    // each side, so a packed run still reads when the slider covers the middle.
+    // The rest of the track stays paper.
+    Rect track = GetTrackRect(sb);
+    Rect lane = ScrollbarThumbPaintRect(sb);
+    int over = std::max(DpiScale(sb->hwndOwner, 1), 2);
+    int x = lane.x - over;
+    int dx = lane.dx + over * 2;
+    int x0 = track.x;
+    int x1 = track.x + track.dx;
+    if (x < x0) {
+        dx -= x0 - x;
+        x = x0;
+    }
+    if (x + dx > x1) {
+        dx = x1 - x;
+    }
+    if (dx < 1) {
+        return false;
+    }
+    EnumFindScrollbarTicks(sb->hwndOwner, x, track.y, dx, track.dy, PaintOneFindTick, ctx);
+    if (ctx->brush) {
+        DeleteObject(ctx->brush);
+        ctx->brush = nullptr;
+    }
+    return ctx->any;
+}
+
+static void PaintRoundThumb(HDC dc, Rect thumb, COLORREF col) {
+    int radius = std::min(thumb.dx, thumb.dy);
+    HBRUSH brush = CreateSolidBrush(col);
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, thumb.x, thumb.y, thumb.x + thumb.dx, thumb.y + thumb.dy, radius, radius);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(brush);
+}
+
 static void PaintStandardScrollbar(OverlayScrollbar* sb, HDC dc) {
     RECT rc{};
     GetClientRect(sb->hwnd, &rc);
     HBRUSH bg = CreateSolidBrush(ThemeTrackColor());
     FillRect(dc, &rc, bg);
     DeleteObject(bg);
-    if (!IsVisible(sb)) return;
+    FindTickFill ticks;
+    ticks.dc = dc;
+    PaintFindTicks(sb, &ticks);
+    if (!IsVisible(sb)) {
+        return;
+    }
     Rect thumb = ScrollbarThumbPaintRect(sb);
-    int width = IsVert(sb) ? thumb.dx : thumb.dy;
-    HBRUSH brush = CreateSolidBrush(LerpColor(ThemeThumbColor(), ThemeThumbHoverColor(), sb->hoverMix));
-    HGDIOBJ oldBrush = SelectObject(dc, brush);
-    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
-    RoundRect(dc, thumb.x, thumb.y, thumb.x + thumb.dx, thumb.y + thumb.dy, width, width);
-    SelectObject(dc, oldPen);
-    SelectObject(dc, oldBrush);
-    DeleteObject(brush);
+    COLORREF thumbCol = LerpColor(ThemeThumbColor(), ThemeThumbHoverColor(), sb->hoverMix);
+    PaintRoundThumb(dc, thumb, thumbCol);
 }
 
 // Standard bars paint as opaque children; smart/overlay bars use layered windows.
@@ -342,6 +430,13 @@ static void PaintScrollbar(OverlayScrollbar* sb) {
     if (IsThick(sb)) {
         fillRect(Rect(0, 0, w, h), ThemeTrackColor());
     }
+
+    FindTickFill ticks;
+    ticks.pixels = (DWORD*)bits;
+    ticks.w = w;
+    ticks.h = h;
+    ticks.alpha = alpha;
+    PaintFindTicks(sb, &ticks);
 
     Rect thumbRc = ScrollbarThumbPaintRect(sb);
     COLORREF thumbCol = LerpColor(ThemeThumbColor(), ThemeThumbHoverColor(), sb->hoverMix);

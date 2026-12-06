@@ -916,6 +916,62 @@ static void ApplyLuminanceSharpen(float* yBuf, int width, int height, float amou
     free(tmp);
 }
 
+// Standard already drives this kind of scan to white paper and black type, so a
+// stronger gamma never shows. Grow the gray fringe of each stroke and crush
+// leftover mid-gray lines. Scale 1 does not call this.
+static void DarkenAndThickenInk(float* yBuf, int width, int height, float amount, const BackgroundMap* protectMap) {
+    if (amount <= 0.02f || width < 3 || height < 3) {
+        return;
+    }
+    int n = width * height;
+    float* src = (float*)malloc((size_t)n * sizeof(float));
+    if (!src) {
+        return;
+    }
+    memcpy(src, yBuf, (size_t)n * sizeof(float));
+    for (int y = 1; y < height - 1; y++) {
+        for (int x = 1; x < width - 1; x++) {
+            int idx = y * width + x;
+            if (protectMap && protectMap->protect) {
+                if (SampleProtectNearest(*protectMap, x, y) > 0.55f) {
+                    continue;
+                }
+            }
+            float Y = src[idx];
+            float out = Y;
+            if (Y > 26.f && Y < 168.f) {
+                float t = 1.f - fabsf(Y - 96.f) / 96.f;
+                if (t < 0.f) {
+                    t = 0.f;
+                }
+                out = Lerp(Y, Y * 0.42f, amount * t);
+            }
+            if (out < 232.f && out > 20.f) {
+                float darkest = src[idx - 1];
+                float right = src[idx + 1];
+                float up = src[idx - width];
+                float down = src[idx + width];
+                if (right < darkest) {
+                    darkest = right;
+                }
+                if (up < darkest) {
+                    darkest = up;
+                }
+                if (down < darkest) {
+                    darkest = down;
+                }
+                float gap = out - darkest;
+                if (darkest < 72.f && gap > 16.f) {
+                    float w = amount * Clampf(gap / 90.f, 0.f, 1.f);
+                    out = Lerp(out, darkest, w);
+                }
+            }
+            yBuf[idx] = out;
+        }
+    }
+    free(src);
+}
+
 static void RecombineColor(uint8_t* bgra, int width, int height, int stride, const float* yOld, const float* yNew,
                            bool preserveColor, bool whitenPaper) {
     for (int y = 0; y < height; y++) {
@@ -1228,6 +1284,7 @@ void ApplyDocumentEnhancement(uint8_t* bgra, int width, int height, int stride, 
         work = BuildEnhancementParams(strong ? DocumentEnhancementMode::Scanned : DocumentEnhancementMode::Reading, b,
                                       c, s);
         work.disablePaperNormalize = params.disablePaperNormalize;
+        work.strengthScale = params.strengthScale;
     }
 
     // Clean vector / already-white pages: skip heavy work so Mild does not
@@ -1239,13 +1296,68 @@ void ApplyDocumentEnhancement(uint8_t* bgra, int width, int height, int stride, 
     bool baselineOnly = (fabsf(work.brightness) < 0.5f && fabsf(work.contrast) < 0.5f);
     bool scanned = work.mode == DocumentEnhancementMode::Scanned;
     bool lite = DocumentEnhancerPreviewLite();
+    // Scale 1 is today's preset and must not touch the knobs below.
+    // Light pulls toward the original. Strong steps past today's heavy look,
+    // and also lifts mild pages onto that finish so the menu is visible on
+    // scans Auto did not already call "heavy".
+    bool forceHeavyFinish = false;
+    if (work.strengthScale != 1.f && (scanned || work.mode == DocumentEnhancementMode::Reading)) {
+        float s = work.strengthScale;
+        if (s < 0.2f) {
+            s = 0.2f;
+        } else if (s > 2.2f) {
+            s = 2.2f;
+        }
+        work.strengthScale = s;
+        float u = Clampf((s - 1.f) / 0.85f, 0.f, 1.f);
+        if (scanned && s < 1.f) {
+            work.backgroundStrength *= s;
+            work.blackPointStrength *= s;
+            work.whitePointStrength *= s;
+            work.sCurveStrength *= s;
+            work.sharpenAmount *= s;
+            work.backgroundTarget = Clampf(work.backgroundTarget + (s - 1.f) * 55.f, 200.f, 252.f);
+            work.gamma = Lerp(work.gamma, 1.f, Clampf(1.f - s, 0.f, 0.85f));
+            work.sharpenThreshold = Clampf(work.sharpenThreshold + (1.f - s) * 4.f, 2.5f, 14.f);
+        } else if (scanned) {
+            work.backgroundStrength = Lerp(work.backgroundStrength, 1.45f, u);
+            work.blackPointStrength = Lerp(work.blackPointStrength, 1.28f, u);
+            work.whitePointStrength = Lerp(work.whitePointStrength, 1.35f, u);
+            work.sCurveStrength = Lerp(work.sCurveStrength, 0.88f, u);
+            work.sharpenAmount = Lerp(work.sharpenAmount, 0.95f, u);
+            work.sharpenThreshold = Lerp(work.sharpenThreshold, 2.6f, u);
+            work.backgroundTarget = Lerp(work.backgroundTarget, 252.f, u);
+            work.gamma = Lerp(work.gamma, 0.52f, u);
+        } else if (s < 1.f) {
+            work.backgroundStrength *= s;
+            work.blackPointStrength *= s;
+            work.whitePointStrength *= s;
+            work.sCurveStrength *= s;
+            work.sharpenAmount *= s;
+            work.gamma = Lerp(work.gamma, 1.f, Clampf(1.f - s, 0.f, 0.8f));
+        } else {
+            DocumentEnhancementParams goal = GetScannedPreset();
+            float t = 0.82f * u;
+            work.backgroundStrength = Lerp(work.backgroundStrength, goal.backgroundStrength, t);
+            work.blackPointStrength = Lerp(work.blackPointStrength, goal.blackPointStrength, t);
+            work.whitePointStrength = Lerp(work.whitePointStrength, goal.whitePointStrength, t);
+            work.sCurveStrength = Lerp(work.sCurveStrength, goal.sCurveStrength, t);
+            work.sharpenAmount = Lerp(work.sharpenAmount, goal.sharpenAmount, t);
+            work.sharpenRadius = Lerp(work.sharpenRadius, goal.sharpenRadius, t);
+            work.sharpenThreshold = Lerp(work.sharpenThreshold, goal.sharpenThreshold, t);
+            work.backgroundTarget = Lerp(work.backgroundTarget, goal.backgroundTarget, t);
+            work.gamma = Lerp(work.gamma, goal.gamma, t);
+            forceHeavyFinish = true;
+        }
+    }
+    bool heavyFinish = scanned || forceHeavyFinish;
     // Yellow scans fail the low-sat confidence score; do not let that dilute Strong.
     if (scanned && agedPaper && conf < 0.85f) {
         conf = 0.85f;
     }
 
     float bgStrength = work.backgroundStrength;
-    if (alreadyClean && !scanned && baselineOnly) {
+    if (alreadyClean && !scanned && baselineOnly && work.strengthScale <= 1.f) {
         // Keep pure white paper; still allow light baseline sharpen for crisp text.
         QueryPerformanceCounter(&tSh0);
         if (work.sharpenAmount > 0.01f) {
@@ -1305,7 +1417,7 @@ void ApplyDocumentEnhancement(uint8_t* bgra, int width, int height, int stride, 
 
     float blackPoint = 0.f;
     float whitePoint = 255.f;
-    EstimateBlackWhitePoints(hs2, conf, work.blackPointStrength, work.whitePointStrength, scanned, &blackPoint,
+    EstimateBlackWhitePoints(hs2, conf, work.blackPointStrength, work.whitePointStrength, heavyFinish, &blackPoint,
                              &whitePoint);
     st->blackPoint = blackPoint;
     st->whitePoint = whitePoint;
@@ -1318,32 +1430,46 @@ void ApplyDocumentEnhancement(uint8_t* bgra, int width, int height, int stride, 
     ApplyToneToY(yBuf, n, lut);
 
     const BackgroundMap* prot = (map.protect && map.values) ? &map : nullptr;
-    if (scanned) {
+    if (heavyFinish) {
         float punch = washedInk ? 0.82f : (agedPaper ? 0.75f : 0.55f);
         punch *= Clampf(0.55f + 0.45f * work.blackPointStrength, 0.f, 1.2f);
         if (lite) {
             punch *= 0.85f;
         }
+        if (work.strengthScale != 1.f) {
+            punch *= work.strengthScale;
+        }
         float paperRef = Clampf(hs2.p95 > 200.f ? hs2.p95 : work.backgroundTarget, 230.f, 252.f);
         ApplyGrayInkPunch(yBuf, width, height, punch, paperRef, prot);
         // Denoise is a full extra blur pass — skip on washed white paper (SoftPush
         // cleans grain) and during live slider preview.
-        if (!washedInk && !lite) {
-            MildPaperDenoise(yBuf, width, height, 236.f, 0.22f);
+        if (scanned && !washedInk && !lite) {
+            float denoise = 0.22f;
+            if (work.strengthScale < 1.f) {
+                denoise *= work.strengthScale;
+            }
+            MildPaperDenoise(yBuf, width, height, 236.f, denoise);
         }
     }
 
     // Finish paper → screen white (Strong stronger). Mild keeps a milder push.
     {
-        float pushAmt = scanned ? 0.95f : 0.35f;
+        float pushAmt = heavyFinish ? 0.95f : 0.35f;
         pushAmt *= Clampf(0.5f + 0.5f * work.whitePointStrength, 0.f, 1.2f);
         float pushThresh = Lerp(240.f, 215.f, Clampf(work.whitePointStrength, 0.f, 1.f));
-        if (scanned) {
+        if (heavyFinish) {
             pushThresh = washedInk ? 218.f : (agedPaper ? 198.f : 225.f);
             pushAmt = Clampf(pushAmt, 0.f, 1.0f);
         } else if (work.mode == DocumentEnhancementMode::Reading) {
             pushThresh = 245.f;
             pushAmt = Clampf(pushAmt, 0.f, 0.40f);
+        }
+        if (heavyFinish && work.strengthScale != 1.f) {
+            float shift = (1.f - work.strengthScale) * 52.f;
+            pushThresh = Clampf(pushThresh + shift, 168.f, 250.f);
+            if (work.strengthScale < 1.f) {
+                pushAmt = Clampf(pushAmt * work.strengthScale, 0.f, 1.f);
+            }
         }
         SoftPushPaperWhite(yBuf, n, pushThresh, pushAmt);
     }
@@ -1364,6 +1490,10 @@ void ApplyDocumentEnhancement(uint8_t* bgra, int width, int height, int stride, 
             sharpThr = sharpThr + 1.f;
         }
         ApplyLuminanceSharpen(yBuf, width, height, sharpAmt, sharpRad, sharpThr, prot);
+        if (work.strengthScale > 1.f && !lite) {
+            float amt = Clampf((work.strengthScale - 1.f) / 0.85f, 0.f, 1.f);
+            DarkenAndThickenInk(yBuf, width, height, 0.82f * amt, prot);
+        }
     }
     QueryPerformanceCounter(&tSh1);
 

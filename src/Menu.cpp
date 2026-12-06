@@ -9,6 +9,7 @@
 #include "utils/Dpi.h"
 #include "utils/GdiPlusUtil.h"
 #include "mui/Mui.h"
+#include "utils/WinDynCalls.h"
 #include "utils/WinUtil.h"
 
 #include "wingui/UIModels.h"
@@ -778,10 +779,10 @@ static MenuDef menuDefCreateAnnotUnderCursor[] = {
     //    _TRN("Polygon"),
     //    CmdCreateAnnotPolygon,
     //},
-    //{
-    //    _TRN("Poly Line"),
-    //    CmdCreateAnnotPolyLine,
-    //},
+    {
+        _TRN("Poly Line"),
+        CmdCreateAnnotPolyLine,
+    },
     //{ _TRN("Ink"), CmdCreateAnnotInk, },
     //{ _TRN("File Attachment"), CmdCreateAnnotFileAttachment, },
     {
@@ -1557,9 +1558,9 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, UINT_PTR cmdId) {
             cmdId == CmdCreateAnnotUnderline || cmdId == CmdCreateAnnotSquiggly || cmdId == CmdCreateAnnotStrikeOut ||
             cmdId == CmdCreateAnnotText || cmdId == CmdCreateAnnotFreeText || cmdId == CmdCreateAnnotStamp ||
             cmdId == CmdCreateAnnotCaret || cmdId == CmdCreateAnnotLine || cmdId == CmdCreateAnnotSquare ||
-            cmdId == CmdCreateAnnotSquareOutline || cmdId == CmdCreateAnnotCircle || cmdId == CmdCreateAnnotInk ||
-            cmdId == CmdAddHandwrittenSignature || cmdId == (UINT_PTR)menuDefCreateAnnotFromSelection ||
-            cmdId == (UINT_PTR)menuDefCreateAnnotUnderCursor;
+            cmdId == CmdCreateAnnotSquareOutline || cmdId == CmdCreateAnnotCircle || cmdId == CmdCreateAnnotPolyLine ||
+            cmdId == CmdCreateAnnotInk || cmdId == CmdAddHandwrittenSignature ||
+            cmdId == (UINT_PTR)menuDefCreateAnnotFromSelection || cmdId == (UINT_PTR)menuDefCreateAnnotUnderCursor;
         if (isEbookAnnotationCommand) {
             centralizedRemove = false;
         }
@@ -1735,6 +1736,9 @@ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
         const char* title = md.title;
         if (cmdId == CmdToggleCovers && ctx && ctx->tab && ctx->tab->revealAllCovers) {
             title = _TRN("Restore All Covers");
+        }
+        if (cmdId == CmdSaveAnnotations && ctx && ctx->tab && EbookAnnotationsSupported(ctx->tab)) {
+            title = _TRN("Save Annotations");
         }
         if (!noTranslate) {
             title = trans::GetTranslation(title);
@@ -3226,6 +3230,10 @@ static LRESULT CALLBACK WarmMenuSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
     // Hover repaints from the menu loop, not only WM_PAINT. Queries do not draw.
     bool skip = msg == WM_NCHITTEST || msg == WM_SETCURSOR || msg == WM_MOUSEACTIVATE || msg == WM_GETOBJECT;
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_WINDOWPOSCHANGED && (((WINDOWPOS*)lp)->flags & SWP_SHOWWINDOW) && ThemeUsesEyeCareChrome()) {
+        // DWM draws the outer rim separately from the menu pixels we tint.
+        dwm::SetWindowBorderColor(hwnd, ThemeMenuColors().border);
+    }
     if (!skip) {
         if (UseComposedPopupMenus()) {
             // Hover drawing is detected by the GDI hook. Read-only queries,

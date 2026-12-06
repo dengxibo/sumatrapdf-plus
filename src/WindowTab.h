@@ -175,6 +175,8 @@ struct WindowTab {
     int displayFilterBrightness = 0;
     int displayFilterContrast = 0;
     int displayFilterSharpness = 0;
+    // 0 standard, 1 light, 2 strong. Kept while the wand is off.
+    int displayFilterStrength = 0;
     // last non-Off mode for toolbar toggle; default Auto
     int displayFilterLastMode = 4;
 

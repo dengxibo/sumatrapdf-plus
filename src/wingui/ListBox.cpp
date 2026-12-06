@@ -55,6 +55,9 @@ HWND ListBox::Create(const CreateArgs& args) {
     cargs.style = WS_CHILD | WS_TABSTOP | WS_VISIBLE | WS_CLIPSIBLINGS;
     cargs.style |= WS_CLIPCHILDREN;
     cargs.style |= LBS_NOINTEGRALHEIGHT | LBS_NOTIFY;
+    if (args.extendedSelection) {
+        cargs.style |= LBS_EXTENDEDSEL;
+    }
     if (onDrawItem.IsValid()) {
         cargs.style |= LBS_OWNERDRAWFIXED;
     }

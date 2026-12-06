@@ -312,6 +312,9 @@ export const commands = [
     "CmdCreateAnnotSquareOutline", "Create Rectangle Outline",
     "CmdTogglePdfSplit", "Split View",
     "CmdToggleStackedSplit", "Split Top and Bottom",
+    "CmdDisplayFilterLight", "Enhance Display: Light",
+    "CmdDisplayFilterStandard", "Enhance Display: Standard",
+    "CmdDisplayFilterStrong", "Enhance Display: Strong",
     "CmdNone", "Do nothing",
 ];
 

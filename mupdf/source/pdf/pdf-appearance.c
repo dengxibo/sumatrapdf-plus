@@ -1524,14 +1524,18 @@ pdf_write_caret_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz
 	float xc = (rect->x0 + rect->x1) / 2;
 	float yc = (rect->y0 + rect->y1) / 2;
 	float side = 22.f;
+	int hasFill;
 
-	/* Same plate and chevron as a text note whose icon is Caret. */
+	/* Same plate and chevron as a text note whose icon is Caret.
+	 * No /C is transparent: do not invent a white plate. */
 	pdf_write_opacity(ctx, annot, buf, res);
-	if (!pdf_write_fill_color_appearance(ctx, annot, buf))
-		fz_append_string(ctx, buf, "1 g\n");
+	hasFill = pdf_write_fill_color_appearance(ctx, annot, buf);
 	fz_append_string(ctx, buf, "q\n1.375 0 0 1.375 0 0 cm\n");
-	append_round_rect(ctx, buf, 0.35f, 0.35f, 15.3f, 15.3f, 2.7f);
-	fz_append_string(ctx, buf, "f\n");
+	if (hasFill)
+	{
+		append_round_rect(ctx, buf, 0.35f, 0.35f, 15.3f, 15.3f, 2.7f);
+		fz_append_string(ctx, buf, "f\n");
+	}
 	if (pdf_is_dark_fill_color(ctx, annot))
 		fz_append_string(ctx, buf, "1 RG\n1 rg\n");
 	else
@@ -1551,24 +1555,28 @@ pdf_write_icon_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_
 	float w = fz_max(10, fz_min(20, fz_min(rect->y1 - rect->y0, rect->x1 - rect->x0)));
 	float x = rect->x0;
 	float y = rect->y1 - w;
+	int hasFill;
 
 	pdf_write_opacity(ctx, annot, buf, res);
 
-	if (!pdf_write_fill_color_appearance(ctx, annot, buf))
-		fz_append_string(ctx, buf, "1 g\n");
+	hasFill = pdf_write_fill_color_appearance(ctx, annot, buf);
 
 	name = pdf_annot_icon_name(ctx, annot);
 
 	/* Text notes: color chip and a line glyph. NoZoom displays the appearance
-	 * bbox in points, so 22 (was 16) is one size larger on the page. */
+	 * bbox in points, so 22 (was 16) is one size larger on the page.
+	 * No /C is transparent: do not invent a white plate. */
 	if (pdf_is_text_note_icon(name) || pdf_annot_type(ctx, annot) == PDF_ANNOT_TEXT)
 	{
 		float side = 22.f;
 		x = rect->x0;
 		y = rect->y1 - side;
 		fz_append_string(ctx, buf, "q\n1.375 0 0 1.375 0 0 cm\n");
-		append_round_rect(ctx, buf, 0.35f, 0.35f, 15.3f, 15.3f, 2.7f);
-		fz_append_string(ctx, buf, "f\n");
+		if (hasFill)
+		{
+			append_round_rect(ctx, buf, 0.35f, 0.35f, 15.3f, 15.3f, 2.7f);
+			fz_append_string(ctx, buf, "f\n");
+		}
 		if (pdf_is_dark_fill_color(ctx, annot))
 			fz_append_string(ctx, buf, "1 RG\n1 rg\n");
 		else
@@ -1582,6 +1590,9 @@ pdf_write_icon_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_
 		*bbox = fz_make_rect(0, 0, side, side);
 		return;
 	}
+
+	if (!hasFill)
+		fz_append_string(ctx, buf, "1 g\n");
 
 	fz_append_string(ctx, buf, "1 w\n0.5 0.5 15 15 re\nb\n");
 	fz_append_string(ctx, buf, "1 0 0 -1 4 12 cm\n");

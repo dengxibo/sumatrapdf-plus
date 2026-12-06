@@ -15,6 +15,7 @@ class MobiFormatter : public HtmlFormatter {
     bool readerStyle = false;
     EpubParagraphLayout paragraphLayout{};
     const EpubParagraphLayout* GetParagraphLayoutOverride(HtmlToken* t, AlignAttr align) override;
+    bool IsFigureCaption(HtmlToken* t) override;
 
     size_t tocStartIdx = (size_t)-1;
     bool inTocRegion = false;

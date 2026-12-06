@@ -105,8 +105,8 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {TbIcon::NavigateForward, CmdNavigateForward, _TRN("Navigate Forward")},
     {TbIcon::None, 0, nullptr},
     {TbIcon::Bookmark, CmdToggleBookmarks, _TRN("Show Sidebar")},
-    {TbIcon::LayoutContinuous, CmdZoomFitWidthAndContinuous, _TRN("Fit Width and Show Pages Continuously")},
     {TbIcon::LayoutSinglePage, CmdZoomFitPageAndSinglePage, _TRN("Fit a Single Page")},
+    {TbIcon::LayoutContinuous, CmdZoomFitWidthAndContinuous, _TRN("Fit Width and Show Pages Continuously")},
     {TbIcon::LayoutFacing, CmdToggleSingleFacing, _TRN("Toggle Single/Double Page View")},
     {TbIcon::PdfSplitView, CmdTogglePdfSplit, _TRN("Split Left and Right")},
     {TbIcon::StackedSplitView, CmdToggleStackedSplit, _TRN("Split Top and Bottom")},
@@ -120,13 +120,14 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {TbIcon::EbookFontSizeDecrease, CmdEbookFontSizeDecrease, _TRN("Decrease Font Size")},
     {TbIcon::EpubParagraphLayout, CmdEpubParagraphLayout, _TRN("Paragraph Layout")},
     {TbIcon::None, 0, nullptr},
-    {TbIcon::ThemeMoon, CmdToggleLightDarkTheme, _TRN("Toggle &Light/Dark Theme")},
     {TbIcon::DisplayFilter, CmdDisplayFilter, _TRN("Enhance Display")},
-    {TbIcon::DocColorFollowTheme, CmdSetPdfDocumentColorModeBlack,
+    {TbIcon::DocColorOriginal, CmdSetPdfDocumentColorModeBlack,
      _TRN("Document Color Mode: Match theme (use current theme colors)")},
+    {TbIcon::ThemeSun, CmdToggleLightDarkTheme, _TRN("Toggle &Light/Dark Theme")},
     {TbIcon::None, 0, nullptr},
     {TbIcon::AnnotLine, CmdCreateAnnotLine, _TRN("Line Annotation (Ctrl+click or double-click to lock)")},
     {TbIcon::AnnotInk, CmdCreateAnnotInk, _TRN("Ink Annotation (Ctrl+click or double-click to lock)")},
+    {TbIcon::AnnotPolyLine, CmdCreateAnnotPolyLine, _TRN("Poly Line Annotation (Ctrl+click or double-click to lock)")},
     {TbIcon::AnnotCircle, CmdCreateAnnotCircle, _TRN("Circle Annotation (Ctrl+click or double-click to lock)")},
     {TbIcon::AnnotSquare, CmdCreateAnnotSquareOutline, _TRN("Rectangle Outline (Ctrl+click or double-click to lock)")},
     {TbIcon::AnnotSquareArea, CmdCreateAnnotSquare, _TRN("Rectangle Area (Ctrl+click or double-click to lock)")},
@@ -493,7 +494,8 @@ static void UpdateThemeToolbarButton(MainWindow* win) {
 
     TBBUTTONINFOW bi{};
     bi.cbSize = sizeof(bi);
-    bi.dwMask = TBIF_TEXT | TBIF_BYINDEX;
+    bi.dwMask = TBIF_TEXT | TBIF_IMAGE | TBIF_BYINDEX;
+    bi.iImage = (int)(isDark ? TbIcon::ThemeMoon : TbIcon::ThemeSun);
     bi.pszText = ToWStrTemp(tipTranslated);
     for (int i = 0; i < n; i++) {
         SendMessageW(win->hwndToolbar, TB_SETBUTTONINFOW, buttons[i], (LPARAM)&bi);
@@ -544,16 +546,16 @@ void UpdatePdfDocumentColorModeToolbarButton(MainWindow* win) {
         return;
     }
     PdfDocumentColorMode mode = GetPdfDocumentColorMode();
-    bool followTheme = mode != PdfDocumentColorMode::Light;
-    SetToolbarButtonCheckedState(win, CmdSetPdfDocumentColorModeBlack, followTheme);
+    bool original = mode == PdfDocumentColorMode::Light;
+    SetToolbarButtonCheckedState(win, CmdSetPdfDocumentColorModeBlack, original);
 
     int buttons[4];
     int n = GetToolbarButtonsByID(CmdSetPdfDocumentColorModeBlack, buttons);
     if (n == 0) {
         return;
     }
-    const char* tip = followTheme ? _TRN("Document Color Mode: Match theme (use current theme colors)")
-                                  : _TRN("Document Color Mode: Original (document colors unchanged)");
+    const char* tip = original ? _TRN("Document Color Mode: Original (document colors unchanged)")
+                               : _TRN("Document Color Mode: Match theme (use current theme colors)");
     TempStr tipTranslated = (TempStr)trans::GetTranslation(tip);
     TBBUTTONINFOW bi{};
     bi.cbSize = sizeof(bi);
@@ -621,7 +623,14 @@ void UpdateDisplayFilterToolbarTip(MainWindow* win) {
     if (!DisplayFilterSupportedForTab(tab)) {
         tip = _TRN("Enhance Display is not available for this document");
     } else if (GetDisplayFilterForTab(tab).IsActive()) {
-        tip = _TRN("Enhance Display is enabled");
+        int strength = GetDisplayFilterForTab(tab).strength;
+        if (strength == kDisplayFilterStrengthLight) {
+            tip = _TRN("Enhance Display: Light");
+        } else if (strength == kDisplayFilterStrengthStrong) {
+            tip = _TRN("Enhance Display: Strong");
+        } else {
+            tip = _TRN("Enhance Display: Standard");
+        }
     }
     TempStr tipTranslated = (TempStr)trans::GetTranslation(tip);
     TBBUTTONINFOW bi{};
@@ -725,6 +734,7 @@ static bool IsCmdAvailable(MainWindow* win, int cmdId) {
         case CmdCreateAnnotSquare:
         case CmdCreateAnnotCircle:
         case CmdCreateAnnotLine:
+        case CmdCreateAnnotPolyLine:
         case CmdCreateAnnotInk:
         case CmdCreateAnnotStamp:
         case CmdAddHandwrittenSignature:
@@ -846,11 +856,12 @@ static TBBUTTON TbButtonFromButtonInfo(const ToolbarButtonInfo& bi, bool noTrans
         bi.cmdId == CmdToggleBookmarks || bi.cmdId == CmdZoomFitWidthAndContinuous ||
         bi.cmdId == CmdZoomFitPageAndSinglePage || bi.cmdId == CmdSetPdfDocumentColorModeAuto ||
         bi.cmdId == CmdSetPdfDocumentColorModeBlack || bi.cmdId == CmdSetPdfDocumentColorModeLight ||
-        bi.cmdId == CmdToggleFullscreen || bi.cmdId == CmdDisplayFilter || bi.cmdId == CmdToggleSingleFacing) {
+        bi.cmdId == CmdToggleFullscreen || bi.cmdId == CmdToggleSingleFacing) {
         b.fsStyle = BTNS_CHECK;
     }
-    if (bi.cmdId == CmdToggleAutoOcr || bi.cmdId == CmdSetPdfDocumentColorModeBlack ||
-        bi.cmdId == CmdEpubParagraphLayout) {
+    if (bi.cmdId == CmdToggleLightDarkTheme || bi.cmdId == CmdToggleAutoOcr ||
+        bi.cmdId == CmdSetPdfDocumentColorModeBlack || bi.cmdId == CmdEpubParagraphLayout ||
+        bi.cmdId == CmdDisplayFilter) {
         b.fsStyle = BTNS_CHECK | BTNS_DROPDOWN;
     }
     if (bi.bmpIndex == TbIcon::Text) {
@@ -1039,10 +1050,7 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility, boo
         int nTabs = win->TabCount();
         for (int i = 0; i < nTabs; i++) {
             WindowTab* tab = win->GetTab(i);
-            bool dirty = false;
-            if (tab && tab->AsFixed()) {
-                dirty = EngineHasUnsavedAnnotations(tab->AsFixed()->GetEngine());
-            }
+            bool dirty = TabHasUnsavedAnnotations(tab);
             // update tooltip before SetTabDirty (which rebuilds tooltips via LayoutTabs)
             TabInfo* ti = win->tabsCtrl->GetTab(i);
             if (ti && tab && tab->filePath) {
@@ -2201,12 +2209,13 @@ void UpdateAnnotToolToolbarButtons(MainWindow* win) {
     SetToolbarButtonCheckedState(win, CmdCreateAnnotSquareOutline, false);
     SetToolbarButtonCheckedState(win, CmdCreateAnnotCircle, false);
     SetToolbarButtonCheckedState(win, CmdCreateAnnotLine, false);
+    SetToolbarButtonCheckedState(win, CmdCreateAnnotPolyLine, false);
     SetToolbarButtonCheckedState(win, CmdCreateAnnotInk, false);
     SetToolbarButtonCheckedState(win, CmdAddHandwrittenSignature, HandwrittenSignatureIsPlacing(win));
     int active = win->annotCreateToolCmd;
     if (active == CmdCreateAnnotFreeText || active == CmdCreateAnnotText || active == CmdCreateAnnotSquare ||
         active == CmdCreateAnnotSquareOutline || active == CmdCreateAnnotCircle || active == CmdCreateAnnotLine ||
-        active == CmdCreateAnnotInk) {
+        active == CmdCreateAnnotPolyLine || active == CmdCreateAnnotInk) {
         SetToolbarButtonCheckedState(win, active, true);
     }
 }

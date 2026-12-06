@@ -45,6 +45,7 @@
 #include "resource.h"
 #include "Toolbar.h"
 #include "FindBar.h"
+#include "SearchAndDDE.h"
 #include "Translations.h"
 #include "Commands.h"
 #include "ExtractPdfToc.h"
@@ -744,7 +745,75 @@ static bool TestResponsiveToolbar(const Flags& flags) {
     args.noSavePrefs = true;
     MainWindow* win = LoadDocument(&args);
     if (!win || !win->AsFixed()) return false;
-    bool ok = true;
+    PdfDocumentColorMode savedColorMode = GetPdfDocumentColorMode();
+    auto checkDocumentColorButton = [&](PdfDocumentColorMode mode, bool checked) {
+        SetPdfDocumentColorMode(mode);
+        UpdatePdfDocumentColorModeToolbarButton(win);
+        TBBUTTONINFOW info{};
+        info.cbSize = sizeof(info);
+        info.dwMask = TBIF_IMAGE | TBIF_STATE;
+        if (SendMessageW(win->hwndToolbar, TB_GETBUTTONINFOW, CmdSetPdfDocumentColorModeBlack, (LPARAM)&info) < 0) {
+            return false;
+        }
+        return info.iImage == (int)TbIcon::DocColorOriginal && ((info.fsState & TBSTATE_CHECKED) != 0) == checked;
+    };
+    bool followThemeOk = checkDocumentColorButton(PdfDocumentColorMode::Auto, false);
+    bool originalOk = checkDocumentColorButton(PdfDocumentColorMode::Light, true);
+    bool ok = followThemeOk && originalOk;
+    fprintf(report, "Document color button: follow theme released, original pressed: %s\n", ok ? "PASS" : "FAIL");
+    SetPdfDocumentColorMode(savedColorMode);
+    UpdatePdfDocumentColorModeToolbarButton(win);
+    HWND findEdit = ToolbarFindEdit(win);
+    bool findClickOk = false;
+    if (findEdit) {
+        const char* query = "replace me";
+        HwndSetText(findEdit, query);
+        SetFocus(win->hwndFrame);
+        SendMessageW(findEdit, EM_SETSEL, 0, 0);
+        auto click = [&](int x) {
+            LPARAM point = MAKELPARAM(x, ClientRect(findEdit).dy / 2);
+            SendMessageW(findEdit, WM_LBUTTONDOWN, MK_LBUTTON, point);
+            SendMessageW(findEdit, WM_LBUTTONUP, 0, point);
+        };
+        click(DpiScale(findEdit, 10));
+        DWORD start = 0, end = 0;
+        SendMessageW(findEdit, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
+        bool selectedAll = start == 0 && end == 10;
+        LRESULT middle = SendMessageW(findEdit, EM_POSFROMCHAR, 4, 0);
+        if (middle != -1) {
+            click(GET_X_LPARAM(middle));
+            SendMessageW(findEdit, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
+            if (selectedAll && start == end && start > 0 && start < 10) {
+                SendMessageW(findEdit, WM_CHAR, 'x', 0);
+                findClickOk =
+                    str::Eq(HwndGetTextTemp(findEdit), str::FormatTemp("%.*sx%s", (int)start, query, query + start));
+            }
+        }
+        HwndSetText(findEdit, "");
+    }
+    fprintf(report, "Toolbar find first click selects all, second click inserts: %s\n", findClickOk ? "PASS" : "FAIL");
+    fflush(report);
+    ok = ok && findClickOk;
+    bool dismissFindOk = false;
+    if (findEdit) {
+        HwndSetText(findEdit, "zlib");
+        win->findMatches.Append(FindMatch{});
+        SendMessageW(findEdit, WM_KEYDOWN, VK_ESCAPE, 0);
+        LONG dismissedEpoch = win->findCountEpoch;
+        RequestFindCount(win);
+        bool dismissed = str::Eq(HwndGetTextTemp(findEdit), "zlib") && !IsFindUIVisible(win) &&
+                         win->findMatches.IsEmpty() && win->findCountEpoch == dismissedEpoch;
+        SendMessageW(findEdit, WM_CHAR, '\r', 0);
+        bool enterResumed = IsFindUIVisible(win);
+        SendMessageW(findEdit, WM_KEYDOWN, VK_ESCAPE, 0);
+        FindPrev(win);
+        bool arrowResumed = IsFindUIVisible(win);
+        dismissFindOk = dismissed && enterResumed && arrowResumed && str::Eq(HwndGetTextTemp(findEdit), "zlib");
+        HwndSetText(findEdit, "");
+    }
+    fprintf(report, "Toolbar find Escape keeps query, Enter and arrows resume: %s\n", dismissFindOk ? "PASS" : "FAIL");
+    fflush(report);
+    ok = ok && dismissFindOk;
     const char* themes[] = {"Light-Warm", "Light-White", "Dark-Dracula", "Dark-Black"};
     const char* langs[] = {"cn", "tw", "en", "de", "ar"};
     int widths[] = {3200, 1280, 960, 640, 500, 640, 960, 3200};
@@ -1911,7 +1980,53 @@ static bool TestProgressiveEbookTabLayout(const Flags& flags, const char* report
     return closed;
 }
 
+static void DumpTxtStructureToc(FILE* report, EngineBase* engine, TocItem* item, int depth, int* total) {
+    for (; item; item = item->next) {
+        int page = EngineMupdfResolveLinkPageNo(engine, item->GetPageDestination());
+        fprintf(report, "%d\t%d\t%s\n", depth, page, item->title ? item->title : "");
+        if (page < 1 || page > engine->PageCount()) {
+            ExitProcess(4);
+        }
+        ++*total;
+        if (item->child) {
+            DumpTxtStructureToc(report, engine, item->child, depth + 1, total);
+        }
+    }
+}
+
 void TestRenderPage(const Flags& i) {
+    if (const char* reportPath = getenv("SUMATRA_TEST_TXT_STRUCTURE")) {
+        FILE* report = fopen(reportPath, "w");
+        if (!report) {
+            ExitProcess(1);
+        }
+        if (i.fileNames.Size() != 1) {
+            fclose(report);
+            ExitProcess(1);
+        }
+        auto* engine = CreateEngineFromFile(i.fileNames[0], nullptr, true);
+        if (!engine) {
+            fclose(report);
+            ExitProcess(2);
+        }
+        EngineMupdfSetReflowLoadWhenForeground(engine, true);
+        auto end = GetTickCount64() + 30000;
+        while (EngineIsProgressiveEbookLoading(engine) && GetTickCount64() < end) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+            Sleep(10);
+        }
+        if (EngineIsProgressiveEbookLoading(engine)) {
+            fclose(report);
+            ExitProcess(3);
+        }
+        auto* toc = engine->GetToc();
+        int total = 0;
+        DumpTxtStructureToc(report, engine, toc && toc->root ? toc->root->child : nullptr, 0, &total);
+        fprintf(report, "total %d\n", total);
+        fclose(report);
+        ExitProcess(0);
+    }
     if (const char* path = getenv("SUMATRA_TEST_WORD_LOOKUP_LAYOUT")) {
         extern bool TestWordLookupSenseLayout(FILE*);
         FILE* report = fopen(path, "w");

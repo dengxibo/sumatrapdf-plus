@@ -12,7 +12,10 @@ struct CustomListState {
     HFONT font = nullptr;
     Vec<WCHAR*> items;
     Vec<LPARAM> data;
+    Vec<u8> selection;
     int selected = -1;
+    int anchor = -1;
+    bool extended = false;
     int top = 0;
     int height = 20;
     int wheel = 0;
@@ -29,7 +32,9 @@ struct CustomListState {
         for (WCHAR* item : items) free(item);
         items.Reset();
         data.Reset();
+        selection.Reset();
         selected = -1;
+        anchor = -1;
         top = 0;
     }
 };
@@ -56,19 +61,50 @@ static void CustomListScroll(CustomListState* s, int top) {
     CustomListSync(s);
     CustomListInvalidate(s);
 }
-static void CustomListSelect(CustomListState* s, int selected, bool notify) {
-    bool changed = selected != s->selected;
+static bool CustomListIsSelected(CustomListState* s, int index) {
+    if (!s->items.isValidIndex(index)) return false;
+    return s->extended ? s->selection[index] != 0 : index == s->selected;
+}
+
+static void CustomListSetCaret(CustomListState* s, int selected) {
+    bool moved = selected != s->selected;
     s->selected = selected;
     if (selected >= 0) {
         if (selected < s->top) CustomListScroll(s, selected);
         if (selected >= s->top + CustomListPage(s)) CustomListScroll(s, selected - CustomListPage(s) + 1);
     }
-    if (changed) {
-        CustomListInvalidate(s);
-        NotifyWinEvent(EVENT_OBJECT_SELECTION, s->hwnd, OBJID_CLIENT, selected + 1);
-    }
-    if (changed && notify)
+    if (moved) CustomListInvalidate(s);
+}
+
+static void CustomListSelectionChanged(CustomListState* s, bool notify) {
+    CustomListInvalidate(s);
+    NotifyWinEvent(s->extended ? EVENT_OBJECT_SELECTIONWITHIN : EVENT_OBJECT_SELECTION, s->hwnd, OBJID_CLIENT,
+                   s->extended ? CHILDID_SELF : s->selected + 1);
+    if (notify)
         SendMessageW(GetParent(s->hwnd), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(s->hwnd), LBN_SELCHANGE), (LPARAM)s->hwnd);
+}
+
+static void CustomListSelect(CustomListState* s, int selected, bool notify, bool shift = false, bool ctrl = false) {
+    bool changed = selected != s->selected;
+    if (s->extended) {
+        changed = false;
+        if (!shift || s->anchor < 0) s->anchor = selected;
+        int first = std::min(selected, s->anchor);
+        int last = std::max(selected, s->anchor);
+        for (int i = 0; i < s->selection.Size(); i++) {
+            bool previous = s->selection[i] != 0;
+            bool next = i == selected;
+            if (shift) {
+                next = (i >= first && i <= last) || (ctrl && previous);
+            } else if (ctrl) {
+                next = i == selected ? !previous : previous;
+            }
+            s->selection[i] = next;
+            changed |= next != previous;
+        }
+    }
+    CustomListSetCaret(s, selected);
+    if (changed) CustomListSelectionChanged(s, notify);
 }
 static void CustomListPaint(CustomListState* s, HDC target, const RECT& dirty) {
     Rect client = ClientRect(s->hwnd);
@@ -98,7 +134,8 @@ static void CustomListPaint(CustomListState* s, HDC target, const RECT& dirty) {
         item.CtlID = GetDlgCtrlID(s->hwnd);
         item.itemID = i;
         item.itemAction = ODA_DRAWENTIRE;
-        item.itemState = i == s->selected ? ODS_SELECTED : 0;
+        bool selected = CustomListIsSelected(s, i);
+        item.itemState = selected ? ODS_SELECTED : 0;
         if (i == s->selected && GetFocus() == s->hwnd) item.itemState |= ODS_FOCUS;
         if (combo) item.itemState |= ODS_NOFOCUSRECT;
         item.hwndItem = s->hwnd;
@@ -119,11 +156,11 @@ static void CustomListPaint(CustomListState* s, HDC target, const RECT& dirty) {
         } else {
             RECT text = item.rcItem;
             text.right -= DpiScale(s->hwnd, 16);
-            if (i == s->selected) {
+            if (selected) {
                 ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(ThemeInspectorSelectedBackgroundColor()));
                 FillRect(dc, &text, brush);
             }
-            SetTextColor(dc, i == s->selected ? ThemeInspectorSelectedTextColor() : ThemeWindowTextColor());
+            SetTextColor(dc, selected ? ThemeInspectorSelectedTextColor() : ThemeWindowTextColor());
             text.left += DpiScale(s->hwnd, 4);
             DrawTextW(dc, s->items[i], -1, &text, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
@@ -146,6 +183,7 @@ static LRESULT CALLBACK CustomListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | LBS_HASSTRINGS);
         s = new CustomListState();
         s->hwnd = hwnd;
+        s->extended = (GetWindowLongPtrW(hwnd, GWL_STYLE) & LBS_EXTENDEDSEL) != 0;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)s);
     }
     if (!s) return DefWindowProcW(hwnd, msg, wp, lp);
@@ -176,7 +214,9 @@ static LRESULT CALLBACK CustomListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             int index = msg == LB_ADDSTRING || (int)wp < 0 ? s->items.Size() : std::min((int)wp, s->items.Size());
             s->items.InsertAt(index, str::Dup(lp ? (WCHAR*)lp : L""));
             s->data.InsertAt(index, 0);
+            if (s->extended) s->selection.InsertAt(index, 0);
             if (s->selected >= index) ++s->selected;
+            if (s->anchor >= index) ++s->anchor;
             CustomListSync(s);
             if (index >= s->top && index <= s->top + CustomListPage(s)) CustomListInvalidate(s);
             return index;
@@ -186,10 +226,15 @@ static LRESULT CALLBACK CustomListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             free(s->items[(int)wp]);
             s->items.RemoveAt((int)wp);
             s->data.RemoveAt((int)wp);
+            if (s->extended) s->selection.RemoveAt((int)wp);
             if (s->selected == (int)wp)
                 s->selected = -1;
             else if (s->selected > (int)wp)
                 --s->selected;
+            if (s->anchor == (int)wp)
+                s->anchor = -1;
+            else if (s->anchor > (int)wp)
+                --s->anchor;
             CustomListSync(s);
             CustomListInvalidate(s);
             return s->items.Size();
@@ -213,7 +258,35 @@ static LRESULT CALLBACK CustomListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             CustomListSelect(s, (int)wp, false);
             return s->selected;
         case LB_GETSEL:
-            return (int)wp == s->selected;
+            return CustomListIsSelected(s, (int)wp);
+        case LB_GETSELCOUNT: {
+            if (!s->extended) return LB_ERR;
+            int count = 0;
+            for (u8 selected : s->selection) count += selected != 0;
+            return count;
+        }
+        case LB_GETSELITEMS: {
+            if (!s->extended || !lp) return LB_ERR;
+            int count = 0;
+            auto* rows = (int*)lp;
+            for (int i = 0; i < s->selection.Size() && count < (int)wp; i++) {
+                if (s->selection[i]) rows[count++] = i;
+            }
+            return count;
+        }
+        case LB_SETSEL: {
+            int index = (int)lp;
+            if (!s->extended || index < -1 || index >= s->items.Size()) return LB_ERR;
+            bool changed = false;
+            int start = index < 0 ? 0 : index;
+            int end = index < 0 ? s->selection.Size() : index + 1;
+            for (int i = start; i < end; i++) {
+                changed |= s->selection[i] != (wp != 0);
+                s->selection[i] = wp != 0;
+            }
+            if (changed) CustomListSelectionChanged(s, false);
+            return 0;
+        }
         case LB_GETTOPINDEX:
             return s->top;
         case LB_SETTOPINDEX:
@@ -338,15 +411,21 @@ static LRESULT CALLBACK CustomListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             int index = s->top + GET_Y_LPARAM(lp) / s->height;
             if (index < 0 || index >= s->items.Size()) return 0;
             if (msg == WM_LBUTTONDOWN)
-                CustomListSelect(s, index, true);
+                CustomListSelect(s, index, true, (wp & MK_SHIFT) != 0, (wp & MK_CONTROL) != 0);
             else
                 SendMessageW(GetParent(hwnd), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(hwnd), LBN_DBLCLK), (LPARAM)hwnd);
             return 0;
         }
         case WM_KEYDOWN: {
             if (s->items.IsEmpty()) return 0;
+            bool shift = s->extended && IsShiftPressed();
+            bool ctrl = s->extended && IsCtrlPressed();
             int index = s->selected < 0 ? 0 : s->selected;
             switch (wp) {
+                case VK_SPACE:
+                    if (!s->extended) return DefWindowProcW(hwnd, msg, wp, lp);
+                    CustomListSelect(s, index, true, shift, ctrl);
+                    return 0;
                 case VK_UP:
                     --index;
                     break;
@@ -368,7 +447,11 @@ static LRESULT CALLBACK CustomListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 default:
                     return DefWindowProcW(hwnd, msg, wp, lp);
             }
-            CustomListSelect(s, std::clamp(index, 0, s->items.Size() - 1), true);
+            index = std::clamp(index, 0, s->items.Size() - 1);
+            if (ctrl && !shift)
+                CustomListSetCaret(s, index);
+            else
+                CustomListSelect(s, index, true, shift, ctrl);
             return 0;
         }
         case WM_CHAR: {

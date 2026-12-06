@@ -292,6 +292,8 @@ static const char* DrawStyleTypeName(AnnotationType type) {
             return "Caret";
         case AnnotationType::Ink:
             return "Ink";
+        case AnnotationType::PolyLine:
+            return "PolyLine";
         case AnnotationType::FileAttachment:
             return "FileAttachment";
         case AnnotationType::Sound:
@@ -306,11 +308,12 @@ static AnnotationType DrawStyleTypeFromName(const char* name) {
         return AnnotationType::Unknown;
     }
     AnnotationType types[] = {
-        AnnotationType::Text,           AnnotationType::FreeText, AnnotationType::Line,
-        AnnotationType::Square,         AnnotationType::Circle,   AnnotationType::Highlight,
-        AnnotationType::Underline,      AnnotationType::Squiggly, AnnotationType::StrikeOut,
-        AnnotationType::Stamp,          AnnotationType::Caret,    AnnotationType::Ink,
-        AnnotationType::FileAttachment, AnnotationType::Sound,    AnnotationType::SquareOutline,
+        AnnotationType::Text,          AnnotationType::FreeText,       AnnotationType::Line,
+        AnnotationType::Square,        AnnotationType::Circle,         AnnotationType::Highlight,
+        AnnotationType::Underline,     AnnotationType::Squiggly,       AnnotationType::StrikeOut,
+        AnnotationType::Stamp,         AnnotationType::Caret,          AnnotationType::Ink,
+        AnnotationType::PolyLine,      AnnotationType::FileAttachment, AnnotationType::Sound,
+        AnnotationType::SquareOutline,
     };
     for (AnnotationType type : types) {
         if (str::Eq(name, DrawStyleTypeName(type))) {
@@ -411,6 +414,12 @@ static void LoadDrawStyles() {
             const char* val = eq + 1;
             if (str::Eq(key, "c") && ParseHexColor(val, &style.color)) {
                 style.flags |= kDrawStyleColor;
+            } else if (str::Eq(key, "ct")) {
+                int transparent = 1;
+                str::Parse(val, "%d", &transparent);
+                style.colorTransparent = transparent != 0;
+                style.colorPlateKnown = true;
+                style.flags |= kDrawStyleColor;
             } else if (str::Eq(key, "b")) {
                 float w = 0;
                 if (str::Parse(val, "%f", &w)) {
@@ -484,7 +493,12 @@ static void PersistDrawStyles() {
         }
         out.Append(name);
         if (style.flags & kDrawStyleColor) {
-            AppendHexColor(out, "c", style.color);
+            if (style.colorPlateKnown) {
+                out.AppendFmt(",ct=%d", style.colorTransparent ? 1 : 0);
+            }
+            if (!style.colorTransparent) {
+                AppendHexColor(out, "c", style.color);
+            }
         }
         if (style.flags & kDrawStyleBorder) {
             out.AppendFmt(",b=%.3f", (double)style.border);
@@ -553,6 +567,42 @@ bool FindAnnotDrawStyle(AnnotationType type, AnnotDrawStyle* out) {
         out->interior = out->color;
     }
     return out->flags != 0;
+}
+
+bool TextNotePlateColor(AnnotationType type, COLORREF* colorOut) {
+    if (type != AnnotationType::Text && type != AnnotationType::Caret) {
+        return false;
+    }
+    AnnotDrawStyle style;
+    if (FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleColor)) {
+        if (style.colorPlateKnown) {
+            if (style.colorTransparent) {
+                return false;
+            }
+            if (colorOut) {
+                *colorOut = style.color;
+            }
+            return true;
+        }
+        // The old default plate was yellow and was saved automatically.
+        if (style.color != RGB(255, 255, 0)) {
+            if (colorOut) {
+                *colorOut = style.color;
+            }
+            return true;
+        }
+    }
+    if (gGlobalPrefs) {
+        ParsedColor* pref =
+            GetParsedColor(gGlobalPrefs->annotations.textIconColor, gGlobalPrefs->annotations.textIconColorParsed);
+        if (pref && pref->parsedOk) {
+            if (colorOut) {
+                *colorOut = pref->col;
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 void SaveAnnotDrawStyle(const AnnotDrawStyle& style) {
@@ -626,7 +676,15 @@ void RememberPdfDrawStyle(Annotation* annot) {
         style.border = (float)BorderWidth(annot);
         style.flags |= kDrawStyleBorder;
     } else {
-        if (AnnotationSupportsColor(annot->type)) {
+        if (annot->type == AnnotationType::Text || annot->type == AnnotationType::Caret) {
+            PdfColor c = GetColor(annot);
+            style.colorPlateKnown = true;
+            style.colorTransparent = c == 0;
+            if (c) {
+                style.color = ColorRefFromDrawPdf(c);
+            }
+            style.flags |= kDrawStyleColor;
+        } else if (AnnotationSupportsColor(annot->type)) {
             PdfColor c = GetColor(annot);
             if (c) {
                 style.color = ColorRefFromDrawPdf(c);
@@ -700,7 +758,14 @@ void ApplyRememberedPdfDrawStyle(Annotation* annot) {
         }
         return;
     }
-    if ((style.flags & kDrawStyleColor) && AnnotationSupportsColor(annot->type)) {
+    if (annot->type == AnnotationType::Text || annot->type == AnnotationType::Caret) {
+        COLORREF plate = 0;
+        if (TextNotePlateColor(annot->type, &plate)) {
+            SetColor(annot, DrawPdfFromColorRef(plate));
+        } else {
+            SetColor(annot, 0);
+        }
+    } else if ((style.flags & kDrawStyleColor) && AnnotationSupportsColor(annot->type)) {
         SetColor(annot, DrawPdfFromColorRef(style.color));
     }
     if ((style.flags & kDrawStyleBorder) && AnnotationSupportsBorder(annot->type)) {
@@ -1104,12 +1169,21 @@ static HBITMAP RenderAnnotationIconPreviewImpl(EngineMupdf* engine, int pageNo, 
             pdf_set_annot_rect(ctx, icon, {10, 10, 34, 34});
             pdf_set_annot_icon_name(ctx, icon, iconName);
         }
-        u8 r, g, b;
-        UnpackColor(swatch, r, g, b);
-        float color[4] = {r / 255.f, g / 255.f, b / 255.f, 0};
+        float color[4] = {0, 0, 0, 0};
         int n = 3;
-        if (sourceColor) pdf_annot_color(ctx, sourceColor->pdfannot, &n, color);
-        pdf_set_annot_color(ctx, icon, n, color);
+        if (sourceColor) {
+            pdf_annot_color(ctx, sourceColor->pdfannot, &n, color);
+            pdf_set_annot_color(ctx, icon, n, color);
+        } else if (IsSpecialColor(swatch)) {
+            pdf_set_annot_color(ctx, icon, 0, color);
+        } else {
+            u8 r, g, b;
+            UnpackColor(swatch, r, g, b);
+            color[0] = r / 255.f;
+            color[1] = g / 255.f;
+            color[2] = b / 255.f;
+            pdf_set_annot_color(ctx, icon, 3, color);
+        }
         pdf_update_annot(ctx, icon);
         fz_rect bounds = pdf_bound_annot(ctx, icon);
         float extent = std::max(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
@@ -1142,6 +1216,110 @@ HBITMAP RenderAnnotationIconPreviewBitmap(Annotation* source, const char* iconNa
     if (!source) return nullptr;
     return RenderAnnotationIconPreviewImpl(source->engine, source->pageNo, source->type, 0, iconName, size, lineEnding,
                                            lineStart, source);
+}
+
+HBITMAP RenderPlaceIconBitmap(EngineMupdf* engine, int pageNo, AnnotationType type, const char* iconName,
+                              COLORREF color, float zoom) {
+    if (!engine || !iconName || iconName[0] == 0 || zoom <= 0.01f) {
+        return nullptr;
+    }
+    if (type != AnnotationType::Text && type != AnnotationType::Stamp) {
+        return nullptr;
+    }
+    fz_context* ctx = engine->Ctx();
+    ScopedCritSec lock(&engine->docLock);
+    pdf_document* doc = nullptr;
+    pdf_obj* pageObj = nullptr;
+    pdf_page* page = nullptr;
+    pdf_annot* icon = nullptr;
+    fz_pixmap* pix = nullptr;
+    HBITMAP bitmap = nullptr;
+    fz_var(doc);
+    fz_var(pageObj);
+    fz_var(page);
+    fz_var(icon);
+    fz_var(pix);
+    fz_var(bitmap);
+    fz_try(ctx) {
+        doc = pdf_create_document(ctx);
+        pageObj = pdf_add_page(ctx, doc, {0, 0, 400, 200}, 0, nullptr, nullptr);
+        pdf_insert_page(ctx, doc, -1, pageObj);
+        page = pdf_load_page(ctx, doc, 0);
+        icon = pdf_create_annot(ctx, page, (enum pdf_annot_type)type);
+        SizeF sz = type == AnnotationType::Stamp ? GetDefaultStampSize() : SizeF{22, 22};
+        pdf_set_annot_rect(ctx, icon, {0, 0, sz.dx, sz.dy});
+        pdf_set_annot_icon_name(ctx, icon, iconName);
+        if (IsSpecialColor(color)) {
+            float none[3] = {0, 0, 0};
+            pdf_set_annot_color(ctx, icon, 0, none);
+        } else {
+            u8 r, g, b;
+            UnpackColor(color, r, g, b);
+            float comps[3] = {r / 255.f, g / 255.f, b / 255.f};
+            pdf_set_annot_color(ctx, icon, 3, comps);
+        }
+        pdf_update_annot(ctx, icon);
+        fz_matrix ctm = engine->viewctm(pageNo, zoom, 0);
+        pix = pdf_new_pixmap_from_annot(ctx, icon, ctm, fz_device_rgb(ctx), nullptr, 1);
+        if (pix && pix->n >= 2 && pix->alpha) {
+            int w = fz_pixmap_width(ctx, pix);
+            int h = fz_pixmap_height(ctx, pix);
+            int ncomp = pix->n - 1;
+            if (w > 0 && h > 0 && w <= 2000 && h <= 2000 && (ncomp == 1 || ncomp == 3)) {
+                BITMAPINFO bmi{};
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                void* bits = nullptr;
+                bitmap = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+                if (bitmap && bits) {
+                    u8* dst = (u8*)bits;
+                    const u8* src = fz_pixmap_samples(ctx, pix);
+                    int stride = pix->stride;
+                    for (int y = 0; y < h; y++) {
+                        const u8* row = src + (ptrdiff_t)y * stride;
+                        u8* out = dst + (ptrdiff_t)y * w * 4;
+                        for (int x = 0; x < w; x++) {
+                            const u8* p = row + x * pix->n;
+                            u8 pr, pg, pb, a;
+                            if (ncomp == 1) {
+                                pr = pg = pb = p[0];
+                                a = p[1];
+                            } else {
+                                pr = p[0];
+                                pg = p[1];
+                                pb = p[2];
+                                a = p[3];
+                            }
+                            out[0] = pb;
+                            out[1] = pg;
+                            out[2] = pr;
+                            out[3] = a;
+                            out += 4;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_pixmap(ctx, pix);
+        pdf_drop_annot(ctx, icon);
+        pdf_drop_page(ctx, page);
+        pdf_drop_obj(ctx, pageObj);
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        if (bitmap) {
+            DeleteObject(bitmap);
+            bitmap = nullptr;
+        }
+    }
+    return bitmap;
 }
 
 void SetLine(Annotation* annot, PointF a, PointF b) {
@@ -1223,6 +1401,38 @@ static void MoveInkListToRect(fz_context* ctx, pdf_annot* annot, RectF oldR, Rec
     }
 }
 
+// The box is derived from the vertices. Moving or resizing it has to move them
+// or the stroke stays where it was drawn.
+static void MovePolyLineToRect(fz_context* ctx, pdf_annot* annot, RectF oldR, RectF newR) {
+    int n = pdf_annot_vertex_count(ctx, annot);
+    if (n < 2) {
+        return;
+    }
+    fz_point* pts = nullptr;
+    fz_var(pts);
+    fz_try(ctx) {
+        pts = (fz_point*)fz_malloc(ctx, sizeof(fz_point) * (size_t)n);
+        bool canMap = oldR.dx > 0.01f && oldR.dy > 0.01f && newR.dx > 0.01f && newR.dy > 0.01f;
+        for (int i = 0; i < n; i++) {
+            fz_point p = pdf_annot_vertex(ctx, annot, i);
+            if (canMap) {
+                float u = (p.x - oldR.x) / oldR.dx;
+                float v = (p.y - oldR.y) / oldR.dy;
+                p.x = newR.x + u * newR.dx;
+                p.y = newR.y + v * newR.dy;
+            }
+            pts[i] = p;
+        }
+        pdf_set_annot_vertices(ctx, annot, n, pts);
+    }
+    fz_always(ctx) {
+        fz_free(ctx, pts);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
 bool AnnotationContentsEqual(Annotation* annot, const char* text) {
     if (!annot || !annot->pdfannot || !annot->engine || !text) {
         return false;
@@ -1280,6 +1490,8 @@ void SetRect(Annotation* annot, RectF r, bool resetRectDiff) {
                 pdf_set_annot_line(ctx, a, p1, p2);
             } else if (annot->type == AnnotationType::Ink) {
                 MoveInkListToRect(ctx, a, annot->bounds, r);
+            } else if (annot->type == AnnotationType::PolyLine) {
+                MovePolyLineToRect(ctx, a, annot->bounds, r);
             } else {
                 pdf_set_annot_rect(ctx, a, rc);
             }
@@ -1343,6 +1555,21 @@ bool SetAuthor(Annotation* annot, const char* sv) {
     }
     MarkNotificationAsModified(e, annot);
     return true;
+}
+
+void SetModificationDate(Annotation* annot, time_t secs) {
+    if (!annot || !annot->engine || !annot->pdfannot || secs <= 0) {
+        return;
+    }
+    EngineMupdf* e = annot->engine;
+    auto ctx = e->Ctx();
+    ScopedCritSec cs(&e->docLock);
+    fz_try(ctx) {
+        pdf_set_annot_modification_date(ctx, annot->pdfannot, secs);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+    }
 }
 
 const char* Author(Annotation* annot) {
@@ -2160,6 +2387,27 @@ void GetInkStrokes(Annotation* annot, Vec<PointF>& points, Vec<int>& counts) {
     }
 }
 
+void GetPolyLineVertices(Annotation* annot, Vec<PointF>& points) {
+    points.Reset();
+    if (!annot || !annot->engine || !annot->pdfannot || annot->type != AnnotationType::PolyLine) {
+        return;
+    }
+    EngineMupdf* e = annot->engine;
+    auto ctx = e->Ctx();
+    ScopedCritSec cs(&e->docLock);
+    fz_try(ctx) {
+        int n = pdf_annot_vertex_count(ctx, annot->pdfannot);
+        for (int i = 0; i < n; i++) {
+            fz_point p = pdf_annot_vertex(ctx, annot->pdfannot, i);
+            points.Append(PointF(p.x, p.y));
+        }
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        points.Reset();
+    }
+}
+
 static void SetBorderWidthFloatImpl(Annotation* annot, float newWidth) {
     ReportIf(!annot);
     if (!annot) {
@@ -2306,7 +2554,7 @@ bool AnnotationSupportsOpacity(AnnotationType type) {
 
 bool AnnotationSupportsFractionalBorder(AnnotationType type) {
     return type == AnnotationType::Square || type == AnnotationType::Circle || type == AnnotationType::Line ||
-           type == AnnotationType::Ink;
+           type == AnnotationType::Ink || type == AnnotationType::PolyLine;
 }
 
 int Opacity(Annotation* annot) {
@@ -2380,10 +2628,10 @@ static AnnotationType supportsInteriorColor[] = {
 // matches rect_subtypes in pdf-annot.c + Line (because special case it in SetRect())
 // TODO: should include AnnotationType::ThreeD but mupdf doesn't
 static AnnotationType moveableAnnotations[] = {
-    AnnotationType::Text,           AnnotationType::FreeText, AnnotationType::Square, AnnotationType::Circle,
-    AnnotationType::Redact,         AnnotationType::Stamp,    AnnotationType::Caret,  AnnotationType::Popup,
-    AnnotationType::FileAttachment, AnnotationType::Sound,    AnnotationType::Movie,  AnnotationType::Widget,
-    AnnotationType::Line,           AnnotationType::Ink,
+    AnnotationType::Text,           AnnotationType::FreeText, AnnotationType::Square,   AnnotationType::Circle,
+    AnnotationType::Redact,         AnnotationType::Stamp,    AnnotationType::Caret,    AnnotationType::Popup,
+    AnnotationType::FileAttachment, AnnotationType::Sound,    AnnotationType::Movie,    AnnotationType::Widget,
+    AnnotationType::Line,           AnnotationType::Ink,      AnnotationType::PolyLine,
 };
 
 static AnnotationType supportsBorder[] = {
@@ -2587,7 +2835,16 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                         pdf_set_annot_contents(ctx, annot, args->content);
                     }
                 } break;
-                case AnnotationType::Text:
+                case AnnotationType::Text: {
+                    // The chip is 22pt. Center it on the click so it lands under the icon cursor.
+                    float side = 22.f;
+                    fz_rect trect;
+                    trect.x0 = pos.x - side / 2.f;
+                    trect.x1 = pos.x + side / 2.f;
+                    trect.y0 = pos.y - side / 2.f;
+                    trect.y1 = pos.y + side / 2.f;
+                    pdf_set_annot_rect(ctx, annot, trect);
+                } break;
                 case AnnotationType::FreeText:
                 case AnnotationType::Caret:
                 case AnnotationType::Square:
@@ -2687,6 +2944,11 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                 float interiorColor[3]{};
                 PdfColorToFloat(interiorCol.pdfCol, interiorColor);
                 pdf_set_annot_interior_color(ctx, annot, 3, interiorColor);
+            }
+            // MuPDF's new text note and caret start yellow. The default plate is none.
+            if ((typ == AnnotationType::Text || typ == AnnotationType::Caret) && !col.parsedOk) {
+                float none[3] = {0, 0, 0};
+                pdf_set_annot_color(ctx, annot, 0, none);
             }
             pdf_update_annot(ctx, annot);
         }
@@ -2817,6 +3079,69 @@ Annotation* EngineMupdfCreateAnnotationInkStrokes(EngineBase* engine, int pageNo
                 pdf_drop_annot(ctx, annot);
                 annot = nullptr;
             }
+        }
+    }
+    if (!annot) {
+        return nullptr;
+    }
+    auto res = MakeAnnotationWrapper(epdf, annot, pageNo);
+    MarkNotificationAsModified(epdf, res, AnnotationChange::Add);
+    if (args->col.parsedOk) {
+        SetColor(res, args->col.pdfCol);
+    }
+    pdf_drop_annot(ctx, annot);
+    return res;
+}
+
+Annotation* EngineMupdfCreateAnnotationPolyLine(EngineBase* engine, int pageNo, PointF* pts, int count,
+                                                AnnotCreateArgs* args) {
+    if (!engine || !pts || count < 2 || !args) {
+        return nullptr;
+    }
+    EngineMupdf* epdf = AsEngineMupdf(engine);
+    if (!epdf) {
+        return nullptr;
+    }
+    fz_context* ctx = epdf->Ctx();
+    ScopedCritSec cs(&epdf->docLock);
+    auto pageInfo = epdf->GetFzPageInfo(pageNo, true);
+    if (!pageInfo || !pageInfo->page) {
+        return nullptr;
+    }
+    pdf_annot* annot = nullptr;
+    fz_point* fzpts = nullptr;
+    fz_var(annot);
+    fz_var(fzpts);
+    fz_try(ctx) {
+        auto page = pdf_page_from_fz_page(ctx, pageInfo->page);
+        annot = pdf_create_annot(ctx, page, PDF_ANNOT_POLY_LINE);
+        pdf_set_annot_modification_date(ctx, annot, time(nullptr));
+        if (pdf_annot_has_author(ctx, annot)) {
+            char* defAuthor = gGlobalPrefs->annotations.defaultAuthor;
+            if (!str::Eq(defAuthor, "(none)")) {
+                const char* author = getuser();
+                if (!str::IsEmptyOrWhiteSpace(defAuthor)) {
+                    author = defAuthor;
+                }
+                pdf_set_annot_author(ctx, annot, author);
+            }
+        }
+        fzpts = (fz_point*)fz_malloc(ctx, sizeof(fz_point) * (size_t)count);
+        for (int i = 0; i < count; i++) {
+            fzpts[i].x = pts[i].x;
+            fzpts[i].y = pts[i].y;
+        }
+        pdf_set_annot_vertices(ctx, annot, count, fzpts);
+        pdf_update_annot(ctx, annot);
+    }
+    fz_always(ctx) {
+        fz_free(ctx, fzpts);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        if (annot) {
+            pdf_drop_annot(ctx, annot);
+            annot = nullptr;
         }
     }
     if (!annot) {

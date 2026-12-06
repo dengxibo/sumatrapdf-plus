@@ -36,12 +36,17 @@
 #include "Translations.h"
 #include "Theme.h"
 #include "FloatingPopupStyle.h"
+#include "OverlayScrollbar.h"
 
 #include "utils/Log.h"
 
 constexpr UINT_PTR kFindEditSubclassId = 9101;
 constexpr UINT kToolbarFindFitCaret = WM_APP + 0x3f1;
 constexpr UINT_PTR kToolbarFindCaretTimer = 0x3f2;
+static constexpr WCHAR kToolbarFindSelectOnClick[] = L"SumatraFindSelectOnClick";
+// The edit window is already inset from the rounded stroke. This is the
+// remaining gap before the glyphs: 4px is the usual padding in a compact field.
+constexpr int kToolbarFindTextInset = 4;
 
 static TEXTMETRICW ToolbarFindFontMetrics(HWND hwnd, HFONT font) {
     TEXTMETRICW metrics{};
@@ -68,7 +73,7 @@ static void ToolbarFindFitCaret(HWND hwnd) {
     // WM_SETFONT/native first-focus initialization can reset the edit margins
     // after ToolbarFindLayout set them. Restore the same inset for an empty
     // field and an active query before checking the caret geometry.
-    int inset = DpiScale(hwnd, 8);
+    int inset = DpiScale(hwnd, kToolbarFindTextInset);
     if (LOWORD(SendMessageW(hwnd, EM_GETMARGINS, 0, 0)) != inset) {
         SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN, MAKELONG(inset, 0));
         SendMessageW(hwnd, EM_SCROLLCARET, 0, 0);
@@ -131,10 +136,7 @@ static LRESULT CALLBACK FindEditSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
     }
     if (win && hwnd == ToolbarFindEdit(win) && msg == WM_CHAR && wp == VK_TAB) return 0;
     if (win && msg == WM_KEYDOWN && wp == VK_ESCAPE) {
-        // Esc clears search and returns focus to the document.
-        if (GetWindowTextLengthW(hwnd) > 0) {
-            SetWindowTextW(hwnd, L"");
-        }
+        DismissFindResults(win);
         HWND dest = win->hwndCanvas ? win->hwndCanvas : win->hwndFrame;
         if (dest) {
             HwndSetFocus(dest);
@@ -152,8 +154,28 @@ static LRESULT CALLBACK FindEditSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPA
             return 0;
         }
     }
+    bool toolbarEdit = win && hwnd == ToolbarFindEdit(win);
+    bool selectOnRelease = false;
+    if (toolbarEdit) {
+        if (msg == WM_LBUTTONDOWN && GetFocus() != hwnd && !(wp & (MK_SHIFT | MK_CONTROL))) {
+            SetPropW(hwnd, kToolbarFindSelectOnClick, (HANDLE)1);
+        } else if (msg == WM_LBUTTONUP) {
+            selectOnRelease = RemovePropW(hwnd, kToolbarFindSelectOnClick) != nullptr;
+        } else if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK || msg == WM_CAPTURECHANGED ||
+                   msg == WM_CANCELMODE || msg == WM_KILLFOCUS || msg == WM_NCDESTROY) {
+            RemovePropW(hwnd, kToolbarFindSelectOnClick);
+        }
+    }
     LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
-    if (win && hwnd == ToolbarFindEdit(win)) {
+    if (toolbarEdit) {
+        if (selectOnRelease && !(wp & (MK_SHIFT | MK_CONTROL)) && !IsCustomImeComposing(hwnd)) {
+            DWORD start = 0, end = 0;
+            SendMessageW(hwnd, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
+            // Keep a range created by dragging on the first click.
+            if (start == end && GetWindowTextLengthW(hwnd) > 0) {
+                SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            }
+        }
         switch (msg) {
             case WM_SETFOCUS:
             case WM_SETFONT:
@@ -619,7 +641,8 @@ bool FindBarWnd::PreTranslateMessage(MSG& msg) {
             }
             break;
         case VK_ESCAPE:
-            HideFindBar(win);
+            DismissFindResults(win);
+            HideFindBar(win, true);
             return true;
         case VK_RETURN:
         case VK_F3:
@@ -738,7 +761,6 @@ enum class ToolbarFindPart {
     Prev,
     Next,
     Detail,
-    Clear,
     Search
 };
 
@@ -773,7 +795,6 @@ struct ToolbarFindState {
     Rect rcPrev;
     Rect rcNext;
     Rect rcDetail;
-    Rect rcClear;
     Rect rcSearch;
     Rect rcStatus;
 };
@@ -817,9 +838,6 @@ static ToolbarFindPart ToolbarFindHit(ToolbarFindState* st, int x, int y) {
     if (st->showDetail && st->rcDetail.Contains(x, y)) {
         return ToolbarFindPart::Detail;
     }
-    if (st->hasQuery && st->rcClear.Contains(x, y)) {
-        return ToolbarFindPart::Clear;
-    }
     if (st->rcSearch.Contains(x, y)) {
         return ToolbarFindPart::Search;
     }
@@ -834,8 +852,6 @@ static const char* ToolbarFindTipText(ToolbarFindState* st, ToolbarFindPart part
             return _TRA("Find Next");
         case ToolbarFindPart::Detail:
             return _TRA("Detailed Search");
-        case ToolbarFindPart::Clear:
-            return _TRA("Clear search text");
         case ToolbarFindPart::Search:
             return st->hasQuery ? _TRA("Find Next") : _TRA("Find");
         case ToolbarFindPart::None:
@@ -895,19 +911,17 @@ static void ToolbarFindEnsureTip(ToolbarFindState* st) {
 }
 
 // Right-hand accessories. Previous/Next sit together. The ellipsis is a
-// lighter secondary hit. Clear and the magnifier stay the right-end pair.
+// lighter secondary hit before the magnifier.
 struct ToolbarFindCluster {
     int search = 0;
-    int clear = 0;
     int detail = 0;
     int nav = 0;
     int gapNavToDetail = 0;
-    int gapDetailToClear = 0;
+    int gapDetailToSearch = 0;
 };
 
 static void ToolbarFindClusterMetrics(HWND hwnd, int slot, ToolbarFindCluster* m) {
     m->search = slot;
-    m->clear = slot;
     int nav = slot - DpiScale(hwnd, 6);
     int minNav = DpiScale(hwnd, 22);
     if (nav < minNav) {
@@ -926,7 +940,7 @@ static void ToolbarFindClusterMetrics(HWND hwnd, int slot, ToolbarFindCluster* m
     }
     m->detail = detail;
     m->gapNavToDetail = DpiScale(hwnd, 6);
-    m->gapDetailToClear = DpiScale(hwnd, 4);
+    m->gapDetailToSearch = DpiScale(hwnd, 4);
 }
 
 static int ToolbarFindIconSlot(ToolbarFindState* st, int fieldH) {
@@ -982,11 +996,8 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     ToolbarFindClusterMetrics(st->hwnd, slot, &cluster);
     auto clusterW = [&](bool detail) -> int {
         int dx = cluster.search; // magnifier, always
-        if (st->hasQuery) {
-            dx += cluster.clear;
-        }
         if (detail) {
-            dx += cluster.gapDetailToClear + cluster.detail;
+            dx += cluster.gapDetailToSearch + cluster.detail;
         }
         if (st->showNav) {
             dx += cluster.gapNavToDetail + cluster.nav * 2;
@@ -1043,8 +1054,8 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
         if (cur.left != editX || cur.top != editY || curW != editW || curH != editH) {
             MoveWindow(st->edit, editX, editY, editW, editH, TRUE);
         }
-        // The cue sits on the edit's left edge. Give it a little air inside the field.
-        int textLeft = DpiScale(st->hwnd, 8);
+        // The cue sits on the edit's left edge. Keep a small gap inside the field.
+        int textLeft = DpiScale(st->hwnd, kToolbarFindTextInset);
         SendMessageW(st->edit, EM_SETMARGINS, EC_LEFTMARGIN, MAKELONG(textLeft, 0));
         // Keep the edit's square fill inside the field's round corners.
         RECT fieldRc{};
@@ -1065,18 +1076,13 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     st->rcPrev = Rect();
     st->rcNext = Rect();
     st->rcDetail = Rect();
-    st->rcClear = Rect();
     st->rcSearch = Rect();
     // Magnifier is the right anchor. Previous/Next are one tight pair.
-    // The ellipsis sits a little apart from them, then clear and the magnifier.
+    // The ellipsis sits a little apart from them, before the magnifier.
     int x = w - edge - cluster.search;
     st->rcSearch = Rect(x, 0, cluster.search, h);
-    if (st->hasQuery) {
-        x -= cluster.clear;
-        st->rcClear = Rect(x, 0, cluster.clear, h);
-    }
     if (st->showDetail) {
-        x -= cluster.gapDetailToClear + cluster.detail;
+        x -= cluster.gapDetailToSearch + cluster.detail;
         st->rcDetail = Rect(x, 0, cluster.detail, h);
     }
     if (st->showNav) {
@@ -1111,15 +1117,14 @@ static void ToolbarFindOnQueryChanged(ToolbarFindState* st) {
     bool wasSearching = st->showNav;
     OnFindBarTextChanged(win);
     ToolbarFindLayoutInner(st);
-    // The match gutter appears only while a query is active. Resize the page
-    // once, when search starts or clears, so the marks do not cover the scrollbar.
+    // Hit marks are drawn inside the scrollbar, so starting a search does not
+    // change the page width. Still refresh once so a cleared query drops them.
     if (wasSearching != st->showNav) {
-        win->UpdateCanvasSize();
+        OverlayScrollbarRedraw(win->overlayScrollV);
     }
 }
 
-// Three dots inside the field. Larger than a hairline so they read as a
-// button next to the clear mark, still lighter than a toolbar icon.
+// Three dots inside the field, lighter than a toolbar icon.
 static void ToolbarFindDrawEllipsis(ToolbarFindState* st, HDC hdc, const Rect& hit) {
     if (hit.IsEmpty()) {
         return;
@@ -1301,7 +1306,6 @@ static void ToolbarFindPaint(ToolbarFindState* st, HDC hdc) {
     hover(st->rcPrev, ToolbarFindPart::Prev);
     hover(st->rcNext, ToolbarFindPart::Next);
     hover(st->rcDetail, ToolbarFindPart::Detail);
-    hover(st->rcClear, ToolbarFindPart::Clear);
     hover(st->rcSearch, ToolbarFindPart::Search);
 
     if (st->showStatus && !st->rcStatus.IsEmpty() && st->status.Get()) {
@@ -1320,10 +1324,8 @@ static void ToolbarFindPaint(ToolbarFindState* st, HDC hdc) {
     ToolbarFindDrawTbIcon(st, hdc, st->rcPrev, TbIcon::ChevronUp);
     ToolbarFindDrawTbIcon(st, hdc, st->rcNext, TbIcon::ChevronDown);
     ToolbarFindDrawEllipsis(st, hdc, st->rcDetail);
-    // Clear and the magnifier sit inside the field, next to the match count,
-    // so they are smaller than the toolbar icons. The hit rect stays full size.
+    // The magnifier is smaller than the toolbar icons. Its hit rect stays full size.
     int innerIcon = DpiScale(st->hwnd, 14);
-    ToolbarFindDrawTbIcon(st, hdc, st->rcClear, TbIcon::Close, innerIcon);
     ToolbarFindDrawTbIcon(st, hdc, st->rcSearch, TbIcon::Search, innerIcon);
     if (savedDc) {
         RestoreDC(hdc, savedDc);
@@ -1345,10 +1347,14 @@ static void ToolbarFindActivate(ToolbarFindState* st, ToolbarFindPart part) {
     };
     switch (part) {
         case ToolbarFindPart::Prev:
-            FindPrev(win);
-            keepEditFocus();
-            break;
         case ToolbarFindPart::Next:
+            if (part == ToolbarFindPart::Prev) {
+                FindPrev(win);
+            } else {
+                FindNext(win);
+            }
+            HwndSetFocus(win->hwndCanvas ? win->hwndCanvas : win->hwndFrame);
+            break;
         case ToolbarFindPart::Search:
             if (st->hasQuery) {
                 FindNext(win);
@@ -1362,12 +1368,6 @@ static void ToolbarFindActivate(ToolbarFindState* st, ToolbarFindPart part) {
             } else {
                 ShowDetailedSearchWindow(win);
             }
-            break;
-        case ToolbarFindPart::Clear:
-            if (st->edit) {
-                HwndSetText(st->edit, "");
-            }
-            keepEditFocus();
             break;
         case ToolbarFindPart::None:
             break;
@@ -1671,13 +1671,13 @@ void ToolbarFindLayout(MainWindow* win) {
     int queryMin = HwndMeasureText(box, "0000", font).dx;
     ToolbarFindCluster cluster;
     ToolbarFindClusterMetrics(box, slot, &cluster);
-    int fullRight = cluster.search + cluster.clear + cluster.gapDetailToClear + cluster.detail +
-                    cluster.gapNavToDetail + cluster.nav * 2 + status;
+    int fullRight =
+        cluster.search + cluster.gapDetailToSearch + cluster.detail + cluster.gapNavToDetail + cluster.nav * 2 + status;
     // Cue and the full hit cluster share one width, so typing does not resize the field.
     int preferred = edge * 2 + cue + edge + fullRight;
     // Keep the same edit HWND. The field's secondary icons collapse before
     // the typed query; those commands remain in the overflow search menu.
-    int minShow = edge * 2 + std::max(queryMin, DpiScale(box, 88)) + cluster.search + cluster.clear;
+    int minShow = edge * 2 + std::max(queryMin, DpiScale(box, 88)) + cluster.search;
     int reserve = std::max(minShow, std::min(preferred, DpiScale(box, 240)));
     buttonsRight = LayoutToolbarOverflow(win, rightLimit - margin - reserve, rightLimit - margin - minShow);
     int avail = rightLimit - buttonsRight - margin;
@@ -1906,7 +1906,7 @@ bool IsFindBarVisible(MainWindow* win) {
 }
 
 bool IsFindUIVisible(MainWindow* win) {
-    if (!win) {
+    if (!win || win->findResultsDismissed) {
         return false;
     }
     if (IsFindWindowVisible(win)) {

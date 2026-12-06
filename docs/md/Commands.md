@@ -75,7 +75,10 @@ CmdBookView,Ctrl + 8,Book View,
 CmdFacingView,Ctrl + 7,Facing View,
 CmdViewImage,,,"First item in the Image context submenu. Double-click an illustration to preview it in the reading area and double-click again to close it."
 CmdInvertColors,Shift + I,Invert Colors,was `i` before 3.6
-CmdDisplayFilter,,Enhance Display,"toolbar toggle; per-document Auto mild/strong display enhancement"
+CmdDisplayFilter,,Enhance Display,"toolbar button; click toggles, dropdown sets Light / Standard / Strong per document"
+CmdDisplayFilterLight,,Enhance Display: Light,"much lighter enhancement, closer to the original scan"
+CmdDisplayFilterStandard,,Enhance Display: Standard,"current enhancement; default when first turned on"
+CmdDisplayFilterStrong,,Enhance Display: Strong,"whiter paper and darker gray ink than Standard"
 CmdTogglePreservePdfImages,,Toggle Preserve PDF Image Colors in Dark Mode,toggles `PreservePdfImagesInDarkMode` advanced setting
 CmdToggleJoinSplitPdfImages,,Toggle Join Split PDF Images,toggles `JoinSplitPdfImages` (hide Calibre-style strip pages)
 CmdRotateLeft,"[, Shift + Ctrl + Subtract",Rotate Left,
@@ -185,7 +188,7 @@ CmdCreateAnnotInk,,Create Ink Annotation,
 CmdCreateAnnotLine,,Create Line Annotation,
 CmdCreateAnnotLink,,Create Link Annotation,
 CmdCreateAnnotPolygon,,Create Polygon Annotation,
-CmdCreateAnnotPolyLine,,Create Poly Line Annotation,
+CmdCreateAnnotPolyLine,,Create Poly Line Annotation,toolbar and page menu: click or drag each segment like a line; double-click, right-click, or Enter finishes without selecting it
 CmdCreateAnnotPopup,,Create Popup Annotation,
 CmdCreateAnnotRedact,,Create Redact Annotation,
 CmdCreateAnnotSquare,,Create Rectangle Area,

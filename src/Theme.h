@@ -6,9 +6,9 @@ void SetCurrentThemeFromSettings();
 void SelectNextTheme();
 void ToggleLightDarkTheme();
 void CreateThemeCommands();
-void UpdateThemeCommandLabels();
 int GetThemeCount();
 const char* GetThemeName(int index);
+bool IsDarkThemeIndex(int index);
 
 COLORREF ThemeDocumentColors(COLORREF&);
 COLORREF ThemePageRenderColors(COLORREF&, bool respectPdfDocColorMode = true);

@@ -23,6 +23,8 @@
 #include "Translations.h"
 #include "Theme.h"
 #include "FloatingPopupStyle.h"
+#include "SvgIcons.h"
+#include "Toolbar.h"
 #include "WordLookup.h"
 #include "InlineTranslate.h"
 #include "SumatraPDF.h"
@@ -33,7 +35,8 @@
 
 struct SelectionToolbarButton {
     int cmdId;
-    const char* label; // English literal, translated via _TRA at paint time
+    const char* label; // English literal, translated for the hover tip
+    TbIcon icon = TbIcon::None;
     bool enabled = true;
     Rect rc;                 // position within the toolbar client area
     bool groupStart = false; // a separator is drawn before it
@@ -51,6 +54,7 @@ struct SelectionToolbar {
     bool trackingMouse = false;
     Size size;
     Rect lastPlaced; // last screen rect we moved the window to (avoids redundant SetWindowPos)
+    HWND tip = nullptr;
     SelectionToolbarButton buttons[10];
     int nButtons = 0;
 };
@@ -61,39 +65,39 @@ struct SelectionToolbar {
 // - annotations: they change the document, so they come last
 static void InitButtons(SelectionToolbar* tb, MainWindow* win) {
     int i = 0;
-    auto add = [&](int cmdId, const char* label, bool enabled, bool groupStart) {
+    auto add = [&](int cmdId, const char* label, TbIcon icon, bool enabled, bool groupStart) {
         bool sep = groupStart && i > 0;
-        tb->buttons[i++] = {cmdId, label, enabled, {}, sep};
+        tb->buttons[i++] = {cmdId, label, icon, enabled, {}, sep};
     };
-    add(CmdCopySelection, "Copy", true, false);
+    add(CmdCopySelection, "Copy", TbIcon::SelCopy, true, false);
 
     bool lookupEnabled = CanLookupSelectionInTab(tb->tab ? tb->tab : win->CurrentTab());
-    add(CmdLookupSelection, "Look Up", lookupEnabled, true);
+    add(CmdLookupSelection, "Look Up", TbIcon::Dictionary, lookupEnabled, true);
     if (gGlobalPrefs->enableInlineTranslate) {
-        add(CmdTranslateSelection, "Translate", true, false);
+        add(CmdTranslateSelection, "Translate", TbIcon::SelTranslate, true, false);
     }
     if (gGlobalPrefs->enableAskAI) {
-        add(CmdAnalyzeSelectionWithDoubao, "Ask AI", true, false);
+        add(CmdAnalyzeSelectionWithDoubao, "Ask AI", TbIcon::SelAi, true, false);
     }
-    add(CmdReadAloudSelection, "Read Aloud", HasPermission(Perm::CopySelection), false);
+    add(CmdReadAloudSelection, "Read Aloud", TbIcon::SelSpeak, HasPermission(Perm::CopySelection), false);
 
     DisplayModel* dm = win->AsFixed();
     EngineBase* engine = dm ? dm->GetEngine() : nullptr;
     bool canAnnotate = (engine && EngineSupportsAnnotations(engine)) || EbookAnnotationsSupported(win->CurrentTab());
     if (canAnnotate) {
-        add(CmdCreateAnnotHighlight, "Highlight", true, true);
-        add(CmdCreateAnnotUnderline, "Underline", true, false);
-        add(CmdCreateAnnotSquiggly, "Squiggly", true, false);
-        add(CmdCreateAnnotStrikeOut, "Strike Out", true, false);
+        add(CmdCreateAnnotHighlight, "Highlight", TbIcon::SelHighlight, true, true);
+        add(CmdCreateAnnotUnderline, "Underline", TbIcon::SelUnderline, true, false);
+        add(CmdCreateAnnotSquiggly, "Squiggly", TbIcon::SelSquiggly, true, false);
+        add(CmdCreateAnnotStrikeOut, "Strike Out", TbIcon::SelStrikeOut, true, false);
     }
     if (CoverAnnotationsSupported(win->CurrentTab())) {
-        add(CmdCreateCover, _TRN("Cover"), true, !canAnnotate);
+        add(CmdCreateCover, _TRN("Cover"), TbIcon::SelCover, true, !canAnnotate);
     }
     tb->nButtons = i;
 }
 
-constexpr int kBtnPadX = 8;  // horizontal padding inside a button
-constexpr int kBtnPadY = 4;  // vertical padding inside a button
+constexpr int kIcon = 16;    // glyph inside each button
+constexpr int kBtnPad = 6;   // padding around the glyph
 constexpr int kMargin = 5;   // margin around the row of buttons
 constexpr int kBtnGap = 2;   // gap between buttons
 constexpr int kGroupGap = 5; // space on each side of a group separator
@@ -151,16 +155,13 @@ static void ApplyToolbarDpi(SelectionToolbar* tb, int dpi) {
 }
 
 static void LayoutToolbar(SelectionToolbar* tb) {
-    HWND hwnd = tb->hwnd;
-    int padX = SelPx(tb, kBtnPadX);
-    int padY = SelPx(tb, kBtnPadY);
     int margin = SelPx(tb, kMargin);
     int gap = SelPx(tb, kBtnGap);
+    int side = SelPx(tb, kIcon + kBtnPad * 2);
 
     int groupGap = SelPx(tb, kGroupGap);
 
     int x = margin;
-    int maxDy = 0;
     int n = tb->nButtons;
     for (int i = 0; i < n; i++) {
         SelectionToolbarButton& b = tb->buttons[i];
@@ -168,23 +169,14 @@ static void LayoutToolbar(SelectionToolbar* tb) {
             // gap already added after the previous button; separator line is 1px
             x += groupGap * 2 + 1 - gap;
         }
-        TempStr txt = ToolbarButtonLabelTemp(b);
-        Size s = HwndMeasureText(hwnd, txt, tb->font);
-        int dx = s.dx + 2 * padX;
-        int dy = s.dy + 2 * padY;
-        b.rc = Rect(x, margin, dx, dy);
-        x += dx + gap;
-        if (dy > maxDy) {
-            maxDy = dy;
-        }
+        b.rc = Rect(x, margin, side, side);
+        x += side + gap;
     }
     if (n > 0) {
         x -= gap;
     }
-    for (int i = 0; i < n; i++) {
-        tb->buttons[i].rc.dy = maxDy;
-    }
-    tb->size = Size(x + margin, maxDy + 2 * margin);
+    int bar = n > 0 ? side : 0;
+    tb->size = Size(x + margin, bar + 2 * margin);
 }
 
 static int ButtonFromPoint(SelectionToolbar* tb, int x, int y) {
@@ -211,8 +203,6 @@ static void PaintToolbar(SelectionToolbar* tb, HDC hdc) {
     FillFloatingPopupRoundedRect(hdc, rc, cornerRadius, bgCol);
     StrokeFloatingPopupRoundedRect(hdc, rc, cornerRadius, borderCol);
 
-    ScopedSelectObject selFont(hdc, tb->font);
-    SetBkMode(hdc, TRANSPARENT);
     COLORREF sepCol = FloatingPopupSeparatorColor();
     int sepInset = SelPx(tb, 6);
     for (int i = 0; i < tb->nButtons; i++) {
@@ -224,12 +214,54 @@ static void PaintToolbar(SelectionToolbar* tb, HDC hdc) {
             FillRect(hdc, &line, sepBr);
         }
         bool isHot = b.enabled && (i == tb->hotIndex);
-        if (isHot) {
-            FillFloatingPopupRoundedRect(hdc, b.rc, btnRadius, hoverBg);
+        bool isPressed = b.enabled && (i == tb->pressedIndex);
+        COLORREF btnBg = bgCol;
+        if (isPressed) {
+            btnBg = FloatingToolButtonPressedBg();
+        } else if (isHot) {
+            btnBg = hoverBg;
         }
-        SetTextColor(hdc, b.enabled ? textCol : mutedCol);
-        TempStr txt = ToolbarButtonLabelTemp(b);
-        DrawCenteredText(hdc, b.rc, txt);
+        if (isHot || isPressed) {
+            FillFloatingPopupRoundedRect(hdc, b.rc, btnRadius, btnBg);
+        }
+        int icon = SelPx(tb, kIcon);
+        Rect glyph(b.rc.x + (b.rc.dx - icon) / 2, b.rc.y + (b.rc.dy - icon) / 2, icon, icon);
+        DrawSvgIcon(hdc, glyph, b.icon, b.enabled ? textCol : mutedCol, btnBg);
+    }
+}
+
+static void UpdateSelectionTip(SelectionToolbar* tb, int idx) {
+    if (!tb->tip && tb->hwnd) {
+        tb->tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, tb->hwnd, nullptr,
+                                  GetModuleHandle(nullptr), nullptr);
+        if (tb->tip) {
+            ThemeTooltip(tb->tip);
+            TOOLINFOW info{};
+            info.cbSize = sizeof(info);
+            info.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+            info.hwnd = tb->hwnd;
+            info.uId = (UINT_PTR)tb->hwnd;
+            info.lpszText = const_cast<WCHAR*>(L"");
+            SendMessageW(tb->tip, TTM_ADDTOOLW, 0, (LPARAM)&info);
+            SendMessageW(tb->tip, TTM_SETMAXTIPWIDTH, 0, 240);
+        }
+    }
+    if (!tb->tip) {
+        return;
+    }
+    const char* text = "";
+    if (idx >= 0 && idx < tb->nButtons) {
+        text = ToolbarButtonLabelTemp(tb->buttons[idx]);
+    }
+    TOOLINFOW info{};
+    info.cbSize = sizeof(info);
+    info.hwnd = tb->hwnd;
+    info.uId = (UINT_PTR)tb->hwnd;
+    info.lpszText = (WCHAR*)ToWStrTemp(text);
+    SendMessageW(tb->tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+    if (idx < 0) {
+        SendMessageW(tb->tip, TTM_POP, 0, 0);
     }
 }
 
@@ -288,6 +320,7 @@ static LRESULT CALLBACK WndProcSelectionToolbar(HWND hwnd, UINT msg, WPARAM wp, 
             }
             if (idx != tb->hotIndex) {
                 tb->hotIndex = idx;
+                UpdateSelectionTip(tb, idx);
                 HwndScheduleRepaint(hwnd);
             }
             TrackMouseLeave(tb);
@@ -300,6 +333,7 @@ static LRESULT CALLBACK WndProcSelectionToolbar(HWND hwnd, UINT msg, WPARAM wp, 
                 tb->hotIndex = -1;
                 HwndScheduleRepaint(hwnd);
             }
+            UpdateSelectionTip(tb, -1);
             return 0;
 
         case WM_LBUTTONDOWN: {
@@ -558,6 +592,19 @@ void UpdateSelectionToolbarPosition(MainWindow* win) {
     PositionToolbar(tb, sel);
 }
 
+void RefreshSelectionToolbarTheme() {
+    for (MainWindow* win : gWindows) {
+        SelectionToolbar* tb = win ? win->selectionToolbar : nullptr;
+        if (!tb || !tb->hwnd || !IsWindowVisible(tb->hwnd)) {
+            continue;
+        }
+        if (tb->tip) {
+            ThemeTooltip(tb->tip);
+        }
+        RedrawWindow(tb->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+}
+
 void HideSelectionToolbar(MainWindow* win) {
     SelectionToolbar* tb = win ? win->selectionToolbar : nullptr;
     if (!tb || !tb->hwnd) {
@@ -570,6 +617,9 @@ void HideSelectionToolbar(MainWindow* win) {
     tb->pressedIndex = -1;
     tb->tab = nullptr;
     tb->lastPlaced = Rect();
+    if (tb->tip) {
+        SendMessageW(tb->tip, TTM_POP, 0, 0);
+    }
 }
 
 void DeleteSelectionToolbar(MainWindow* win) {

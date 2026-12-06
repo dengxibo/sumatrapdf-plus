@@ -53,13 +53,17 @@ bool NeedsFindUI(MainWindow* win);
 // false while a reflowable ebook (EPUB/MOBI etc.) is still formatting pages
 bool IsDocumentSearchReady(MainWindow* win);
 void ClearSearchResult(MainWindow* win);
+bool DismissFindResults(MainWindow* win);
 bool OnInverseSearch(MainWindow* win, int x, int y);
 void ShowForwardSearchResult(MainWindow* win, const char* fileName, int line, int col, int ret, int page,
                              Vec<Rect>& rects);
 void PaintForwardSearchMark(MainWindow* win, HDC hdc);
 void PaintAllFindMatches(MainWindow* win, HDC hdc);
 int FindPositionGutterWidth(const MainWindow* win);
-void PaintFindPositionMarks(MainWindow* win, HDC hdc);
+// Search ticks drawn inside the vertical scrollbar track (owner client coords).
+typedef void (*FindScrollbarTickFn)(int x, int y, int dx, int dy, COLORREF col, void* ctx);
+void EnumFindScrollbarTicks(HWND owner, int trackX, int trackY, int trackDx, int trackDy, FindScrollbarTickFn fn,
+                            void* ctx);
 void OnFindViewLayoutChanged(MainWindow* win);
 
 // when true, paint every visible search match (current match uses FindMatchColor,

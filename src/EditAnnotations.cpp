@@ -22,6 +22,7 @@ extern "C" {
 #include "AppSettings.h"
 #include "DocController.h"
 #include "Annotation.h"
+#include "AnnotationExchange.h"
 #include "EbookFontMenu.h"
 #include "EngineBase.h"
 #include "EngineAll.h"
@@ -224,6 +225,20 @@ static void PaintPdfStrokeOverlay(HDC hdc, DisplayModel* dm, int pageNo, Annotat
                 }
             }
             at += n;
+        }
+        return;
+    }
+    if (type == AnnotationType::PolyLine) {
+        Vec<PointF> points;
+        GetPolyLineVertices(annot, points);
+        if (points.Size() < 2) {
+            return;
+        }
+        Point prev = dm->CvtToScreen(pageNo, points.at(0));
+        for (int i = 1; i < points.Size(); i++) {
+            Point cur = dm->CvtToScreen(pageNo, points.at(i));
+            gs.DrawLine(&pen, prev.x, prev.y, cur.x, cur.y);
+            prev = cur;
         }
         return;
     }
@@ -531,6 +546,12 @@ static PdfDeletedAnnotCover* RememberPdfDeletedAnnotCover(WindowTab* tab, Annota
         case AnnotationType::Ink:
             GetInkStrokes(annot, cover->inkPoints, cover->inkCounts);
             break;
+        case AnnotationType::PolyLine:
+            GetPolyLineVertices(annot, cover->inkPoints);
+            if (cover->inkPoints.Size() >= 2) {
+                cover->inkCounts.Append(cover->inkPoints.Size());
+            }
+            break;
         case AnnotationType::Line:
             cover->hasLine = GetLinePoints(annot, cover->lineA, cover->lineB);
             break;
@@ -593,7 +614,7 @@ void ClearPdfDeletedAnnotCoversForPage(WindowTab* tab, int pageNo) {
 static void PaintDeletedCoverStroke(Gdiplus::Graphics& gs, Gdiplus::Pen& pen, const Gdiplus::Color& color,
                                     DisplayModel* dm, int pageNo, PdfDeletedAnnotCover* cover) {
     AnnotationType type = cover->type;
-    if (type == AnnotationType::Ink) {
+    if (type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
         int at = 0;
         for (int n : cover->inkCounts) {
             if (n >= 2 && at + n <= cover->inkPoints.Size()) {
@@ -695,9 +716,9 @@ void PaintPdfDeletedAnnotCoversPage(WindowTab* tab, HDC hdc, DisplayModel* dm, i
             continue;
         }
         AnnotationType type = cover->type;
-        bool stroke = type == AnnotationType::Ink || type == AnnotationType::Line || type == AnnotationType::Square ||
-                      type == AnnotationType::Circle;
-        if (stroke && type == AnnotationType::Ink && cover->inkPoints.empty()) {
+        bool stroke = type == AnnotationType::Ink || type == AnnotationType::PolyLine || type == AnnotationType::Line ||
+                      type == AnnotationType::Square || type == AnnotationType::Circle;
+        if (stroke && (type == AnnotationType::Ink || type == AnnotationType::PolyLine) && cover->inkPoints.empty()) {
             stroke = false;
         }
         if (stroke && type == AnnotationType::Line && !cover->hasLine) {
@@ -972,7 +993,7 @@ struct EditAnnotationsWindow : Wnd {
     WindowTab* tab = nullptr;
     LayoutBase* mainLayout = nullptr;
 
-    ListBox* listBox = nullptr;
+    AnnotSidebarList* listBox = nullptr;
     AnnotHeadingLine* staticHeading = nullptr;
     AnnotHeadingLine* staticMeta = nullptr;
     Static* staticDetails = nullptr;
@@ -1025,6 +1046,8 @@ struct EditAnnotationsWindow : Wnd {
     Button* buttonEmbedAttachment = nullptr;
 
     Button* buttonExport = nullptr;
+    Button* buttonExportFile = nullptr;
+    Button* buttonMerge = nullptr;
 
     Button* buttonSaveToCurrentFile = nullptr;
     Button* buttonSaveToNewFile = nullptr;
@@ -1032,6 +1055,8 @@ struct EditAnnotationsWindow : Wnd {
     // those are
     Vec<Annotation*> annotations;
     Vec<EbookAnnotation*> covers;
+    // List row -> index in annotations, or annotations.Size() + cover index.
+    Vec<int> listSource;
     StrVec annotationExcerpts;
     int annotationLocationWidth = 0;
 
@@ -1120,8 +1145,48 @@ void DeleteAnnotationAndUpdateUI(WindowTab* tab, Annotation* annot) {
     MainWindowRerenderAnnotationChange(tab->win, pageNo, nullptr);
 }
 
+// List rows stay a filtered view. Draw, selection and delete go through this map.
+static int AnnotationListSource(EditAnnotationsWindow* ew, int listIdx) {
+    if (!ew || listIdx < 0) {
+        return -1;
+    }
+    if (ew->listSource.Size() == 0) {
+        return listIdx;
+    }
+    if (!ew->listSource.isValidIndex(listIdx)) {
+        return -1;
+    }
+    return ew->listSource.at(listIdx);
+}
+
+static int AnnotationListRow(EditAnnotationsWindow* ew, int source) {
+    if (!ew || source < 0) {
+        return -1;
+    }
+    if (ew->listSource.Size() == 0) {
+        return source;
+    }
+    return ew->listSource.Find(source);
+}
+
+static Vec<Annotation*> SelectedPdfAnnotations(EditAnnotationsWindow* ew) {
+    Vec<Annotation*> annotations;
+    for (int row : ew->listBox->SelectedRows()) {
+        int index = AnnotationListSource(ew, row);
+        if (ew->annotations.isValidIndex(index)) {
+            Annotation* annot = ew->annotations.at(index);
+            if (annot && annot->engine) annotations.Append(annot);
+        }
+    }
+    return annotations;
+}
+
 static EbookAnnotation* CoverListItem(EditAnnotationsWindow* ew, int idx) {
-    int coverIndex = idx - ew->annotations.Size();
+    int src = AnnotationListSource(ew, idx);
+    if (src < 0) {
+        return nullptr;
+    }
+    int coverIndex = src - ew->annotations.Size();
     return ew->covers.isValidIndex(coverIndex) ? ew->covers.at(coverIndex) : nullptr;
 }
 
@@ -1133,9 +1198,10 @@ static void DeleteAnnotationListItem(EditAnnotationsWindow* ew, int idx) {
         }
         return;
     }
-    if (!ew->annotations.isValidIndex(idx)) return;
+    int src = AnnotationListSource(ew, idx);
+    if (!ew->annotations.isValidIndex(src)) return;
     ew->skipGoToPage = true;
-    DeleteAnnotationAndUpdateUI(ew->tab, ew->annotations.at(idx));
+    DeleteAnnotationAndUpdateUI(ew->tab, ew->annotations.at(src));
     ew->skipGoToPage = false;
 }
 
@@ -1145,8 +1211,9 @@ static void DeleteSelectedAnnotation(EditAnnotationsWindow* ew) {
         ew->tab->selectedAnnotation = nullptr;
         return;
     }
-    if (ew->annotations.isValidIndex(idx)) {
-        ew->tab->selectedAnnotation = ew->annotations.at(idx);
+    int src = AnnotationListSource(ew, idx);
+    if (ew->annotations.isValidIndex(src)) {
+        ew->tab->selectedAnnotation = ew->annotations.at(src);
     }
     DeleteAnnotationListItem(ew, idx);
 }
@@ -1296,12 +1363,21 @@ static bool DidAnnotationsChange(EditAnnotationsWindow* ew) {
 }
 
 static void EnableSaveIfAnnotationsChanged(EditAnnotationsWindow* ew) {
+    if (!ew->buttonSaveToCurrentFile || !ew->buttonSaveToNewFile) {
+        return;
+    }
     bool didChange = DidAnnotationsChange(ew);
     ew->buttonSaveToCurrentFile->SetIsEnabled(didChange);
     ew->buttonSaveToNewFile->SetIsEnabled(didChange);
 }
 
 static void CacheAnnotationExcerpts(EditAnnotationsWindow* ew);
+
+static void RefreshPdfBatchAppearance(EditAnnotationsWindow* ew) {
+    EnableSaveIfAnnotationsChanged(ew);
+    InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
+    MainWindowRerender(ew->tab->win);
+}
 
 void NotifyAnnotationsChanged(EditAnnotationsWindow* ew) {
     if (!ew) {
@@ -1402,7 +1478,9 @@ static void ApplyEditAnnotationsWindowTheme(EditAnnotationsWindow* ew, bool inst
     // Warm + dark: custom push paint so Delete/Export/Save match Options chrome.
     AppDialogSyncWarmPushButtons(ew->hwnd);
     RemoveWindowSubclass(ew->dropDownColor->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
-    RemoveWindowSubclass(ew->buttonSaveToNewFile->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
+    if (ew->buttonSaveToNewFile) {
+        RemoveWindowSubclass(ew->buttonSaveToNewFile->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
+    }
 
     uint flags = RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN;
     RedrawWindow(ew->hwnd, nullptr, nullptr, flags);
@@ -1530,8 +1608,9 @@ static TempStr PdfAnnotationExcerptTemp(DisplayModel* dm, Annotation* annot) {
         }
     }
     if (str::IsEmptyOrWhiteSpace(excerpt) &&
-        (annot->type == AnnotationType::Ink || annot->type == AnnotationType::Line ||
-         annot->type == AnnotationType::Square || annot->type == AnnotationType::Circle)) {
+        (annot->type == AnnotationType::Ink || annot->type == AnnotationType::PolyLine ||
+         annot->type == AnnotationType::Line || annot->type == AnnotationType::Square ||
+         annot->type == AnnotationType::Circle)) {
         RectF bounds = GetBounds(annot);
         excerpt =
             str::FormatTemp("x=%d y=%d dx=%d dy=%d", (int)bounds.x, (int)bounds.y, (int)bounds.dx, (int)bounds.dy);
@@ -1569,6 +1648,36 @@ static void CacheAnnotationExcerpts(EditAnnotationsWindow* ew) {
 
 static void ShowPdfCoverInspector(EditAnnotationsWindow* ew, EbookAnnotation* cover);
 
+static bool AnnotInspectorOpen(EditAnnotationsWindow* ew) {
+    if (!ew) {
+        return false;
+    }
+    if (ew->editContents && ew->editContents->IsVisible()) {
+        return true;
+    }
+    if (ew->dropDownColor && ew->dropDownColor->IsVisible()) {
+        return true;
+    }
+    return ew->staticColor && ew->staticColor->IsVisible();
+}
+
+static void KeepSidebarSearchFocus(MainWindow* win, HWND prev) {
+    if (!win || !win->tocFilterEdit || prev != win->tocFilterEdit->hwnd) {
+        return;
+    }
+    SetFocus(win->tocFilterEdit->hwnd);
+}
+
+static bool AnnotationQueryMatches(const char* query, const char* line, const char* note) {
+    if (str::IsEmpty(query)) {
+        return true;
+    }
+    if (line && str::ContainsI(line, query)) {
+        return true;
+    }
+    return note && !str::IsEmpty(note) && str::ContainsI(note, query);
+}
+
 static void RebuildAnnotationsListBox(EditAnnotationsWindow* ew) {
     EbookAnnotation* selectedCover = CoverListItem(ew, ew->listBox->GetCurrentSelection());
     Vec<EbookAnnotation*> sidecar;
@@ -1581,6 +1690,8 @@ static void RebuildAnnotationsListBox(EditAnnotationsWindow* ew) {
     auto model = new ListBoxModelStrings();
     int n = 0;
     n = ew->annotations.Size();
+    const char* query = AnnotationSidebarFindQuery(ew->tab ? ew->tab->win : nullptr);
+    ew->listSource.Reset();
 
     StrBuilder s;
     for (int i = 0; i < n; i++) {
@@ -1593,25 +1704,107 @@ static void RebuildAnnotationsListBox(EditAnnotationsWindow* ew) {
         if (!str::IsEmpty(excerpt)) {
             s.AppendFmt("  %s", excerpt);
         }
+        // The row shows the quoted passage. The reader's note lives in Contents.
+        if (!AnnotationQueryMatches(query, s.Get(), Contents(annot))) {
+            continue;
+        }
+        ew->listSource.Append(i);
         model->strings.Append(s.Get());
     }
 
     for (int i = 0; i < ew->covers.Size(); i++) {
         int page = EbookAnnotationGetPageNo(ew->tab, ew->covers.at(i));
         const char* name = trans::GetTranslation(AnnotationReadableNameTemp(AnnotationType::Cover));
-        model->strings.Append(str::FormatTemp("%d  %s  %s", page, name, ew->annotationExcerpts.At(n + i)));
+        const char* line = str::FormatTemp("%d  %s  %s", page, name, ew->annotationExcerpts.At(n + i));
+        if (!AnnotationQueryMatches(query, line, EbookAnnotationGetNote(ew->covers.at(i)))) {
+            continue;
+        }
+        ew->listSource.Append(n + i);
+        model->strings.Append(line);
     }
 
     auto topIdx = ListBoxGetTopIndex(ew->listBox->hwnd);
     ew->listBox->SetModel(model);
-    if (selectedCover) {
-        int index = ew->covers.Find(selectedCover);
-        if (index >= 0) {
-            ew->listBox->SetCurrentSelection(n + index);
-            ShowPdfCoverInspector(ew, ew->covers.at(index));
-        } else {
-            UpdateUIForSelectedAnnotation(ew, nullptr, false, EditAnnotFocus::Default);
+    Annotation* selectedAnnot = (!selectedCover && ew->tab) ? ew->tab->selectedAnnotation : nullptr;
+    int annotRow = -1;
+    if (selectedAnnot) {
+        int src = ew->annotations.Find(selectedAnnot);
+        annotRow = src >= 0 ? ew->listSource.Find(src) : -1;
+    }
+    bool wasUpdating = ew->updatingControls;
+    ew->updatingControls = true;
+    bool showCover = false;
+    EbookAnnotation* coverToShow = nullptr;
+    bool showAnnot = false;
+    bool clearInspector = false;
+    bool filtering = !str::IsEmpty(query);
+    if (filtering && ew->listSource.Size() > 0) {
+        // A search lights the first hit, not whichever row was selected before.
+        int src = ew->listSource.at(0);
+        ew->listBox->SetCurrentSelection(0);
+        if (src < n) {
+            Annotation* first = ew->annotations.at(src);
+            showAnnot = first != selectedAnnot || !AnnotInspectorOpen(ew);
+            selectedAnnot = first;
+        } else if (ew->covers.isValidIndex(src - n)) {
+            EbookAnnotation* first = ew->covers.at(src - n);
+            showCover = first != selectedCover || !AnnotInspectorOpen(ew);
+            coverToShow = first;
         }
+    } else if (selectedCover) {
+        int index = ew->covers.Find(selectedCover);
+        int row = index >= 0 ? ew->listSource.Find(n + index) : -1;
+        if (row >= 0) {
+            ew->listBox->SetCurrentSelection(row);
+            if (!AnnotInspectorOpen(ew)) {
+                showCover = true;
+                coverToShow = ew->covers.at(index);
+            }
+        } else {
+            clearInspector = AnnotInspectorOpen(ew);
+        }
+    } else if (annotRow >= 0) {
+        ew->listBox->SetCurrentSelection(annotRow);
+        showAnnot = selectedAnnot && !AnnotInspectorOpen(ew);
+    } else {
+        clearInspector = AnnotInspectorOpen(ew);
+    }
+    ew->updatingControls = wasUpdating;
+    HWND focusBefore = GetFocus();
+    if (showCover && coverToShow) {
+        if (ew->tab && ew->tab->selectedAnnotation) {
+            SetSelectedAnnotation(ew->tab, nullptr, false, EditAnnotFocus::List, true);
+        }
+        int coverIndex = ew->covers.Find(coverToShow);
+        int row = coverIndex >= 0 ? ew->listSource.Find(n + coverIndex) : -1;
+        if (row >= 0) {
+            ew->updatingControls = true;
+            ew->listBox->SetCurrentSelection(row);
+            ew->updatingControls = false;
+        }
+        ShowPdfCoverInspector(ew, coverToShow);
+        DisplayModel* dm = ew->tab ? ew->tab->AsFixed() : nullptr;
+        int page = EbookAnnotationGetPageNo(ew->tab, coverToShow);
+        if (dm && dm->ValidPageNo(page) && !dm->PageVisible(page)) {
+            dm->GoToPage(page, true);
+        }
+        KeepSidebarSearchFocus(ew->tab ? ew->tab->win : nullptr, focusBefore);
+    } else if (showAnnot) {
+        SetSelectedAnnotation(ew->tab, selectedAnnot, false, EditAnnotFocus::List, true);
+        KeepSidebarSearchFocus(ew->tab ? ew->tab->win : nullptr, focusBefore);
+    } else if (clearInspector) {
+        ew->updatingControls = true;
+        if (ew->editContents) {
+            ew->editContents->SetText("");
+        }
+        ew->updatingControls = wasUpdating;
+        ew->skipGoToPage = true;
+        UpdateUIForSelectedAnnotation(ew, nullptr, false, EditAnnotFocus::Default);
+        ew->skipGoToPage = false;
+        KeepSidebarSearchFocus(ew->tab ? ew->tab->win : nullptr, focusBefore);
+    }
+    if (filtering) {
+        topIdx = 0;
     }
     topIdx = std::min(ew->listBox->GetCount() - 1, topIdx);
     if (topIdx >= 0) {
@@ -1620,6 +1813,9 @@ static void RebuildAnnotationsListBox(EditAnnotationsWindow* ew) {
     EnableSaveIfAnnotationsChanged(ew);
     if (ew->buttonExport) {
         ew->buttonExport->SetIsEnabled(n > 0);
+    }
+    if (ew->buttonExportFile) {
+        ew->buttonExportFile->SetIsEnabled(n > 0);
     }
 }
 
@@ -1630,15 +1826,46 @@ struct PdfAnnotationSortItem {
     float sortX = 0.f;
 };
 
-static void AppendUtcDateTime(StrBuilder& s, time_t secs) {
-    if (secs <= 0) {
-        return;
+static bool ReadingNoteIsStructural(AnnotationType type) {
+    switch (type) {
+        case AnnotationType::Link:
+        case AnnotationType::Popup:
+        case AnnotationType::Widget:
+        case AnnotationType::Screen:
+        case AnnotationType::Movie:
+        case AnnotationType::Sound:
+        case AnnotationType::PrinterMark:
+        case AnnotationType::TrapNet:
+        case AnnotationType::Watermark:
+        case AnnotationType::ThreeD:
+        case AnnotationType::Projection:
+        case AnnotationType::RichMedia:
+            return true;
+        default:
+            return false;
     }
-    struct tm tm;
-    gmtime_s(&tm, &secs);
-    char buf[100];
-    strftime(buf, sizeof buf, "%Y-%m-%d %H:%M UTC", &tm);
-    s.Append(buf);
+}
+
+static ReadingNoteRole ReadingNoteRoleFor(AnnotationType type, bool hasQuote, bool hasNote) {
+    if (type == AnnotationType::FreeText) {
+        return ReadingNoteRole::Writing;
+    }
+    if (type == AnnotationType::Text) {
+        return hasQuote ? ReadingNoteRole::Passage : ReadingNoteRole::Writing;
+    }
+    if (type == AnnotationType::StrikeOut || type == AnnotationType::Redact) {
+        return ReadingNoteRole::Strike;
+    }
+    if (type == AnnotationType::Highlight || type == AnnotationType::Underline || type == AnnotationType::Squiggly) {
+        return ReadingNoteRole::Passage;
+    }
+    if (hasQuote) {
+        return ReadingNoteRole::Passage;
+    }
+    if (hasNote) {
+        return ReadingNoteRole::Writing;
+    }
+    return ReadingNoteRole::Mark;
 }
 
 static bool BuildPdfAnnotationsExport(WindowTab* tab, StrBuilder& out) {
@@ -1647,7 +1874,16 @@ static bool BuildPdfAnnotationsExport(WindowTab* tab, StrBuilder& out) {
     }
     Vec<Annotation*> annotations;
     EngineMupdfGetAnnotations(tab->GetEngine(), annotations);
-    if (annotations.empty()) {
+    Vec<EbookAnnotation*> sidecar;
+    EbookAnnotationsGetAll(tab, sidecar);
+    bool anyCover = false;
+    for (EbookAnnotation* item : sidecar) {
+        if (EbookAnnotationGetType(item) == AnnotationType::Cover) {
+            anyCover = true;
+            break;
+        }
+    }
+    if (annotations.empty() && !anyCover) {
         return false;
     }
 
@@ -1671,35 +1907,65 @@ static bool BuildPdfAnnotationsExport(WindowTab* tab, StrBuilder& out) {
         return a.sortX < b.sortX;
     });
 
-    out.Append(UTF8_BOM);
-    out.AppendFmt("# %s\n\n", tab->GetTabTitle());
-    out.Append("<details>\n");
-    out.AppendFmt("<summary>%s</summary>\n\n", _TRA("Source"));
-    out.AppendFmt("%s: %s\n\n", _TRA("Source"), tab->filePath);
-    out.Append(_TRA("Exported:"));
-    out.Append(" ");
-    AppendUtcDateTime(out, time(nullptr));
-    out.Append("\n\n</details>\n\n");
-
-    int group = -1;
-    int number = 0;
+    DisplayModel* dm = tab->AsFixed();
+    EngineBase* engine = tab->GetEngine();
+    Vec<ReadingNoteCard> cards;
     for (const PdfAnnotationSortItem& item : items) {
         Annotation* annotation = item.annotation;
-        if (item.pageNo != group) {
-            group = item.pageNo;
-            number = 0;
-            out.AppendFmt("## %s %d\n\n", _TRA("Page"), group);
-        }
-        const char* typeName = trans::GetTranslation(AnnotationReadableNameTemp(Type(annotation)));
-        TempStr excerpt = PdfAnnotationExcerptTemp(tab->AsFixed(), annotation);
+        AnnotationType type = Type(annotation);
         TempStr note = Contents(annotation);
-        bool geometry = excerpt && str::StartsWith(excerpt, "x=") &&
-                        (annotation->type == AnnotationType::Square || annotation->type == AnnotationType::Circle ||
-                         annotation->type == AnnotationType::Line || annotation->type == AnnotationType::Ink);
-        AppendReadingNoteMarkdown(out, ++number, typeName, excerpt, note, Author(annotation),
-                                  ModificationDate(annotation), geometry);
+        TempStr quote = nullptr;
+        if (type == AnnotationType::Text) {
+            quote = TextAnnotationObjectExcerptTemp(dm, annotation);
+        } else if (type != AnnotationType::FreeText) {
+            if ((type == AnnotationType::Square || type == AnnotationType::Circle ||
+                 type == AnnotationType::SquareOutline) &&
+                dm && dm->GetEngine() == annotation->engine) {
+                char* regionText = dm->GetTextInRegion(item.pageNo, GetRect(annotation), true);
+                quote = str::DupTemp(regionText);
+                str::Free(regionText);
+            }
+            if (ReadingNoteBlank(quote)) {
+                quote = MarkupTextTemp(annotation);
+            }
+        }
+        if (quote && str::StartsWith(quote, "x=") && str::Find(quote, " dx=")) {
+            quote = nullptr;
+        }
+        bool hasQuote = !ReadingNoteBlank(quote);
+        bool hasNote = !ReadingNoteBlank(note);
+        if (ReadingNoteIsStructural(type) && !hasQuote && !hasNote) {
+            continue;
+        }
+        const char* typeName = trans::GetTranslation(AnnotationReadableNameTemp(type));
+        ReadingNoteAdd(cards, ReadingNoteRoleFor(type, hasQuote, hasNote), type, typeName, quote, note,
+                       Author(annotation), engine, -1, ModificationDate(annotation), item.pageNo);
     }
 
+    Vec<EbookAnnotation*> covers;
+    for (EbookAnnotation* item : sidecar) {
+        if (EbookAnnotationGetType(item) == AnnotationType::Cover) {
+            covers.Append(item);
+        }
+    }
+    std::sort(covers.begin(), covers.end(), [&](EbookAnnotation* a, EbookAnnotation* b) {
+        return EbookAnnotationGetPageNo(tab, a) < EbookAnnotationGetPageNo(tab, b);
+    });
+    for (EbookAnnotation* cover : covers) {
+        time_t date = EbookAnnotationGetModified(cover);
+        if (date <= 0) {
+            date = EbookAnnotationGetCreated(cover);
+        }
+        const char* typeName = trans::GetTranslation(AnnotationReadableNameTemp(AnnotationType::Cover));
+        ReadingNoteAdd(cards, ReadingNoteRole::Cover, AnnotationType::Cover, typeName, EbookAnnotationGetText(cover),
+                       EbookAnnotationGetNote(cover), EbookAnnotationGetAuthor(cover), engine, -1, date,
+                       EbookAnnotationGetPageNo(tab, cover));
+    }
+    if (cards.empty()) {
+        return false;
+    }
+    WriteReadingNotesMarkdown(out, tab->GetTabTitle(), tab->filePath, cards);
+    ReadingNoteFree(cards);
     return true;
 }
 
@@ -1743,6 +2009,18 @@ static void ExportClicked(EditAnnotationsWindow* ew) {
     PdfAnnotationsExportNotes(ew->tab, ew->hwnd);
 }
 
+static void ExportFileClicked(EditAnnotationsWindow* ew) {
+    FlushAuthorFromEdit(ew);
+    FlushContentsFromEdit(ew);
+    AnnotationExchangeExport(ew->tab, ew->hwnd);
+}
+
+static void MergeFileClicked(EditAnnotationsWindow* ew) {
+    FlushAuthorFromEdit(ew);
+    FlushContentsFromEdit(ew);
+    AnnotationExchangeMerge(ew->tab, ew->hwnd);
+}
+
 // TODO: this should be OnDestroy()
 static void OnClose(Wnd::CloseEvent* ev) {
     auto w = (EditAnnotationsWindow*)ev->e->self;
@@ -1761,18 +2039,6 @@ void EditAnnotationsWindow::OnFocus() {
         return;
     }
     SelectTabInWindow(tab);
-}
-
-extern bool SaveAnnotationsToMaybeNewPdfFile(WindowTab*);
-
-static void ButtonSaveToNewFileHandler(EditAnnotationsWindow* ew) {
-    FlushAuthorFromEdit(ew);
-    FlushContentsFromEdit(ew);
-    WindowTab* tab = ew->tab;
-    bool ok = SaveAnnotationsToMaybeNewPdfFile(tab);
-    if (!ok) {
-        return;
-    }
 }
 
 extern bool SaveAnnotationsToExistingFile(WindowTab* tab);
@@ -1814,8 +2080,8 @@ static void AdvanceFocus(EditAnnotationsWindow* ew, bool forward) {
     addIfVisible(ew->buttonSaveAttachment->hwnd);
     addIfVisible(ew->buttonEmbedAttachment->hwnd);
     addIfVisible(ew->buttonExport->hwnd);
-    addIfVisible(ew->buttonSaveToCurrentFile->hwnd);
-    addIfVisible(ew->buttonSaveToNewFile->hwnd);
+    addIfVisible(ew->buttonSaveToCurrentFile ? ew->buttonSaveToCurrentFile->hwnd : nullptr);
+    addIfVisible(ew->buttonSaveToNewFile ? ew->buttonSaveToNewFile->hwnd : nullptr);
 
     if (n == 0) {
         return;
@@ -2277,7 +2543,7 @@ static void DoTextSize(EditAnnotationsWindow* ew, Annotation* annot) {
 
 static void DoTextColor(EditAnnotationsWindow* ew, Annotation* annot);
 static void DoBorderColor(EditAnnotationsWindow* ew, Annotation* annot);
-static void DoBorder(EditAnnotationsWindow* ew, Annotation* annot);
+static void DoBorder(EditAnnotationsWindow* ew, Annotation* annot, bool normalize = true);
 static void DoColor(EditAnnotationsWindow* ew, Annotation* annot);
 static void SyncInPlaceFreeTextBorder(Annotation* annot, float borderWidth);
 
@@ -2340,13 +2606,15 @@ static void ButtonRestoreAnnotationDefaults(EditAnnotationsWindow* ew) {
         ButtonRestoreFreeTextDefaults(ew);
         return;
     }
-    if (AnnotationSupportsColor(type)) {
+    if (type == AnnotationType::Text || type == AnnotationType::Caret) {
+        SetColor(annot, 0);
+    } else if (AnnotationSupportsColor(type)) {
         SetColor(annot, PdfAnnotationColorFromColorRef(FactoryAnnotationColor(type)));
     }
     if (AnnotationSupportsBorder(type)) {
         float width = 1.f;
-        if (type == AnnotationType::Ink || type == AnnotationType::Line || type == AnnotationType::Square ||
-            type == AnnotationType::Circle) {
+        if (type == AnnotationType::Ink || type == AnnotationType::PolyLine || type == AnnotationType::Line ||
+            type == AnnotationType::Square || type == AnnotationType::Circle) {
             DisplayModel* dm = ew->tab ? ew->tab->AsFixed() : nullptr;
             int pageNo = PageNo(annot);
             float zoom = (dm && dm->ValidPageNo(pageNo)) ? dm->GetZoomReal(pageNo) : 1.f;
@@ -2466,11 +2734,11 @@ static void BorderColorSelectionChanged(EditAnnotationsWindow* ew) {
     }
 }
 
-static void DoBorder(EditAnnotationsWindow* ew, Annotation* annot) {
+static void DoBorder(EditAnnotationsWindow* ew, Annotation* annot, bool normalize) {
     if (!AnnotationSupportsBorder(annot->type)) {
         return;
     }
-    if (ClearFreeTextHairlineBorder(annot)) {
+    if (normalize && ClearFreeTextHairlineBorder(annot)) {
         RerenderPdfAnnotationChange(ew->tab, nullptr);
     }
     bool fractional = AnnotationSupportsFractionalBorder(annot->type);
@@ -2491,6 +2759,17 @@ static void SyncInPlaceFreeTextBorder(Annotation* annot, float borderWidth);
 
 static void BorderWidthChanging(EditAnnotationsWindow* ew, Trackbar::PositionChangingEvent* ev) {
     if (ew->updatingControls) {
+        return;
+    }
+    if (ew->listBox->SelectionCount() > 1) {
+        bool fractional = SendMessageW(ew->trackbarBorder->hwnd, TBM_GETRANGEMAX, 0, 0) > borderWidthMax;
+        float width = (float)ev->pos / (fractional ? 4.f : 1.f);
+        for (Annotation* annot : SelectedPdfAnnotations(ew)) {
+            if (AnnotationSupportsBorder(annot->type)) SetBorderWidthFloat(annot, width);
+        }
+        ew->staticBorder->SetText(fractional ? str::FormatTemp(_TRA("Border: %.2f pt"), width)
+                                             : str::FormatTemp(_TRA("Border: %d"), ev->pos));
+        RefreshPdfBatchAppearance(ew);
         return;
     }
     auto annot = ew->tab->selectedAnnotation;
@@ -2628,6 +2907,11 @@ static void DoColor(EditAnnotationsWindow* ew, Annotation* annot) {
     }
 }
 
+static bool PdfBatchSupportsColor(Annotation* annot) {
+    return AnnotationSupportsColor(annot->type) &&
+           !IsAnnotationTypeInArray(gAnnotsIsColorBackground, dimof(gAnnotsIsColorBackground), annot->type);
+}
+
 static void ColorSelectionChanged(EditAnnotationsWindow* ew) {
     if (ew->updatingControls) {
         return;
@@ -2635,6 +2919,13 @@ static void ColorSelectionChanged(EditAnnotationsWindow* ew) {
     int idx = ew->dropDownColor->GetCurrentSelection();
     if (idx < 0 || idx >= ew->dropDownColor->items.Size()) return;
     auto col = GetDropDownColor(ew->dropDownColor->items.At(idx));
+    if (ew->listBox->SelectionCount() > 1) {
+        for (Annotation* annot : SelectedPdfAnnotations(ew)) {
+            if (PdfBatchSupportsColor(annot)) SetColor(annot, col);
+        }
+        RefreshPdfBatchAppearance(ew);
+        return;
+    }
     if (EbookAnnotation* cover = CoverListItem(ew, ew->listBox->GetCurrentSelection())) {
         if (EbookAnnotationSetColor(ew->tab, cover, ColorRefFromPdfColor(col))) {
             InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
@@ -2667,7 +2958,9 @@ static void ColorSelectionChanged(EditAnnotationsWindow* ew) {
 }
 
 static void DoInteriorColor(EditAnnotationsWindow* ew, Annotation* annot) {
-    if (!AnnotationSupportsInteriorColor(annot->type) || IsPdfRectangleOutline(annot)) {
+    // An open polyline is only a stroke. Interior color would not show on the page.
+    if (!AnnotationSupportsInteriorColor(annot->type) || IsPdfRectangleOutline(annot) ||
+        annot->type == AnnotationType::PolyLine) {
         return;
     }
     PdfColor col = InteriorColor(annot);
@@ -2712,6 +3005,14 @@ static void DoSaveEmbed(EditAnnotationsWindow* ew, Annotation* annot) {
 
 static void OpacityChanging(EditAnnotationsWindow* ew, Trackbar::PositionChangingEvent* ev) {
     if (ew->updatingControls) {
+        return;
+    }
+    if (ew->listBox->SelectionCount() > 1) {
+        for (Annotation* annot : SelectedPdfAnnotations(ew)) {
+            if (AnnotationSupportsOpacity(annot->type)) SetOpacity(annot, (ev->pos * 255 + 50) / 100);
+        }
+        ew->staticOpacity->SetText(str::FormatTemp(_TRA("Opacity: %d%%"), ev->pos));
+        RefreshPdfBatchAppearance(ew);
         return;
     }
     auto annot = ew->tab->selectedAnnotation;
@@ -2787,7 +3088,12 @@ static void UpdateUIForSelectedAnnotation(EditAnnotationsWindow* ew, Annotation*
         RefreshMetadataLine(ew, annot);
         SyncAnnotHeadingColumns(ew);
 
-        ew->listBox->SetCurrentSelection(itemNo);
+        int row = AnnotationListRow(ew, itemNo);
+        if (row >= 0) {
+            ew->listBox->SetCurrentSelection(row);
+        } else if (ew->listBox->GetCurrentSelection() >= 0) {
+            ew->listBox->SetCurrentSelection(-1);
+        }
 
         if (focus == EditAnnotFocus::Edit) {
             HwndSetFocus(ew->editContents->hwnd);
@@ -2960,6 +3266,26 @@ void UpdateAnnotationsList(EditAnnotationsWindow* ew) {
     RebuildAnnotationsListBox(ew);
 }
 
+void RefilterAnnotationsSidebar(WindowTab* tab) {
+    if (tab && tab->editAnnotsWindow) {
+        RebuildAnnotationsListBox(tab->editAnnotsWindow);
+    }
+}
+
+void FocusEditAnnotationsList(WindowTab* tab) {
+    auto* ew = tab ? tab->editAnnotsWindow : nullptr;
+    if (ew && ew->listBox && ew->listBox->hwnd) {
+        SetFocus(ew->listBox->hwnd);
+    }
+}
+
+bool SelectAllInAnnotationList(HWND hwnd) {
+    auto* list = (AnnotSidebarList*)GetPropW(hwnd, AnnotSidebarList::kWindowProp);
+    if (!list) return false;
+    list->SelectAll();
+    return true;
+}
+
 void RefreshPdfCoverAnnotationsList(WindowTab* tab) {
     if (tab && tab->editAnnotsWindow) RebuildAnnotationsListBox(tab->editAnnotsWindow);
 }
@@ -2984,11 +3310,34 @@ static void ListBoxSelectionChanged(EditAnnotationsWindow* ew) {
 }
 
 void EditAnnotationsWindow::ListBoxSelectionChanged() {
-    int itemNo = listBox->GetCurrentSelection();
-    if (itemNo < 0) {
-        // an item has been deselected because e.g. selected annotation was deleted
+    if (updatingControls) {
         return;
     }
+    int count = listBox->SelectionCount();
+    if (count > 1) {
+        InspectorUpdateLock hold(hwnd, inspectorPane ? inspectorPane->hwnd : nullptr);
+        listBox->keepSelection = true;
+        SetSelectedAnnotation(tab, nullptr, false, EditAnnotFocus::List, true);
+        listBox->keepSelection = false;
+        updatingControls = true;
+        staticMeta->SetParts(str::FormatTemp("%s (%d)", _TRA("Annotations"), count), nullptr);
+        staticMeta->SetIsVisible(true);
+        for (Annotation* annot : SelectedPdfAnnotations(this)) {
+            if (!staticBorder->IsVisible() && AnnotationSupportsBorder(annot->type)) DoBorder(this, annot, false);
+            if (!staticColor->IsVisible() && PdfBatchSupportsColor(annot)) DoColor(this, annot);
+            if (!staticOpacity->IsVisible() && AnnotationSupportsOpacity(annot->type)) DoOpacity(this, annot);
+        }
+        updatingControls = false;
+        hold.erase = true;
+        RelayoutEditAnnotations(this, false);
+        return;
+    }
+    int itemNo = listBox->GetCurrentSelection();
+    if (itemNo < 0) {
+        SetSelectedAnnotation(tab, nullptr, false, EditAnnotFocus::List, true);
+        return;
+    }
+    int src = AnnotationListSource(this, itemNo);
     if (EbookAnnotation* cover = CoverListItem(this, itemNo)) {
         SetSelectedAnnotation(tab, nullptr, false, EditAnnotFocus::List, true);
         listBox->SetCurrentSelection(itemNo);
@@ -2998,13 +3347,13 @@ void EditAnnotationsWindow::ListBoxSelectionChanged() {
         if (dm && dm->ValidPageNo(page) && !dm->PageVisible(page)) dm->GoToPage(page, true);
         return;
     }
-    if (!annotations.isValidIndex(itemNo)) {
-        logfa("EditAnnotationsWindow::ListBoxSelectionChanged: invalid itemNo=%d, annotations.size()=%d\n", itemNo,
+    if (!annotations.isValidIndex(src)) {
+        logfa("EditAnnotationsWindow::ListBoxSelectionChanged: invalid itemNo=%d, annotations.size()=%d\n", src,
               annotations.Size());
         ReportDebugIf(true);
         return;
     }
-    Annotation* annot = annotations.at(itemNo);
+    Annotation* annot = annotations.at(src);
     SetSelectedAnnotation(tab, annot);
 }
 
@@ -3021,11 +3370,14 @@ static void ContentsChanged(EditAnnotationsWindow* ew) {
         return;
     }
     int index = ew->listBox->GetCurrentSelection();
+    int src = AnnotationListSource(ew, index);
     if (EbookAnnotation* cover = CoverListItem(ew, index)) {
         if (EbookAnnotationSetNote(ew->tab, cover, ew->editContents->GetTextTemp())) {
             TempStr excerpt = PdfCoverExcerptTemp(ew->tab, cover);
             if (excerpt) str::NormalizeWSInPlace(excerpt);
-            ew->annotationExcerpts.SetAt(index, excerpt ? excerpt : "");
+            if (src >= 0) {
+                ew->annotationExcerpts.SetAt(src, excerpt ? excerpt : "");
+            }
             InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
         }
         return;
@@ -3096,15 +3448,18 @@ void EditAnnotationsWindow::OnSize(UINT msg, UINT, SIZE size) {
 
 static void DrawAnnotListItem(EditAnnotationsWindow* ew, ListBox::DrawItemEvent* ev) {
     if (!ew || !ev || !ev->hdc || ev->itemIndex < 0) return;
+    int src = AnnotationListSource(ew, ev->itemIndex);
+    if (src < 0) return;
     if (EbookAnnotation* cover = CoverListItem(ew, ev->itemIndex)) {
+        const char* excerpt = src < ew->annotationExcerpts.Size() ? ew->annotationExcerpts.At(src) : "";
         DrawAnnotationSidebarRow(ew->hwnd, ew->listBox->hwnd, ev, ev->selected, true, EbookAnnotationGetColor(cover),
                                  str::FormatTemp("%d", EbookAnnotationGetPageNo(ew->tab, cover)),
-                                 trans::GetTranslation(AnnotationReadableNameTemp(AnnotationType::Cover)),
-                                 ew->annotationExcerpts.At(ev->itemIndex), ew->annotationLocationWidth);
+                                 trans::GetTranslation(AnnotationReadableNameTemp(AnnotationType::Cover)), excerpt,
+                                 ew->annotationLocationWidth);
         return;
     }
-    if (!ew->annotations.isValidIndex(ev->itemIndex)) return;
-    Annotation* annot = ew->annotations.at(ev->itemIndex);
+    if (!ew->annotations.isValidIndex(src)) return;
+    Annotation* annot = ew->annotations.at(src);
     PdfColor color = GetColor(annot);
     bool hasColor = color != 0;
     // /C is the fill. The list bar should match the text the reader sees.
@@ -3115,7 +3470,7 @@ static void DrawAnnotListItem(EditAnnotationsWindow* ew, ListBox::DrawItemEvent*
         }
         hasColor = true;
     }
-    const char* excerpt = ev->itemIndex < ew->annotationExcerpts.Size() ? ew->annotationExcerpts.At(ev->itemIndex) : "";
+    const char* excerpt = src < ew->annotationExcerpts.Size() ? ew->annotationExcerpts.At(src) : "";
     if (annot->type == AnnotationType::FreeText || annot->type == AnnotationType::Text) {
         TempStr text = str::DupTemp(Contents(annot));
         if (text) {
@@ -3159,8 +3514,8 @@ static void CreateMainLayout(EditAnnotationsWindow* ew) {
     GetEditAnnotationsThemeColors(panelText, panel);
     COLORREF secondary = ThemeInspectorSecondaryTextColor();
 
-    auto shell = CreateAnnotationSidebarShell(parent, fnt, headFont, IsUIRtl(), MkFunc1(DrawAnnotListItem, ew),
-                                              MkFunc0(ListBoxSelectionChanged, ew), _TRA("Annotations"));
+    auto shell = CreateAnnotationSidebarShell(parent, fnt, IsUIRtl(), MkFunc1(DrawAnnotListItem, ew),
+                                              MkFunc0(ListBoxSelectionChanged, ew));
     auto vbox = shell.root;
     auto box = shell.inspector;
     ew->listBox = shell.list;
@@ -3615,20 +3970,20 @@ static void CreateMainLayout(EditAnnotationsWindow* ew) {
     parent = sidebarParent;
     auto footer = shell.footer;
     ew->footerLayout = footer;
-    auto commands = AddAnnotationCommandBar(footer);
-    ew->buttonExport = AddAnnotationFooterAction(commands, parent, fnt, IsUIRtl(), _TRA("Export Notes"), false,
+    auto exchange = AddAnnotationCommandBar(footer);
+    ew->buttonExport = AddAnnotationFooterAction(exchange, parent, fnt, IsUIRtl(), _TRA("Export Notes"), false,
                                                  MkFunc0(ExportClicked, ew));
-    ew->buttonSaveToCurrentFile = AddAnnotationFooterAction(commands, parent, fnt, IsUIRtl(), _TRA("Save"), false,
-                                                            MkFunc0(ButtonSaveToCurrentPDFHandler, ew));
-    ew->buttonSaveToNewFile = AddAnnotationFooterAction(commands, parent, fnt, IsUIRtl(), _TRA("Save as…"), false,
-                                                        MkFunc0(ButtonSaveToNewFileHandler, ew));
-    commands->exportButton = ew->buttonExport;
-    commands->saveButton = ew->buttonSaveToCurrentFile;
-    commands->copyButton = ew->buttonSaveToNewFile;
-    ((AnnotCommandButton*)commands->exportButton)->tooltipText = _TRA("Export Notes");
-    ((AnnotCommandButton*)commands->saveButton)->tooltipText = _TRA("Save to this PDF");
-    ((AnnotCommandButton*)commands->saveButton)->reserveSaveWidth = true;
-    ((AnnotCommandButton*)commands->copyButton)->tooltipText = _TRA("Save as…");
+    ew->buttonExportFile = AddAnnotationFooterAction(exchange, parent, fnt, IsUIRtl(), _TRA("Export File"), false,
+                                                     MkFunc0(ExportFileClicked, ew));
+    ew->buttonMerge = AddAnnotationFooterAction(exchange, parent, fnt, IsUIRtl(), _TRA("Merge…"), true,
+                                                MkFunc0(MergeFileClicked, ew));
+    exchange->exportButton = ew->buttonExport;
+    exchange->fileButton = ew->buttonExportFile;
+    exchange->mergeButton = ew->buttonMerge;
+    ((AnnotCommandButton*)ew->buttonExport)->tooltipText = _TRA("Export Notes");
+    ((AnnotCommandButton*)ew->buttonExportFile)->tooltipText =
+        _TRA("Export annotations to a file that can be merged later");
+    ((AnnotCommandButton*)ew->buttonMerge)->tooltipText = _TRA("Merge annotations from a file into this document");
 
     auto padding = new Padding(vbox, DpiScaledInsets(parent, 8, 12));
     ew->mainLayout = padding;
@@ -3712,6 +4067,45 @@ void ShowEditAnnotationsWindow(WindowTab* tab, Annotation* annot, EditAnnotFocus
     RevealAnnotationsSidebar(tab, revealInSidebar);
 }
 
+static bool TestPdfBatchSelection(EditAnnotationsWindow* sidebar, Annotation* first, Annotation* second,
+                                  Annotation* unselected) {
+    AnnotSidebarList* list = sidebar->listBox;
+    int firstRow = AnnotationListRow(sidebar, sidebar->annotations.Find(first));
+    int secondRow = AnnotationListRow(sidebar, sidebar->annotations.Find(second));
+    int otherRow = AnnotationListRow(sidebar, sidebar->annotations.Find(unselected));
+    if (firstRow < 0 || secondRow < 0 || otherRow < 0) return false;
+    auto click = [&](int row, WPARAM keys) {
+        SendMessageW(list->hwnd, LB_SETTOPINDEX, row, 0);
+        RECT rc{};
+        if (SendMessageW(list->hwnd, LB_GETITEMRECT, row, (LPARAM)&rc) == LB_ERR) return false;
+        SendMessageW(list->hwnd, WM_LBUTTONDOWN, MK_LBUTTON | keys, MAKELPARAM(12, (rc.top + rc.bottom) / 2));
+        return true;
+    };
+    bool ctrlOk = click(firstRow, 0) && click(secondRow, MK_CONTROL) && list->SelectionCount() == 2 &&
+                  SendMessageW(list->hwnd, LB_GETSEL, firstRow, 0) && SendMessageW(list->hwnd, LB_GETSEL, secondRow, 0);
+    bool batchOk = ctrlOk && sidebar->trackbarBorder->IsVisible() && sidebar->trackbarOpacity->IsVisible();
+    if (batchOk) {
+        float otherWidth = BorderWidthF(unselected);
+        Trackbar::PositionChangingEvent border{};
+        border.pos = 8;
+        BorderWidthChanging(sidebar, &border);
+        Trackbar::PositionChangingEvent opacity{};
+        opacity.pos = 50;
+        OpacityChanging(sidebar, &opacity);
+        batchOk = BorderWidthF(first) == 2.f && BorderWidthF(second) == 2.f && BorderWidthF(unselected) == otherWidth &&
+                  Opacity(first) == 128 && Opacity(second) == 128;
+        for (Annotation* annot : {first, second}) {
+            SetBorderWidthFloat(annot, .25f);
+            SetOpacity(annot, 64);
+        }
+    }
+    bool shiftOk =
+        click(firstRow, 0) && click(otherRow, MK_SHIFT) && list->SelectionCount() == std::abs(otherRow - firstRow) + 1;
+    bool allOk = SelectAllInAnnotationList(list->hwnd) && list->SelectionCount() == list->GetCount();
+    SetSelectedAnnotation(sidebar->tab, first, false, EditAnnotFocus::List, true);
+    return batchOk && shiftOk && allOk && list->SelectionCount() == 1;
+}
+
 // Exercise the real inspector controls without changing system DPI settings.
 bool TestPdfAnnotationAppearance(MainWindow* win, const char* outputDir) {
     if (!win || !win->CurrentTab() || !dir::Exists(outputDir)) return false;
@@ -3792,6 +4186,8 @@ bool TestPdfAnnotationAppearance(MainWindow* win, const char* outputDir) {
     ShowEditAnnotationsWindow(tab, shapes.at(0), EditAnnotFocus::Default, false);
     auto* sidebar = tab->editAnnotsWindow;
     if (!sidebar) return false;
+    bool batchOk = TestPdfBatchSelection(sidebar, shapes[0], shapes[1], shapes[2]);
+    fprintf(report, "Ctrl/Shift selection, select all, batch width and opacity: %s\n", batchOk ? "PASS" : "FAIL");
     bool footerOk = false;
     {
         HWND button = sidebar->buttonExport->hwnd;
@@ -3882,7 +4278,7 @@ bool TestPdfAnnotationAppearance(MainWindow* win, const char* outputDir) {
     coverOk = coverOk && sidebar->covers.empty() && sidebar->listBox->GetCount() == originalCount;
     fprintf(report, "PDF cover creation, note/color editing, reset layout, sidecar reload and deletion: %s\n",
             coverOk ? "PASS" : "FAIL");
-    bool ok = markupOk && coverOk && footerOk;
+    bool ok = markupOk && coverOk && footerOk && batchOk;
     for (const char* theme : {"Light-Warm", "Light-White", "Dark-Dracula", "Dark-Black"}) {
         SetTheme(theme);
         for (const char* lang : {"cn", "tw", "en", "de", "ar"}) {
@@ -4996,9 +5392,8 @@ bool IsFreeTextInPlaceEditFocused(HWND hwnd) {
     return gInPlace.hwnd && ((hwnd && hwnd == gInPlace.hwnd) || GetFocus() == gInPlace.hwnd);
 }
 
-// Same square for text, background, and border. Background is a checkerboard
-// when transparent and a solid fill otherwise, always with a black frame.
-// Border is a hollow frame in the border color.
+// Same square for text, background, and border: one outer size, one hairline.
+// A pale border color is not drawn as a white box on warm paper.
 static Rect FreeTextSwatchSquare(HWND hwnd, Rect chip) {
     int side = DpiScale(hwnd, 13);
     int limit = std::min(chip.dx, chip.dy) - DpiScale(hwnd, 8);
@@ -5013,21 +5408,28 @@ static Rect FreeTextSwatchSquare(HWND hwnd, Rect chip) {
     return sw;
 }
 
-static COLORREF FreeTextSwatchInk(COLORREF col) {
-    int lum = (GetRValue(col) * 299 + GetGValue(col) * 587 + GetBValue(col) * 114) / 1000;
-    return lum > 150 ? RGB(60, 60, 60) : RGB(255, 255, 255);
+static COLORREF FreeTextSwatchEdge(COLORREF popupBg) {
+    return AccentColor(popupBg, ThemeUsesDarkChrome() ? 36 : 32);
+}
+
+// White and pale gray read as a blank chip on warm paper. Keep saturated colors.
+static COLORREF FreeTextBorderSwatchColor(COLORREF border, COLORREF popupBg) {
+    int r = GetRValue(border);
+    int g = GetGValue(border);
+    int b = GetBValue(border);
+    int maxC = std::max(r, std::max(g, b));
+    int minC = std::min(r, std::min(g, b));
+    int lum = (r * 299 + g * 587 + b * 114) / 1000;
+    if (!ThemeUsesDarkChrome() && lum >= 200 && maxC - minC < 36) {
+        return FreeTextSwatchEdge(popupBg);
+    }
+    return border;
 }
 
 static void FillSolidRect(HDC dc, Rect r, COLORREF col) {
     ScopedGdiObj<HBRUSH> br(CreateSolidBrush(col));
     RECT rc = ToRECT(r);
     FillRect(dc, &rc, br);
-}
-
-static void FrameSolidRect(HDC dc, Rect r, COLORREF col) {
-    ScopedGdiObj<HBRUSH> br(CreateSolidBrush(col));
-    RECT rc = ToRECT(r);
-    FrameRect(dc, &rc, br);
 }
 
 static void DrawHollowFrame(HDC dc, Rect r, COLORREF col, int thick) {
@@ -5350,32 +5752,24 @@ struct FreeTextPropertyToolbar : Wnd {
                 bool transparent = false;
                 COLORREF col = ChipColor(pdf, ebook, i, &transparent);
                 Rect sw = FreeTextSwatchSquare(hwnd, chip);
+                int edge = std::max(1, DpiScale(hwnd, 1));
+                COLORREF edgeCol = FreeTextSwatchEdge(bgCol);
+                Rect inner = sw;
+                inner.x += edge;
+                inner.y += edge;
+                inner.dx -= edge * 2;
+                inner.dy -= edge * 2;
+                if (inner.dx < 2 || inner.dy < 2) {
+                    inner = sw;
+                }
                 if (i == 4) {
-                    int thick = std::max(2, DpiScale(hwnd, 2));
-                    DrawHollowFrame(dc, sw, col, thick);
-                    if (FreeTextSwatchInk(col) == RGB(60, 60, 60)) {
-                        FrameSolidRect(dc, sw, FloatingPopupBorderColor());
-                    }
-                } else if (i == 3) {
-                    Rect inner = sw;
-                    inner.x += 1;
-                    inner.y += 1;
-                    inner.dx -= 2;
-                    inner.dy -= 2;
-                    if (inner.dx < 2 || inner.dy < 2) {
-                        inner = sw;
-                    }
-                    if (transparent) {
-                        DrawCheckerboard(dc, inner, std::max(2, DpiScale(hwnd, 3)));
-                    } else {
-                        FillSolidRect(dc, inner, col);
-                    }
-                    FrameSolidRect(dc, sw, RGB(0, 0, 0));
+                    DrawHollowFrame(dc, sw, FreeTextBorderSwatchColor(col, bgCol), edge);
+                } else if (i == 3 && transparent) {
+                    DrawCheckerboard(dc, inner, std::max(2, DpiScale(hwnd, 3)));
+                    DrawHollowFrame(dc, sw, edgeCol, edge);
                 } else {
-                    if (!transparent) {
-                        FillSolidRect(dc, sw, col);
-                    }
-                    FrameSolidRect(dc, sw, FloatingPopupBorderColor());
+                    FillSolidRect(dc, inner, col);
+                    DrawHollowFrame(dc, sw, edgeCol, edge);
                 }
             } else {
                 DrawFreeTextAlignIcon(dc, hwnd, chip, align);

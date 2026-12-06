@@ -146,12 +146,6 @@ static COLORREF SignatureOnPageInkColor() {
     return ThemeReadingTextColor();
 }
 
-static COLORREF SignatureOnPageFrameColor() {
-    COLORREF pageBg = 0;
-    ThemePageRenderColors(pageBg, true);
-    return AccentColor(pageBg, 48);
-}
-
 static bool gPlacing = false;
 static MainWindow* gPlaceWin = nullptr;
 static Vec<PointF> gPlacePts;
@@ -163,6 +157,9 @@ static int gDragX0 = 0;
 static int gDragY0 = 0;
 static int gDragX1 = 0;
 static int gDragY1 = 0;
+static bool gHoverValid = false;
+static int gHoverX = 0;
+static int gHoverY = 0;
 static bool gPlaceIsPhoto = false;
 static HBITMAP gPlacePhoto = nullptr;
 static int gPlacePhotoW = 0;
@@ -625,19 +622,25 @@ static void LayoutPad(HWND hwnd, SigPad* pad) {
     int okW = PadButtonWidth(pad->btnOk, minBtnW);
     int cancelW = PadButtonWidth(pad->btnCancel, minBtnW);
     int avail = rc.right - 2 * margin;
-    int need = photoW + clearW + okW + cancelW + 3 * gap;
+    // Open Image and Clear sit together on the left. Cancel sits left of OK.
+    int leftW = photoW + gap + clearW;
+    int rightW = cancelW + gap + okW;
+    int between = gap * 2;
+    int need = leftW + rightW + between;
     if (need > avail && avail > 40) {
-        // Prefer shrinking Open Image; keep Cancel/OK readable for long locales.
-        int keep = clearW + okW + cancelW + 3 * gap;
-        int room = avail - keep;
-        if (room >= DpiScale(hwnd, 48)) {
-            photoW = room;
-        } else {
-            float scale = (float)avail / (float)need;
-            photoW = std::max(DpiScale(hwnd, 48), (int)(photoW * scale));
-            clearW = std::max(DpiScale(hwnd, 52), (int)(clearW * scale));
-            okW = std::max(DpiScale(hwnd, 52), (int)(okW * scale));
-            cancelW = std::max(DpiScale(hwnd, 60), (int)(cancelW * scale));
+        int photoMin = DpiScale(hwnd, 48);
+        int overflow = need - avail;
+        int cut = std::min(overflow, std::max(0, photoW - photoMin));
+        photoW -= cut;
+        overflow -= cut;
+        if (overflow > 0) {
+            float scale = (float)(avail - between) / (float)(leftW + rightW - cut);
+            if (scale < 1.f) {
+                photoW = std::max(photoMin, (int)(photoW * scale));
+                clearW = std::max(DpiScale(hwnd, 52), (int)(clearW * scale));
+                okW = std::max(DpiScale(hwnd, 52), (int)(okW * scale));
+                cancelW = std::max(DpiScale(hwnd, 60), (int)(cancelW * scale));
+            }
         }
     }
     pad->padRc.left = margin;
@@ -652,24 +655,21 @@ static void LayoutPad(HWND hwnd, SigPad* pad) {
     }
     pad->padW = pad->padRc.right - pad->padRc.left;
     pad->padH = pad->padRc.bottom - pad->padRc.top;
-    int x = rc.right - margin - cancelW;
-    if (pad->btnCancel) {
-        SetWindowPos(pad->btnCancel, nullptr, x, btnY, cancelW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
+    int x = margin;
+    if (pad->btnPhoto) {
+        SetWindowPos(pad->btnPhoto, nullptr, x, btnY, photoW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
+        x += photoW + gap;
     }
-    x -= gap + okW;
-    if (pad->btnOk) {
-        SetWindowPos(pad->btnOk, nullptr, x, btnY, okW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    x -= gap + clearW;
     if (pad->btnClear) {
         SetWindowPos(pad->btnClear, nullptr, x, btnY, clearW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    if (pad->btnPhoto) {
-        int maxPhoto = x - gap - margin;
-        if (maxPhoto > DpiScale(hwnd, 40) && photoW > maxPhoto) {
-            photoW = maxPhoto;
-        }
-        SetWindowPos(pad->btnPhoto, nullptr, margin, btnY, photoW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
+    int rx = rc.right - margin - okW;
+    if (pad->btnOk) {
+        SetWindowPos(pad->btnOk, nullptr, rx, btnY, okW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    rx -= gap + cancelW;
+    if (pad->btnCancel) {
+        SetWindowPos(pad->btnCancel, nullptr, rx, btnY, cancelW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (!pad->hasPhoto) {
         MapLoadedIntoPad(pad);
@@ -1914,6 +1914,27 @@ static bool RunSignaturePad(HWND owner, MainWindow* mainWin, Vec<PointF>& pts, V
     return true;
 }
 
+static void RememberHover(MainWindow* win, int x, int y) {
+    gHoverX = x;
+    gHoverY = y;
+    gHoverValid = true;
+    if (win && win->hwndCanvas) {
+        ScheduleRepaint(win, 0);
+    }
+}
+
+static void SyncHoverFromCursor(MainWindow* win) {
+    if (!win || !win->hwndCanvas) {
+        return;
+    }
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        return;
+    }
+    ScreenToClient(win->hwndCanvas, &pt);
+    RememberHover(win, pt.x, pt.y);
+}
+
 static void ShowPlaceHint(MainWindow* win) {
     if (!win || !win->hwndCanvas) {
         return;
@@ -1945,8 +1966,10 @@ static void StartPlacing(MainWindow* win, const Vec<PointF>& pts, const Vec<int>
     gPlacePhotoH = 0;
     gPlacing = true;
     gPlaceWin = win;
+    gHoverValid = false;
     UpdateAnnotToolToolbarButtons(win);
     ShowPlaceHint(win);
+    SyncHoverFromCursor(win);
     if (win->hwndFrame) {
         HwndSetFocus(win->hwndFrame);
     }
@@ -1979,6 +2002,7 @@ void HandwrittenSignatureCancelPlace(MainWindow* win) {
     }
     gPlacePhotoW = 0;
     gPlacePhotoH = 0;
+    gHoverValid = false;
     if (placeWin && placeWin->hwndCanvas) {
         if (GetCapture() == placeWin->hwndCanvas) {
             ReleaseCapture();
@@ -2069,8 +2093,10 @@ void HandwrittenSignatureOpen(MainWindow* win) {
         gPlacePhotoH = h;
         gPlacing = true;
         gPlaceWin = win;
+        gHoverValid = false;
         UpdateAnnotToolToolbarButtons(win);
         ShowPlaceHint(win);
+        SyncHoverFromCursor(win);
         if (win->hwndFrame) {
             HwndSetFocus(win->hwndFrame);
         }
@@ -2290,18 +2316,36 @@ static bool CommitSignatureBox(MainWindow* win, int left, int top, int sw, int s
     return true;
 }
 
-static bool PreviewBox(MainWindow* win, int& left, int& top, int& sw, int& sh) {
-    if (!gPlaceDragging || !HandwrittenSignatureIsPlacing(win)) {
+static bool HoverScreenBox(MainWindow* win, int& left, int& top, int& sw, int& sh) {
+    if (!gHoverValid || !HandwrittenSignatureIsPlacing(win)) {
         return false;
     }
     DisplayModel* dm = win->AsFixed();
     if (!dm) {
         return false;
     }
-    if (!DragScreenBox(gDragX0, gDragY0, gDragX1, gDragY1, left, top, sw, sh)) {
+    int pageNo = dm->GetPageNoByPoint(Point(gHoverX, gHoverY));
+    if (!dm->ValidPageNo(pageNo)) {
         return false;
     }
+    DefaultScreenBox(dm, gHoverX, gHoverY, pageNo, left, top, sw, sh);
     return sw > 2 && sh > 2;
+}
+
+static bool PreviewBox(MainWindow* win, int& left, int& top, int& sw, int& sh) {
+    if (!HandwrittenSignatureIsPlacing(win)) {
+        return false;
+    }
+    DisplayModel* dm = win->AsFixed();
+    if (!dm) {
+        return false;
+    }
+    // A real drag still sets the size. Until the pointer moves, the stamp
+    // sits at the default size under the cursor.
+    if (gPlaceDragging && DragScreenBox(gDragX0, gDragY0, gDragX1, gDragY1, left, top, sw, sh)) {
+        return sw > 2 && sh > 2;
+    }
+    return HoverScreenBox(win, left, top, sw, sh);
 }
 
 bool HandwrittenSignatureOnMouseDown(MainWindow* win, int x, int y) {
@@ -2316,6 +2360,7 @@ bool HandwrittenSignatureOnMouseDown(MainWindow* win, int x, int y) {
     if (!dm->ValidPageNo(dm->GetPageNoByPoint(Point{x, y}))) {
         return true;
     }
+    RememberHover(win, x, y);
     gPlaceDragging = true;
     gDragX0 = gDragX1 = x;
     gDragY0 = gDragY1 = y;
@@ -2325,7 +2370,11 @@ bool HandwrittenSignatureOnMouseDown(MainWindow* win, int x, int y) {
 }
 
 bool HandwrittenSignatureOnMouseMove(MainWindow* win, int x, int y) {
-    if (!gPlaceDragging || !HandwrittenSignatureIsPlacing(win)) {
+    if (!HandwrittenSignatureIsPlacing(win)) {
+        return false;
+    }
+    RememberHover(win, x, y);
+    if (!gPlaceDragging) {
         return false;
     }
     if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) {
@@ -2377,9 +2426,6 @@ void HandwrittenSignaturePaintPreview(HDC hdc, MainWindow* win) {
     if (!PreviewBox(win, left, top, sw, sh)) {
         return;
     }
-    HPEN border = CreatePen(PS_SOLID, 1, SignatureOnPageFrameColor());
-    HGDIOBJ oldPen = SelectObject(hdc, border);
-    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     if (gPlaceIsPhoto && gPlacePhoto && gPlacePhotoW > 0 && gPlacePhotoH > 0) {
         HDC mem = CreateCompatibleDC(hdc);
         HGDIOBJ oldBmp = SelectObject(mem, gPlacePhoto);
@@ -2390,18 +2436,15 @@ void HandwrittenSignaturePaintPreview(HDC hdc, MainWindow* win) {
         AlphaBlend(hdc, left, top, sw, sh, mem, 0, 0, gPlacePhotoW, gPlacePhotoH, bf);
         SelectObject(mem, oldBmp);
         DeleteDC(mem);
-        Rectangle(hdc, left, top, left + sw, top + sh);
-        SelectObject(hdc, oldBrush);
-        SelectObject(hdc, oldPen);
-        DeleteObject(border);
         return;
     }
-    Rectangle(hdc, left, top, left + sw, top + sh);
+    HGDIOBJ oldPen = nullptr;
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     int penW = 2;
     LOGBRUSH lb{BS_SOLID, SignatureOnPageInkColor(), 0};
     HPEN ink = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, penW, &lb, 0, nullptr);
     if (ink) {
-        SelectObject(hdc, ink);
+        oldPen = SelectObject(hdc, ink);
     }
     int src = 0;
     for (int i = 0; i < gPlaceCounts.Size(); i++) {
@@ -2422,9 +2465,10 @@ void HandwrittenSignaturePaintPreview(HDC hdc, MainWindow* win) {
         }
     }
     SelectObject(hdc, oldBrush);
-    SelectObject(hdc, oldPen);
+    if (oldPen) {
+        SelectObject(hdc, oldPen);
+    }
     if (ink) {
         DeleteObject(ink);
     }
-    DeleteObject(border);
 }

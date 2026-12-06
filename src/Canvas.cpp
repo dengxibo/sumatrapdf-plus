@@ -55,6 +55,7 @@
 #include "Menu.h"
 #include "uia/Provider.h"
 #include "SearchAndDDE.h"
+#include "FindBar.h"
 #include "Selection.h"
 #include "SelectionToolbar.h"
 #include "ReadAloudHighlight.h"
@@ -1067,6 +1068,16 @@ void CancelDrag(MainWindow* win) {
         win->dragStartPending = false;
         ScheduleRepaint(win, 0);
     }
+    if (win->mouseAction == MouseAction::CreatingAnnotation) {
+        win->selectionRect = {};
+        win->dragStartPending = false;
+        // A polyline drag is only the next segment. Keep corners already placed.
+        if (win->annotCreateToolCmd != CmdCreateAnnotPolyLine) {
+            win->annotCreateInkPoints.Reset();
+            win->annotCreatePolyPage = 0;
+        }
+        ScheduleRepaint(win, 0);
+    }
     auto pt = win->dragPrevPos;
     auto [x, y] = pt;
     if (win->ebookAnnotationBeingDragged && win->annotationBeingResized) {
@@ -1289,6 +1300,35 @@ static bool TryExitFullscreenByMouse(MainWindow* win, Point pt, bool wholeHotspo
     return true;
 }
 
+static bool PolyLineToolActive(MainWindow* win) {
+    return win && win->annotCreateToolCmd == CmdCreateAnnotPolyLine;
+}
+
+static void ClearPolyLineDraft(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    win->annotCreateInkPoints.Reset();
+    win->annotCreatePolyPage = 0;
+    win->annotCreatePolyIgnoreUp = false;
+    win->annotCreatePolyRightClick = false;
+}
+
+static Point PolyLineAnchorScreen(MainWindow* win, DisplayModel* dm) {
+    if (win->annotCreateInkPoints.len > 0 && dm && dm->ValidPageNo(win->annotCreatePolyPage)) {
+        return dm->CvtToScreen(win->annotCreatePolyPage, win->annotCreateInkPoints.Last());
+    }
+    return win->annotCreateDragStart;
+}
+
+// Shift locks the new segment to the horizontal or vertical, same as a line.
+static Point PolyLineEndScreen(MainWindow* win, DisplayModel* dm, Point cursor) {
+    return ConstrainAnnotationEnd(PolyLineAnchorScreen(win, dm), cursor, AnnotationType::Line);
+}
+
+static bool PlaceIconTool(int cmdId);
+EngineMupdf* AsEngineMupdf(EngineBase* engine);
+
 static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
     DisplayModel* dm = win->AsFixed();
     // ReportIf(!dm); // can happen if reload fails, we delete DisplayModel
@@ -1426,6 +1466,13 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
         }
         case MouseAction::CreatingAnnotation: {
             win->annotationUnderCursor = nullptr;
+            if (win->annotCreateToolCmd == CmdCreateAnnotPolyLine) {
+                Point end = PolyLineEndScreen(win, dm, {x, y});
+                Point anchor = PolyLineAnchorScreen(win, dm);
+                win->selectionRect = Rect(anchor.x, anchor.y, end.x - anchor.x, end.y - anchor.y);
+                ScheduleRepaint(win, 0);
+                break;
+            }
             if (win->annotCreateToolCmd != CmdCreateAnnotInk) {
                 Point end = ConstrainAnnotationEnd(win->annotCreateDragStart, {x, y},
                                                    CmdIdToAnnotationType(win->annotCreateToolCmd));
@@ -1510,7 +1557,20 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
             break;
         }
     }
+    Point prevHover = win->dragPrevPos;
     win->dragPrevPos = pos;
+    if (PlaceIconTool(win->annotCreateToolCmd) && win->mouseAction == MouseAction::None && prevHover != pos) {
+        SetCursor((HCURSOR) nullptr);
+        ScheduleRepaint(win, 0);
+    }
+    if (HandwrittenSignatureIsPlacing(win) && win->mouseAction == MouseAction::None) {
+        SetCursor((HCURSOR) nullptr);
+    }
+    if (PolyLineToolActive(win) && win->annotCreateInkPoints.len > 0 &&
+        win->mouseAction != MouseAction::CreatingAnnotation) {
+        win->dragPrevPos = PolyLineEndScreen(win, dm, pos);
+        ScheduleRepaint(win, 0);
+    }
 
     // Remember a hover position only from cached glyphs. The explicit reading
     // command loads text later; its availability helper must not extract a
@@ -2291,7 +2351,7 @@ static float PreviewShapeStrokePx(MainWindow* win, DisplayModel* dm, bool ebook,
     if (ebook) {
         int border = EbookAnnotationCreationBorderWidth(styleType);
         int pixels = DpiScale(win->hwndFrame, 2 * border);
-        if (type == AnnotationType::Line || type == AnnotationType::Ink) {
+        if (type == AnnotationType::Line || type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
             pixels = std::max(1, pixels);
         }
         return (float)pixels;
@@ -2308,9 +2368,139 @@ static float PreviewShapeStrokePx(MainWindow* win, DisplayModel* dm, bool ebook,
     return points > 0 ? points * zoom : 1.f;
 }
 
+static bool PlaceIconTool(int cmdId) {
+    return cmdId == CmdCreateAnnotText || cmdId == CmdCreateAnnotStamp;
+}
+
+static void PlaceIconName(int cmdId, char* out, int outLen) {
+    AnnotationType type = CmdIdToAnnotationType(cmdId);
+    AnnotDrawStyle style;
+    if (FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleIcon) && style.icon[0]) {
+        str::BufSet(out, outLen, style.icon);
+        return;
+    }
+    if (type == AnnotationType::Stamp) {
+        str::BufSet(out, outLen, DefaultStampIconName());
+        return;
+    }
+    char* name = str::DupTemp(gGlobalPrefs->annotations.textIconType);
+    str::RemoveCharsInPlace(name, " ");
+    int idx = seqstrings::StrToIdxIS(gAnnotationTextIcons, name);
+    const char* icon = idx < 0 ? "Comment" : seqstrings::IdxToStr(gAnnotationTextIcons, idx);
+    str::BufSet(out, outLen, icon);
+}
+
+static COLORREF PlaceIconColor(int cmdId) {
+    AnnotationType type = CmdIdToAnnotationType(cmdId);
+    if (type == AnnotationType::Text) {
+        COLORREF plate = 0;
+        if (!TextNotePlateColor(type, &plate)) {
+            return kColorUnset;
+        }
+        return plate;
+    }
+    AnnotDrawStyle style;
+    if (FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleColor)) {
+        return style.color;
+    }
+    return FactoryAnnotationColor(type);
+}
+
+static bool PlaceIconScreenRect(DisplayModel* dm, Point cursor, AnnotationType type, Rect& screen) {
+    int pageNo = dm->GetPageNoByPoint(cursor);
+    if (!dm->ValidPageNo(pageNo)) {
+        return false;
+    }
+    SizeF page = type == AnnotationType::Stamp ? GetDefaultStampSize() : SizeF{22.f, 22.f};
+    PointF center = dm->CvtFromScreen(cursor, pageNo);
+    Point sa = dm->CvtToScreen(pageNo, PointF{center.x - page.dx / 2.f, center.y - page.dy / 2.f});
+    Point sb = dm->CvtToScreen(pageNo, PointF{center.x + page.dx / 2.f, center.y + page.dy / 2.f});
+    screen = NormalizeScreenRect(sa, sb);
+    return screen.dx >= 2 && screen.dy >= 2;
+}
+
+struct PlaceIconBmp {
+    HBITMAP bmp = nullptr;
+    int w = 0;
+    int h = 0;
+    int cmd = 0;
+    int pageNo = 0;
+    COLORREF color = 0;
+    float zoom = 0;
+    char icon[40] = {};
+};
+
+static PlaceIconBmp gPlaceIconBmp;
+
+static void ClearPlaceIconBmp() {
+    if (gPlaceIconBmp.bmp) {
+        DeleteObject(gPlaceIconBmp.bmp);
+    }
+    gPlaceIconBmp = {};
+}
+
+// The mark itself follows the pointer. A click drops that same icon.
+static void PaintPlaceIconHover(MainWindow* win, DisplayModel* dm, HDC hdc) {
+    if (!win || !dm || !PlaceIconTool(win->annotCreateToolCmd) || win->mouseAction != MouseAction::None) {
+        ClearPlaceIconBmp();
+        return;
+    }
+    AnnotationType type = CmdIdToAnnotationType(win->annotCreateToolCmd);
+    Rect screen;
+    if (!PlaceIconScreenRect(dm, win->dragPrevPos, type, screen)) {
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    COLORREF color = PlaceIconColor(win->annotCreateToolCmd);
+    char icon[40];
+    PlaceIconName(win->annotCreateToolCmd, icon, dimof(icon));
+    if (tab && EbookAnnotationsSupported(tab)) {
+        PaintEbookPlaceIcon(tab, hdc, screen, type, color, icon);
+        return;
+    }
+    EngineMupdf* engine = dm->GetEngine() ? AsEngineMupdf(dm->GetEngine()) : nullptr;
+    int pageNo = dm->GetPageNoByPoint(win->dragPrevPos);
+    float zoom = dm->ValidPageNo(pageNo) ? dm->GetZoomReal(pageNo) : 1.f;
+    bool same = gPlaceIconBmp.bmp && gPlaceIconBmp.cmd == win->annotCreateToolCmd && gPlaceIconBmp.pageNo == pageNo &&
+                gPlaceIconBmp.color == color && fabsf(gPlaceIconBmp.zoom - zoom) < 0.01f &&
+                str::Eq(gPlaceIconBmp.icon, icon);
+    if (!same) {
+        ClearPlaceIconBmp();
+        if (engine) {
+            gPlaceIconBmp.bmp = RenderPlaceIconBitmap(engine, pageNo, type, icon, color, zoom);
+        }
+        if (!gPlaceIconBmp.bmp) {
+            return;
+        }
+        BITMAP bm{};
+        if (!GetObject(gPlaceIconBmp.bmp, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight == 0) {
+            ClearPlaceIconBmp();
+            return;
+        }
+        gPlaceIconBmp.w = bm.bmWidth;
+        gPlaceIconBmp.h = bm.bmHeight < 0 ? -bm.bmHeight : bm.bmHeight;
+        gPlaceIconBmp.cmd = win->annotCreateToolCmd;
+        gPlaceIconBmp.pageNo = pageNo;
+        gPlaceIconBmp.color = color;
+        gPlaceIconBmp.zoom = zoom;
+        str::BufSet(gPlaceIconBmp.icon, dimof(gPlaceIconBmp.icon), icon);
+    }
+    HDC mem = CreateCompatibleDC(hdc);
+    if (!mem) {
+        return;
+    }
+    HGDIOBJ old = SelectObject(mem, gPlaceIconBmp.bmp);
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    GdiAlphaBlend(hdc, screen.x, screen.y, screen.dx, screen.dy, mem, 0, 0, gPlaceIconBmp.w, gPlaceIconBmp.h, blend);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+}
+
 static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) {
     bool ocrDrag = win->mouseAction == MouseAction::OcrRegion || win->mouseAction == MouseAction::ImageRegion;
-    if (win->mouseAction != MouseAction::CreatingAnnotation && !ocrDrag) {
+    bool polyDraft = win->annotCreateToolCmd == CmdCreateAnnotPolyLine &&
+                     (win->mouseAction == MouseAction::CreatingAnnotation || win->annotCreateInkPoints.len > 0);
+    if (win->mouseAction != MouseAction::CreatingAnnotation && !ocrDrag && !polyDraft) {
         return;
     }
     int cmdId = win->annotCreateToolCmd;
@@ -2321,7 +2511,7 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
     }
     AnnotationType styleType = cmdId == CmdCreateAnnotSquareOutline ? AnnotationType::SquareOutline : type;
     bool stroked = type == AnnotationType::Square || type == AnnotationType::Circle || type == AnnotationType::Line ||
-                   type == AnnotationType::Ink;
+                   type == AnnotationType::Ink || type == AnnotationType::PolyLine;
     COLORREF rgb = RGB(255, 140, 0);
     float strokePx = 2.f;
     if (ocrDrag) {
@@ -2355,7 +2545,8 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
         return;
     }
     int alpha = ocrDrag ? 200 : 255;
-    if (!ebook && !ocrDrag && (type == AnnotationType::Line || type == AnnotationType::Ink)) {
+    if (!ebook && !ocrDrag &&
+        (type == AnnotationType::Line || type == AnnotationType::Ink || type == AnnotationType::PolyLine)) {
         AnnotDrawStyle style;
         if (FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleOpacity)) {
             alpha = (style.opacityPercent * 255 + 50) / 100;
@@ -2498,6 +2689,36 @@ static void PaintAnnotCreatePreview(MainWindow* win, DisplayModel* dm, HDC hdc) 
         Point start = win->annotCreateDragStart;
         Point end{win->selectionRect.x + win->selectionRect.dx, win->selectionRect.y + win->selectionRect.dy};
         gs.DrawLine(&pen, start.x, start.y, end.x, end.y);
+        return;
+    }
+
+    if (cmdId == CmdCreateAnnotPolyLine) {
+        Vec<Gdiplus::Point> screenPts;
+        auto appendScreen = [&](Point pt) {
+            if (screenPts.Size() > 0) {
+                Gdiplus::Point prev = screenPts.Last();
+                if (abs(prev.X - pt.x) < 2 && abs(prev.Y - pt.y) < 2) {
+                    return;
+                }
+            }
+            screenPts.Append(Gdiplus::Point(pt.x, pt.y));
+        };
+        int pageNo = win->annotCreatePolyPage;
+        if (win->annotCreateInkPoints.len > 0 && dm && dm->ValidPageNo(pageNo)) {
+            for (PointF point : win->annotCreateInkPoints) {
+                appendScreen(dm->CvtToScreen(pageNo, point));
+            }
+        } else if (win->mouseAction == MouseAction::CreatingAnnotation) {
+            appendScreen(win->annotCreateDragStart);
+        }
+        Point tip =
+            win->mouseAction == MouseAction::CreatingAnnotation
+                ? Point{win->selectionRect.x + win->selectionRect.dx, win->selectionRect.y + win->selectionRect.dy}
+                : win->dragPrevPos;
+        appendScreen(tip);
+        if (screenPts.Size() >= 2) {
+            gs.DrawLines(&pen, screenPts.els, screenPts.Size());
+        }
         return;
     }
 
@@ -2654,6 +2875,83 @@ static void FinishEbookAnnotCreateDrag(MainWindow* win, WindowTab* tab, DisplayM
     }
     UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, nullptr);
     RefreshAnnotationOverlay(win);
+    ReleaseAnnotCreateToolIfUnlocked(win);
+}
+
+static bool PolyLinePointsFar(Point a, Point b) {
+    return abs(a.x - b.x) >= 4 || abs(a.y - b.y) >= 4;
+}
+
+static void AddPolyLineScreenPoint(MainWindow* win, DisplayModel* dm, Point screen) {
+    int pageNo = win->annotCreatePolyPage;
+    if (!dm->ValidPageNo(pageNo)) {
+        pageNo = dm->GetPageNoByPoint(screen);
+        if (!dm->ValidPageNo(pageNo)) {
+            return;
+        }
+        win->annotCreatePolyPage = pageNo;
+    }
+    win->annotCreateInkPoints.Append(dm->CvtFromScreen(screen, pageNo));
+}
+
+// The draft is the annotation. Committing does not select it, so no resize handles appear.
+static void CommitPolyLine(MainWindow* win) {
+    WindowTab* tab = win ? win->CurrentTab() : nullptr;
+    DisplayModel* dm = win ? win->AsFixed() : nullptr;
+    if (!tab || !dm || win->annotCreateInkPoints.len < 2 || !dm->ValidPageNo(win->annotCreatePolyPage)) {
+        ClearPolyLineDraft(win);
+        if (win) {
+            ScheduleRepaint(win, 0);
+        }
+        return;
+    }
+    int pageNo = win->annotCreatePolyPage;
+    Vec<PointF> points;
+    for (PointF point : win->annotCreateInkPoints) {
+        points.Append(point);
+    }
+    ClearPolyLineDraft(win);
+    if (EbookAnnotationsSupported(tab)) {
+        EbookAnnotation* annotation =
+            EbookAnnotationsCreatePolyLine(tab, dm, pageNo, points.els, (int)points.len,
+                                           GetDefaultEbookPointAnnotationColor(AnnotationType::PolyLine));
+        if (!annotation) {
+            ScheduleRepaint(win, 0);
+            return;
+        }
+        EbookAnnotation* previous = tab->selectedEbookAnnotation;
+        if (previous == annotation) {
+            previous = nullptr;
+        }
+        UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, previous);
+        if (!previous && tab->selectedEbookAnnotation == annotation) {
+            ClearSelectedEbookAnnotation(tab);
+        }
+        RefreshAnnotationOverlay(win);
+        ReleaseAnnotCreateToolIfUnlocked(win);
+        return;
+    }
+    EngineBase* engine = dm->GetEngine();
+    if (!engine || !EngineSupportsAnnotations(engine)) {
+        ScheduleRepaint(win, 0);
+        return;
+    }
+    AnnotCreateArgs args{AnnotationType::PolyLine};
+    Annotation* annot = EngineMupdfCreateAnnotationPolyLine(engine, pageNo, points.els, (int)points.len, &args);
+    if (!annot) {
+        ScheduleRepaint(win, 0);
+        return;
+    }
+    AnnotDrawStyle remembered;
+    if (!FindAnnotDrawStyle(AnnotationType::PolyLine, &remembered) || (remembered.flags & kDrawStyleBorder) == 0) {
+        SetBorderWidthFloat(annot, PreviewStrokePoints(dm, pageNo));
+    }
+    ApplyRememberedPdfDrawStyle(annot);
+    RememberPdfDrawStyle(annot);
+    MainWindowRerenderAnnotationChange(win, pageNo, annot);
+    UpdateAnnotationsList(tab->editAnnotsWindow);
+    SetSelectedAnnotation(tab, nullptr, false, EditAnnotFocus::Default, true);
+    ToolbarUpdateStateForWindow(win, true);
     ReleaseAnnotCreateToolIfUnlocked(win);
 }
 
@@ -2878,6 +3176,49 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
             SetCapture(win->hwndCanvas);
             return;
         }
+    }
+
+    if (PlaceIconTool(win->annotCreateToolCmd)) {
+        WindowTab* tab = win->CurrentTab();
+        bool canPlace = EngineSupportsAnnotations(dm->GetEngine());
+        if (!canPlace && tab && EbookAnnotationsSupported(tab)) {
+            canPlace = true;
+        }
+        if (!canPlace) {
+            SetAnnotCreateTool(win, 0);
+            return;
+        }
+        if (tab) {
+            tab->selectedEbookAnnotation = nullptr;
+        }
+        win->annotCreateDragStart = pt;
+        win->dragPrevPos = pt;
+        FinishAnnotCreateDrag(win, pt);
+        ScheduleRepaint(win, 0);
+        return;
+    }
+
+    if (win->annotCreateToolCmd == CmdCreateAnnotPolyLine) {
+        WindowTab* tab = win->CurrentTab();
+        bool canDragCreate = EngineSupportsAnnotations(dm->GetEngine());
+        if (!canDragCreate && tab && EbookAnnotationsSupported(tab)) {
+            canDragCreate = true;
+        }
+        if (canDragCreate) {
+            if (tab) {
+                tab->selectedEbookAnnotation = nullptr;
+            }
+            win->annotCreateDragStart = pt;
+            win->dragStart = pt;
+            win->selectionRect = Rect(pt.x, pt.y, 0, 0);
+            win->mouseAction = MouseAction::CreatingAnnotation;
+            win->dragStartPending = true;
+            win->annotCreatePolyIgnoreUp = false;
+            SetCapture(win->hwndCanvas);
+            return;
+        }
+        SetAnnotCreateTool(win, 0);
+        return;
     }
 
     if (win->annotCreateToolCmd != 0) {
@@ -3217,6 +3558,39 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
         ScheduleRepaint(win, 0);
         return;
     }
+    if (ma == MouseAction::CreatingAnnotation && PolyLineToolActive(win)) {
+        Point endCanvas{x, y};
+        win->mouseAction = MouseAction::None;
+        win->dragStartPending = false;
+        win->selectionRect = Rect();
+        if (GetCapture() == win->hwndCanvas) {
+            ReleaseCapture();
+        }
+        if (win->annotCreatePolyIgnoreUp) {
+            win->annotCreatePolyIgnoreUp = false;
+            ScheduleRepaint(win, 0);
+            return;
+        }
+        Point end = PolyLineEndScreen(win, dm, endCanvas);
+        if (win->annotCreateInkPoints.len == 0) {
+            int pageNo = dm->GetPageNoByPoint(win->annotCreateDragStart);
+            if (dm->ValidPageNo(pageNo)) {
+                win->annotCreatePolyPage = pageNo;
+                AddPolyLineScreenPoint(win, dm, win->annotCreateDragStart);
+                if (PolyLinePointsFar(win->annotCreateDragStart, end)) {
+                    AddPolyLineScreenPoint(win, dm, end);
+                }
+            }
+        } else {
+            Point anchor = PolyLineAnchorScreen(win, dm);
+            if (PolyLinePointsFar(anchor, end)) {
+                AddPolyLineScreenPoint(win, dm, end);
+            }
+        }
+        win->dragPrevPos = end;
+        ScheduleRepaint(win, 0);
+        return;
+    }
     if (ma == MouseAction::CreatingAnnotation) {
         Point endCanvas{x, y};
         win->mouseAction = MouseAction::None;
@@ -3397,6 +3771,20 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
 bool gDisableInteractiveInverseSearch = false;
 
 static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
+    if (PolyLineToolActive(win)) {
+        win->mouseAction = MouseAction::None;
+        win->dragStartPending = false;
+        if (GetCapture() == win->hwndCanvas) {
+            ReleaseCapture();
+        }
+        win->annotCreatePolyIgnoreUp = true;
+        if (win->annotCreateInkPoints.len >= 2) {
+            CommitPolyLine(win);
+        } else {
+            ScheduleRepaint(win, 0);
+        }
+        return;
+    }
     if (StartFreeTextInPlaceEditAt(win, Point{x, y})) {
         win->mouseAction = MouseAction::None;
         win->dragStartPending = false;
@@ -3528,6 +3916,12 @@ static void OnMouseMiddleButtonUp(MainWindow* win, int x, int y, WPARAM) {
 
 static void OnMouseRightButtonDown(MainWindow* win, int x, int y) {
     // lf("Right button clicked on %d %d", x, y);
+    if (PolyLineToolActive(win) && win->annotCreateInkPoints.len > 0) {
+        win->dragStart = Point(x, y);
+        win->dragStartPending = true;
+        win->annotCreatePolyRightClick = true;
+        return;
+    }
     if (MouseAction::Scrolling == win->mouseAction) {
         win->mouseAction = MouseAction::None;
     } else if (win->mouseAction != MouseAction::None) {
@@ -3545,6 +3939,20 @@ static void OnMouseRightButtonDown(MainWindow* win, int x, int y) {
 
 static void OnMouseRightButtonUp(MainWindow* win, int x, int y, WPARAM key) {
     ReportIf(!win->AsFixed());
+    if (win->annotCreatePolyRightClick) {
+        win->annotCreatePolyRightClick = false;
+        bool didDrag = !win->dragStartPending || IsDragDistance(x, win->dragStart.x, y, win->dragStart.y);
+        win->dragStartPending = false;
+        if (!didDrag) {
+            if (win->annotCreateInkPoints.len >= 2) {
+                CommitPolyLine(win);
+            } else {
+                ClearPolyLineDraft(win);
+                ScheduleRepaint(win, 0);
+            }
+        }
+        return;
+    }
     if (!IsRightDragging(win)) {
         return;
     }
@@ -3899,8 +4307,8 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
     }
     shouldPaint = true;
 
-    // The overview gutter is outside the document viewport. Clip every page
-    // and overlay layer so horizontal scrolling cannot paint text into it.
+    // FindPositionGutterWidth is zero: hit marks are inside the scrollbar.
+    // The clip still keeps page paint inside the canvas.
     int savedDC = SaveDC(hdc);
     IntersectClipRect(hdc, canvas.x, canvas.y, canvas.x + std::max(0, canvas.dx - FindPositionGutterWidth(win)),
                       canvas.y + canvas.dy);
@@ -4102,6 +4510,7 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
     }
 
     PaintAnnotCreatePreview(win, dm, hdc);
+    PaintPlaceIconHover(win, dm, hdc);
     HandwrittenSignaturePaintPreview(hdc, win);
 
     PaintAllFindMatches(win, hdc);
@@ -4127,7 +4536,10 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
         DebugShowLinks(dm, hdc);
     }
     RestoreDC(hdc, savedDC);
-    PaintFindPositionMarks(win, hdc);
+    // Hit marks live in the scrollbar window, which is clipped out of this paint.
+    if (IsFindUIVisible(win)) {
+        OverlayScrollbarRedraw(win->overlayScrollV);
+    }
     *viewportRendered = complete && !rendering && !*viewportFailed && visiblePageCount > 0;
     return shouldPaint;
 }
@@ -4137,6 +4549,11 @@ static void OnPaintDocument(MainWindow* win) {
     auto t = TimeGet();
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(win->hwndCanvas, &ps);
+    if (win->pdfSplitDividerDragging) {
+        PaintSplitDragPreview(hdc, win->pdfSplitDragFrame, ClientRect(win->hwndCanvas).Size());
+        EndPaint(win->hwndCanvas, &ps);
+        return;
+    }
     bool viewportRendered = false;
     bool viewportFailed = false;
 
@@ -4162,10 +4579,33 @@ static void OnPaintDocument(MainWindow* win) {
     } else {
         shouldPaint = DrawDocument(win, buffer, &ps.rcPaint, &viewportRendered, &viewportFailed);
     }
-    if (!gNoFlickerRender || shouldPaint) {
+    bool holdSplitPreview = win->pdfSplitSettlePaint && !viewportRendered && !viewportFailed && win->pdfSplitDragFrame;
+    if (holdSplitPreview) {
+        // The sharp page is not ready. Keep the drag frame on the whole pane so a
+        // page-sized blit cannot leave it sitting beside the new layout.
+        Rect pane = ClientRect(win->hwndCanvas);
+        HDC raw = GetDC(win->hwndCanvas);
+        if (raw) {
+            PaintSplitDragPreview(raw, win->pdfSplitDragFrame, pane.Size());
+            ReleaseDC(win->hwndCanvas, raw);
+        }
+    } else if (!gNoFlickerRender || shouldPaint || win->pdfSplitSettlePaint) {
         // Present the page, read-aloud highlight and exit button together.
         DrawFullscreenExitAffordance(win, buffer, ps.rcPaint);
-        win->buffer->Flush(hdc, &ps.rcPaint);
+        if (win->pdfSplitSettlePaint) {
+            HDC raw = GetDC(win->hwndCanvas);
+            if (raw) {
+                win->buffer->Flush(raw, nullptr);
+                ReleaseDC(win->hwndCanvas, raw);
+            } else {
+                win->buffer->Flush(hdc, nullptr);
+            }
+            win->pdfSplitSettlePaint = false;
+            delete win->pdfSplitDragFrame;
+            win->pdfSplitDragFrame = nullptr;
+        } else {
+            win->buffer->Flush(hdc, &ps.rcPaint);
+        }
     } else {
         // Keep the last rendered page while new tiles are unavailable.
         DrawFullscreenExitAffordance(win, hdc, ps.rcPaint);
@@ -4206,8 +4646,12 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
         SetCursorCached(IDC_HAND);
         return TRUE;
     }
-    if (HandwrittenSignatureIsPlacing(win) || win->annotCreateToolCmd != 0 || win->ocrRegionPending ||
-        win->imageRegionPending) {
+    if (PlaceIconTool(win->annotCreateToolCmd) || HandwrittenSignatureIsPlacing(win)) {
+        // The painted stamp is the cursor. Hide the crosshair.
+        SetCursor((HCURSOR) nullptr);
+        return TRUE;
+    }
+    if (win->annotCreateToolCmd != 0 || win->ocrRegionPending || win->imageRegionPending) {
         SetCursorCached(IDC_CROSS);
         return TRUE;
     }
@@ -4352,6 +4796,12 @@ static LRESULT OnSetCursor(MainWindow* win, HWND hwnd) {
         case MouseAction::Selecting:
             break;
         case MouseAction::CreatingAnnotation:
+            if (PlaceIconTool(win->annotCreateToolCmd)) {
+                SetCursor((HCURSOR) nullptr);
+                return TRUE;
+            }
+            SetCursorCached(IDC_CROSS);
+            return TRUE;
         case MouseAction::OcrRegion:
         case MouseAction::ImageRegion:
             SetCursorCached(IDC_CROSS);
@@ -5226,6 +5676,28 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
             return DefWindowProc(hwnd, msg, wp, lp);
 
         case WM_KEYDOWN:
+            if (PolyLineToolActive(win) && win->annotCreateInkPoints.len > 0) {
+                if (wp == VK_ESCAPE) {
+                    if (win->mouseAction == MouseAction::CreatingAnnotation) {
+                        CancelDrag(win);
+                    }
+                    ClearPolyLineDraft(win);
+                    ScheduleRepaint(win, 0);
+                    return 0;
+                }
+                if (wp == VK_RETURN) {
+                    CommitPolyLine(win);
+                    return 0;
+                }
+                if (wp == VK_BACK) {
+                    win->annotCreateInkPoints.RemoveLast();
+                    if (win->annotCreateInkPoints.len == 0) {
+                        win->annotCreatePolyPage = 0;
+                    }
+                    ScheduleRepaint(win, 0);
+                    return 0;
+                }
+            }
             if (wp == VK_ESCAPE && win->mouseAction == MouseAction::ImageRegion) {
                 CancelDrag(win);
                 return 0;
@@ -5379,6 +5851,9 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
             WindowTab* tab = win->CurrentTab();
             if (!tab || GetTickCount64() >= tab->coverAnimationEnd) KillTimer(hwnd, kCoverAnimationTimer);
             InvalidateRect(hwnd, nullptr, FALSE);
+            if (win->hwndPdfSplit && IsWindowVisible(win->hwndPdfSplit)) {
+                InvalidateRect(win->hwndPdfSplit, nullptr, FALSE);
+            }
             return;
         }
         case REPAINT_TIMER_ID:
@@ -5969,6 +6444,16 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
 
                 win->UpdateCanvasSize();
+                if (win->pdfSplitDividerDragging) {
+                    // The bar is a child. Keep it on the pane edge before the
+                    // scaled frame is painted, or it stays at the old width.
+                    OverlayScrollbarUpdatePos(win->overlayScrollV);
+                    OverlayScrollbarUpdatePos(win->overlayScrollH);
+                    // Paint now. Invalidating leaves the resized window blank
+                    // until the next message, which flashes the page.
+                    PaintSplitDragPreviewNow(hwnd, win->pdfSplitDragFrame);
+                    return 0;
+                }
                 // fully invalidate since layout depends on size
                 // (replaces CS_HREDRAW | CS_VREDRAW which caused transparent flash)
                 InvalidateRect(hwnd, nullptr, FALSE);

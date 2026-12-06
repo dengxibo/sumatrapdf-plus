@@ -935,6 +935,10 @@ FileStates [
     ; Mild/Strong; 1/2/3 migrate to auto) (introduced in version 3.8)
     DisplayFilterMode = 0
 
+    ; page display enhancement strength for this document (0=standard, 1=light,
+    ; 2=strong). Kept when enhancement is off (introduced in version 3.8)
+    DisplayFilterStrength = 0
+
     ; toolbar auto OCR for this document. Never inferred from a missing text
     ; layer; the user turns it on per file (introduced in version 3.8)
     AutoOcrOn = false

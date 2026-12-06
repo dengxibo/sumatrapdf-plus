@@ -427,6 +427,13 @@ float TextRenderGdiplus::GetCurrFontLineSpacing() {
 
 RectF TextRenderGdiplus::Measure(const WCHAR* s, size_t sLen) {
     ReportIf(!currFont);
+    if (method == TextRenderMethod::GdiplusTypographic) {
+        StringFormat format(StringFormat::GenericTypographic());
+        format.SetFormatFlags(format.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+        Gdiplus::RectF bounds;
+        gfx->MeasureString(s, (INT)sLen, currFont->font, Gdiplus::PointF(0, 0), &format, &bounds);
+        return RectF{bounds};
+    }
     return MeasureText(gfx, currFont->font, s, sLen, measureAlgo);
 }
 
@@ -434,7 +441,48 @@ RectF TextRenderGdiplus::Measure(const char* s, size_t sLen) {
     ReportIf(!currFont);
     WCHAR* buf = ToWStrTemp(s, sLen);
     size_t strLen = str::Len(buf);
-    return MeasureText(gfx, currFont->font, buf, strLen, measureAlgo);
+    return Measure(buf, strLen);
+}
+
+bool TextRenderGdiplus::MeasureTypographicCharRelX(const WCHAR* s, int len, float width, float* rel) {
+    if (width <= 0.f) {
+        return false;
+    }
+    rel[0] = 0.f;
+    rel[len] = width;
+    if (len == 1) {
+        return true;
+    }
+    // GDI+ can measure up to 32 ranges in a single shaping pass. Keep the
+    // entire run in each call so kerning at the range boundary is retained.
+    constexpr int kMaxRanges = 32;
+    Gdiplus::CharacterRange ranges[kMaxRanges];
+    Gdiplus::Region regions[kMaxRanges];
+    StringFormat format(StringFormat::GenericTypographic());
+    format.SetFormatFlags(format.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+    for (int first = 1; first < len; first += kMaxRanges) {
+        int count = std::min(kMaxRanges, len - first);
+        for (int i = 0; i < count; i++) {
+            ranges[i] = Gdiplus::CharacterRange(0, first + i);
+        }
+        if (format.SetMeasurableCharacterRanges(count, ranges) != Gdiplus::Ok ||
+            gfx->MeasureCharacterRanges(s, len, currFont->font, Gdiplus::RectF(), &format, count, regions) !=
+                Gdiplus::Ok) {
+            return false;
+        }
+        for (int i = 0; i < count; i++) {
+            Gdiplus::RectF bounds;
+            if (regions[i].GetBounds(&bounds, gfx) != Gdiplus::Ok) {
+                return false;
+            }
+            int k = first + i;
+            rel[k] = bounds.GetRight();
+            if (!(rel[k] > rel[k - 1] && rel[k] < width)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 TextRenderGdiplus::~TextRenderGdiplus() {
@@ -452,7 +500,14 @@ void TextRenderGdiplus::SetTextColor(Gdiplus::Color col) {
 
 void TextRenderGdiplus::Draw(const WCHAR* s, size_t sLen, const RectF bb, bool isRtl) {
     Gdiplus::PointF pos = ToGdipPointF(bb.TL());
-    if (!isRtl) {
+    if (method == TextRenderMethod::GdiplusTypographic) {
+        StringFormat format(StringFormat::GenericTypographic());
+        if (isRtl) {
+            format.SetFormatFlags(format.GetFormatFlags() | StringFormatFlagsDirectionRightToLeft);
+            pos.X += bb.dx;
+        }
+        gfx->DrawString(s, (INT)sLen, currFont->font, pos, &format, textColorBrush);
+    } else if (!isRtl) {
         gfx->DrawString(s, (INT)sLen, currFont->font, pos, nullptr, textColorBrush);
     } else {
         StringFormat rtl;
@@ -624,7 +679,7 @@ TextRenderHdc::~TextRenderHdc() {
 
 ITextRender* CreateTextRender(TextRenderMethod method, Graphics* gfx, int dx, int dy) {
     ITextRender* res = nullptr;
-    if (TextRenderMethod::Gdiplus == method) {
+    if (TextRenderMethod::Gdiplus == method || TextRenderMethod::GdiplusTypographic == method) {
         res = TextRenderGdiplus::Create(gfx);
     }
     if (TextRenderMethod::GdiplusQuick == method) {

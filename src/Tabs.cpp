@@ -32,6 +32,7 @@
 #include "TableOfContents.h"
 #include "Tabs.h"
 #include "MediaOverlayPlayer.h"
+#include "EbookAnnotations.h"
 
 void ResetFindUIForTabSwitch(MainWindow* win);
 #include "FindBar.h"
@@ -217,8 +218,7 @@ static MainWindow* MaybeMigrateTab(WindowTab* tab, MainWindow* newWin, const Poi
     }
     if (nDocTabs == 1 && !newWin) return position ? oldWin : nullptr;
 
-    auto engine = tab->GetEngine();
-    if (EngineHasUnsavedAnnotations(engine)) {
+    if (TabHasUnsavedAnnotations(tab)) {
         return nullptr;
     }
 
@@ -832,9 +832,17 @@ void SaveCurrentWindowTab(MainWindow* win) {
     }
 
     WindowTab* tab = win->CurrentTab();
-    if (win->tocLoaded && tab->ctrl) {
-        TocTree* tocTree = tab->ctrl->GetToc();
-        UpdateTocExpansionState(tab->tocState, win->tocTreeView, tocTree);
+    if (win->tocLoaded && tab->ctrl && tab->currToc) {
+        // Do not call GetToc() here. A stale MuPDF tree is deleted by that
+        // call while currToc and the sidebar still point at it.
+        TocTree* tocTree = tab->currToc;
+        EngineBase* engine = tab->GetEngine();
+        if (engine && engine->kind == kindEngineMupdf && tocTree != engine->PeekCachedToc()) {
+            tocTree = nullptr;
+        }
+        if (tocTree) {
+            UpdateTocExpansionState(tab->tocState, win->tocTreeView, tocTree);
+        }
     }
     // Live window state is authoritative; persist it on the tab before verify/switch.
     SyncTabFromWindow(win, tab);

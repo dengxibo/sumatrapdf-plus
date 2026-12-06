@@ -389,6 +389,7 @@ struct fz_html_s
 	char **printed_toc_uri;
 	int *printed_toc_level;
 	int printed_toc_n;
+	int generated_txt_toc;
 	/* id → y, rebuilt after layout so outline/link lookup is not a full tree walk per entry. */
 	fz_html_id_slot *id_tab;
 	int id_tab_cap;

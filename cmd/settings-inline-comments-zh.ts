@@ -186,6 +186,7 @@ export const settingsInlineCommentsZh: Record<string, string> = {
   "FileState.DisplayFilterContrast": "该文档页面对比度（-100..100，0=预设基线）",
   "FileState.DisplayFilterSharpness": "该文档页面锐度（0..100，0=预设基线）",
   "FileState.DisplayFilterMode": "该文档显示增强模式（0=关闭，1=旧版，2=阅读，3=扫描件）",
+  "FileState.DisplayFilterStrength": "该文档显示增强档位（0=标准，1=弱，2=强）。关闭后仍保留",
   SessionData: "上次会话数据",
   TimeOfLastUpdateCheck: "上次检测更新时间",
   TimeOfUpdateCheckSnooze: "更新提示推迟时间",

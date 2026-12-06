@@ -45,6 +45,11 @@ struct DocumentEnhancementParams {
     // (dark paper, light ink). Enhance in inverted luminance so Scanned/Reading
     // light-paper logic still applies, then invert back before recombine.
     bool disablePaperNormalize = false;
+
+    // 1 keeps today's result. Below 1 eases the page back toward the original.
+    // Above 1 pushes paper whiter and gray ink darker, including pages that
+    // Auto kept on the mild path.
+    float strengthScale = 1.f;
 };
 
 struct DocumentEnhancementStats {
@@ -71,7 +76,7 @@ struct DocumentEnhancementStats {
     double msSharpen = 0.0;
 };
 
-constexpr uint32_t kDocumentEnhancerVersion = 9;
+constexpr uint32_t kDocumentEnhancerVersion = 12;
 
 DocumentEnhancementParams GetReadingPreset();
 DocumentEnhancementParams GetScannedPreset();

@@ -3,6 +3,7 @@
 
 #include "utils/BaseUtil.h"
 #include "utils/ScopedWin.h"
+#include "utils/FileUtil.h"
 #include "utils/WinUtil.h"
 #include "utils/Dpi.h"
 
@@ -13,6 +14,7 @@
 #include "AppSettings.h"
 #include "Theme.h"
 #include "AppDialogTheme.h"
+#include "SumatraDialogs.h"
 #include "DarkModeSubclass.h"
 #include "resource.h"
 #include "OverlayScrollbar.h"
@@ -1552,9 +1554,141 @@ BOOL AppGetOpenFileNameW(OPENFILENAMEW* ofn) {
     return GetOpenFileNameW(ofn);
 }
 
+struct ReplaceFileData {
+    const WCHAR* name = nullptr;
+    AppDialogFonts fonts;
+};
+
+static void GrowReplaceFileName(HWND hwnd) {
+    HWND label = GetDlgItem(hwnd, IDC_REPLACE_NAME);
+    if (!label) {
+        return;
+    }
+    Rect rc = ChildPosWithinParent(label);
+    TempWStr text = ToWStrTemp(HwndGetTextTemp(label));
+    if (!text || !*text || rc.dx <= 0) {
+        return;
+    }
+    RECT needed{0, 0, rc.dx, 0};
+    HDC dc = GetDC(label);
+    HGDIOBJ old = SelectObject(dc, GetWindowFont(label));
+    DrawTextW(dc, text, -1, &needed, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS);
+    SelectObject(dc, old);
+    ReleaseDC(label, dc);
+    int extra = (int)needed.bottom - rc.dy;
+    int cap = DpiScale(hwnd, 96);
+    if (extra < 4) {
+        return;
+    }
+    if (extra > cap) {
+        extra = cap;
+    }
+    SetWindowPos(label, nullptr, rc.x, rc.y, rc.dx, rc.dy + extra, SWP_NOZORDER | SWP_NOACTIVATE);
+    const int buttons[] = {IDCANCEL, IDYES};
+    for (int id : buttons) {
+        HWND button = GetDlgItem(hwnd, id);
+        Rect b = ChildPosWithinParent(button);
+        SetWindowPos(button, nullptr, b.x, b.y + extra, b.dx, b.dy, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    Rect bounds = WindowRect(hwnd);
+    SetWindowPos(hwnd, nullptr, 0, 0, bounds.dx, bounds.dy + extra, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static INT_PTR CALLBACK ReplaceFileProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* data = (ReplaceFileData*)GetWindowLongPtrW(hwnd, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            data = (ReplaceFileData*)lp;
+            SetWindowLongPtrW(hwnd, DWLP_USER, (LONG_PTR)data);
+            SetWindowTextW(hwnd, _TRW("Confirm Save As"));
+            SetDlgItemTextW(hwnd, IDC_REPLACE_HEADING, _TRW("This file already exists"));
+            SetDlgItemTextW(hwnd, IDC_REPLACE_NAME, data && data->name ? data->name : L"");
+            SetDlgItemTextW(hwnd, IDCANCEL, _TRW("Don't replace"));
+            SetDlgItemTextW(hwnd, IDYES, _TRW("Replace"));
+            if (data) {
+                data->fonts.CreateForHwnd(hwnd);
+                if (data->fonts.semibold) {
+                    SendDlgItemMessageW(hwnd, IDC_REPLACE_HEADING, WM_SETFONT, (WPARAM)data->fonts.semibold, FALSE);
+                }
+            }
+            // Apply themed fonts before measuring, so a larger reading font still wraps.
+            AppDialogUseStandardControls(hwnd);
+            if (data && data->fonts.semibold) {
+                SendDlgItemMessageW(hwnd, IDC_REPLACE_HEADING, WM_SETFONT, (WPARAM)data->fonts.semibold, FALSE);
+            }
+            GrowReplaceFileName(hwnd);
+            const int buttons[] = {IDCANCEL, IDYES};
+            AppDialogLayoutRightButtons(hwnd, buttons, dimofi(buttons));
+            AppDialogUseRoundedButtons(hwnd);
+            CenterDialog(hwnd, GetParent(hwnd));
+            SetFocus(GetDlgItem(hwnd, IDYES));
+            return FALSE;
+        }
+        case WM_SHOWWINDOW:
+            if (wp) {
+                dwm::SetWindowCornerPreference(hwnd, true);
+                if (ThemeUsesDarkChrome()) {
+                    dwm::SetWindowCaptionColors(hwnd, ThemeChromeBackgroundColor(), ThemeWindowTextColor());
+                }
+            }
+            break;
+        case WM_COMMAND:
+            if (LOWORD(wp) == IDYES || LOWORD(wp) == IDCANCEL) {
+                EndDialog(hwnd, LOWORD(wp));
+                return TRUE;
+            }
+            break;
+    }
+    return FALSE;
+}
+
+static bool ConfirmReplaceExistingFile(HWND owner, const WCHAR* path) {
+    const WCHAR* name = path ? wcsrchr(path, L'\\') : nullptr;
+    name = name && name[1] ? name + 1 : path;
+    ReplaceFileData data;
+    data.name = name;
+    INT_PTR result = CreateAppDialogBox(IDD_DIALOG_REPLACE_FILE, owner, ReplaceFileProc, (LPARAM)&data);
+    data.fonts.Destroy();
+    return result == IDYES;
+}
+
 BOOL AppGetSaveFileNameW(OPENFILENAMEW* ofn) {
-    ScopedFileDialogFlashGuard guard;
-    return GetSaveFileNameW(ofn);
+    if (!ofn) {
+        return FALSE;
+    }
+    DWORD flags = ofn->Flags;
+    const WCHAR* originalDir = ofn->lpstrInitialDir;
+    bool confirm = (flags & OFN_OVERWRITEPROMPT) != 0;
+    if (confirm) {
+        ofn->Flags &= ~OFN_OVERWRITEPROMPT;
+    }
+    BOOL ok = FALSE;
+    WCHAR retryDir[MAX_PATH]{};
+    for (;;) {
+        {
+            ScopedFileDialogFlashGuard guard;
+            ok = GetSaveFileNameW(ofn);
+        }
+        if (!ok || !confirm || !ofn->lpstrFile || !ofn->lpstrFile[0] || !file::Exists(ToUtf8Temp(ofn->lpstrFile))) {
+            break;
+        }
+        if (ConfirmReplaceExistingFile(ofn->hwndOwner, ofn->lpstrFile)) {
+            break;
+        }
+        const WCHAR* base = wcsrchr(ofn->lpstrFile, L'\\');
+        if (base && base != ofn->lpstrFile && ofn->nMaxFile > 1) {
+            size_t dirLen = (size_t)(base - ofn->lpstrFile);
+            if (dirLen > 0 && dirLen < MAX_PATH) {
+                memcpy(retryDir, ofn->lpstrFile, dirLen * sizeof(WCHAR));
+                retryDir[dirLen] = 0;
+                ofn->lpstrInitialDir = retryDir;
+            }
+            lstrcpynW(ofn->lpstrFile, base + 1, (int)ofn->nMaxFile);
+        }
+    }
+    ofn->Flags = flags;
+    ofn->lpstrInitialDir = originalDir;
+    return ok;
 }
 
 static LRESULT CALLBACK WarmMessageWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {

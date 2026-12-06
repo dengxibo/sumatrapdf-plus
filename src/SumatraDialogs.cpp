@@ -1615,6 +1615,7 @@ static const ShortcutOption kShortcutOptions[] = {
     SHORTCUT_OPTION(Annotations, CmdCreateAnnotSquare, "Rectangle Area"),
     SHORTCUT_OPTION(Annotations, CmdCreateAnnotCircle, "Circle"),
     SHORTCUT_OPTION(Annotations, CmdCreateAnnotLine, "Line"),
+    SHORTCUT_OPTION(Annotations, CmdCreateAnnotPolyLine, "Poly Line"),
     SHORTCUT_OPTION(Annotations, CmdCreateAnnotInk, "Ink"),
     SHORTCUT_OPTION(Annotations, CmdCreateCover, "Cover Selection"),
     SHORTCUT_OPTION(Annotations, CmdEditAnnotations, "Edit Annotations"),
@@ -3009,18 +3010,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             int themeSelection = 0;
             for (int i = 0; i < GetThemeCount(); i++) {
                 const char* name = GetThemeName(i);
-                const char* displayName = name;
-                if (str::EqI(name, "Light-Warm"))
-                    displayName = _TRA("Light-Warm");
-                else if (str::EqI(name, "Light-White"))
-                    displayName = _TRA("Light-White");
-                else if (str::EqI(name, "Dark-Dracula"))
-                    displayName = _TRA("Dark-Dracula");
-                else if (str::EqI(name, "Dark-Black"))
-                    displayName = _TRA("Dark-Black");
-                else if (str::EqI(name, "Light-Custom"))
-                    displayName = _TRA("Custom Light");
-                CbAddString(themes, displayName);
+                CbAddString(themes, name);
                 if (str::EqI(name, prefs->theme)) {
                     themeSelection = i;
                 }
@@ -3984,13 +3974,16 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
 }
 
 INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
-    gSettingsInitialPage = initialPage;
     if (gSettingsDialogHwnd && IsWindow(gSettingsDialogHwnd)) {
+        if (initialPage == kSettingsPageInterface) {
+            ListBox_SetCurSel(GetDlgItem(gSettingsDialogHwnd, IDC_SETTINGS_CATEGORY), initialPage);
+            ShowSettingsPage(gSettingsDialogHwnd, initialPage);
+        }
         HwndToForeground(gSettingsDialogHwnd);
-        gSettingsInitialPage = 0;
         return IDCANCEL;
     }
 
+    gSettingsInitialPage = initialPage;
     int warmIntensityBefore = prefs->lightWarmIntensity;
     int warmBrightnessBefore = prefs->lightWarmBrightness;
     int customColorBefore = prefs->lightCustomColor;

@@ -268,16 +268,12 @@ static Gdiplus::Font* CreateFontWithFallback(const WCHAR* name, float sizePt, Gd
     delete font;
 
     if (IsLatinReaderFontRequest(name)) {
-        Gdiplus::FontStyle useStyle = style;
-        if (EbookReaderStyleMobi() && (style & Gdiplus::FontStyleBold)) {
-            useStyle = (Gdiplus::FontStyle)(useStyle & ~Gdiplus::FontStyleBold);
-        }
-        font = new Gdiplus::Font(L"Georgia", sizePt, useStyle);
+        font = new Gdiplus::Font(L"Georgia", sizePt, style);
         if (font->GetLastStatus() == Gdiplus::Status::Ok) {
             return font;
         }
         delete font;
-        font = new Gdiplus::Font(L"Times New Roman", sizePt, useStyle);
+        font = new Gdiplus::Font(L"Times New Roman", sizePt, style);
         if (font->GetLastStatus() == Gdiplus::Status::Ok) {
             return font;
         }

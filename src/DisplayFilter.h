@@ -10,11 +10,17 @@ class EngineBase;
 
 #include "DocumentEnhancer.h"
 
+// 0 standard (today's Auto), 1 light, 2 strong. Remembered per document while off.
+constexpr int kDisplayFilterStrengthStandard = 0;
+constexpr int kDisplayFilterStrengthLight = 1;
+constexpr int kDisplayFilterStrengthStrong = 2;
+
 struct DisplayFilterParams {
     DocumentEnhancementMode mode = DocumentEnhancementMode::Off;
     int brightness = 0; // kept for Legacy / FileState; Auto uses 0
     int contrast = 0;
     int sharpness = 0;
+    int strength = kDisplayFilterStrengthStandard;
     // EPUB and other native-text books already paint theme colors into the page.
     // PDF/XPS stay false: enhancement reads publisher pixels, then theme is reapplied.
     bool themedBitmap = false;
@@ -48,8 +54,9 @@ void ApplyDisplayFilterPreset(MainWindow* win, const char* preset);
 
 void UpdateDisplayFilterToolbarButton(MainWindow* win);
 
-// Toolbar one-shot: Off ↔ Auto (Mild/Strong chosen per tile).
+// Toolbar: click toggles Off ↔ Auto. Dropdown sets light / standard / strong.
 void ToggleDisplayFilterActive(MainWindow* win);
+void SetDisplayFilterStrength(MainWindow* win, int strength);
 
 // Panel removed — stubs keep MainWindow / theme hooks compiling.
 void HideDisplayFilterPanel(MainWindow* win);

@@ -4037,6 +4037,644 @@ static bool IsTxtParagraphLayoutFile(const char* path) {
     return path && str::EndsWithI(path, ".txt");
 }
 
+static bool IsTxtHeadingSpace(WCHAR c) {
+    return c == L' ' || c == L'\t' || c == L'\u3000' || c == L'\u00a0';
+}
+
+static const WCHAR* SkipTxtHeadingSpace(const WCHAR* s) {
+    while (IsTxtHeadingSpace(*s)) {
+        ++s;
+    }
+    return s;
+}
+
+static bool IsTxtHeadingDigit(WCHAR c) {
+    return (c >= L'0' && c <= L'9') || (c >= L'０' && c <= L'９');
+}
+
+static const WCHAR* SkipTxtChineseNumber(const WCHAR* s) {
+    while (*s && (IsTxtHeadingDigit(*s) ||
+                  wcschr(L"〇零一二三四五六七八九十百千萬万億亿兩两廿卅卌壹貳贰參叁肆伍陸陆柒捌玖拾佰仟", *s))) {
+        ++s;
+    }
+    return s;
+}
+
+static const WCHAR* SkipTxtRomanNumber(const WCHAR* s) {
+    // Canonical Roman numerals, with a maximum of three repetitions per place.
+    static const WCHAR* places[] = {L"M", L"CDM", L"XLC", L"IVX"};
+    for (const WCHAR* place : places) {
+        WCHAR digit = place[0];
+        if (place[1] && towupper(*s) == digit && (towupper(s[1]) == place[1] || towupper(s[1]) == place[2])) {
+            s += 2;
+        } else {
+            if (place[1] && towupper(*s) == place[1]) {
+                ++s;
+            }
+            for (int i = 0; i < 3 && towupper(*s) == digit; ++i) {
+                ++s;
+            }
+        }
+    }
+    return s;
+}
+
+// Anchored line patterns equivalent to ^第<number>[章回卷节部篇] and
+// ^(Chapter|Part|Volume)\s+<number>, plus named and volume headings.
+static bool IsTxtChapterHeading(const char* start, const char* end) {
+    WCHAR line[81];
+    if (end <= start || end - start > 240) {
+        return false;
+    }
+    int first = 0;
+    fz_chartorune(&first, start);
+    if (first > 0xFFFF || !wcschr(L"第卷序前楔引尾后後番终終附CcPpVvEeAa", (WCHAR)first)) {
+        return false;
+    }
+    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, start, (int)(end - start), line, dimof(line) - 1);
+    if (len <= 0) {
+        return false;
+    }
+    while (len > 0 && IsTxtHeadingSpace(line[len - 1])) {
+        --len;
+    }
+    line[len] = 0;
+
+    const WCHAR* afterNumber = nullptr;
+    bool english = false;
+    if (*line == L'第') {
+        const WCHAR* number = SkipTxtHeadingSpace(line + 1);
+        const WCHAR* unit = SkipTxtHeadingSpace(SkipTxtChineseNumber(number));
+        if (unit > number && *unit && wcschr(L"章回卷节節部篇册冊", *unit)) {
+            afterNumber = unit + 1;
+        }
+    } else if (*line == L'卷') {
+        const WCHAR* number = SkipTxtHeadingSpace(line + 1);
+        if (*number == L'之') {
+            number = SkipTxtHeadingSpace(number + 1);
+        }
+        afterNumber = SkipTxtChineseNumber(number);
+        if (afterNumber == number) {
+            afterNumber = (*number && wcschr(L"上中下", *number)) ? number + 1 : nullptr;
+        }
+    } else {
+        const WCHAR* words[] = {L"Chapter", L"Part", L"Volume"};
+        for (const WCHAR* word : words) {
+            if (!str::StartsWithI(line, word) || !IsTxtHeadingSpace(line[str::Len(word)])) {
+                continue;
+            }
+            const WCHAR* number = SkipTxtHeadingSpace(line + str::Len(word));
+            const WCHAR* p = number;
+            while (IsTxtHeadingDigit(*p)) {
+                ++p;
+            }
+            if (p == number) {
+                p = SkipTxtRomanNumber(p);
+            }
+            if (p != number) {
+                afterNumber = p;
+                english = true;
+            }
+            break;
+        }
+    }
+    if (!afterNumber) {
+        const WCHAR* names[] = {L"序",   L"序章",     L"序言",     L"前言",    L"楔子",    L"引子", L"尾声",
+                                L"尾聲", L"后记",     L"後記",     L"番外",    L"终章",    L"終章", L"附录",
+                                L"附錄", L"Prologue", L"Epilogue", L"Preface", L"Appendix"};
+        for (const WCHAR* name : names) {
+            if (str::EqI(line, name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!*afterNumber) {
+        return true;
+    }
+    const WCHAR* title = SkipTxtHeadingSpace(afterNumber);
+    if (*title && wcschr(L":：、-—–", *title)) {
+        title = SkipTxtHeadingSpace(title + 1);
+    } else if (*title == L'.' && (!title[1] || IsTxtHeadingSpace(title[1]))) {
+        title = SkipTxtHeadingSpace(title + 1);
+    } else if (*title && (title == afterNumber || (english && *title >= L'a' && *title <= L'z'))) {
+        // "第一章总则" is a heading. "第1章讲的是……" and "Chapter 1 is …" are sentences.
+        if (english || wcschr(L"的了着著过過吧吗嗎呢", *title) || str::Len(title) > 12) {
+            return false;
+        }
+    }
+    return wcspbrk(title, L"。！？!?；;…") == nullptr && (title == line + len || line[len - 1] != L'.');
+}
+
+static const char* TxtLineEnd(const char* line) {
+    return line + strcspn(line, "\r\n");
+}
+
+static const char* TxtNextLine(const char* end) {
+    if (*end == '\r') {
+        ++end;
+    }
+    return *end == '\n' ? end + 1 : end;
+}
+
+enum class TxtHeadingType {
+    None,
+    Explicit,
+    Section,
+    Bracketed,
+    Numbered,
+    Inferred
+};
+
+static int TxtChineseDigit(WCHAR c) {
+    switch (c) {
+        case L'〇':
+        case L'零':
+            return 0;
+        case L'一':
+        case L'壹':
+            return 1;
+        case L'二':
+        case L'两':
+        case L'兩':
+        case L'贰':
+        case L'貳':
+            return 2;
+        case L'三':
+        case L'叁':
+        case L'參':
+            return 3;
+        case L'四':
+        case L'肆':
+            return 4;
+        case L'五':
+        case L'伍':
+            return 5;
+        case L'六':
+        case L'陆':
+        case L'陸':
+            return 6;
+        case L'七':
+        case L'柒':
+            return 7;
+        case L'八':
+        case L'捌':
+            return 8;
+        case L'九':
+        case L'玖':
+            return 9;
+        default:
+            return -1;
+    }
+}
+
+static int TxtChineseUnit(WCHAR c) {
+    switch (c) {
+        case L'十':
+        case L'拾':
+            return 10;
+        case L'百':
+        case L'佰':
+            return 100;
+        case L'千':
+        case L'仟':
+            return 1000;
+        default:
+            return 0;
+    }
+}
+
+// Arabic or Chinese list number. Returns 0 when s does not start with one.
+static int ParseTxtHeadingNumber(const WCHAR* s, const WCHAR** end) {
+    if (IsTxtHeadingDigit(*s)) {
+        int value = 0;
+        const WCHAR* p = s;
+        while (IsTxtHeadingDigit(*p) && value < 100000) {
+            value = value * 10 + (*p >= L'０' ? *p - L'０' : *p - L'0');
+            ++p;
+        }
+        *end = p;
+        return p > s ? value : 0;
+    }
+    int total = 0;
+    int current = 0;
+    bool any = false;
+    const WCHAR* p = s;
+    for (; *p; ++p) {
+        int digit = TxtChineseDigit(*p);
+        if (digit >= 0) {
+            current = digit;
+            any = true;
+            continue;
+        }
+        int unit = TxtChineseUnit(*p);
+        if (!unit) {
+            break;
+        }
+        if (current == 0) {
+            current = 1;
+        }
+        total += current * unit;
+        current = 0;
+        any = true;
+    }
+    *end = any ? p : s;
+    return any ? total + current : 0;
+}
+
+// "一、标题", "1. 标题", "（一）标题", or a bare marker. Not "1.2".
+static bool ParseTxtListMarker(const WCHAR* title, int* number, const WCHAR** rest) {
+    const WCHAR* s = title;
+    bool wrapped = false;
+    if (*s == L'（' || *s == L'(') {
+        wrapped = true;
+        ++s;
+    }
+    const WCHAR* numEnd = s;
+    int n = ParseTxtHeadingNumber(s, &numEnd);
+    if (n <= 0 || n > 200 || numEnd == s) {
+        return false;
+    }
+    s = numEnd;
+    if (wrapped) {
+        if (*s != L'）' && *s != L')') {
+            return false;
+        }
+        ++s;
+    } else if (*s == L'、') {
+        ++s;
+    } else if (*s == L'.' || *s == L'．') {
+        if (IsTxtHeadingDigit(s[1])) {
+            return false;
+        }
+        ++s;
+    } else if (*s == L')' || *s == L'）') {
+        ++s;
+    } else {
+        return false;
+    }
+    *number = n;
+    *rest = SkipTxtHeadingSpace(s);
+    return true;
+}
+
+static int TxtHanCount(const WCHAR* s, int len) {
+    int han = 0;
+    for (int i = 0; i < len; ++i) {
+        han += s[i] >= L'\u3400' && s[i] <= L'\u9fff';
+    }
+    return han;
+}
+
+static bool TxtUtf8ToWide(const char* start, const char* end, WCHAR* buf, int cap, int* outLen) {
+    if (end <= start || end - start > 240) {
+        return false;
+    }
+    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, start, (int)(end - start), buf, cap - 1);
+    if (len <= 0) {
+        return false;
+    }
+    while (len > 0 && IsTxtHeadingSpace(buf[len - 1])) {
+        --len;
+    }
+    buf[len] = 0;
+    *outLen = len;
+    return len > 0;
+}
+
+static bool IsTxtSectionMarker(const WCHAR* title) {
+    if (str::Len(title) != 2) {
+        return false;
+    }
+    WCHAR a = title[0];
+    WCHAR b = title[1];
+    if ((a == L'上' || a == L'中' || a == L'下') && wcschr(L"集卷篇部册冊编編", b)) {
+        return true;
+    }
+    return a == L'卷' && (b == L'上' || b == L'中' || b == L'下');
+}
+
+static bool IsTxtRoleLabel(const WCHAR* title) {
+    const WCHAR* labels[] = {L"注",   L"校",   L"译",   L"譯",   L"按",   L"释",   L"釋",   L"笺",   L"箋",
+                             L"评",   L"評",   L"曰",   L"疏",   L"注释", L"注釋", L"校注", L"译文", L"譯文",
+                             L"赏析", L"賞析", L"大意", L"题解", L"題解", L"说明", L"說明", L"原文", L"白话",
+                             L"白話", L"今译", L"今譯", L"点评", L"點評", L"集评", L"集評", L"出处", L"出處",
+                             L"引自", L"摘自", L"语出", L"語出", L"出自"};
+    for (const WCHAR* label : labels) {
+        if (str::Eq(title, label)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool IsTxtDiscourseMarker(const WCHAR* title) {
+    const WCHAR* words[] = {L"以上", L"如下", L"其中", L"此外", L"因此", L"所以", L"但是", L"然而",
+                            L"总之", L"總之", L"例如", L"比如", L"同时", L"同時", L"另外", L"首先",
+                            L"其次", L"最后", L"最後", L"再者", L"于是", L"於是", L"接着", L"接著",
+                            L"然后", L"然後", L"并且", L"並且", L"或者", L"如果", L"虽然", L"雖然"};
+    for (const WCHAR* word : words) {
+        if (str::Eq(title, word)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A source line, not an author. "——《某书》" and a fully parenthetical note.
+// "（宋）某人" still has a name after the parenthesis, so it is not a source.
+static bool WideLineIsAttribution(const WCHAR* s) {
+    s = SkipTxtHeadingSpace(s);
+    if (*s == L'—' || *s == L'–' || *s == L'―' || *s == L'－' || (*s == L'-' && s[1] == L'-')) {
+        return true;
+    }
+    if (str::StartsWith(s, L"引自") || str::StartsWith(s, L"出处") || str::StartsWith(s, L"出處") ||
+        str::StartsWith(s, L"摘自") || str::StartsWith(s, L"语出") || str::StartsWith(s, L"語出") ||
+        str::StartsWith(s, L"出自") || str::StartsWith(s, L"见《") || str::StartsWith(s, L"見《")) {
+        return true;
+    }
+    if (*s == L'（' || *s == L'(') {
+        const WCHAR* close = wcschr(s, *s == L'（' ? L'）' : L')');
+        if (!close) {
+            return true;
+        }
+        return *SkipTxtHeadingSpace(close + 1) == 0;
+    }
+    return false;
+}
+
+static bool WideLineIsBody(const WCHAR* s, int bytes) {
+    return bytes >= 36 || wcspbrk(s, L"，。！？；：、!?;,.") != nullptr;
+}
+
+// Titles lead into prose, possibly after a few subtitle lines. An immediate
+// attribution means this line is a quotation. A run of short lines with no
+// prose is a name list. A wrapped sentence is about as long as its continuation,
+// while a heading is shorter than the paragraph it introduces.
+static bool TxtClusterReachesBody(const char* line, int titleHan) {
+    bool seenShort = false;
+    bool blankSinceTitle = false;
+    int shorts = 0;
+    for (int i = 0; *line && i < 8; ++i) {
+        const char* end = TxtLineEnd(line);
+        const char* content = SkipEbookLeadingIndent(line, end);
+        if (content == end) {
+            blankSinceTitle = true;
+            line = TxtNextLine(end);
+            continue;
+        }
+        int bytes = (int)(end - content);
+        WCHAR buf[81];
+        int len = 0;
+        if (bytes > 240 || !TxtUtf8ToWide(content, end, buf, dimof(buf), &len)) {
+            return bytes >= 48 || blankSinceTitle;
+        }
+        if (WideLineIsAttribution(buf)) {
+            if (!seenShort) {
+                return false;
+            }
+            line = TxtNextLine(end);
+            continue;
+        }
+        if (WideLineIsBody(buf, bytes)) {
+            int bodyHan = TxtHanCount(buf, len);
+            bool longer = bodyHan >= titleHan + 4 || bytes >= 48;
+            return longer || (blankSinceTitle && bodyHan > titleHan);
+        }
+        seenShort = true;
+        blankSinceTitle = false;
+        if (++shorts >= 4) {
+            return false;
+        }
+        line = TxtNextLine(end);
+    }
+    return false;
+}
+
+static TxtHeadingType FindContextualTxtHeading(const char* start, const char* end, const char* next, bool afterBlank,
+                                               bool unindented, int* numberOut, int* hanOut) {
+    // Chinese titles are not ASCII. A list marker may start with a digit or "(".
+    bool asciiList = (*start >= '0' && *start <= '9') || *start == '(';
+    if (start == end || ((u8)*start < 0x80 && !asciiList) || !unindented) {
+        return TxtHeadingType::None;
+    }
+    WCHAR title[81];
+    int len = 0;
+    if (!TxtUtf8ToWide(start, end, title, dimof(title), &len) || len < 2) {
+        return TxtHeadingType::None;
+    }
+    if (wcspbrk(title, L"。！？!?；;…")) {
+        return TxtHeadingType::None;
+    }
+
+    int spaces = 0;
+    for (int i = 0; i < len; ++i) {
+        spaces += IsTxtHeadingSpace(title[i]);
+    }
+    if (spaces > 3) {
+        return TxtHeadingType::None;
+    }
+    int han = TxtHanCount(title, len);
+    bool reachesBody = TxtClusterReachesBody(next, han);
+
+    bool bracketed = (title[0] == L'【' && title[len - 1] == L'】') || (title[0] == L'〔' && title[len - 1] == L'〕') ||
+                     (title[0] == L'〈' && title[len - 1] == L'〉') || (title[0] == L'《' && title[len - 1] == L'》') ||
+                     (title[0] == L'「' && title[len - 1] == L'」') || (title[0] == L'『' && title[len - 1] == L'』');
+    if (bracketed) {
+        if (len < 3 || han < 1 || len > 26 || !reachesBody) {
+            return TxtHeadingType::None;
+        }
+        WCHAR inner[32];
+        int innerLen = len - 2;
+        if (innerLen >= dimof(inner)) {
+            return TxtHeadingType::None;
+        }
+        memcpy(inner, title + 1, innerLen * sizeof(WCHAR));
+        inner[innerLen] = 0;
+        if (IsTxtRoleLabel(SkipTxtHeadingSpace(inner)) || wcspbrk(inner, L"，。！？；")) {
+            return TxtHeadingType::None;
+        }
+        *hanOut = han;
+        return TxtHeadingType::Bracketed;
+    }
+
+    int number = 0;
+    const WCHAR* rest = nullptr;
+    if (ParseTxtListMarker(title, &number, &rest)) {
+        if (*rest != 0 && (wcspbrk(rest, L"，。！？；") || str::Len(rest) > 24)) {
+            return TxtHeadingType::None;
+        }
+        if (!reachesBody) {
+            return TxtHeadingType::None;
+        }
+        *numberOut = number;
+        *hanOut = han;
+        return TxtHeadingType::Numbered;
+    }
+
+    if (wcschr(L"，、：．.", title[len - 1])) {
+        return TxtHeadingType::None;
+    }
+    if (IsTxtSectionMarker(title)) {
+        return reachesBody ? TxtHeadingType::Section : TxtHeadingType::None;
+    }
+
+    bool shortTitle = afterBlank && han >= 2 && han <= 12 && title[0] != L'第' && title[0] >= L'\u3400' &&
+                      title[0] <= L'\u9fff' && spaces <= 2;
+    if (!shortTitle || IsTxtDiscourseMarker(title) || IsTxtRoleLabel(title) ||
+        wcschr(L"的了着著过過吧吗嗎呢", title[len - 1]) || wcspbrk(title, L"，、：；《》〈〉「」『』【】〔〕（）()")) {
+        return TxtHeadingType::None;
+    }
+    if (!reachesBody) {
+        return TxtHeadingType::None;
+    }
+    *hanOut = han;
+    return TxtHeadingType::Inferred;
+}
+
+static bool AppendEscapedTxt(StrBuilder& out, const char* start, const char* end) {
+    const char* chunk = start;
+    for (const char* p = start; p < end; ++p) {
+        const char* entity = *p == '&' ? "&amp;" : *p == '<' ? "&lt;" : *p == '>' ? "&gt;" : nullptr;
+        if (entity) {
+            if (!out.Append(chunk, p - chunk) || !out.Append(entity)) {
+                return false;
+            }
+            chunk = p + 1;
+        }
+    }
+    return out.Append(chunk, end - chunk);
+}
+
+struct TxtHeading {
+    const char* start;
+    const char* end;
+    TxtHeadingType type;
+    int number;
+    int han;
+};
+
+static void FormatTxtHeadingAnchor(char (&anchor)[48], const char* data, const char* title) {
+    snprintf(anchor, sizeof(anchor), "sumatra-txt-%zu", (size_t)(title - data));
+}
+
+static int CmpTxtHeadingInt(const void* a, const void* b) {
+    int ia = *(const int*)a;
+    int ib = *(const int*)b;
+    return (ia > ib) - (ia < ib);
+}
+
+// Scattered "一、" lines are quotations. A real list contains at least one
+// consecutive pair, which then keeps the rest of that list.
+static bool TxtNumbersAreConsecutive(const Vec<TxtHeading>& headings) {
+    Vec<int> nums;
+    for (const TxtHeading& h : headings) {
+        if (h.type != TxtHeadingType::Numbered || h.number <= 0) {
+            continue;
+        }
+        bool seen = false;
+        for (int n : nums) {
+            if (n == h.number) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            nums.Append(h.number);
+        }
+    }
+    if (nums.Size() < 2) {
+        return false;
+    }
+    nums.Sort(CmpTxtHeadingInt);
+    for (int i = 1; i < nums.Size(); ++i) {
+        if (nums.at(i) == nums.at(i - 1) + 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool AppendTxtOutline(StrBuilder& html, const Vec<TxtHeading>& headings, const char* data) {
+    int counts[(int)TxtHeadingType::Inferred + 1]{};
+    for (const TxtHeading& h : headings) {
+        ++counts[(int)h.type];
+    }
+    // One numbered or bracketed line can be a quotation. Untagged headings
+    // need a recurring layout pattern before we add them to the outline.
+    const int minimum[] = {0, 1, 1, 2, 2, 3};
+    bool numbered = counts[(int)TxtHeadingType::Numbered] >= minimum[(int)TxtHeadingType::Numbered] &&
+                    TxtNumbersAreConsecutive(headings);
+    Vec<int> inferredLens;
+    for (const TxtHeading& h : headings) {
+        if (h.type == TxtHeadingType::Inferred) {
+            inferredLens.Append(h.han);
+        }
+    }
+    int inferredMedian = 0;
+    bool inferred = false;
+    if (inferredLens.Size() >= minimum[(int)TxtHeadingType::Inferred]) {
+        inferredLens.Sort(CmpTxtHeadingInt);
+        inferredMedian = inferredLens.at(inferredLens.Size() / 2);
+        int similar = 0;
+        for (int han : inferredLens) {
+            int delta = han - inferredMedian;
+            if (delta < 0) {
+                delta = -delta;
+            }
+            similar += delta <= 4;
+        }
+        inferred = similar >= minimum[(int)TxtHeadingType::Inferred];
+    }
+    bool hasChapter = counts[(int)TxtHeadingType::Explicit] >= 1 || counts[(int)TxtHeadingType::Section] >= 1;
+    bool hasBracket = counts[(int)TxtHeadingType::Bracketed] >= minimum[(int)TxtHeadingType::Bracketed];
+    int numberLevel = hasChapter ? 2 : 1;
+    int bracketLevel = numbered ? numberLevel + 1 : (hasChapter ? 2 : 1);
+    int inferredLevel = hasBracket ? bracketLevel + 1 : bracketLevel;
+
+    bool opened = false;
+    for (const TxtHeading& h : headings) {
+        int type = (int)h.type;
+        if (h.type == TxtHeadingType::Numbered) {
+            if (!numbered) {
+                continue;
+            }
+        } else if (h.type == TxtHeadingType::Inferred) {
+            int delta = h.han - inferredMedian;
+            if (delta < 0) {
+                delta = -delta;
+            }
+            if (!inferred || delta > 4) {
+                continue;
+            }
+        } else if (counts[type] < minimum[type]) {
+            continue;
+        }
+        int level = 1;
+        if (h.type == TxtHeadingType::Numbered) {
+            level = numberLevel;
+        } else if (h.type == TxtHeadingType::Bracketed) {
+            level = bracketLevel;
+        } else if (h.type == TxtHeadingType::Inferred) {
+            level = inferredLevel;
+        }
+        if (!opened && !html.Append("<nav id=\"sumatra-txt-toc\">")) {
+            return false;
+        }
+        opened = true;
+        char anchor[48];
+        char levelBuf[8];
+        FormatTxtHeadingAnchor(anchor, data, h.start);
+        snprintf(levelBuf, sizeof(levelBuf), "%d", level);
+        if (!html.Append("<a href=\"#") || !html.Append(anchor) || !html.Append("\" data-level=\"") ||
+            !html.Append(levelBuf) || !html.Append("\">") || !AppendEscapedTxt(html, h.start, h.end) ||
+            !html.Append("</a>")) {
+            return false;
+        }
+    }
+    return !opened || html.Append("</nav>");
+}
+
 static ByteSlice TxtFileToHTML(const char* path) {
     ByteSlice fd = file::ReadFileWithAllocator(path, GetTempAllocator());
     if (fd.empty()) {
@@ -4052,70 +4690,63 @@ static ByteSlice TxtFileToHTML(const char* path) {
     if (!data) {
         return {};
     }
-    data = str::ReplaceTemp(data, "&", "&amp;");
-    data = str::ReplaceTemp(data, ">", "&gt;");
-    if (!data) {
-        return {};
-    }
-    data = str::ReplaceTemp(data, "<", "&lt;");
-    if (!data) {
-        return {};
-    }
-
+    bool isTxt = IsTxtParagraphLayoutFile(path);
+    auto layout = isTxt ? GetEffectiveEbookParagraphLayout(path) : EpubParagraphLayout{};
+    bool perParagraph = layout.paragraphSpacing || layout.lineSpacing || layout.firstLineIndent || layout.alignment;
     StrBuilder d;
-    if (IsTxtParagraphLayoutFile(path)) {
-        auto layout = GetEffectiveEbookParagraphLayout(path);
-        if (layout.paragraphSpacing || layout.lineSpacing || layout.firstLineIndent || layout.alignment) {
-            if (!d.Append("<html><body>")) {
-                return {};
-            }
-            const char* line = data;
-            while (*line) {
-                const char* end = line;
-                while (*end && *end != '\r' && *end != '\n') {
-                    ++end;
-                }
-                const char* content = SkipEbookLeadingIndent(line, end);
-                bool blank = content == end;
-                const char* text = layout.firstLineIndent != 0 ? content : line;
-                if (!blank || !layout.paragraphSpacing) {
-                    if (!d.Append("<pre class=\"sumatra-txt-paragraph\">") ||
-                        !(blank ? d.Append("&#160;") : d.Append(text, end - text)) || !d.Append("</pre>")) {
-                        return {};
-                    }
-                }
-                line = end;
-                if (*line == '\r') {
-                    ++line;
-                }
-                if (*line == '\n') {
-                    ++line;
-                }
-            }
-            if (!d.Append("</body></html>")) {
-                return {};
-            }
-            size_t sz = d.size();
-            return {(u8*)d.StealData(), sz};
-        }
-    }
-    d.Append(R"(<html>
-    <head>
-<style>
-    pre {
-        white-space: pre-wrap;
-    }
-</style>
-    </head>
-<body>
-    <pre>)");
-    bool ok = d.Append(data);
-    if (!ok) {
+    Vec<TxtHeading> headings;
+    if (!d.Append(perParagraph ? "<html><body>"
+                               : "<html><head><style>pre {white-space: pre-wrap;}</style></head><body><pre>")) {
         return {};
     }
-    d.Append(R"(</pre>
-</body>
-</html>)");
+    const char* line = data;
+    bool previousBlank = false;
+    while (*line) {
+        const char* end = TxtLineEnd(line);
+        const char* next = TxtNextLine(end);
+        const char* content = SkipEbookLeadingIndent(line, end);
+        bool blank = content == end;
+        bool afterBlank = previousBlank || line == data;
+        previousBlank = blank;
+        if (perParagraph && blank && layout.paragraphSpacing) {
+            line = next;
+            continue;
+        }
+        if (perParagraph && !d.Append("<pre class=\"sumatra-txt-paragraph\">")) {
+            return {};
+        }
+        const char* text = perParagraph && layout.firstLineIndent != 0 ? content : line;
+        TxtHeadingType heading = TxtHeadingType::None;
+        int listNumber = 0;
+        int han = 0;
+        if (isTxt && !blank) {
+            if (IsTxtChapterHeading(content, end)) {
+                heading = TxtHeadingType::Explicit;
+            } else {
+                heading = FindContextualTxtHeading(content, end, next, afterBlank, content == line, &listNumber, &han);
+            }
+        }
+        if (heading != TxtHeadingType::None) {
+            char anchor[48];
+            FormatTxtHeadingAnchor(anchor, data, content);
+            if (!AppendEscapedTxt(d, text, content) || !d.Append("<span id=\"") || !d.Append(anchor) ||
+                !d.Append("\"></span>") || !headings.Append({content, end, heading, listNumber, han})) {
+                return {};
+            }
+            text = content;
+        }
+        if (perParagraph) {
+            if (!(blank ? d.Append("&#160;") : AppendEscapedTxt(d, text, end)) || !d.Append("</pre>")) {
+                return {};
+            }
+        } else if (!AppendEscapedTxt(d, text, next)) {
+            return {};
+        }
+        line = next;
+    }
+    if ((!perParagraph && !d.Append("</pre>")) || !AppendTxtOutline(d, headings, data) || !d.Append("</body></html>")) {
+        return {};
+    }
     size_t sz = d.size();
     return {(u8*)d.StealData(), sz};
 }

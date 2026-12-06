@@ -834,7 +834,7 @@ fz_outline *
 fz_load_html_outline(fz_context *ctx, fz_html *html)
 {
 	struct outline_parser state;
-	if (html && html->printed_toc_n >= 4)
+	if (html && html->printed_toc_n >= (html->generated_txt_toc ? 1 : 4))
 		return load_printed_toc_outline(ctx, html);
 	state.html = html;
 	state.cat = NULL;

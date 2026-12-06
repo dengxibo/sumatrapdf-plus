@@ -38,6 +38,7 @@
 #include "SumatraDialogs.h"
 #include "Translations.h"
 #include "Theme.h"
+#include "OverlayScrollbar.h"
 
 #include "OcrService.h"
 
@@ -231,6 +232,7 @@ void OnFindBarTextChanged(MainWindow* win) {
     }
     TempStr s = HwndGetTextTemp(win->hwndFindEdit);
     if (str::IsEmpty(s)) {
+        win->findResultsDismissed = false;
         // The count worker owns a private TextSearch and checks its epoch after
         // every page, so don't make the UI wait for it. A find worker uses the
         // document TextSearch and must be joined before clearing that selection.
@@ -252,6 +254,7 @@ void OnFindBarTextChanged(MainWindow* win) {
     if (win->findCountText && str::Eq(ToWStrTemp(s), win->findCountText)) {
         return;
     }
+    win->findResultsDismissed = false;
     win->findStatusCurrentIndex = 0;
     win->findEnterPending = true;
     win->findPendingFromPage = 0;
@@ -413,6 +416,7 @@ void CloseFindUI(MainWindow* win) {
     AbortActiveFindWorkers(win, true, true, false);
     DestroyFindUI(win);
     win->findEnterPending = false;
+    win->findResultsDismissed = false;
     win->findPendingFromPage = 0;
     win->findPendingNavDelta = 0;
     win->findCountValid = false;
@@ -438,6 +442,8 @@ void CloseFindUI(MainWindow* win) {
     if (restorePageWidth) {
         win->UpdateCanvasSize();
     }
+    // Drop ticks that were painted into the scrollbar while find was open.
+    OverlayScrollbarRedraw(win->overlayScrollV);
     // ctrl still points at the tab being left when called from SelectionChanging
     // or early LoadModelIntoTab; clear its highlights before switching documents
     if (DisplayModel* dm = win->AsFixed()) {
@@ -495,6 +501,7 @@ void FindNext(MainWindow* win) {
         AbortActiveFindWorkers(win);
     }
     if (HasFindText(win)) {
+        win->findResultsDismissed = false;
         if (TryNavigateCachedFindMatch(win, TextSearch::Direction::Forward)) {
             return;
         }
@@ -520,6 +527,7 @@ void FindPrev(MainWindow* win) {
         AbortActiveFindWorkers(win);
     }
     if (HasFindText(win)) {
+        win->findResultsDismissed = false;
         if (TryNavigateCachedFindMatch(win, TextSearch::Direction::Backward)) {
             return;
         }
@@ -620,6 +628,35 @@ void ClearSearchResult(MainWindow* win) {
     // find and selection highlights are tracked independently (issue #5737)
     ClearFindMatches(win); // also invalidates the find-match paint cache
     ScheduleRepaint(win, 0);
+}
+
+bool DismissFindResults(MainWindow* win) {
+    if (!win || win->findResultsDismissed || !HasFindText(win)) {
+        return false;
+    }
+    win->findResultsDismissed = true;
+    // A find worker shares the document's TextSearch. Count workers own
+    // separate search state and their in-flight results are rejected by epoch.
+    AbortFinding(win, true, win->findThread != nullptr, false);
+    StopFindStatusAnimation(win);
+    str::FreePtr(&win->findCountText);
+    win->findCountText = str::Dup(HwndGetTextWTemp(win->hwndFindEdit));
+    win->findPendingFromPage = 0;
+    win->findPendingNavDelta = 0;
+    win->findCountValid = false;
+    win->findCountPartial = false;
+    win->findCountLatestFound = 0;
+    win->findStatusCurrentIndex = 0;
+    win->findCountPositions.Reset();
+    DisplayModel* dm = win->AsFixed();
+    if (dm && dm->textSearch) {
+        dm->textSearch->Clear();
+    }
+    ClearSearchResult(win);
+    FindWindowRefreshResults(win, false);
+    FindBarSetStatus(win, "");
+    OverlayScrollbarRedraw(win->overlayScrollV);
+    return true;
 }
 
 struct FindThreadData {
@@ -822,7 +859,7 @@ static void ApplyPendingFindNavigation(MainWindow* win);
 // update the find bar with "n / m" from the cache (or partial results while
 // the count thread is still running) and the current match
 static void ShowMatchCount(MainWindow* win) {
-    if (!win) {
+    if (!win || win->findResultsDismissed) {
         return;
     }
     DisplayModel* dm = win->AsFixed();
@@ -2264,7 +2301,7 @@ static void UpdateMatchCount(MainWindow* win, const WCHAR* text) {
 }
 
 void RequestFindCount(MainWindow* win) {
-    if (!win || !win->hwndFindEdit) {
+    if (!win || !win->hwndFindEdit || win->findResultsDismissed) {
         return;
     }
     if (!EnsureDocumentSearchReady(win)) {
@@ -2556,6 +2593,7 @@ void FindBeginFromPage(MainWindow* win, int fromPage) {
     if (!EnsureDocumentSearchReady(win)) {
         return;
     }
+    win->findResultsDismissed = false;
     if (fromPage < 1) {
         fromPage = win->ctrl ? win->ctrl->CurrentPageNo() : 1;
     }
@@ -3096,36 +3134,20 @@ void PaintAllFindMatches(MainWindow* win, HDC hdc) {
 }
 
 int FindPositionGutterWidth(const MainWindow* win) {
-    // Only while find is open, so fit-width stays full the rest of the time.
-    // An empty query still reserves the strip: the first character must not shift the page.
-    if (!win || !win->AsFixed() || win->presentation != PM_DISABLED || ScrollbarsAreHidden()) {
-        return 0;
-    }
-    if (!IsFindUIVisible(const_cast<MainWindow*>(win))) {
-        return 0;
-    }
-    return DpiScale(win->hwndCanvas, 12);
+    // Marks are drawn inside the self-drawn scrollbar. No extra column.
+    (void)win;
+    return 0;
 }
 
-// Draw in a gutter beside the scrollbar, outside the document viewport.
-// The gutter exists only while the find UI is visible.
-void PaintFindPositionMarks(MainWindow* win, HDC hdc) {
-    int gutterWidth = FindPositionGutterWidth(win);
-    if (gutterWidth == 0) {
+void EnumFindScrollbarTicks(HWND owner, int trackX, int trackY, int trackDx, int trackDy, FindScrollbarTickFn fn,
+                            void* ctx) {
+    if (!fn || trackDx <= 0 || trackDy <= 0) {
         return;
     }
-    Rect gutter = win->canvasRc;
-    gutter.x += std::max(0, gutter.dx - gutterWidth);
-    gutter.dx = std::min(gutter.dx, gutterWidth);
-    // Standard scrollbars now live inside the canvas. Their space is already
-    // reserved by DisplayModel, so move the marks beside (not under) the bar.
-    int standardInset = IsOverlayScrollbarActive(win->overlayScrollV) ? GetSystemMetrics(SM_CXVSCROLL) : 0;
-    int standardBottom = IsOverlayScrollbarActive(win->overlayScrollH) ? GetSystemMetrics(SM_CYHSCROLL) : 0;
-    gutter.x -= standardInset;
-    gutter.dy = std::max(0, gutter.dy - standardBottom);
-    AutoDeleteBrush bg = CreateSolidBrush(ThemeControlBackgroundColor());
-    RECT gutterRc = ToRECT(gutter);
-    FillRect(hdc, &gutterRc, bg);
+    MainWindow* win = FindMainWindowByHwnd(owner);
+    if (!win || win->hwndCanvas != owner) {
+        return;
+    }
     DisplayModel* dm = win->AsFixed();
     if (!dm || !IsFindUIVisible(win) || !win->hwndFindEdit || HwndGetTextLen(win->hwndFindEdit) == 0 ||
         ScrollbarsAreHidden() || win->presentation != PM_DISABLED) {
@@ -3136,17 +3158,8 @@ void PaintFindPositionMarks(MainWindow* win, HDC hdc) {
     if (!engine || pageCount < 1) {
         return;
     }
-    // Ticks meet the client edge. The scrollbar's own border stays; covering it flickers when the thumb resizes.
-    int inset = standardInset;
-    int margin = 0;
-    int width = DpiScale(win->hwndCanvas, 6);
-    Rect track(win->canvasRc.x + win->canvasRc.dx - inset - width, win->canvasRc.y + margin, width,
-               win->canvasRc.dy - 2 * margin - standardBottom);
-    if (track.dy <= 0 || track.x < win->canvasRc.x) {
-        return;
-    }
     Vec<u8> rows;
-    if (!rows.AppendBlanks(track.dy)) {
+    if (!rows.AppendBlanks(trackDy)) {
         return;
     }
     auto mark = [&](int pageNo, int glyph, u8 kind) {
@@ -3173,7 +3186,7 @@ void PaintFindPositionMarks(MainWindow* win, HDC hdc) {
             double y = pi->pos.y + pi->pos.dy * pageRatio;
             ratio = y / dm->GetCanvasSize().dy;
         }
-        int row = (int)(std::clamp(ratio, 0.0, 1.0) * (track.dy - 1));
+        int row = (int)(std::clamp(ratio, 0.0, 1.0) * (trackDy - 1));
         rows[row] = std::max(rows[row], kind);
     };
     // The complete position cache has no results-list limit (the list caps at
@@ -3198,19 +3211,28 @@ void PaintFindPositionMarks(MainWindow* win, HDC hdc) {
     if (!haveMarks) {
         return;
     }
-    AutoDeleteBrush other = CreateSolidBrush(RGB(0, 145, 230));
-    AutoDeleteBrush current = CreateSolidBrush(RGB(255, 90, 35));
-    // 1 device pixel is hard to see. 2 stays a hairline and does not grow with DPI.
-    int height = 2;
+    // Same blue and orange as before, pulled toward white so a packed run stays
+    // quiet. The current hit is the warm one, and one row taller. The thumb
+    // keeps the TOC gray.
+    int x = trackX;
+    int dx = trackDx;
+    COLORREF other = RGB(86, 159, 213);
+    COLORREF current = RGB(225, 123, 92);
     // Merge coincident hits in pixel space, painting the current hit last.
     for (u8 kind = 1; kind <= 2; kind++) {
-        for (int y = 0; y < track.dy; y++) {
+        int height = kind == 2 ? 4 : 2;
+        for (int y = 0; y < trackDy; y++) {
             if (rows[y] != kind) {
                 continue;
             }
-            int top = track.y + std::min(y, track.dy - height);
-            RECT tick{track.x, top, track.x + track.dx, top + height};
-            FillRect(hdc, &tick, kind == 2 ? current : other);
+            int top = trackY + y - (height - 2) / 2;
+            if (top < trackY) {
+                top = trackY;
+            }
+            if (top > trackY + trackDy - height) {
+                top = trackY + trackDy - height;
+            }
+            fn(x, top, dx, height, kind == 2 ? current : other, ctx);
         }
     }
 }

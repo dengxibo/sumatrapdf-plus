@@ -9,4 +9,7 @@ fz_context* fz_new_context_windows(size_t maxStore = kFzStoreUnlimited);
 void fz_drop_context_windows(fz_context* ctx);
 
 Gdiplus::Bitmap* BitmapFromData(const ByteSlice&);
+struct DarkModePalette;
+enum class PdfImageDarkStrategy;
+Gdiplus::Bitmap* BitmapFromDataForDarkEbook(const ByteSlice&, PdfImageDarkStrategy, const DarkModePalette&);
 RenderedBitmap* LoadRenderedBitmap(const char* path);

@@ -27,6 +27,9 @@ void DeleteAnnotationAndUpdateUI(WindowTab*, Annotation*);
 void SetSelectedAnnotation(WindowTab*, Annotation*, bool isNew = false, EditAnnotFocus focus = EditAnnotFocus::Default,
                            bool repaintOnly = false);
 void UpdateAnnotationsList(EditAnnotationsWindow*);
+void RefilterAnnotationsSidebar(WindowTab* tab);
+void FocusEditAnnotationsList(WindowTab* tab);
+bool SelectAllInAnnotationList(HWND hwnd);
 void RefreshPdfCoverAnnotationsList(WindowTab* tab);
 void NotifyAnnotationsChanged(EditAnnotationsWindow*);
 void RefreshEditAnnotationsWindowsTheme();

@@ -13,8 +13,6 @@
 #include "utils/WinUtil.h"
 #include "utils/GdiPlusUtil.h"
 
-#include "EbookTypography.h"
-
 #if COMPILER_MSVC
 #pragma warning(disable : 4668)
 #endif
@@ -360,10 +358,8 @@ struct ReaderLatinFaceCache {
     bool tried = false;
 };
 
-static ReaderLatinFaceCache gLiterataRegularFace;
-static ReaderLatinFaceCache gLiterataItalicFace;
-
-static Gdiplus::Font* CreateFontFromFaceCache(ReaderLatinFaceCache* cache, const char* relPath, float emSize) {
+static Gdiplus::Font* CreateFontFromFaceCache(ReaderLatinFaceCache* cache, const char* relPath, float emSize,
+                                              Gdiplus::FontStyle style) {
     if (!cache->tried) {
         cache->tried = true;
         TempStr path = GetPathInExeDirTemp(relPath);
@@ -388,8 +384,7 @@ static Gdiplus::Font* CreateFontFromFaceCache(ReaderLatinFaceCache* cache, const
         return nullptr;
     }
     // Match CreateBundledFontFromFamily (UnitPoint); UnitPixel made Literata ~25% smaller than CJK.
-    Gdiplus::Font* font =
-        new Gdiplus::Font(cache->familyName, emSize, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint, cache->collection);
+    Gdiplus::Font* font = new Gdiplus::Font(cache->familyName, emSize, style, Gdiplus::UnitPoint, cache->collection);
     if (font && font->GetLastStatus() == Gdiplus::Ok) {
         return font;
     }
@@ -398,11 +393,7 @@ static Gdiplus::Font* CreateFontFromFaceCache(ReaderLatinFaceCache* cache, const
 }
 
 static Gdiplus::Font* TryCreateGeorgiaLatinFallback(float emSize, Gdiplus::FontStyle style) {
-    Gdiplus::FontStyle useStyle = style;
-    if (EbookReaderStyleMobi() && (style & Gdiplus::FontStyleBold)) {
-        useStyle = (Gdiplus::FontStyle)(useStyle & ~Gdiplus::FontStyleBold);
-    }
-    Gdiplus::Font* font = new Gdiplus::Font(L"Georgia", emSize, useStyle, Gdiplus::UnitPoint);
+    Gdiplus::Font* font = new Gdiplus::Font(L"Georgia", emSize, style, Gdiplus::UnitPoint);
     if (font && font->GetLastStatus() == Gdiplus::Ok) {
         return font;
     }
@@ -421,11 +412,16 @@ Gdiplus::Font* TryCreateReaderLatinFromSystemFiles(float sizePt, Gdiplus::FontSt
         return nullptr;
     }
 
-    bool italic = (style & Gdiplus::FontStyleItalic) != 0;
-    ReaderLatinFaceCache* cache = italic ? &gLiterataItalicFace : &gLiterataRegularFace;
-    const char* relPath = italic ? "fonts\\Literata-Italic.ttf" : "fonts\\Literata-Regular.ttf";
-
-    Gdiplus::Font* font = CreateFontFromFaceCache(cache, relPath, sizePt);
+    // GDI+ identifies the four faces by the bold and italic style bits.
+    static ReaderLatinFaceCache faces[4];
+    static const char* paths[] = {
+        "fonts\\Literata-Regular.ttf",
+        "fonts\\Literata-Bold.ttf",
+        "fonts\\Literata-Italic.ttf",
+        "fonts\\Literata-BoldItalic.ttf",
+    };
+    int face = style & (Gdiplus::FontStyleBold | Gdiplus::FontStyleItalic);
+    Gdiplus::Font* font = CreateFontFromFaceCache(&faces[face], paths[face], sizePt, style);
     if (!font) {
         font = TryCreateGeorgiaLatinFallback(sizePt, style);
     }

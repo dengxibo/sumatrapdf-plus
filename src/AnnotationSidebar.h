@@ -343,6 +343,41 @@ struct AnnotHeadingLine : Wnd {
 #include "OverlayScrollbar.h"
 
 struct AnnotSidebarList : ListBox {
+    static constexpr const WCHAR* kWindowProp = L"SumatraAnnotationSidebarList";
+    bool keepSelection = false;
+
+    int SelectionCount() const { return (int)SendMessageW(hwnd, LB_GETSELCOUNT, 0, 0); }
+
+    int GetCurrentSelection() {
+        int row = -1;
+        SendMessageW(hwnd, LB_GETSELITEMS, 1, (LPARAM)&row);
+        return row;
+    }
+
+    bool SetCurrentSelection(int row) {
+        if (keepSelection) return true;
+        if (row >= GetCount()) return false;
+        if (row >= 0 && SelectionCount() == 1 && GetCurrentSelection() == row) return true;
+        return ListBox::SetCurrentSelection(row);
+    }
+
+    Vec<int> SelectedRows() const {
+        Vec<int> rows;
+        int count = SelectionCount();
+        if (count > 0) {
+            int* data = rows.AppendBlanks(count);
+            int copied = (int)SendMessageW(hwnd, LB_GETSELITEMS, count, (LPARAM)data);
+            if (copied != count) rows.Reset();
+        }
+        return rows;
+    }
+
+    void SelectAll() {
+        SendMessageW(hwnd, LB_SETSEL, TRUE, -1);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        if (onSelectionChanged.IsValid()) onSelectionChanged.Call();
+    }
+
     Func1<int> onDelete;
     int pressedAction = -1;
     int hotAction = -1;
@@ -406,7 +441,7 @@ struct AnnotSidebarList : ListBox {
                     ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(color));
                     FillRect(memory, &client, brush);
                     paintingBuffered = true;
-                    int selection = GetCurrentSelection();
+                    int caret = (int)SendMessageW(hwnd, LB_GETCARETINDEX, 0, 0);
                     int count = GetCount();
                     for (int i = (int)SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0); i >= 0 && i < count; i++) {
                         DRAWITEMSTRUCT item{};
@@ -418,10 +453,8 @@ struct AnnotSidebarList : ListBox {
                         if (SendMessageW(hwnd, LB_GETITEMRECT, i, (LPARAM)&item.rcItem) == LB_ERR ||
                             item.rcItem.top >= client.bottom)
                             break;
-                        if (i == selection) {
-                            item.itemState = ODS_SELECTED;
-                            if (HwndIsFocused(hwnd)) item.itemState |= ODS_FOCUS;
-                        }
+                        if (SendMessageW(hwnd, LB_GETSEL, i, 0) > 0) item.itemState |= ODS_SELECTED;
+                        if (i == caret && HwndIsFocused(hwnd)) item.itemState |= ODS_FOCUS;
                         ListBox::OnMessageReflect(WM_DRAWITEM, 0, (LPARAM)&item);
                     }
                     paintingBuffered = false;
@@ -476,9 +509,10 @@ struct AnnotSidebarList : ListBox {
         }
         if (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) pressedAction = -1;
         if (msg == WM_KEYDOWN && wp == VK_DELETE) {
-            DeleteItem(GetCurrentSelection());
+            if (SelectionCount() == 1) DeleteItem(GetCurrentSelection());
             return 0;
         }
+        if (msg == WM_NCDESTROY) RemovePropW(hwnd, kWindowProp);
         if (msg == WM_CONTEXTMENU) {
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             int idx = GetCurrentSelection();
@@ -1158,6 +1192,8 @@ struct AnnotResetButton : Wnd {
 
 struct AnnotCommandBar : HBox {
     Button* exportButton = nullptr;
+    Button* fileButton = nullptr;
+    Button* mergeButton = nullptr;
     Button* saveButton = nullptr;
     Button* copyButton = nullptr;
 
@@ -1173,7 +1209,29 @@ struct AnnotCommandBar : HBox {
         return button->GetIdealSize().dx - currentWidth + labelWidth;
     }
     Size Layout(Constraints bc) override {
-        if (exportButton && copyButton) {
+        if (exportButton && fileButton && mergeButton) {
+            const char* notes = _TRA("Export Notes");
+            const char* file = _TRA("Export File");
+            const char* merge = _TRA("Merge…");
+            int gap = DpiScale(exportButton->hwnd, 8);
+            auto fits = [&](const char* a, const char* b, const char* c) {
+                return WidthWithLabel(exportButton, a) + WidthWithLabel(fileButton, b) +
+                           WidthWithLabel(mergeButton, c) + gap * 2 <=
+                       bc.max.dx;
+            };
+            if (!fits(notes, file, merge)) {
+                notes = _TRA("Export");
+            }
+            if (!fits(notes, file, merge)) {
+                file = _TRA("Annotations");
+            }
+            if (!fits(notes, file, merge)) {
+                merge = _TRA("Merge");
+            }
+            SetLabel(exportButton, notes);
+            SetLabel(fileButton, file);
+            SetLabel(mergeButton, merge);
+        } else if (exportButton && copyButton && saveButton) {
             const char* exportLabel = _TRA("Export Notes");
             const char* copyLabel = _TRA("Save as…");
             int gap = DpiScale(exportButton->hwnd, 8);
@@ -1200,18 +1258,18 @@ inline AnnotCommandBar* AddAnnotationCommandBar(VBox* footer) {
 }
 
 inline Button* AddAnnotationFooterAction(HBox* footer, HWND parent, HFONT font, bool rtl, const char* text,
-                                         bool enabled, Func0 onClick) {
+                                         bool enabled, Func0 onClick, bool stretchBefore = false) {
     Button::CreateArgs args;
     args.parent = parent;
     args.font = font;
     args.isRtl = rtl;
     args.text = text;
     auto button = new AnnotCommandButton();
-    if (footer->ChildrenCount()) {
-        // Export stays at the leading edge; the two save actions form a
-        // trailing group. Only the space between these groups stretches.
-        int flex = footer->ChildrenCount() == 1 ? 1 : 0;
-        footer->AddChild(new Spacer(DpiScale(parent, 8), 0), flex);
+    if (footer->ChildrenCount() || stretchBefore) {
+        // stretchBefore pushes this button and everything after it to the trailing edge.
+        int flex = stretchBefore ? 1 : 0;
+        int gap = DpiScale(parent, footer->ChildrenCount() ? 8 : 0);
+        footer->AddChild(new Spacer(gap, 0), flex);
     }
     HWND hwnd = button->Create(args);
     ReportIf(!hwnd);
@@ -1230,27 +1288,8 @@ struct AnnotationSidebarShell {
     AnnotInspectorPane* pane = nullptr;
 };
 
-inline LRESULT CALLBACK AnnotationHeaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
-    if (msg == WM_ERASEBKGND) return 1;
-    if (msg == WM_PAINT) {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        if (rc.right > 0 && rc.bottom > 0) {
-            DoubleBuffer buffer(hwnd, ToRect(rc));
-            DefSubclassProc(hwnd, WM_PRINTCLIENT, (WPARAM)buffer.GetDC(), PRF_CLIENT | PRF_ERASEBKGND);
-            buffer.Flush(dc);
-        }
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    return DefSubclassProc(hwnd, msg, wp, lp);
-}
-
-inline AnnotationSidebarShell CreateAnnotationSidebarShell(HWND parent, HFONT font, HFONT headingFont, bool rtl,
-                                                           Func1<ListBox::DrawItemEvent*> draw, Func0 select,
-                                                           const char* title) {
+inline AnnotationSidebarShell CreateAnnotationSidebarShell(HWND parent, HFONT font, bool rtl,
+                                                           Func1<ListBox::DrawItemEvent*> draw, Func0 select) {
     AnnotationSidebarShell shell;
     COLORREF bg = ThemeUsesDarkChrome() ? ThemeWindowBackgroundColor() : ThemeWindowControlBackgroundColor();
     COLORREF text = ThemeWindowTextColor();
@@ -1258,17 +1297,6 @@ inline AnnotationSidebarShell CreateAnnotationSidebarShell(HWND parent, HFONT fo
     root->alignMain = MainAxisAlign::MainStart;
     root->alignCross = CrossAxisAlign::Stretch;
     shell.root = root;
-    auto header = new Static();
-    Static::CreateArgs headerArgs;
-    headerArgs.parent = parent;
-    headerArgs.font = headingFont;
-    headerArgs.isRtl = rtl;
-    headerArgs.text = title;
-    header->Create(headerArgs);
-    SetWindowSubclass(header->hwnd, AnnotationHeaderProc, 1, 0);
-    header->SetColors(text, bg);
-    header->SetInsetsPt(0, 0, 6, 0);
-    root->AddChild(header);
 
     ListBox::CreateArgs listArgs;
     listArgs.parent = parent;
@@ -1276,9 +1304,11 @@ inline AnnotationSidebarShell CreateAnnotationSidebarShell(HWND parent, HFONT fo
     listArgs.isRtl = rtl;
     listArgs.idealSizeLines = 7;
     listArgs.itemHeightExtra = 10;
+    listArgs.extendedSelection = true;
     auto list = new AnnotSidebarList();
     list->onDrawItem = draw;
     list->Create(listArgs);
+    SetPropW(list->hwnd, AnnotSidebarList::kWindowProp, list);
     list->SetModel(new ListBoxModelStrings());
     list->onSelectionChanged = select;
     list->SetColors(text, bg);
@@ -1325,7 +1355,7 @@ inline void LayoutAnnotationSidebar(HWND sidebar, LayoutBase* layout, ListBox* l
             row = DpiScale(sidebar, 28);
         }
         int footerH = footerLayout ? footerLayout->MinIntrinsicHeight(dx) : DpiScale(sidebar, 88);
-        int chrome = DpiScale(sidebar, 16) + DpiScale(sidebar, 28) + DpiScale(sidebar, 13) + footerH;
+        int chrome = DpiScale(sidebar, 16) + DpiScale(sidebar, 13) + footerH;
         int inspectorMin = DpiScale(sidebar, 80);
         int budget = dy - chrome;
         // Fixed viewport. Extra annotations scroll inside the list, so the
