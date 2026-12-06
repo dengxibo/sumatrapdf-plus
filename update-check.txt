@@ -1,5 +1,5 @@
 [SumatraPDF]
 Latest: 3.7.134
 PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.134/SumatraPDF-Plus.exe
-Notes: Dual-window compare no longer flashes a white window when the new window opens.
-NotesZh: 双窗口对照时，新开的窗口不再闪成一块白。
+Notes: Dual-window compare no longer flashes white, and a narrow toolbar keeps the More chevron instead of the document-color button.
+NotesZh: 双窗口对照不再闪白。窗口较窄时，文档颜色按钮收入「更多工具」，栏上仍是折叠箭头。
