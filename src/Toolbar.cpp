@@ -216,7 +216,10 @@ static int ToolbarOverflowPriority(int idx, bool ebookToolsSupported) {
     if (cmd == CmdToggleBookmarks) return 8;
     if (cmd == CmdGoToPrevPage || cmd == CmdGoToNextPage) return 9;
     if (cmd == PageInfoId) return 10;
-    return 3;
+    // Document color, theme, read aloud and the other tools leave with the
+    // ebook controls. Hiding them one step later left the broken-chain button
+    // in the slot where a narrow window shows the More chevron.
+    return 2;
 }
 
 static int ToolbarVisibleRight(HWND toolbar) {
@@ -535,7 +538,10 @@ void UpdatePdfDocumentColorModeToolbarButton(MainWindow* win) {
         int buttons[4];
         int n = GetToolbarButtonsByID(cmdId, buttons);
         for (int i = 0; i < n; i++) {
-            UpdateToolbarButtonStateByIdx(win->hwndToolbar, buttons[i], !show, TBSTATE_HIDDEN);
+            // A narrow bar already put this button in More. Showing it again
+            // paints the broken chain where the chevron belongs.
+            bool overflowed = win->toolbarOverflow.Contains(buttons[i]);
+            UpdateToolbarButtonStateByIdx(win->hwndToolbar, buttons[i], !show || overflowed, TBSTATE_HIDDEN);
             if (showForDoc) {
                 // ToolbarUpdateStateForWindow disables these while in light mode; unhide alone
                 // leaves TBSTATE_ENABLED cleared so clicks are ignored until something else
@@ -544,28 +550,29 @@ void UpdatePdfDocumentColorModeToolbarButton(MainWindow* win) {
             }
         }
     }
-    if (!showForDoc) {
-        return;
-    }
-    PdfDocumentColorMode mode = GetPdfDocumentColorMode();
-    bool original = mode == PdfDocumentColorMode::Light;
-    SetToolbarButtonCheckedState(win, CmdSetPdfDocumentColorModeBlack, original);
+    if (showForDoc) {
+        PdfDocumentColorMode mode = GetPdfDocumentColorMode();
+        bool original = mode == PdfDocumentColorMode::Light;
+        SetToolbarButtonCheckedState(win, CmdSetPdfDocumentColorModeBlack, original);
 
-    int buttons[4];
-    int n = GetToolbarButtonsByID(CmdSetPdfDocumentColorModeBlack, buttons);
-    if (n == 0) {
-        return;
+        int buttons[4];
+        int n = GetToolbarButtonsByID(CmdSetPdfDocumentColorModeBlack, buttons);
+        if (n > 0) {
+            const char* tip = original ? _TRN("Document Color Mode: Original (document colors unchanged)")
+                                       : _TRN("Document Color Mode: Match theme (use current theme colors)");
+            TempStr tipTranslated = (TempStr)trans::GetTranslation(tip);
+            TBBUTTONINFOW bi{};
+            bi.cbSize = sizeof(bi);
+            bi.dwMask = TBIF_TEXT | TBIF_BYINDEX;
+            bi.pszText = ToWStrTemp(tipTranslated);
+            for (int i = 0; i < n; i++) {
+                SendMessageW(win->hwndToolbar, TB_SETBUTTONINFOW, buttons[i], (LPARAM)&bi);
+            }
+        }
     }
-    const char* tip = original ? _TRN("Document Color Mode: Original (document colors unchanged)")
-                               : _TRN("Document Color Mode: Match theme (use current theme colors)");
-    TempStr tipTranslated = (TempStr)trans::GetTranslation(tip);
-    TBBUTTONINFOW bi{};
-    bi.cbSize = sizeof(bi);
-    bi.dwMask = TBIF_TEXT | TBIF_BYINDEX;
-    bi.pszText = ToWStrTemp(tipTranslated);
-    for (int i = 0; i < n; i++) {
-        SendMessageW(win->hwndToolbar, TB_SETBUTTONINFOW, buttons[i], (LPARAM)&bi);
-    }
+    // Visibility may have changed. Lay the bar out again so the chevron and
+    // the search field take the final width instead of overlapping the chain.
+    ToolbarFindLayout(win);
     InvalidateRect(win->hwndToolbar, nullptr, FALSE);
 }
 

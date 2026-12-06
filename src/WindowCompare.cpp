@@ -25,6 +25,7 @@
 #include "Tabs.h"
 #include "Commands.h"
 #include "EbookAnnotations.h"
+#include "FindBar.h"
 #include "WindowCompare.h"
 
 #include "utils/Log.h"
@@ -988,6 +989,14 @@ static bool ArrangeWindows(MainWindow* source, MainWindow* target, WindowCompare
     if (IsMainWindowValid(source)) {
         SetWindowPos(source->hwndFrame, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetForegroundWindow(source->hwndFrame);
+    }
+    // The new window may have laid out its toolbar at the old width. Do it
+    // again now that both frames have their final size, before it is shown.
+    if (IsMainWindowValid(source)) {
+        ToolbarFindLayout(source);
+    }
+    if (IsMainWindowValid(target)) {
+        ToolbarFindLayout(target);
     }
     if (revealTarget && IsMainWindowValid(target)) {
         PaintFrameNow(target->hwndFrame);
