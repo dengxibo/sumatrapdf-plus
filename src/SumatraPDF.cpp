@@ -3591,7 +3591,7 @@ static MainWindow* CreateMainWindow() {
     return win;
 }
 
-void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPaint) {
+void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPaint, bool cloakFirstPaint) {
     bool previousSuppressFrameRedraw = win->suppressFrameRedraw;
     if (beforeFirstPaint) {
         // RelayoutFrame must not re-enable the outer redraw guard halfway
@@ -3601,8 +3601,17 @@ void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPa
     // Suppress an intermediate paint with stale find-control positions (issue #5456).
     SendMessageW(win->hwndFrame, WM_SETREDRAW, FALSE, 0);
 
+    // Cloak before the first ShowWindow. Otherwise DWM presents the default white
+    // frame until the theme paints, which is the compare-window flash.
+    if (cloakFirstPaint) {
+        BOOL cloak = TRUE;
+        dwm::SetWindowAttribute(win->hwndFrame, DWMWA_CLOAK, &cloak, sizeof(cloak));
+    }
+
     if (WIN_STATE_FULLSCREEN == windowState || WIN_STATE_MAXIMIZED == windowState) {
         ShowWindow(win->hwndFrame, SW_MAXIMIZE);
+    } else if (cloakFirstPaint) {
+        ShowWindow(win->hwndFrame, SW_SHOWNOACTIVATE);
     } else {
         ShowWindow(win->hwndFrame, SW_SHOW);
     }

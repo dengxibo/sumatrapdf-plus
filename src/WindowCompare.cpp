@@ -420,18 +420,57 @@ struct CompareTransitions {
     }
 };
 
+static void PaintFrameNow(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return;
+    }
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+}
+
+static void UncloakFrame(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return;
+    }
+    BOOL cloak = FALSE;
+    dwm::SetWindowAttribute(hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+}
+
+static void MoveFrame(HWND hwnd, Rect rect) {
+    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // A cross-monitor move applies WM_DPICHANGED's suggested size in between.
+    // The second call puts the frame back on the work-area rectangle.
+    SetWindowPos(hwnd, nullptr, rect.x, rect.y, rect.dx, rect.dy, flags);
+    SetWindowPos(hwnd, nullptr, rect.x, rect.y, rect.dx, rect.dy, flags);
+}
+
 static void ShowFrameIfHidden(MainWindow* win) {
     if (!IsMainWindowValid(win) || !win->hwndFrame || IsWindowVisible(win->hwndFrame)) {
         return;
     }
-    ShowWindow(win->hwndFrame, SW_SHOWNOACTIVATE);
+    // Same first-show path as a normal window, but stay cloaked until the theme
+    // has been painted so the new frame does not flash white.
+    ShowMainWindow(win, SW_NORMAL, nullptr, true);
+    PaintFrameNow(win->hwndFrame);
+    UncloakFrame(win->hwndFrame);
 }
 
-static void PlaceFrame(MainWindow* win, Rect rect) {
+// Returns true when the frame was revealed while cloaked. The caller uncloaks
+// after restoring the source window's foreground.
+static bool PlaceFrame(MainWindow* win, Rect rect) {
     if (!IsMainWindowValid(win)) {
-        return;
+        return false;
     }
     HWND hwnd = win->hwndFrame;
+    if (!IsWindowVisible(hwnd)) {
+        // Position first, then the normal first-show sequence (custom caption,
+        // relayout, synchronous paint). A bare ShowWindow presents the default
+        // white frame for the whole time until the message loop paints.
+        MoveFrame(hwnd, rect);
+        ShowMainWindow(win, SW_NORMAL, nullptr, true);
+        MoveFrame(hwnd, rect);
+        PaintFrameNow(hwnd);
+        return true;
+    }
     if (IsZoomed(hwnd) || IsIconic(hwnd)) {
         // Store the final rectangle as the restore position first, so un-maximize
         // does not travel through the old normal size.
@@ -450,14 +489,8 @@ static void PlaceFrame(MainWindow* win, Rect rect) {
         }
         ShowWindow(hwnd, SW_RESTORE);
     }
-    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
-    // A cross-monitor move applies WM_DPICHANGED's suggested size in between.
-    // The second call puts the frame back on the work-area rectangle.
-    SetWindowPos(hwnd, nullptr, rect.x, rect.y, rect.dx, rect.dy, flags);
-    SetWindowPos(hwnd, nullptr, rect.x, rect.y, rect.dx, rect.dy, flags);
-    if (!IsWindowVisible(hwnd)) {
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    }
+    MoveFrame(hwnd, rect);
+    return false;
 }
 
 static WindowCompareSplit PlanPlacement(MainWindow* source, MainWindow* target, WindowCompareLayout layout,
@@ -950,11 +983,15 @@ static bool ArrangeWindows(MainWindow* source, MainWindow* target, WindowCompare
     CompareTransitions holdSource(source->hwndFrame);
     CompareTransitions holdTarget(target->hwndFrame);
     PlaceFrame(source, split.source);
-    PlaceFrame(target, split.target);
+    bool revealTarget = PlaceFrame(target, split.target);
     RememberPair(source, target);
     if (IsMainWindowValid(source)) {
         SetWindowPos(source->hwndFrame, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetForegroundWindow(source->hwndFrame);
+    }
+    if (revealTarget && IsMainWindowValid(target)) {
+        PaintFrameNow(target->hwndFrame);
+        UncloakFrame(target->hwndFrame);
     }
     return true;
 }

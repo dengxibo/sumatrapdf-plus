@@ -323,7 +323,10 @@ void StartLoadDocument(LoadArgs* args);
 char* PickCompareDocumentPath(HWND owner);
 MainWindow* CreateAndShowMainWindow(SessionData* data = nullptr, bool showWin = true);
 // A drag can finalize its grab-point geometry before the first visible paint.
-void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPaint = nullptr);
+// cloakFirstPaint keeps the window cloaked through that paint. The caller uncloaks
+// after it has restored z-order, so the first frame the user sees is already themed.
+void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPaint = nullptr,
+                    bool cloakFirstPaint = false);
 DocController* CreateControllerForEngineOrFile(EngineBase* engine, const char* path, PasswordUI* pwdUI,
                                                MainWindow* win);
 
