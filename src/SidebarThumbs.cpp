@@ -379,13 +379,18 @@ static void SidebarThumbDeliver(SidebarThumbJob* job) {
         return;
     }
     auto* t = (SidebarThumbsWnd*)GetWindowLongPtr(job->hwnd, GWLP_USERDATA);
-    if (!t) {
+    // The bitmap can finish after the window or the current tab is gone. CurrentTab()
+    // can then be a stale pointer, and GetEngine crashes.
+    if (!t || !IsMainWindowValid(t->win) || !t->win->tabsCtrl) {
         return;
     }
     t->rendering = false;
     ApplyRenderThemePostColors(job->engine, job->bmp, job->pageNo, job->zoom, &job->box,
                                job->hasProfile ? &job->profile : nullptr);
     WindowTab* tab = t->win->CurrentTab();
+    if (tab && t->win->GetTabIdx(tab) < 0) {
+        tab = nullptr;
+    }
     if (job->bmp && job->themeHash == t->themeHash && job->generation == t->generation && tab &&
         tab->GetEngine() == job->engine) {
         StoreThumb(t, job->pageNo, job->bmp);
@@ -412,10 +417,13 @@ static void RenderOneThumb(SidebarThumbsWnd* t) {
         return;
     }
     MainWindow* win = t->win;
-    if (!win || !win->IsDocLoaded() || !win->ctrl) {
+    if (!IsMainWindowValid(win) || !win->tabsCtrl || !win->IsDocLoaded() || !win->ctrl) {
         return;
     }
     WindowTab* tab = win->CurrentTab();
+    if (tab && win->GetTabIdx(tab) < 0) {
+        tab = nullptr;
+    }
     EngineBase* engine = tab ? tab->GetEngine() : nullptr;
     if (!engine) {
         return;
@@ -1688,6 +1696,23 @@ void UpdateSidebarViewButtons(MainWindow* win) {
         win->tocLabelWithClose->SetRightButtons(right, 2);
     } else {
         win->tocLabelWithClose->SetRightButtons(nullptr, 0);
+    }
+    // Switching into thumbnails (or a DPI change) can leave the column narrower
+    // than the icon row. Widen once; Layout already refuses to shrink the icons.
+    if (win->tocVisible && win->hwndTocBox && win->hwndFrame) {
+        int need = win->tocLabelWithClose->ButtonRowMinDx();
+        int half = ClientRect(win->hwndFrame).dx / 2;
+        if (half > 0 && need > half) {
+            need = half;
+        }
+        if (need > ClientRect(win->hwndTocBox).dx) {
+            static bool widening = false;
+            if (!widening) {
+                widening = true;
+                EnsureSidebarDxAtLeast(win, need);
+                widening = false;
+            }
+        }
     }
 }
 

@@ -467,6 +467,7 @@ void MainWindow::UpdateCanvasSize() {
                 dm->SetViewPortSize(view);
                 OnFindViewLayoutChanged(this);
                 ScheduleRepaint(this, 0);
+                PresentEbookFontReloadAfterLayout(this);
                 if (ClientRect(hwndCanvas) != rc) {
                     UpdateCanvasSize();
                 }
@@ -516,6 +517,9 @@ void MainWindow::UpdateCanvasSize() {
     }
 
     RelayoutNotifications(hwndCanvas);
+    // A font-size reload can finish pagination and still be showing the old
+    // frame. The new viewport is the layout that placement was waiting for.
+    PresentEbookFontReloadAfterLayout(this);
 }
 
 Size MainWindow::GetViewPortSize() const {

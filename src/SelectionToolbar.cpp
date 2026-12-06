@@ -55,13 +55,13 @@ struct SelectionToolbar {
     Size size;
     Rect lastPlaced; // last screen rect we moved the window to (avoids redundant SetWindowPos)
     HWND tip = nullptr;
-    SelectionToolbarButton buttons[10];
+    SelectionToolbarButton buttons[12];
     int nButtons = 0;
 };
 
 // Groups, left to right:
 // - Copy: the most common action, always first (as in system text menus)
-// - reading aids, light to heavy: Look Up, Translate, Ask AI; then Read Aloud (listening)
+// - reading aids: Look Up, Translate, Ask AI, then Read Aloud (listening)
 // - annotations: they change the document, so they come last
 static void InitButtons(SelectionToolbar* tb, MainWindow* win) {
     int i = 0;
@@ -71,15 +71,17 @@ static void InitButtons(SelectionToolbar* tb, MainWindow* win) {
     };
     add(CmdCopySelection, "Copy", TbIcon::SelCopy, true, false);
 
-    bool lookupEnabled = CanLookupSelectionInTab(tb->tab ? tb->tab : win->CurrentTab());
-    add(CmdLookupSelection, "Look Up", TbIcon::Dictionary, lookupEnabled, true);
+    bool readingGroup = true;
+    add(CmdLookupSelection, "Look Up", TbIcon::SelLookup, CanLookupSelectionInTab(win->CurrentTab()), readingGroup);
+    readingGroup = false;
     if (gGlobalPrefs->enableInlineTranslate) {
-        add(CmdTranslateSelection, "Translate", TbIcon::SelTranslate, true, false);
+        add(CmdTranslateSelection, "Translate", TbIcon::Dictionary, true, false);
     }
     if (gGlobalPrefs->enableAskAI) {
-        add(CmdAnalyzeSelectionWithDoubao, "Ask AI", TbIcon::SelAi, true, false);
+        add(CmdAnalyzeSelectionWithDoubao, "Ask AI", TbIcon::SidebarAi, true, readingGroup);
+        readingGroup = false;
     }
-    add(CmdReadAloudSelection, "Read Aloud", TbIcon::SelSpeak, HasPermission(Perm::CopySelection), false);
+    add(CmdReadAloudSelection, "Read Aloud", TbIcon::SelSpeak, HasPermission(Perm::CopySelection), readingGroup);
 
     DisplayModel* dm = win->AsFixed();
     EngineBase* engine = dm ? dm->GetEngine() : nullptr;
@@ -96,11 +98,11 @@ static void InitButtons(SelectionToolbar* tb, MainWindow* win) {
     tb->nButtons = i;
 }
 
-constexpr int kIcon = 16;    // glyph inside each button
-constexpr int kBtnPad = 6;   // padding around the glyph
+constexpr int kIcon = 20;    // glyph inside each button
+constexpr int kBtnPad = 5;   // padding around the glyph
 constexpr int kMargin = 5;   // margin around the row of buttons
-constexpr int kBtnGap = 2;   // gap between buttons
-constexpr int kGroupGap = 5; // space on each side of a group separator
+constexpr int kBtnGap = 6;   // gap between buttons
+constexpr int kGroupGap = 4; // space on each side of a group separator
 // compact variant of the dictionary popup chrome (same palette, smaller scale)
 constexpr int kToolbarCornerRadius = 10;
 constexpr int kToolbarButtonRadius = 6;

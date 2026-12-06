@@ -1245,7 +1245,7 @@ pdf_annot_flags(fz_context *ctx, pdf_annot *annot)
 	{
 		flags = pdf_dict_get_int(ctx, annot->obj, PDF_NAME(F));
 		/* Text notes and carets are fixed-size icons. NoRotate and NoZoom
-		 * keep the 22pt chip the same size as the page zooms. */
+		 * show the 18pt appearance box instead of stretching it to Rect. */
 		{
 			pdf_obj *subtype = pdf_dict_get(ctx, annot->obj, PDF_NAME(Subtype));
 			if (subtype == PDF_NAME(Text) || subtype == PDF_NAME(Caret))

@@ -100,6 +100,14 @@ HBITMAP RenderAnnotationPreviewBitmap(Annotation* annot, float zoom, int rotatio
 // Page pixels for pageRect with this annotation left out. 32bpp top-down.
 // Caller DeleteObject. nullptr if it cannot be rendered.
 HBITMAP RenderPagePatchHidingAnnotation(Annotation* annot, float zoom, int rotation, RectF pageRect);
+// Page size of a text-note icon, in PDF points. EPUB notes use the same box.
+// pdf-appearance.c uses the same 18.
+constexpr float kAnnotTextIconSidePt = 18.f;
+// 24x24 text-note geometry. currentColor is still in the SVG.
+const char* AnnotationTextIconSvg(const char* name);
+// 32bpp top-down BGRA, premultiplied alpha, transparent outside the strokes.
+// Caller DeleteObject. nullptr if the name cannot be drawn.
+HBITMAP RenderAnnotationTextIconBitmap(const char* name, int sizePx, COLORREF color);
 HBITMAP RenderAnnotationIconPreviewBitmap(EngineMupdf* engine, int pageNo, AnnotationType type, COLORREF color,
                                           const char* iconName, int size, int lineEnding = -1, bool lineStart = false);
 // The icon a click will drop, at the page zoom, so the cursor preview matches the mark.

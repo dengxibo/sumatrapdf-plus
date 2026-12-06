@@ -48,6 +48,10 @@ struct LabelWithCloseWnd : Wnd {
     void SetRightButtons(const LabelViewButton* buttons, int count);
     void SetHeaderActionsVisible(bool visible);
     void Layout();
+    // Client width that fits the view icons and the buttons on the right
+    // (thumbnail tools, or the bookmark expand / collapse cluster) without
+    // letting the right cluster slide over the view icons.
+    int ButtonRowMinDx() const;
 
     Size GetIdealSize();
 

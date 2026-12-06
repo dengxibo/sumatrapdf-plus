@@ -31,6 +31,7 @@
 #include "Menu.h"
 #include "TableOfContents.h"
 #include "Tabs.h"
+#include "WindowCompare.h"
 #include "MediaOverlayPlayer.h"
 #include "EbookAnnotations.h"
 
@@ -452,11 +453,18 @@ static void TabsContextMenu(ContextMenuEvent* ev) {
     if (!HasOpenedDocuments(win)) {
         MenuSetEnabled(popup, CmdTabGroupSave, false);
     }
+    WindowCompareAppendMenu(popup, win, tabUnderMouse);
     MarkMenuOwnerDraw(popup);
     uint flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+    HWND sourceFrame = win->hwndFrame;
+    int sourceIndex = tabIdx;
+    AutoFreeStr sourcePath = str::Dup(tabUnderMouse->filePath);
     int cmdId = TrackPopupMenu(popup, flags, pt.x, pt.y, 0, win->hwndFrame, nullptr);
     FreeMenuOwnerDrawInfoData(popup);
     DestroyMenu(popup);
+    if (WindowCompareHandleCommand(sourceFrame, sourceIndex, sourcePath, cmdId)) {
+        return;
+    }
     switch (cmdId) {
         case CmdClose: {
             CloseTab(tabUnderMouse, false);

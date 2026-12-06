@@ -91,6 +91,7 @@
 #include "TableOfContents.h"
 #include "SidebarThumbs.h"
 #include "Tabs.h"
+#include "WindowCompare.h"
 #include "Toolbar.h"
 #include "FindBar.h"
 #include "FindWindow.h"
@@ -638,6 +639,7 @@ static bool gEbookProgressScheduled = false;
 static void EbookPagesProgressUI(EbookPagesProgressTask* task);
 static void FinishFontReloadPlacement(MainWindow* win, WindowTab* tab, DisplayModel* dm);
 static void UpdateEbookFontReloadProgress(WindowTab* tab, int percent);
+static void PresentFinishedEbookFontReload(MainWindow* win, WindowTab* tab, DisplayModel* dm);
 
 static void PostPendingEbookProgress() {
     if (!gPendingEbookProgress) {
@@ -694,6 +696,10 @@ static void EbookPagesProgressUI(EbookPagesProgressTask* task) {
     if (!tab->asyncLoadPending && (tab->fontReloadAnchor || tab->holdPaintForFontReload)) {
         bool wasWaitingForFontPlacement = tab->holdPaintForFontReload;
         FinishFontReloadPlacement(tab->win, tab, dm);
+        if (wasWaitingForFontPlacement && tab->holdPaintForFontReload &&
+            !EngineIsProgressiveEbookLoading(dm->GetEngine())) {
+            PresentFinishedEbookFontReload(tab->win, tab, dm);
+        }
         if (wasWaitingForFontPlacement && !tab->holdPaintForFontReload) {
             RemapAnchorsAfterReflow(tab, tab->win);
         }
@@ -3074,6 +3080,71 @@ void NotifyEbookFontViewportPainted(MainWindow* win, bool rendered, bool failed)
     }
 }
 
+// Chapter counting can finish without another progress event, leaving
+// holdPaintForFontReload set. The canvas then keeps the old frame and the
+// banner never reaches the paint that dismisses it. A later viewport change
+// (TOC splitter) relayouts the new pages and happens to unstick that.
+// Once loading is done, lay out the known pages and present the new size.
+static void PresentFinishedEbookFontReload(MainWindow* win, WindowTab* tab, DisplayModel* dm) {
+    if (!tab || !tab->holdPaintForFontReload || tab->asyncLoadPending || !dm || !dm->engine) {
+        return;
+    }
+    if (EngineIsProgressiveEbookLoading(dm->engine) || !dm->pagesInfo) {
+        return;
+    }
+    // Scrollbar updates during layout can re-enter through WM_SIZE.
+    static bool presenting = false;
+    if (presenting) {
+        return;
+    }
+    presenting = true;
+    defer {
+        presenting = false;
+    };
+    bool pagesBehind = dm->pagesInfoCount < dm->engine->PageCount();
+    bool layoutBehind =
+        dm->pagesInfo && dm->reflowLayoutValidUpto > 0 && dm->reflowLayoutValidUpto < dm->pagesInfoCount;
+    if (pagesBehind) {
+        dm->OnMorePagesAvailable(true, true);
+    } else if (layoutBehind) {
+        dm->Relayout(dm->GetZoomVirtual(), dm->rotation);
+    }
+    bool wasHolding = tab->holdPaintForFontReload;
+    FinishFontReloadPlacement(win, tab, dm);
+    if (tab->holdPaintForFontReload) {
+        // The saved line is not in the finished book. Show the new size at the
+        // saved scroll instead of keeping the previous frame on screen.
+        logf("EpubFontReload drop anchor after finished layout page=%d validUpto=%d\n", tab->restorePageAfterFontReload,
+             dm->reflowLayoutValidUpto);
+        str::FreePtr(&tab->fontReloadAnchor);
+        tab->fontReloadAnchorPage = 0;
+        dm->hasPendingRestoreScroll = false;
+        dm->fontReloadInPageRatio = -1.f;
+        FinishFontReloadPlacement(win, tab, dm);
+    }
+    if (tab->holdPaintForFontReload) {
+        dm->hasPendingRestoreScroll = false;
+        dm->fontReloadInPageRatio = -1.f;
+        tab->holdPaintForFontReload = false;
+        UpdateEbookFontReloadProgress(tab, 90);
+        ClearTabFontReloadScroll(tab);
+        if (win && tab == win->CurrentTab()) {
+            dm->RepaintDisplay();
+        }
+    }
+    if (wasHolding && !tab->holdPaintForFontReload) {
+        RemapAnchorsAfterReflow(tab, win);
+    }
+}
+
+void PresentEbookFontReloadAfterLayout(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    PresentFinishedEbookFontReload(win, tab, tab ? tab->AsFixed() : nullptr);
+}
+
 static void FinishEbookFontAsyncReload(MainWindow* win, WindowTab* tab, bool loaded) {
     if (!IsEbookFontAsyncReload(tab)) {
         return;
@@ -3087,6 +3158,9 @@ static void FinishEbookFontAsyncReload(MainWindow* win, WindowTab* tab, bool loa
         FinishFontReloadPlacement(win, tab, dm);
         // A progressive EPUB may not have counted the chapter yet. Remap once
         // EbookPagesProgressUI can place the saved anchor in the new layout.
+        if (tab->holdPaintForFontReload) {
+            PresentFinishedEbookFontReload(win, tab, dm);
+        }
         if (!tab->holdPaintForFontReload) {
             RemapAnchorsAfterReflow(tab, win);
         }
@@ -3211,6 +3285,7 @@ void ReloadDocument(MainWindow* win, bool autoRefresh) {
             // the finish handler applies it.
             args.tabState = CloneTabState(tab->tabState);
             LoadDocument(&args);
+            WindowCompareOnDocumentUnloaded(win);
         }
         return;
     }
@@ -3222,6 +3297,7 @@ void ReloadDocument(MainWindow* win, bool autoRefresh) {
         return;
     }
     logfa("ReloadDocument: %s, auto refresh: %d\n", path, (int)autoRefresh);
+    WindowCompareOnDocumentUnloaded(win);
 
     // Save display state before potentially destroying the old controller
     FileState* fs = NewFileState(path);
@@ -3623,6 +3699,7 @@ MainWindow* CreateAndShowMainWindow(SessionData* data, bool showWin) {
 }
 
 void DeleteMainWindow(MainWindow* win) {
+    WindowCompareOnWindowClosed(win);
     int winIdx = gWindows.Remove(win);
 
     int nWindowsLeft = gWindows.Size();
@@ -4422,6 +4499,7 @@ static void ShowFileNotFound(MainWindow* win, const char* path, bool noSavePrefs
 }
 
 void ShowErrorLoadingNotification(MainWindow* win, const char* path, bool noSavePrefs) {
+    WindowCompareOnDocumentReady(win, path, false);
     // TODO: same message as in Canvas.cpp to not introduce
     // new translation. Find a better message e.g. why failed.
     NotificationCreateArgs nargs;
@@ -4843,6 +4921,7 @@ MainWindow* LoadDocumentFinish(LoadArgs* args) {
         OcrScheduleForPage(win, win->ctrl->CurrentPageNo());
     }
 
+    WindowCompareOnDocumentReady(win, fullPath, true);
     return win;
 }
 
@@ -5872,6 +5951,9 @@ void LoadModelIntoTab(WindowTab* tab) {
     UpdateDisplayFilterToolbarButton(win);
     if (IsDisplayFilterPanelVisible(win)) {
         HideDisplayFilterPanel(win);
+    }
+    if (IsMainWindowValid(win)) {
+        WindowCompareOnViewChanged(win);
     }
 }
 
@@ -7762,6 +7844,14 @@ void CloseWindow(MainWindow* win, bool quitIfLast, bool forceClose) {
     if (win->isBeingClosed && !forceClose && !quitIfLast) {
         return;
     }
+    // Ask before this window is marked closing, so the dialog is not inside a half-closed frame.
+    // Windows that were only placed beside this one are not included.
+    if (!forceClose && !win->isBeingClosed) {
+        WindowCompareOfferCloseSpawned(win);
+        if (!IsMainWindowValid(win)) {
+            return;
+        }
+    }
     logf("CloseWindow: win: 0x%p, hwndFrame: 0x%x, quitIfLast: %d, forceClose: %d\n", win, win->hwndFrame,
          (int)quitIfLast, (int)forceClose);
     win->isBeingClosed = true;
@@ -8726,9 +8816,9 @@ static UINT_PTR CALLBACK FileOpenHook(HWND hDlg, UINT uiMsg, WPARAM wp, LPARAM l
 }
 #endif
 
-void DuplicateTabInNewWindow(WindowTab* tab) {
+MainWindow* DuplicateTabInNewWindow(WindowTab* tab, bool showWin) {
     if (!tab || tab->IsAboutTab()) {
-        return;
+        return nullptr;
     }
     // so that the file is opened in the same state
     SaveSettings();
@@ -8736,19 +8826,20 @@ void DuplicateTabInNewWindow(WindowTab* tab) {
     const char* path = tab->filePath;
     ReportIf(!path);
     if (!path) {
-        return;
+        return nullptr;
     }
-    MainWindow* newWin = CreateAndShowMainWindow(nullptr);
+    MainWindow* newWin = CreateAndShowMainWindow(nullptr, showWin);
     if (!newWin) {
-        return;
+        return nullptr;
     }
 
     // TODO: should copy the display state from current file
     LoadArgs args(path, newWin);
-    args.showWin = true;
+    args.showWin = showWin;
     args.noPlaceWindow = true;
     args.activateExisting = false;
     LoadDocument(&args);
+    return newWin;
 }
 
 // create a new window and load currently shown document into it
@@ -8883,6 +8974,35 @@ static LRESULT CALLBACK OpenFileNameCbtProc(int code, WPARAM wp, LPARAM lp) {
         }
     }
     return CallNextHookEx(gOpenFileNameCbt, code, wp, lp);
+}
+
+char* PickCompareDocumentPath(HWND owner) {
+    if (!CanAccessDisk() || gPluginMode) {
+        return nullptr;
+    }
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = GetFileFilterTemp();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrTitle = ToWStrTemp(_TRA("Open a File..."));
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER;
+    ofn.nMaxFile = 32768;
+
+    AutoFreeWStr file = AllocArray<WCHAR>(ofn.nMaxFile);
+    ofn.lpstrFile = file;
+
+    gOpenFileNameCbt = SetWindowsHookExW(WH_CBT, OpenFileNameCbtProc, nullptr, GetCurrentThreadId());
+    BOOL ok = AppGetOpenFileNameW(&ofn);
+    if (gOpenFileNameCbt) {
+        UnhookWindowsHookEx(gOpenFileNameCbt);
+        gOpenFileNameCbt = nullptr;
+    }
+    if (!ok || !ofn.lpstrFile || !ofn.lpstrFile[0]) {
+        return nullptr;
+    }
+    return str::Dup(ToUtf8Temp(ofn.lpstrFile));
 }
 
 static void OpenFile(MainWindow* win) {
@@ -9037,6 +9157,26 @@ constexpr int kSplitterDx = 1;
 constexpr int kSplitterDy = 4;
 constexpr int kSidebarMinDx = 150;
 constexpr int kTocMinDy = 100;
+
+// Header icons stay at their normal size. The column stops wide enough that
+// the buttons on the right do not slide over the view icons.
+// Never wider than half the frame, so a small window still keeps a page.
+static int SidebarColumnMinDx(MainWindow* win) {
+    int minDx = kSidebarMinDx;
+    if (win && win->tocLabelWithClose) {
+        int buttons = win->tocLabelWithClose->ButtonRowMinDx();
+        if (buttons > minDx) {
+            minDx = buttons;
+        }
+    }
+    if (win && win->hwndFrame) {
+        int half = ClientRect(win->hwndFrame).dx / 2;
+        if (half > kSidebarMinDx && minDx > half) {
+            minDx = half;
+        }
+    }
+    return minDx;
+}
 
 constexpr int kFrameBorderSize = 1;
 
@@ -9434,26 +9574,40 @@ static bool RunPdfSplitCommand(PdfSplitView* split, int cmd) {
             break;
         case CmdGoToNextPage:
             ctrl->GoToNextPage();
+            if (dm) {
+                WindowCompareNoteUserScroll(dm);
+            }
             break;
         case CmdGoToPrevPage:
             ctrl->GoToPrevPage();
+            if (dm) {
+                WindowCompareNoteUserScroll(dm);
+            }
             break;
         case CmdGoToFirstPage:
             ctrl->GoToPage(1, true);
+            if (dm) {
+                WindowCompareNoteUserScroll(dm);
+            }
             break;
         case CmdGoToLastPage:
             ctrl->GoToPage(ctrl->PageCount(), true);
+            if (dm) {
+                WindowCompareNoteUserScroll(dm);
+            }
             break;
         case CmdScrollUp:
-            if (dm)
+            if (dm) {
                 dm->ScrollYBy(-40, true);
-            else
+                WindowCompareNoteUserScroll(dm);
+            } else
                 chm->PassUIMsg(WM_KEYDOWN, VK_UP, 0);
             break;
         case CmdScrollDown:
-            if (dm)
+            if (dm) {
                 dm->ScrollYBy(40, true);
-            else
+                WindowCompareNoteUserScroll(dm);
+            } else
                 chm->PassUIMsg(WM_KEYDOWN, VK_DOWN, 0);
             break;
         case CmdScrollLeft:
@@ -9469,15 +9623,17 @@ static bool RunPdfSplitCommand(PdfSplitView* split, int cmd) {
                 chm->PassUIMsg(WM_KEYDOWN, VK_RIGHT, 0);
             break;
         case CmdScrollUpPage:
-            if (dm)
+            if (dm) {
                 dm->ScrollYBy(-ClientRect(split->hwnd).dy, true);
-            else
+                WindowCompareNoteUserScroll(dm);
+            } else
                 chm->PassUIMsg(WM_KEYDOWN, VK_PRIOR, 0);
             break;
         case CmdScrollDownPage:
-            if (dm)
+            if (dm) {
                 dm->ScrollYBy(ClientRect(split->hwnd).dy, true);
-            else
+                WindowCompareNoteUserScroll(dm);
+            } else
                 chm->PassUIMsg(WM_KEYDOWN, VK_NEXT, 0);
             break;
         case CmdZoomIn:
@@ -9510,7 +9666,12 @@ static bool RunPdfSplitCommand(PdfSplitView* split, int cmd) {
                 Dialog_GoToPage(split->owner->hwndFrame, label, ctrl->PageCount(), !ctrl->HasPageLabels());
             if (result && GetPdfSplit(pane) == split) {
                 int page = ctrl->GetPageByLabel(result.Get());
-                if (ctrl->ValidPageNo(page)) ctrl->GoToPage(page, true);
+                if (ctrl->ValidPageNo(page)) {
+                    ctrl->GoToPage(page, true);
+                    if (dm) {
+                        WindowCompareNoteUserScroll(dm);
+                    }
+                }
             }
             break;
         }
@@ -9815,6 +9976,7 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     for (int i = 0; i < abs(steps); i++) RunPdfSplitCommand(split, steps > 0 ? CmdZoomIn : CmdZoomOut);
                 } else if (steps) {
                     dm->ScrollYBy(-DpiScale(hwnd, 80) * steps, true);
+                    WindowCompareNoteUserScroll(dm);
                 }
             }
             return 0;
@@ -9865,9 +10027,13 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             }
             target = limitValue(target, si.nMin, std::max(si.nMin, si.nMax - (int)si.nPage + 1));
             if (byPage) {
-                if (target != si.nPos) dm->GoToPage(target + 1, false);
+                if (target != si.nPos) {
+                    dm->GoToPage(target + 1, false);
+                }
+                WindowCompareNoteUserScroll(dm);
             } else if (vert) {
                 dm->ScrollYTo(target);
+                WindowCompareNoteUserScroll(dm);
             } else {
                 dm->ScrollXTo(target);
             }
@@ -9999,6 +10165,7 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 }
 
 static void ClosePdfSplit(MainWindow* win, bool keepActivePosition) {
+    WindowCompareOnSplitClosing(win);
     HWND pane = win->hwndPdfSplit;
     if (!pane) return;
     auto* split = GetPdfSplit(pane);
@@ -10377,7 +10544,9 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
         // make sure that the sidebar is never too wide or too narrow
         // note: requires that the main frame is at least 2 * kSidebarMinDx
         //       wide (cf. OnFrameGetMinMaxInfo)
-        toc.dx = limitValue(toc.dx, kSidebarMinDx, rc.dx / 2);
+        int sidebarMinDx = SidebarColumnMinDx(win);
+        int sidebarMaxDx = std::max(sidebarMinDx, rc.dx / 2);
+        toc.dx = limitValue(toc.dx, sidebarMinDx, sidebarMaxDx);
 
         toc.dy = 0;
         if (tocVisible) {
@@ -11199,6 +11368,9 @@ static void OnMenuGoToPage(MainWindow* win) {
     int newPageNo = ctrl->GetPageByLabel(newPageLabel.Get());
     if (ctrl->ValidPageNo(newPageNo)) {
         ctrl->GoToPage(newPageNo, true);
+        if (DisplayModel* dm = ctrl->AsFixed()) {
+            WindowCompareNoteUserScroll(dm);
+        }
     }
 }
 
@@ -11984,9 +12156,10 @@ void SetSidebarColumnDx(MainWindow* win, int dx) {
         return;
     }
     Rect rFrame = ClientRect(win->hwndFrame);
-    int maxDx = std::max(kSidebarMinDx, rFrame.dx / 2);
+    int minDx = SidebarColumnMinDx(win);
+    int maxDx = std::max(minDx, rFrame.dx / 2);
     int requested = dx;
-    dx = limitValue(dx, kSidebarMinDx, maxDx);
+    dx = limitValue(dx, minDx, maxDx);
     if (win->sidebarWidthIsAi) {
         // A narrow frame clamps the column. Don't remember that clamp as the AI width.
         if (requested <= maxDx) {
@@ -12215,7 +12388,7 @@ static void OnSidebarSplitterMove(Splitter::MoveEvent* ev) {
     //       stuck at its width if it accidentally got too wide or too narrow
     Rect rFrame = ClientRect(win->hwndFrame);
     Rect rToc = ClientRect(win->hwndTocBox);
-    int minDx = std::min(kSidebarMinDx, rToc.dx);
+    int minDx = SidebarColumnMinDx(win);
     if (CurrentSidebarView(win) == SidebarView::Ai) {
         minDx = std::max(minDx, DpiScale(win->hwndFrame, 280));
     }
@@ -14060,6 +14233,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (isCont && CanvasGetScrollPos(win, SB_VERT) == currentPos) {
                 win->ctrl->GoToPrevPage(true);
             }
+            if (DisplayModel* fixed = win->AsFixed()) {
+                WindowCompareNoteUserScroll(fixed);
+            }
         } break;
 
         // TODO: do I need both CmdScrollUpPage and CmdGoToPrevPage
@@ -14077,6 +14253,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             }
             if (CanvasGetScrollPos(win, SB_VERT) == currentPos) {
                 win->ctrl->GoToPrevPage(true);
+            }
+            if (DisplayModel* fixed = win->AsFixed()) {
+                WindowCompareNoteUserScroll(fixed);
             }
         } break;
 
@@ -14103,6 +14282,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                     win->ctrl->GoToNextPage();
                 }
             }
+            if (DisplayModel* fixed = win->AsFixed()) {
+                WindowCompareNoteUserScroll(fixed);
+            }
         } break;
 
         case CmdGoToPrevPage:
@@ -14117,6 +14299,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 } else {
                     ctrl->GoToNextPage();
                 }
+            }
+            if (DisplayModel* fixed = win->AsFixed()) {
+                WindowCompareNoteUserScroll(fixed);
             }
             break;
         }
@@ -14135,6 +14320,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (isCont && CanvasGetScrollPos(win, SB_VERT) == currentPos) {
                 win->ctrl->GoToNextPage();
             }
+            if (DisplayModel* fixed = win->AsFixed()) {
+                WindowCompareNoteUserScroll(fixed);
+            }
         } break;
 
         case CmdScrollDownPage: {
@@ -14152,6 +14340,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (CanvasGetScrollPos(win, SB_VERT) == currentPos) {
                 win->ctrl->GoToNextPage();
             }
+            if (DisplayModel* fixed = win->AsFixed()) {
+                WindowCompareNoteUserScroll(fixed);
+            }
         } break;
 
         // TODO: rename CmdScrollLeftOrPrevPage
@@ -14163,6 +14354,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 SendMessageW(win->hwndCanvas, WM_HSCROLL, SB_LINELEFT, 0);
             } else {
                 win->ctrl->GoToPrevPage();
+                if (DisplayModel* fixed = win->AsFixed()) {
+                    WindowCompareNoteUserScroll(fixed);
+                }
             }
         } break;
 
@@ -14178,6 +14372,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 SendMessageW(win->hwndCanvas, WM_HSCROLL, SB_LINERIGHT, 0);
             } else {
                 win->ctrl->GoToNextPage();
+                if (DisplayModel* fixed = win->AsFixed()) {
+                    WindowCompareNoteUserScroll(fixed);
+                }
             }
         } break;
 
@@ -14194,6 +14391,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 return 0;
             }
             ctrl->GoToFirstPage();
+            if (DisplayModel* fixed = win->AsFixed()) {
+                WindowCompareNoteUserScroll(fixed);
+            }
             break;
 
         case CmdGoToLastPage:
@@ -14206,6 +14406,9 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             }
             if (!ctrl->GoToLastPage()) {
                 SendMessageW(win->hwndCanvas, WM_VSCROLL, SB_BOTTOM, 0);
+            }
+            if (DisplayModel* fixed = win->AsFixed()) {
+                WindowCompareNoteUserScroll(fixed);
             }
             break;
 

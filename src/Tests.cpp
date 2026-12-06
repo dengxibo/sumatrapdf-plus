@@ -1,6 +1,11 @@
 /* Copyright 2022 the SumatraPDF project authors (see AUTHORS file).
    License: GPLv3 */
 
+extern "C" {
+#include <mupdf/fitz.h>
+#include <mupdf/pdf.h>
+}
+
 #include "utils/BaseUtil.h"
 #include "utils/ScopedWin.h"
 #include "utils/WinUtil.h"
@@ -25,6 +30,7 @@
 #include "ChmModel.h"
 #include "EngineBase.h"
 #include "EngineAll.h"
+#include "FzImgReader.h"
 #include "GlobalPrefs.h"
 #include "Flags.h"
 #include "Theme.h"
@@ -63,6 +69,7 @@
 #include "Canvas.h"
 #include "EbookFontConfig.h"
 #include "FileHistory.h"
+#include "WindowCompare.h"
 
 #include "utils/Log.h"
 
@@ -1994,7 +2001,141 @@ static void DumpTxtStructureToc(FILE* report, EngineBase* engine, TocItem* item,
     }
 }
 
+static bool TestTextNoteIconAppearances(const char* reportPath) {
+    FILE* report = fopen(reportPath, "w");
+    if (!report) {
+        return false;
+    }
+    bool ok = true;
+    auto check = [&](bool condition, const char* label) {
+        fprintf(report, "%s: %s\n", label, condition ? "PASS" : "FAIL");
+        fflush(report);
+        if (!condition) {
+            ok = false;
+        }
+    };
+    fz_context* ctx = fz_new_context_windows();
+    pdf_document* doc = nullptr;
+    pdf_obj* pageObj = nullptr;
+    pdf_page* page = nullptr;
+    fz_var(doc);
+    fz_var(pageObj);
+    fz_var(page);
+    fz_try(ctx) {
+        doc = pdf_create_document(ctx);
+        pageObj = pdf_add_page(ctx, doc, {0, 0, 300, 200}, 0, nullptr, nullptr);
+        pdf_insert_page(ctx, doc, -1, pageObj);
+        page = pdf_load_page(ctx, doc, 0);
+        const char* names[] = {"Comment", "Caret", "Help", "Insert", "Key", "NewParagraph", "Note", "Paragraph"};
+        float red[3] = {1, 0, 0};
+        for (int i = 0; i < (int)dimof(names); i++) {
+            pdf_annot* annot = pdf_create_annot(ctx, page, PDF_ANNOT_TEXT);
+            float x = 10.f + (float)(i % 4) * 40.f;
+            float y = 20.f + (float)(i / 4) * 50.f;
+            pdf_set_annot_rect(ctx, annot, {x, y, x + 22.f, y + 22.f});
+            pdf_set_annot_icon_name(ctx, annot, names[i]);
+            pdf_set_annot_color(ctx, annot, 3, red);
+            if (i == 0) {
+                pdf_set_annot_opacity(ctx, annot, 0.5f);
+            }
+            pdf_update_annot(ctx, annot);
+            pdf_obj* ap = pdf_dict_getp(ctx, pdf_annot_obj(ctx, annot), "AP/N");
+            fz_buffer* contents = ap ? pdf_load_stream(ctx, ap) : nullptr;
+            const char* text = contents ? (const char*)fz_string_from_buffer(ctx, contents) : "";
+            bool hasPath = text && (strstr(text, " m") || strstr(text, "\nm"));
+            // "15.3" is the old plate corner radius. Match it as its own number:
+            // flattened arcs contain values such as 15.38, which are not that plate.
+            bool oldPlate = text && (strstr(text, "15.3 ") || strstr(text, "15.3\n") || strstr(text, " re"));
+            bool colored = text && (strstr(text, "1 0 0 RG") || strstr(text, "1 0 0 rg"));
+            bool painted = false;
+            if (text && str::Eq(names[i], "Insert")) {
+                painted = strstr(text, "\nf") || strstr(text, " f");
+            } else if (text) {
+                painted = strstr(text, "\nS") || strstr(text, " S");
+            }
+            const char* stored = pdf_annot_icon_name(ctx, annot);
+            bool iconOk = ap && hasPath && !oldPlate && colored && painted && stored && str::Eq(stored, names[i]) &&
+                          pdf_annot_type(ctx, annot) == PDF_ANNOT_TEXT;
+            if (!iconOk) {
+                fprintf(report, "  path=%d plate=%d color=%d paint=%d name=%s type=%d\n  stream:\n%s\n", hasPath,
+                        oldPlate, colored, painted, stored ? stored : "(null)", (int)pdf_annot_type(ctx, annot),
+                        text ? text : "");
+            }
+            check(iconOk, names[i]);
+            if (i == 0 && ap) {
+                pdf_obj* res = pdf_dict_get(ctx, ap, PDF_NAME(Resources));
+                pdf_obj* ca = pdf_dict_getp(ctx, res, "ExtGState/H/CA");
+                check(ca && fabsf(pdf_to_real(ctx, ca) - 0.5f) < 0.01f, "Comment opacity once");
+            }
+            fz_pixmap* pix = pdf_new_pixmap_from_annot(ctx, annot, fz_scale(4, 4), fz_device_rgb(ctx), nullptr, 1);
+            bool clearCorner = false;
+            bool hasInk = false;
+            if (pix && pix->n == 4 && pix->w > 2 && pix->h > 2) {
+                u8* corner = pix->samples;
+                clearCorner = corner[3] == 0;
+                for (int p = 0; p < pix->w * pix->h; p++) {
+                    if (pix->samples[p * 4 + 3] > 0) {
+                        hasInk = true;
+                        break;
+                    }
+                }
+            }
+            char label[64];
+            snprintf(label, sizeof(label), "%s transparent", names[i]);
+            check(clearCorner && hasInk, label);
+            fz_drop_pixmap(ctx, pix);
+            fz_drop_buffer(ctx, contents);
+        }
+        pdf_annot* caret = pdf_create_annot(ctx, page, PDF_ANNOT_CARET);
+        pdf_set_annot_rect(ctx, caret, {200, 20, 222, 42});
+        pdf_set_annot_color(ctx, caret, 3, red);
+        pdf_update_annot(ctx, caret);
+        pdf_obj* caretAp = pdf_dict_getp(ctx, pdf_annot_obj(ctx, caret), "AP/N");
+        fz_buffer* caretBuf = caretAp ? pdf_load_stream(ctx, caretAp) : nullptr;
+        const char* caretText = caretBuf ? (const char*)fz_string_from_buffer(ctx, caretBuf) : "";
+        check(pdf_annot_type(ctx, caret) == PDF_ANNOT_CARET, "caret subtype");
+        bool caretOk = caretText && strstr(caretText, " m") && (strstr(caretText, "\nS") || strstr(caretText, " S")) &&
+                       !strstr(caretText, "15.3 ") && !strstr(caretText, "15.3\n") && !strstr(caretText, " re");
+        if (!caretOk) {
+            fprintf(report, "  caret stream:\n%s\n", caretText ? caretText : "");
+        }
+        check(caretOk, "caret appearance");
+        fz_drop_buffer(ctx, caretBuf);
+        char pngPath[1024];
+        snprintf(pngPath, sizeof(pngPath), "%s.page.png", reportPath);
+        fz_pixmap* pagePix = fz_new_pixmap_from_page(ctx, (fz_page*)page, fz_scale(4, 4), fz_device_rgb(ctx), 0);
+        fz_save_pixmap_as_png(ctx, pagePix, pngPath);
+        fz_drop_pixmap(ctx, pagePix);
+    }
+    fz_always(ctx) {
+        pdf_drop_page(ctx, page);
+        pdf_drop_obj(ctx, pageObj);
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        check(false, "exception");
+    }
+    fz_drop_context_windows(ctx);
+    fprintf(report, "SUMMARY %s\n", ok ? "PASS" : "FAIL");
+    fclose(report);
+    return ok;
+}
+
 void TestRenderPage(const Flags& i) {
+    if (const char* reportPath = getenv("SUMATRA_TEST_TEXT_ICONS")) {
+        bool ok = TestTextNoteIconAppearances(reportPath);
+        ExitProcess(ok ? 0 : 1);
+    }
+    if (const char* reportPath = getenv("SUMATRA_TEST_WINDOW_COMPARE")) {
+        FILE* report = fopen(reportPath, "w");
+        if (!report) {
+            ExitProcess(1);
+        }
+        bool ok = WindowCompareRunTests(report);
+        fclose(report);
+        ExitProcess(ok ? 0 : 1);
+    }
     if (const char* reportPath = getenv("SUMATRA_TEST_TXT_STRUCTURE")) {
         FILE* report = fopen(reportPath, "w");
         if (!report) {

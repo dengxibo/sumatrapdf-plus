@@ -509,7 +509,7 @@ struct AnnotSidebarList : ListBox {
         }
         if (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) pressedAction = -1;
         if (msg == WM_KEYDOWN && wp == VK_DELETE) {
-            if (SelectionCount() == 1) DeleteItem(GetCurrentSelection());
+            if (SelectionCount() > 0) DeleteItem(GetCurrentSelection());
             return 0;
         }
         if (msg == WM_NCDESTROY) RemovePropW(hwnd, kWindowProp);

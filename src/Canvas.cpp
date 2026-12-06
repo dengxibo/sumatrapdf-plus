@@ -42,6 +42,7 @@
 #include "SumatraConfig.h"
 #include "WindowTab.h"
 #include "SumatraPDF.h"
+#include "WindowCompare.h"
 #include "EditAnnotations.h"
 #include "EbookAnnotations.h"
 #include "EditEbookAnnotations.h"
@@ -621,6 +622,9 @@ static void OnVScroll(MainWindow* win, WPARAM wp) {
         if (targetPage != ctrl->CurrentPageNo()) {
             ctrl->GoToPage(targetPage, true);
         }
+        if (DisplayModel* fixed = win->AsFixed()) {
+            WindowCompareNoteUserScroll(fixed);
+        }
         return;
     }
 
@@ -676,11 +680,14 @@ static void OnVScroll(MainWindow* win, WPARAM wp) {
         } else {
             win->AsFixed()->ScrollYTo(si.nPos);
             ReadAloudUserTookTheView(win);
+            WindowCompareNoteUserScroll(win->AsFixed());
         }
     } else if (msg == SB_LINEUP || msg == SB_PAGEUP || msg == SB_HALF_PAGEUP || msg == SB_TOP) {
         TurnPageAtScrollEdge(win, true);
+        WindowCompareNoteUserScroll(win->AsFixed());
     } else if (msg == SB_LINEDOWN || msg == SB_PAGEDOWN || msg == SB_HALF_PAGEDOWN || msg == SB_BOTTOM) {
         TurnPageAtScrollEdge(win, false);
+        WindowCompareNoteUserScroll(win->AsFixed());
     }
 }
 
@@ -1019,9 +1026,22 @@ static bool StopDraggingEbookAnnotation(MainWindow* win, int x, int y, bool abor
     }
     Point topLeft{x + win->annotationBeingMovedOffset.x, y + win->annotationBeingMovedOffset.y};
     if (dm->GetPageNoByPoint(topLeft) == pageNo) {
-        RectF moved = dm->CvtFromScreen(Rect(topLeft.x, topLeft.y, 1, 1), pageNo);
-        moved.dx = bounds.dx;
-        moved.dy = bounds.dy;
+        // The preview is an integer shift of the original screen rect. Replacing
+        // the origin with the absolute inverse of that pixel leaves the icon a
+        // few pixels above the preview. Add the page delta of the same two
+        // points, then correct any remaining pixel so the next paint matches.
+        PointF from = dm->CvtFromScreen(win->annotMoveGrab, pageNo);
+        PointF to = dm->CvtFromScreen(topLeft, pageNo);
+        RectF moved = bounds;
+        moved.x += to.x - from.x;
+        moved.y += to.y - from.y;
+        Rect landed = dm->CvtToScreen(pageNo, moved);
+        if (landed.x != topLeft.x || landed.y != topLeft.y) {
+            PointF landedPage = dm->CvtFromScreen(landed.TL(), pageNo);
+            PointF wantPage = dm->CvtFromScreen(topLeft, pageNo);
+            moved.x += wantPage.x - landedPage.x;
+            moved.y += wantPage.y - landedPage.y;
+        }
         EbookAnnotationSetPageBounds(tab, dm, annotation, pageNo, moved, true);
         RefreshAnnotationOverlay(win);
     } else {
@@ -1948,7 +1968,10 @@ static void MarkFrameBand(u8* mask, int sw, int sh, int x, int y, int dx, int dy
 // grabInset is how far the bitmap extends past the annotation rect.
 // Pixels the annotation or the selection frame cover are replaced with a
 // render of the page without that annotation. Neighbor-fill smears the glyphs.
-static HBITMAP ComposeAnnotDragBackground(HBITMAP screen, HBITMAP annot, HBITMAP clean, int grabInset) {
+// coverAnnotRect also replaces the whole icon box. A stroked mark has no opaque
+// plate, so a mask of only the stroke leaves the original mark in place.
+static HBITMAP ComposeAnnotDragBackground(HBITMAP screen, HBITMAP annot, HBITMAP clean, int grabInset,
+                                          bool coverAnnotRect) {
     u8* sb = nullptr;
     u8* ab = nullptr;
     u8* cb = nullptr;
@@ -1981,7 +2004,7 @@ static HBITMAP ComposeAnnotDragBackground(HBITMAP screen, HBITMAP annot, HBITMAP
             if (ax >= 0 && ay >= 0 && ax < aw && ay < ah) {
                 alpha = ab[(ptrdiff_t)ay * as_ + ax * 4 + 3];
             }
-            if (alpha >= 12) {
+            if (alpha > 0) {
                 hit[(ptrdiff_t)y * sw + x] = 1;
             }
         }
@@ -2010,6 +2033,29 @@ static HBITMAP ComposeAnnotDragBackground(HBITMAP screen, HBITMAP annot, HBITMAP
         int frameH = sh - 2 * grabInset + 2 * kAnnotFrameOutset;
         // Pen is 2px and handles are 6px, centered on the frame line.
         MarkFrameBand(wide, sw, sh, frameX, frameY, frameW, frameH, 4);
+        if (coverAnnotRect) {
+            int x0 = grabInset - 3;
+            int y0 = grabInset - 3;
+            int x1 = sw - grabInset + 3;
+            int y1 = sh - grabInset + 3;
+            if (x0 < 0) {
+                x0 = 0;
+            }
+            if (y0 < 0) {
+                y0 = 0;
+            }
+            if (x1 > sw) {
+                x1 = sw;
+            }
+            if (y1 > sh) {
+                y1 = sh;
+            }
+            for (int py = y0; py < y1; py++) {
+                for (int px = x0; px < x1; px++) {
+                    wide[(ptrdiff_t)py * sw + px] = 1;
+                }
+            }
+        }
     }
     u8* dst = (u8*)bits;
     for (int y = 0; y < sh; y++) {
@@ -2171,7 +2217,8 @@ static void BeginAnnotResizePreview(MainWindow* win, Annotation* annot) {
             }
         }
     }
-    HBITMAP bg = clean ? ComposeAnnotDragBackground(shot, shape, clean, 10) : nullptr;
+    bool coverIcon = annot->type == AnnotationType::Text || annot->type == AnnotationType::Caret;
+    HBITMAP bg = clean ? ComposeAnnotDragBackground(shot, shape, clean, 10, coverIcon) : nullptr;
     DeleteObject(shot);
     if (clean) {
         DeleteObject(clean);
@@ -2411,7 +2458,8 @@ static bool PlaceIconScreenRect(DisplayModel* dm, Point cursor, AnnotationType t
     if (!dm->ValidPageNo(pageNo)) {
         return false;
     }
-    SizeF page = type == AnnotationType::Stamp ? GetDefaultStampSize() : SizeF{22.f, 22.f};
+    SizeF page =
+        type == AnnotationType::Stamp ? GetDefaultStampSize() : SizeF{kAnnotTextIconSidePt, kAnnotTextIconSidePt};
     PointF center = dm->CvtFromScreen(cursor, pageNo);
     Point sa = dm->CvtToScreen(pageNo, PointF{center.x - page.dx / 2.f, center.y - page.dy / 2.f});
     Point sb = dm->CvtToScreen(pageNo, PointF{center.x + page.dx / 2.f, center.y + page.dy / 2.f});
@@ -5024,6 +5072,19 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
 
     bool hScroll = (LOWORD(wp) & MK_SHIFT) || IsShiftPressed();
     bool vScroll = !hScroll;
+    // Zoom returned above. Vertical wheel movement, including the later page flips,
+    // notes the position after this function returns.
+    struct NoteCompareWheel {
+        DisplayModel* dm = nullptr;
+        bool vertical = false;
+        ~NoteCompareWheel() {
+            if (vertical && dm) {
+                WindowCompareNoteUserScroll(dm);
+            }
+        }
+    } noteCompare;
+    noteCompare.dm = dm;
+    noteCompare.vertical = vScroll && dm;
     int deltaPerLine = vScroll && wheelLines ? WHEEL_DELTA : gDeltaPerLine;
     int lineMultiplier = vScroll && wheelLines ? wheelLines : 1;
     bool isCont = IsContinuous(win->ctrl->GetDisplayMode());
@@ -5964,6 +6025,8 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
                 KillTimer(hwnd, kSmoothScrollTimerID);
                 if (readAloudScroll) {
                     win->readAloudScrollFromCode = false;
+                } else {
+                    WindowCompareNoteUserScroll(dm);
                 }
             } else {
                 // logf("Smooth scrolling from %d to %d (delta %d)\n", current, target, delta);
@@ -5978,10 +6041,14 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
                     // target is out of reach (clamped scroll range, relayout); stop instead of spinning
                     KillTimer(hwnd, kSmoothScrollTimerID);
                     win->readAloudScrollFromCode = false;
+                    if (!readAloudScroll) {
+                        WindowCompareNoteUserScroll(dm);
+                    }
                     break;
                 }
                 if (!readAloudScroll) {
                     ReadAloudOnUserViewChanged(win);
+                    WindowCompareNoteUserScroll(dm);
                 }
             }
             break;

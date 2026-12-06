@@ -47,6 +47,7 @@ static const bool kWordLookupResumeReadAloud = true;
 
 static bool IsChineseLookupWord(const char* word);
 static bool IsEnglishLookupWord(const char* word);
+static const char* LookupHeadwordTitleTemp(const char* title);
 
 #include "DarkModeSubclass.h"
 
@@ -284,6 +285,8 @@ static bool LookupSelectedFaceIs(HFONT font, const WCHAR* face, const WCHAR* alt
 }
 
 static HFONT CreateChineseHeadwordFont(HFONT sizeSource) {
+    // Bold serif at 126% crowded the strokes. A little larger keeps the cut readable.
+    constexpr int pct = 140;
     struct Face {
         const WCHAR* request;
         const WCHAR* alt;
@@ -293,7 +296,7 @@ static HFONT CreateChineseHeadwordFont(HFONT sizeSource) {
         {L"Microsoft YaHei UI", nullptr}, {L"Microsoft YaHei", L"微软雅黑"},
     };
     for (const Face& face : faces) {
-        HFONT font = CreateScaledFontFrom(sizeSource, 126, FW_BOLD, face.request);
+        HFONT font = CreateScaledFontFrom(sizeSource, pct, FW_BOLD, face.request);
         if (font && LookupSelectedFaceIs(font, face.request, face.alt)) {
             return font;
         }
@@ -301,7 +304,7 @@ static HFONT CreateChineseHeadwordFont(HFONT sizeSource) {
             DeleteObject(font);
         }
     }
-    return CreateScaledFontFrom(sizeSource, 126);
+    return CreateScaledFontFrom(sizeSource, pct);
 }
 
 static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
@@ -1575,6 +1578,170 @@ static int DrawLookupText(HDC hdc, HFONT font, const char* txt, RECT* r, COLORRE
     return RectDy(calc);
 }
 
+static u32 LookupUtf16Cp(const WCHAR* s, int i, int n, int* nChars) {
+    u32 c = s[i];
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n) {
+        u32 c2 = s[i + 1];
+        if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+            *nChars = 2;
+            return 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
+        }
+    }
+    *nChars = 1;
+    return c;
+}
+
+// Windows draws a missing plane-2/3 character with SimSun-ExtB at an unscaled size,
+// so a variant such as 𡚁 looks much larger than the headword. Selecting that face
+// at the title font's height matches the headword ink.
+static const WCHAR* LookupPlaneFallbackFace(u32 cp) {
+    if (cp >= 0x20000 && cp <= 0x2FFFF) {
+        return L"SimSun-ExtB";
+    }
+    if (cp >= 0x30000 && cp <= 0x3FFFF) {
+        return L"SimSun-ExtG";
+    }
+    return nullptr;
+}
+
+static HFONT CreateLookupPlaneFont(HFONT titleFont, const WCHAR* face) {
+    if (!titleFont || !face) {
+        return nullptr;
+    }
+    LOGFONTW lf{};
+    if (!GetObjectW(titleFont, sizeof(lf), &lf)) {
+        return nullptr;
+    }
+    lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfWeight = FW_NORMAL;
+    lf.lfItalic = FALSE;
+    lf.lfUnderline = FALSE;
+    lf.lfStrikeOut = FALSE;
+    HFONT font = CreateFontIndirectW(&lf);
+    if (!font) {
+        return nullptr;
+    }
+    if (!LookupSelectedFaceIs(font, face, nullptr)) {
+        DeleteObject(font);
+        return nullptr;
+    }
+    return font;
+}
+
+// advanceDx is the width the speaker icon should sit after.
+static int DrawLookupTitleText(HDC hdc, HFONT titleFont, const char* txt, RECT* r, COLORREF col, int* advanceDx) {
+    if (advanceDx) {
+        *advanceDx = 0;
+    }
+    if (str::IsEmpty(txt) || !r) {
+        return 0;
+    }
+    TempWStr w = ToWStrTemp(txt);
+    int n = (int)str::Len(w);
+    bool plane = false;
+    for (int i = 0; i < n;) {
+        int step = 1;
+        u32 cp = LookupUtf16Cp(w, i, n, &step);
+        if (LookupPlaneFallbackFace(cp)) {
+            plane = true;
+        }
+        i += step;
+    }
+    if (!plane) {
+        int dy = DrawLookupText(hdc, titleFont, txt, r, col, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        HFONT old = (HFONT)SelectObject(hdc, titleFont ? titleFont : GetAppFont());
+        SIZE sz{};
+        GetTextExtentPoint32W(hdc, w, n, &sz);
+        SelectObject(hdc, old);
+        if (advanceDx) {
+            *advanceDx = (int)sz.cx;
+        }
+        return dy;
+    }
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, col);
+    HFONT extB = nullptr;
+    HFONT extG = nullptr;
+    bool triedB = false;
+    bool triedG = false;
+    auto faceFont = [&](u32 cp) -> HFONT {
+        const WCHAR* face = LookupPlaneFallbackFace(cp);
+        if (!face) {
+            return titleFont;
+        }
+        HFONT* slot = cp >= 0x30000 ? &extG : &extB;
+        bool* tried = cp >= 0x30000 ? &triedG : &triedB;
+        if (!*tried) {
+            *tried = true;
+            *slot = CreateLookupPlaneFont(titleFont, face);
+        }
+        return *slot ? *slot : titleFont;
+    };
+
+    HFONT old = (HFONT)SelectObject(hdc, titleFont ? titleFont : GetAppFont());
+    TEXTMETRICW titleTm{};
+    GetTextMetricsW(hdc, &titleTm);
+    int rectDy = r->bottom - r->top;
+    int boxTop = r->top;
+    if (rectDy > titleTm.tmHeight) {
+        boxTop += (rectDy - titleTm.tmHeight) / 2;
+    }
+    int baseline = boxTop + titleTm.tmAscent;
+    SIZE ell{};
+    GetTextExtentPoint32W(hdc, L"\x2026", 1, &ell);
+
+    int x = r->left;
+    int right = r->right;
+    int i = 0;
+    while (i < n && x < right) {
+        int step = 1;
+        u32 cp = LookupUtf16Cp(w, i, n, &step);
+        HFONT runFont = faceFont(cp);
+        int runStart = i;
+        int runLen = step;
+        i += step;
+        while (i < n) {
+            int step2 = 1;
+            u32 cp2 = LookupUtf16Cp(w, i, n, &step2);
+            if (faceFont(cp2) != runFont) {
+                break;
+            }
+            runLen += step2;
+            i += step2;
+        }
+        SelectObject(hdc, runFont);
+        SIZE sz{};
+        GetTextExtentPoint32W(hdc, w + runStart, runLen, &sz);
+        if (x + (int)sz.cx > right) {
+            SelectObject(hdc, titleFont ? titleFont : GetAppFont());
+            if (x + (int)ell.cx <= right) {
+                TEXTMETRICW tm{};
+                GetTextMetricsW(hdc, &tm);
+                ExtTextOutW(hdc, x, baseline - tm.tmAscent, ETO_CLIPPED, r, L"\x2026", 1, nullptr);
+                x += (int)ell.cx;
+            }
+            break;
+        }
+        TEXTMETRICW tm{};
+        GetTextMetricsW(hdc, &tm);
+        ExtTextOutW(hdc, x, baseline - tm.tmAscent, ETO_CLIPPED, r, w + runStart, runLen, nullptr);
+        x += (int)sz.cx;
+    }
+    SelectObject(hdc, old);
+    if (extB) {
+        DeleteObject(extB);
+    }
+    if (extG) {
+        DeleteObject(extG);
+    }
+    if (advanceDx) {
+        *advanceDx = x - r->left;
+    }
+    return titleTm.tmHeight + titleTm.tmExternalLeading;
+}
+
 static bool HasCircledSenseNumber(const char* value) {
     if ((u8)*value < 0x80) return false;
     WCHAR ch = ToWStrTemp(value)[0];
@@ -2126,7 +2293,7 @@ static int CalcLookupTitleRowDy(HWND hwnd, HDC hdc, WordLookupWnd* wnd, HFONT ti
     int contentDx = LookupPx(hwnd, kPopupDx) - 2 * pad;
     int iconSz = LookupPx(hwnd, 22);
     bool showSpeaker = LookupShowsSpeaker(wnd, sense);
-    const char* title = (sense && sense->headword) ? sense->headword : wnd->queryWord;
+    const char* title = LookupHeadwordTitleTemp((sense && sense->headword) ? sense->headword : wnd->queryWord);
     int titleMaxDx = contentDx - LookupPx(hwnd, kCloseBtnSz + 14);
     if (showSpeaker) {
         titleMaxDx -= iconSz + LookupPx(hwnd, kLookupSpeakerGap + 2);
@@ -2466,16 +2633,10 @@ void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
     int titleRowDy = showSpeaker ? std::max(titleLineDy, iconSz) : titleLineDy;
     int titleRight = showSpeaker ? topRight - iconSz - LookupPx(hwnd, kLookupSpeakerGap + 2) : topRight;
     RECT titleR{x, y, titleRight, y + titleRowDy};
-    int titleDy =
-        DrawLookupText(dc, titleFont, title, &titleR, LookupPopupText(), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    SIZE titleSz{};
-    HFONT oldTitleFont = (HFONT)SelectObject(dc, titleFont ? titleFont : font);
-    const char* titleForMeasure = title ? title : "";
-    TempWStr titleForMeasureW = ToWStrTemp(titleForMeasure);
-    GetTextExtentPoint32W(dc, titleForMeasureW, str::Len(titleForMeasureW), &titleSz);
-    SelectObject(dc, oldTitleFont);
+    int titleAdvance = 0;
+    int titleDy = DrawLookupTitleText(dc, titleFont, title, &titleR, LookupPopupText(), &titleAdvance);
     int maxTitleDx = (int)(titleR.right - titleR.left);
-    int titleDx = (int)titleR.left + std::min((int)titleSz.cx, maxTitleDx);
+    int titleDx = (int)titleR.left + std::min(titleAdvance, maxTitleDx);
     if (showSpeaker) {
         int speakerX = titleDx + LookupPx(hwnd, kLookupSpeakerGap);
         int maxSpeakerX = topRight - iconSz - LookupPx(hwnd, 2);

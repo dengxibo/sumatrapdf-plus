@@ -23,6 +23,10 @@ extern bool gRedrawLog;
 extern bool gOcrAutoBench;
 bool RunEpubFontPositionRegression(const char* path);
 void NotifyEbookFontViewportPainted(MainWindow* win, bool rendered, bool failed = false);
+// A finished font reload can stay on the old frame until some other layout
+// (for example dragging the TOC splitter) relayouts the canvas. Call this
+// after the new pages are ready, and after a viewport change.
+void PresentEbookFontReloadAfterLayout(MainWindow* win);
 // automation hook: when set (env SUMATRA_COPY_BENCH=<path>), copy the
 // select-all text via the merged-copy path into this file and exit
 extern char* gCopyBenchOutPath;
@@ -245,7 +249,7 @@ void ToggleFullScreen(MainWindow* win, bool presentation = false);
 void RelayoutWindow(MainWindow* win);
 void SyncMenuBarForTabsInTitlebar(MainWindow* win);
 void SyncMainWindowForNoTabsInTitlebar(MainWindow* win);
-void DuplicateTabInNewWindow(WindowTab* tab);
+MainWindow* DuplicateTabInNewWindow(WindowTab* tab, bool showWin = true);
 void CopyFilePath(WindowTab*);
 bool SwitchCurrentTabToSavedFile(MainWindow* win, const char* destPath, const char* replaceFromTemp = nullptr);
 
@@ -315,6 +319,8 @@ void SetUserOpenActivateExisting(LoadArgs& args);
 MainWindow* LoadDocument(LoadArgs* args);
 MainWindow* LoadDocumentFinish(LoadArgs* args);
 void StartLoadDocument(LoadArgs* args);
+// Owned path from the standard Open dialog. Null when the user cancels or disk access is blocked.
+char* PickCompareDocumentPath(HWND owner);
 MainWindow* CreateAndShowMainWindow(SessionData* data = nullptr, bool showWin = true);
 // A drag can finalize its grab-point geometry before the first visible paint.
 void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPaint = nullptr);

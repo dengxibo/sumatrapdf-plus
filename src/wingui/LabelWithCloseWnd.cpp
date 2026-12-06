@@ -547,17 +547,6 @@ void LabelWithCloseWnd::Layout() {
     int rbDx = plainRight ? DpiScale(hwnd, kHeaderActionDx) : viewDx;
     int rbDy = plainRight ? DpiScale(hwnd, kHeaderActionDy) : viewDy;
     int rbGap = plainRight ? DpiScale(hwnd, kHeaderActionGapDx) : viewGap;
-    if (nRightButtons >= 3 && nViewButtons > 0) {
-        int available = dx - btnDx - closeGapDx - 2 * padXScaled;
-        int span = nViewButtons * (viewDx + viewGap) + nRightButtons * rbDx + (nRightButtons - 1) * rbGap;
-        if (span > available) {
-            viewGap = rbGap = DpiScale(hwnd, 1);
-            int count = nViewButtons + nRightButtons;
-            int width = std::max(1, (available - count * viewGap) / count);
-            viewDx = std::min(viewDx, width);
-            rbDx = std::min(rbDx, width);
-        }
-    }
     int rightY = 0;
     if (dy > rbDy) {
         rightY = (dy - rbDy) / 2;
@@ -600,34 +589,46 @@ void LabelWithCloseWnd::Layout() {
         int gapDx = DpiScale(hwnd, kHeaderActionGapDx);
         int actionY = (dy - actionDy) / 2;
         // Outwards from the close mark: calibrate, locate, collapse, expand.
-        int nActions = thirdAction.IsValid() ? 3 : 2;
-        bool showLocate = false;
-        if (locateAction.IsValid()) {
-            // Locate takes one more slot. Leave it out when the outermost slot
-            // would run off the header or into the view buttons.
-            int span = (nActions + 1) * actionDx + nActions * gapDx;
-            int lx = isRtl ? anchorRight + closeGapDx + span - actionDx : anchorX - closeGapDx - span;
-            showLocate = lx >= padXScaled && lx + actionDx <= dx - padXScaled;
-            for (int i = 0; i < nViewButtons; i++) {
-                const Rect& v = viewBtnPos[i];
-                if (lx < v.x + v.dx + viewGap && v.x < lx + actionDx + viewGap) {
-                    showLocate = false;
-                }
-            }
-        }
+        // Each one stops at the view icons. A narrower column hides the ones
+        // that no longer fit instead of sliding them on top of those icons.
         int ax = isRtl ? anchorRight + closeGapDx : anchorX - closeGapDx - actionDx;
         int stepDx = isRtl ? actionDx + gapDx : -(actionDx + gapDx);
+        auto fitsBesideViews = [&](int lx) {
+            if (lx < padXScaled || lx + actionDx > dx - padXScaled) {
+                return false;
+            }
+            for (int i = 0; i < nViewButtons; i++) {
+                const Rect& v = viewBtnPos[i];
+                if (v.dx <= 0) {
+                    continue;
+                }
+                if (lx < v.x + v.dx + viewGap && v.x < lx + actionDx + viewGap) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        auto placeAction = [&](Rect& pos) {
+            if (!fitsBesideViews(ax)) {
+                return false;
+            }
+            pos = Rect(ax, actionY, actionDx, actionDy);
+            ax += stepDx;
+            return true;
+        };
+        bool room = true;
         if (thirdAction.IsValid()) {
-            thirdActionPos = Rect(ax, actionY, actionDx, actionDy);
-            ax += stepDx;
+            room = placeAction(thirdActionPos);
         }
-        if (showLocate) {
-            locateActionPos = Rect(ax, actionY, actionDx, actionDy);
-            ax += stepDx;
+        if (room && locateAction.IsValid()) {
+            room = placeAction(locateActionPos);
         }
-        secondActionPos = Rect(ax, actionY, actionDx, actionDy);
-        ax += stepDx;
-        firstActionPos = Rect(ax, actionY, actionDx, actionDy);
+        if (room) {
+            room = placeAction(secondActionPos);
+        }
+        if (room) {
+            placeAction(firstActionPos);
+        }
         if (actionsTooltip) {
             actionsTooltip->Update(firstActionTooltipId, HeaderActionTooltipTemp(firstActionTooltip), firstActionPos,
                                    false);
@@ -730,6 +731,47 @@ HWND LabelWithCloseWnd::Create(const LabelWithCloseWnd::CreateArgs& args) {
     SetColors(txtCol, bgCol);
 #endif
     return hwnd;
+}
+
+int LabelWithCloseWnd::ButtonRowMinDx() const {
+    if (!hwnd) {
+        return 0;
+    }
+    int viewDx = DpiScale(hwnd, kViewBtnDx);
+    int viewGap = DpiScale(hwnd, kViewBtnGapDx);
+    int closeDx = DpiScale(hwnd, kCloseBtnDx);
+    int closeGap = DpiScale(hwnd, kHeaderCloseGapDx);
+    int pad = DpiScale(hwnd, padX);
+    bool plainRight = nRightButtons > 0 && !rightBtns[0].chromeWell;
+    int rbDx = plainRight ? DpiScale(hwnd, kHeaderActionDx) : viewDx;
+    int rbGap = plainRight ? DpiScale(hwnd, kHeaderActionGapDx) : viewGap;
+    int left = pad;
+    if (nViewButtons > 0) {
+        left += nViewButtons * viewDx + (nViewButtons - 1) * viewGap;
+    }
+    int right = pad + closeDx;
+    bool headerActions = nRightButtons == 0 && headerActionsVisible && firstAction.IsValid() && secondAction.IsValid();
+    if (nRightButtons > 0) {
+        right += closeGap + nRightButtons * rbDx + (nRightButtons - 1) * rbGap;
+    } else if (headerActions) {
+        int actionDx = DpiScale(hwnd, kHeaderActionDx);
+        int actionGap = DpiScale(hwnd, kHeaderActionGapDx);
+        int nActions = 2;
+        if (thirdAction.IsValid()) {
+            nActions++;
+        }
+        if (locateAction.IsValid()) {
+            nActions++;
+        }
+        right += closeGap + nActions * actionDx + (nActions - 1) * actionGap;
+    }
+    int between = 0;
+    if (nViewButtons > 0 && nRightButtons > 0) {
+        between = std::max(viewGap, rbGap);
+    } else if (nViewButtons > 0 && headerActions) {
+        between = viewGap;
+    }
+    return left + between + right;
 }
 
 Size LabelWithCloseWnd::GetIdealSize() {

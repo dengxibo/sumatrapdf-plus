@@ -173,6 +173,8 @@ typedef struct {
     char run_default_latin[128];
     /* Printable width (page − margins) for fitting condensed 红头 on one line. */
     float page_content_pt;
+    /* docGrid charSpace, in pt added to each character advance (公文 often ~-0.2pt). */
+    float grid_track_pt;
     /* Current section paper (pt). A later sectPr may switch to landscape. */
     float sect_pw, sect_ph, sect_mt, sect_mr, sect_mb, sect_ml;
     float next_pw, next_ph, next_mt, next_mr, next_mb, next_ml;
@@ -1028,6 +1030,32 @@ static void word_load_page_box(fz_context* ctx, fz_archive* arch, const char* do
         /* Keep defaults — margins are best-effort for wrap fidelity. */
         fz_ignore_error(ctx);
     }
+}
+
+/* Word stores docGrid/@w:charSpace as (extraTwips * 4096 / 20). 公文 "每行28字"
+ * is about -849, i.e. -0.21pt per character, so a 16pt glyph advances ~15.8pt. */
+static float word_doc_grid_track_pt(fz_context* ctx, fz_archive* arch, const char* doc_file) {
+    fz_xml* xml = NULL;
+    fz_xml* n;
+    const char* v;
+    float track = 0;
+
+    if (!arch || !doc_file || !doc_file[0]) return 0;
+    fz_var(xml);
+    fz_try(ctx) {
+        xml = try_parse_xml_archive_entry(ctx, arch, doc_file, 0);
+        n = xml ? fz_xml_find_dfs(xml, "docGrid", NULL, NULL) : NULL;
+        v = n ? fz_xml_att_alt(n, "w:charSpace", "charSpace") : NULL;
+        if (v && v[0]) track = fz_strtof(v, NULL) / 4096.0f;
+    }
+    fz_always(ctx) {
+        fz_drop_xml(ctx, xml);
+    }
+    fz_catch(ctx) {
+        fz_ignore_error(ctx);
+    }
+    if (track > 2.0f || track < -2.0f) return 0;
+    return track;
 }
 
 /* Language placeholders Word writes when the real face comes from the theme. */
@@ -3549,6 +3577,8 @@ static int word_date_follows_soon(fz_xml* p) {
         if (word_plain_looks_like_date_line(plain)) return !(previous_right_aligned && right_aligned);
         previous_right_aligned = right_aligned;
         s = word_skip_leading_space(plain);
+        /* A blank before 附件 is the gap under the body, not space inside the 落款. */
+        if (word_utf8_eq(s, "附件")) return 0;
         if (word_plain_glyph_count(s) > 36) return 0;
         seen++;
     }
@@ -3874,7 +3904,11 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
         word_ppr_spacing(fz_xml_find_down(p, "pPr"), &before_pt, &after_pt, &line_mult, &line_pt);
         if (line_pt < 0.5f) {
             float pt = info->doc_body_font_pt > 0.5f ? info->doc_body_font_pt : 16.0f;
-            if (line_mult > 0.05f)
+            /* Body CSS uses line-height 1.55. A Word "single" blank line should match that,
+             * otherwise the gap under 特此说明 looks like it is missing. */
+            if (line_mult > 0.95f && line_mult < 1.05f)
+                line_pt = pt * 1.55f;
+            else if (line_mult > 0.05f)
                 line_pt = pt * line_mult;
             else
                 line_pt = pt * 1.5f;
@@ -3976,6 +4010,35 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
                 word_copy_font_name(info->run_default_latin, (int)sizeof info->run_default_latin, slat);
         }
         info->run_default_font_pt = para_pt;
+    }
+
+    /* leftChars / hangingChars / rightChars are hundredths of a character.
+     * Word omits the twip value when the author only set the character indent
+     * (附件2's "2." is leftChars=500, aligned under "1."). */
+    if (ppr && info && !info->in_table) {
+        fz_xml* ind = fz_xml_find_down(ppr, "ind");
+        float em = info->run_default_font_pt > 0.5f ? info->run_default_font_pt : info->doc_body_font_pt;
+        float unit;
+        if (em < 0.5f) em = 16.0f;
+        unit = em + info->grid_track_pt;
+        if (unit < 1.0f) unit = em;
+        if (ind && left_pt < 0.01f && !fz_xml_att_alt(ind, "w:left", "left") &&
+            !fz_xml_att_alt(ind, "w:start", "start")) {
+            const char* lc = fz_xml_att_alt(ind, "w:leftChars", "leftChars");
+            int n = lc ? fz_atoi(lc) : 0;
+            if (n > 0) left_pt = (n / 100.0f) * unit;
+        }
+        if (ind && hanging_pt < 0.01f && !fz_xml_att_alt(ind, "w:hanging", "hanging")) {
+            const char* hc = fz_xml_att_alt(ind, "w:hangingChars", "hangingChars");
+            int n = hc ? fz_atoi(hc) : 0;
+            if (n > 0) hanging_pt = (n / 100.0f) * unit;
+        }
+        if (ind && fz_abs(right_pt) < 0.01f && !fz_xml_att_alt(ind, "w:right", "right") &&
+            !fz_xml_att_alt(ind, "w:end", "end")) {
+            const char* rc = fz_xml_att_alt(ind, "w:rightChars", "rightChars");
+            int n = rc ? fz_atoi(rc) : 0;
+            if (n) right_pt = (n / 100.0f) * unit;
+        }
     }
 
     bm_name = paragraph_bookmark_name(info, p);
@@ -4346,6 +4409,36 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             indent_pt = 0;
             align = "center";
             info->centered_signoff_date = date;
+        }
+    }
+    /* adjustRightInd + a character grid: a line that overflows by less than one
+     * glyph stays on that line in Word (附件1's last 料). Only single-line
+     * paragraphs, so a long body paragraph does not pull up its second line. */
+    if (info && !info->in_table && ppr && info->page_content_pt > 40.0f) {
+        fz_xml* adj = fz_xml_find_down(ppr, "adjustRightInd");
+        const char* aval = adj ? fz_xml_att_alt(adj, "w:val", "val") : NULL;
+        int adj_on = adj && !(aval && (!strcmp(aval, "0") || !strcmp(aval, "false") || !strcmp(aval, "off")));
+        if (adj_on) {
+            char fit_plain[512];
+            float em = info->run_default_font_pt > 0.5f ? info->run_default_font_pt : info->doc_body_font_pt;
+            float unit;
+            float width;
+            float start;
+            float avail;
+            if (em < 0.5f) em = 16.0f;
+            unit = em + info->grid_track_pt;
+            if (unit < 1.0f) unit = em;
+            word_paragraph_plain_text(p, fit_plain, (int)sizeof fit_plain);
+            width = word_plain_visual_em(fit_plain) * unit;
+            start = left_pt;
+            if (hanging_pt > 0.01f)
+                start -= hanging_pt;
+            else if (indent_pt > 0.01f)
+                start += indent_pt;
+            else if (indent_em > 0.01f)
+                start += indent_em * unit;
+            avail = info->page_content_pt - start - right_pt;
+            if (width > avail && width < avail + unit * 1.05f) right_pt -= (width - avail + 0.75f);
         }
     }
     style_css[0] = 0;
@@ -6033,6 +6126,7 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
             pos = fz_xml_find_dfs(xml, "Relationship", "Type", schema);
             if (pos) office_doc = fz_xml_att(pos, "Target");
             word_load_page_box(ctx, archive, office_doc, &page_mt, &page_mr, &page_mb, &page_ml, &page_w, &page_h);
+            info.grid_track_pt = word_doc_grid_track_pt(ctx, archive, office_doc);
             info.sect_pw = page_w;
             info.sect_ph = page_h;
             info.sect_mt = page_mt;
@@ -6064,10 +6158,12 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
                 fz_write_printf(
                     ctx, info.out,
                     /* Prefer 公文 faces (宋体/仿宋) over YaHei; runs override via rFonts.
-                     * Body size from styles.xml Normal when present (often 16pt 仿宋公文). */
+                     * Body size from styles.xml Normal when present (often 16pt 仿宋公文).
+                     * grid_track is Word's per-character pitch (0 when the file has no docGrid). */
                     "body{font-family:\"宋体\",\"SimSun\",\"NSimSun\",\"FangSong\",\"FangSong_GB2312\","
-                    "\"Times New Roman\",serif;font-size:%.1fpt;line-height:1.55;margin:0;padding:0;color:#222;}\n",
-                    body_pt);
+                    "\"Times New Roman\",serif;font-size:%.1fpt;line-height:1.55;letter-spacing:%.2fpt;"
+                    "margin:0;padding:0;color:#222;}\n",
+                    body_pt, info.grid_track_pt);
             }
             fz_write_string(ctx, info.out,
                             /* Word already sets run sizes. h1{1.7em} wrapped titles such as

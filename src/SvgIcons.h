@@ -98,6 +98,7 @@ enum class TbIcon {
     SelCover,
     SelAi,
     ThemeSun,
+    SelLookup,
     kMax
 };
 

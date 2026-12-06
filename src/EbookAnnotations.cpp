@@ -133,7 +133,7 @@ static bool IsEbookPointAnnotationType(AnnotationType type) {
 static SizeF GetDefaultEbookPointAnnotationSize(AnnotationType type) {
     switch (type) {
         case AnnotationType::Text:
-            return {22, 22};
+            return {kAnnotTextIconSidePt, kAnnotTextIconSidePt};
         case AnnotationType::FreeText: {
             int w = gGlobalPrefs->annotations.freeTextWidth;
             int h = gGlobalPrefs->annotations.freeTextHeight;
@@ -145,7 +145,7 @@ static SizeF GetDefaultEbookPointAnnotationSize(AnnotationType type) {
         case AnnotationType::Stamp:
             return GetDefaultStampSize();
         case AnnotationType::Caret:
-            return {22, 22};
+            return {kAnnotTextIconSidePt, kAnnotTextIconSidePt};
         case AnnotationType::Line:
         case AnnotationType::Square:
         case AnnotationType::Circle:
@@ -1213,6 +1213,8 @@ static void TakeEbookDrawStyle(EbookAnnotation* annotation) {
 static int FindGlyphAtPagePoint(EngineBase* engine, int pageNo, PointF pagePoint);
 static bool GetAnchorRangeAtGlyph(EbookAnnotations* annotations, EngineBase* engine, int pageNo, int glyph,
                                   int* chapterOut, int* sourceStartOut, int* sourceEndOut);
+static bool GetAnnotationPageRects(EbookAnnotations* annotations, EngineBase* engine, EbookAnnotation* annotation,
+                                   int pageNo, Vec<RectF>& rectsOut);
 
 static EbookAnnotation* CreateAreaCover(WindowTab* tab, DisplayModel* dm, EbookAnnotations* annotations,
                                         COLORREF color) {
@@ -1457,8 +1459,16 @@ EbookAnnotation* EbookAnnotationsCreateAt(WindowTab* tab, DisplayModel* dm, Poin
     annotation->width = defaultSize.dx;
     annotation->height = defaultSize.dy;
     if (coords && glyph < textLen) {
-        annotation->offsetX = pagePoint.x - (float)coords[glyph].x;
-        annotation->offsetY = pagePoint.y - (float)coords[glyph].y;
+        // Paint uses the source-range box (line top), while the hit-test glyph
+        // is a shorter band centered in that line. Offset from the glyph band
+        // and the icon jumps up by that inset when the button is released.
+        RectF anchor((float)coords[glyph].x, (float)coords[glyph].y, (float)coords[glyph].dx, (float)coords[glyph].dy);
+        Vec<RectF> anchorRects;
+        if (GetAnnotationPageRects(annotations, engine, annotation, pageNo, anchorRects) && !anchorRects.empty()) {
+            anchor = anchorRects.at(0);
+        }
+        annotation->offsetX = pagePoint.x - anchor.x;
+        annotation->offsetY = pagePoint.y - anchor.y;
         // Text notes and stamps drop centered on the click, under the icon cursor.
         if (type == AnnotationType::Text || type == AnnotationType::Stamp) {
             annotation->offsetX -= defaultSize.dx / 2.f;
@@ -2757,182 +2767,70 @@ static int GetEbookStampIconIndex(EbookAnnotation* annotation) {
     return idx;
 }
 
-static void PaintEbookTextMarker(WindowTab* tab, HDC hdc, Rect anchor, COLORREF color, const char* icon,
-                                 bool fillPlate) {
+static HBITMAP EbookTextIconBitmap(const char* icon, int size, COLORREF color) {
+    struct Slot {
+        char icon[32]{};
+        int size = 0;
+        COLORREF color = 0;
+        HBITMAP bitmap = nullptr;
+    };
+    static Slot slots[12];
+    static int next = 0;
+    if (!icon || !icon[0] || size < 1) {
+        return nullptr;
+    }
+    for (Slot& slot : slots) {
+        if (slot.bitmap && slot.size == size && slot.color == color && str::Eq(slot.icon, icon)) {
+            return slot.bitmap;
+        }
+    }
+    HBITMAP bitmap = RenderAnnotationTextIconBitmap(icon, size, color);
+    if (!bitmap) {
+        return nullptr;
+    }
+    Slot& slot = slots[next];
+    next = (next + 1) % dimof(slots);
+    if (slot.bitmap) {
+        DeleteObject(slot.bitmap);
+    }
+    int n = 0;
+    for (; icon[n] && n < (int)sizeof(slot.icon) - 1; n++) {
+        slot.icon[n] = icon[n];
+    }
+    slot.icon[n] = 0;
+    slot.size = size;
+    slot.color = color;
+    slot.bitmap = bitmap;
+    return bitmap;
+}
+
+static void PaintEbookTextMarker(WindowTab* tab, HDC hdc, Rect anchor, COLORREF color, const char* icon, bool fillPlate,
+                                 int opacity) {
     int size = std::max(8, std::min(anchor.dx, anchor.dy));
-    Rect marker(anchor.x, anchor.y, size, size);
-    u8 r, g, b;
-    UnpackColor(color, r, g, b);
-    COLORREF glyphColor;
+    COLORREF ink = color;
     if (!fillPlate) {
         COLORREF pageBg;
-        glyphColor = ThemePageRenderColors(pageBg, true);
-    } else {
-        int luma = (30 * (int)r + 59 * (int)g + 11 * (int)b) / 100;
-        glyphColor = luma < 140 ? RGB(255, 255, 255) : RGB(40, 40, 40);
+        ink = ThemePageRenderColors(pageBg, true);
     }
-    u8 gr, gg, gb;
-    UnpackColor(glyphColor, gr, gg, gb);
-    Gdiplus::Graphics graphics(hdc);
-    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    float side = (float)size;
-    float radius = side * 0.2f;
-    Gdiplus::GraphicsPath plate;
-    float x0 = (float)marker.x;
-    float y0 = (float)marker.y;
-    float d = radius * 2.f;
-    plate.AddArc(x0, y0, d, d, 180, 90);
-    plate.AddArc(x0 + side - d, y0, d, d, 270, 90);
-    plate.AddArc(x0 + side - d, y0 + side - d, d, d, 0, 90);
-    plate.AddArc(x0, y0 + side - d, d, d, 90, 90);
-    plate.CloseFigure();
-    if (fillPlate) {
-        Gdiplus::SolidBrush fill(Gdiplus::Color(255, r, g, b));
-        graphics.FillPath(&fill, &plate);
+    HBITMAP bitmap = EbookTextIconBitmap(icon && icon[0] ? icon : "Note", size, ink);
+    if (!bitmap) {
+        return;
     }
-
-    // Note border and pilcrow stems are about 0.85 in the 16-box. Line icons use that width.
-    float glyphW = 0.85f;
-    float sw = std::max(0.9f, side * (glyphW * 1.28f / 16.f));
-    Gdiplus::Pen pen(Gdiplus::Color(255, gr, gg, gb), sw);
-    pen.SetStartCap(Gdiplus::LineCapRound);
-    pen.SetEndCap(Gdiplus::LineCapRound);
-    pen.SetLineJoin(Gdiplus::LineJoinRound);
-    // Same 1.28 scale as the PDF note appearance, about the center of the 16 box.
-    constexpr float kGlyph = 1.28f;
-    auto Su = [&](float v) { return 8.f + (v - 8.f) * kGlyph; };
-    auto P = [&](float u, float v) {
-        return Gdiplus::PointF(x0 + Su(u) * side / 16.f, y0 + (16.f - Su(v)) * side / 16.f);
-    };
-    // Same fit as pdf_begin_fitted_glyph: note page is height 10 on (8,8).
-    // Stroked marks use 9.15 so the stroke's outer edge matches that box.
-    struct GlyphFit {
-        float s = 1.f;
-        float cx = 8.f;
-        float cy = 8.f;
-    } fit;
-    auto G = [&](float u, float v) { return P(fit.s * (u - fit.cx) + 8.f, fit.s * (v - fit.cy) + 8.f); };
-    auto LineG = [&](float x1, float y1, float x2, float y2) { graphics.DrawLine(&pen, G(x1, y1), G(x2, y2)); };
-    auto FitTo = [&](float ax, float ay, float bx, float by, bool stroked) {
-        float maxd = std::max(bx - ax, by - ay);
-        fit.s = (stroked ? 9.15f : 10.f) / maxd;
-        fit.cx = (ax + bx) * 0.5f;
-        fit.cy = (ay + by) * 0.5f;
-    };
-    if (str::EqI(icon, "Comment")) {
-        FitTo(4.1f, 3.3f, 12.0f, 11.2f, true);
-        Gdiplus::GraphicsPath bubble;
-        Gdiplus::PointF bubbleAt = G(4.2f, 11.2f);
-        float bx = bubbleAt.X;
-        float by = bubbleAt.Y;
-        float bw = 7.8f * fit.s * kGlyph * side / 16.f;
-        float bh = 5.6f * fit.s * kGlyph * side / 16.f;
-        float br = 1.45f * fit.s * kGlyph * side / 16.f;
-        float bd = br * 2.f;
-        bubble.AddArc(bx, by, bd, bd, 180, 90);
-        bubble.AddArc(bx + bw - bd, by, bd, bd, 270, 90);
-        bubble.AddArc(bx + bw - bd, by + bh - bd, bd, bd, 0, 90);
-        bubble.AddArc(bx, by + bh - bd, bd, bd, 90, 90);
-        bubble.CloseFigure();
-        graphics.DrawPath(&pen, &bubble);
-        LineG(5.5f, 5.6f, 4.1f, 3.3f);
-        LineG(4.1f, 3.3f, 7.5f, 5.6f);
-    } else if (str::EqI(icon, "Help")) {
-        FitTo(6.0f, 5.2f, 10.5f, 13.0f, true);
-        graphics.DrawBezier(&pen, G(6.0f, 10.7f), G(6.0f, 12.2f), G(6.9f, 13.0f), G(8.1f, 13.0f));
-        graphics.DrawBezier(&pen, G(8.1f, 13.0f), G(9.5f, 13.0f), G(10.5f, 12.1f), G(10.5f, 10.7f));
-        graphics.DrawBezier(&pen, G(10.5f, 10.7f), G(10.5f, 9.4f), G(9.2f, 8.9f), G(8.1f, 8.1f));
-        LineG(8.1f, 8.1f, 8.1f, 7.3f);
-        LineG(7.6f, 5.2f, 8.6f, 5.2f);
-    } else if (str::EqI(icon, "Key")) {
-        FitTo(4.2f, 4.5f, 12.45f, 12.65f, true);
-        Gdiplus::PointF keyAt = G(8.35f, 12.65f);
-        float keyD = 4.1f * fit.s * kGlyph * side / 16.f;
-        graphics.DrawEllipse(&pen, keyAt.X, keyAt.Y, keyD, keyD);
-        LineG(8.9f, 9.2f, 4.2f, 4.5f);
-        LineG(5.6f, 5.9f, 7.0f, 4.5f);
-    } else if (str::EqI(icon, "Insert")) {
-        FitTo(4.6f, 3.4f, 11.4f, 12.6f, true);
-        LineG(8.f, 3.4f, 8.f, 12.6f);
-        LineG(4.6f, 12.6f, 11.4f, 12.6f);
-        LineG(4.6f, 3.4f, 11.4f, 3.4f);
-    } else if (str::EqI(icon, "NewParagraph")) {
-        FitTo(4.3f, 3.8f, 10.7f, 11.8f, true);
-        LineG(10.7f, 11.8f, 10.7f, 6.0f);
-        LineG(10.7f, 6.0f, 4.3f, 6.0f);
-        LineG(4.3f, 6.0f, 6.5f, 8.2f);
-        LineG(4.3f, 6.0f, 6.5f, 3.8f);
-    } else if (str::EqI(icon, "Caret")) {
-        FitTo(4.0f, 3.8f, 12.0f, 12.6f, true);
-        Gdiplus::GraphicsPath chevron;
-        chevron.AddLine(G(4.0f, 3.8f), G(8.f, 12.6f));
-        chevron.AddLine(G(8.f, 12.6f), G(12.0f, 3.8f));
-        graphics.DrawPath(&pen, &chevron);
-    } else if (str::EqI(icon, "Paragraph")) {
-        FitTo(3.91f, 3.f, 12.09f, 13.f, false);
-        Gdiplus::GraphicsPath pilcrow(Gdiplus::FillModeAlternate);
-        pilcrow.StartFigure();
-        pilcrow.AddBezier(G(6.64f, 13.f), G(5.14f, 13.f), G(3.91f, 11.77f), G(3.91f, 10.27f));
-        pilcrow.AddBezier(G(3.91f, 10.27f), G(3.91f, 8.77f), G(5.14f, 7.55f), G(6.64f, 7.55f));
-        pilcrow.AddLine(G(6.64f, 7.55f), G(8.45f, 7.55f));
-        pilcrow.AddLine(G(8.45f, 7.55f), G(8.45f, 3.f));
-        pilcrow.AddLine(G(8.45f, 3.f), G(9.36f, 3.f));
-        pilcrow.AddLine(G(9.36f, 3.f), G(9.36f, 12.09f));
-        pilcrow.AddLine(G(9.36f, 12.09f), G(10.27f, 12.09f));
-        pilcrow.AddLine(G(10.27f, 12.09f), G(10.27f, 3.f));
-        pilcrow.AddLine(G(10.27f, 3.f), G(11.18f, 3.f));
-        pilcrow.AddLine(G(11.18f, 3.f), G(11.18f, 12.09f));
-        pilcrow.AddLine(G(11.18f, 12.09f), G(12.09f, 12.09f));
-        pilcrow.AddLine(G(12.09f, 12.09f), G(12.09f, 13.f));
-        pilcrow.CloseFigure();
-        pilcrow.StartFigure();
-        pilcrow.AddLine(G(6.64f, 12.09f), G(8.45f, 12.09f));
-        pilcrow.AddLine(G(8.45f, 12.09f), G(8.45f, 8.45f));
-        pilcrow.AddLine(G(8.45f, 8.45f), G(6.64f, 8.45f));
-        pilcrow.AddBezier(G(6.64f, 8.45f), G(5.63f, 8.45f), G(4.82f, 9.26f), G(4.82f, 10.27f));
-        pilcrow.AddBezier(G(4.82f, 10.27f), G(4.82f, 11.28f), G(5.63f, 12.09f), G(6.64f, 12.09f));
-        pilcrow.CloseFigure();
-        Gdiplus::SolidBrush glyphBrush(Gdiplus::Color(255, gr, gg, gb));
-        graphics.FillPath(&glyphBrush, &pilcrow);
-    } else {
-        FitTo(3.83f, 3.f, 12.17f, 13.f, false);
-        Gdiplus::GraphicsPath page(Gdiplus::FillModeAlternate);
-        page.StartFigure();
-        page.AddLine(G(11.33f, 13.f), G(4.67f, 13.f));
-        page.AddBezier(G(4.67f, 13.f), G(4.21f, 13.f), G(3.83f, 12.63f), G(3.83f, 12.17f));
-        page.AddLine(G(3.83f, 12.17f), G(3.83f, 3.83f));
-        page.AddBezier(G(3.83f, 3.83f), G(3.83f, 3.37f), G(4.21f, 3.f), G(4.67f, 3.f));
-        page.AddLine(G(4.67f, 3.f), G(11.33f, 3.f));
-        page.AddBezier(G(11.33f, 3.f), G(11.79f, 3.f), G(12.17f, 3.37f), G(12.17f, 3.83f));
-        page.AddLine(G(12.17f, 3.83f), G(12.17f, 12.17f));
-        page.AddBezier(G(12.17f, 12.17f), G(12.17f, 12.63f), G(11.79f, 13.f), G(11.33f, 13.f));
-        page.CloseFigure();
-        page.StartFigure();
-        page.AddBezier(G(11.33f, 4.25f), G(11.33f, 4.02f), G(11.15f, 3.83f), G(10.92f, 3.83f));
-        page.AddLine(G(10.92f, 3.83f), G(5.08f, 3.83f));
-        page.AddBezier(G(5.08f, 3.83f), G(4.85f, 3.83f), G(4.67f, 4.02f), G(4.67f, 4.25f));
-        page.AddLine(G(4.67f, 4.25f), G(4.67f, 11.75f));
-        page.AddBezier(G(4.67f, 11.75f), G(4.67f, 11.98f), G(4.85f, 12.17f), G(5.08f, 12.17f));
-        page.AddLine(G(5.08f, 12.17f), G(10.92f, 12.17f));
-        page.AddBezier(G(10.92f, 12.17f), G(11.15f, 12.17f), G(11.33f, 11.98f), G(11.33f, 11.75f));
-        page.AddLine(G(11.33f, 11.75f), G(11.33f, 4.25f));
-        page.CloseFigure();
-        auto bar = [&](float y, float yb, float yt) {
-            page.StartFigure();
-            page.AddBezier(G(10.08f, y), G(10.08f, y - 0.23f), G(9.90f, yb), G(9.67f, yb));
-            page.AddLine(G(9.67f, yb), G(6.33f, yb));
-            page.AddBezier(G(6.33f, yb), G(6.10f, yb), G(5.92f, y - 0.23f), G(5.92f, y));
-            page.AddBezier(G(5.92f, y), G(5.92f, y + 0.23f), G(6.10f, yt), G(6.33f, yt));
-            page.AddLine(G(6.33f, yt), G(9.67f, yt));
-            page.AddBezier(G(9.67f, yt), G(9.90f, yt), G(10.08f, y + 0.23f), G(10.08f, y));
-            page.CloseFigure();
-        };
-        bar(10.08f, 9.67f, 10.50f);
-        bar(8.f, 7.58f, 8.42f);
-        bar(5.92f, 5.50f, 6.33f);
-        Gdiplus::SolidBrush glyphBrush(Gdiplus::Color(255, gr, gg, gb));
-        graphics.FillPath(&glyphBrush, &page);
+    BITMAP bm{};
+    if (!GetObject(bitmap, sizeof(bm), &bm) || bm.bmWidth < 1 || bm.bmHeight < 1) {
+        return;
     }
+    HDC mem = CreateCompatibleDC(hdc);
+    if (!mem) {
+        return;
+    }
+    HGDIOBJ old = SelectObject(mem, bitmap);
+    int opacityPct = std::clamp(opacity, 0, 100);
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, (BYTE)(255 * opacityPct / 100), AC_SRC_ALPHA};
+    AlphaBlend(hdc, anchor.x, anchor.y, size, size, mem, 0, 0, bm.bmWidth, bm.bmHeight, blend);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    (void)tab;
 }
 
 // Use GDI's edit-control word wrapping and the same integer font height as
@@ -2980,7 +2878,8 @@ static void PaintEbookPointAnnotation(WindowTab* tab, HDC hdc, Rect marker, Eboo
     COLORREF color = EbookAnnotationGetColor(annotation);
     if (type == AnnotationType::Text || type == AnnotationType::Caret) {
         const char* icon = type == AnnotationType::Caret ? "Caret" : EbookAnnotationGetIcon(annotation);
-        PaintEbookTextMarker(tab, hdc, marker, MapEbookAnnotationColor(color), icon, !annotation->plateTransparent);
+        PaintEbookTextMarker(tab, hdc, marker, MapEbookAnnotationColor(color), icon, !annotation->plateTransparent,
+                             EbookAnnotationGetOpacity(annotation));
         return;
     }
 
@@ -3344,7 +3243,7 @@ void PaintEbookPlaceIcon(WindowTab* tab, HDC hdc, Rect screen, AnnotationType ty
     if (type == AnnotationType::Text) {
         bool fill = !IsSpecialColor(color);
         PaintEbookTextMarker(tab, hdc, screen, fill ? MapEbookAnnotationColor(color) : 0,
-                             icon && icon[0] ? icon : "Comment", fill);
+                             icon && icon[0] ? icon : "Comment", fill, 100);
         return;
     }
     if (type != AnnotationType::Stamp) {

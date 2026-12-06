@@ -761,6 +761,7 @@ enum class ToolbarFindPart {
     Prev,
     Next,
     Detail,
+    Clear,
     Search
 };
 
@@ -773,6 +774,9 @@ struct ToolbarFindState {
     HBITMAP searchIcon = nullptr;
     int searchIconSize = 0;
     COLORREF searchIconColor = 0;
+    HBITMAP clearIcon = nullptr;
+    int clearIconSize = 0;
+    COLORREF clearIconColor = 0;
     AutoFreeStr status;
     COLORREF fill = 0;
     COLORREF textCol = 0;
@@ -795,6 +799,7 @@ struct ToolbarFindState {
     Rect rcPrev;
     Rect rcNext;
     Rect rcDetail;
+    Rect rcClear;
     Rect rcSearch;
     Rect rcStatus;
 };
@@ -838,6 +843,9 @@ static ToolbarFindPart ToolbarFindHit(ToolbarFindState* st, int x, int y) {
     if (st->showDetail && st->rcDetail.Contains(x, y)) {
         return ToolbarFindPart::Detail;
     }
+    if (st->hasQuery && st->rcClear.Contains(x, y)) {
+        return ToolbarFindPart::Clear;
+    }
     if (st->rcSearch.Contains(x, y)) {
         return ToolbarFindPart::Search;
     }
@@ -852,6 +860,8 @@ static const char* ToolbarFindTipText(ToolbarFindState* st, ToolbarFindPart part
             return _TRA("Find Next");
         case ToolbarFindPart::Detail:
             return _TRA("Detailed Search");
+        case ToolbarFindPart::Clear:
+            return _TRA("Clear search text");
         case ToolbarFindPart::Search:
             return st->hasQuery ? _TRA("Find Next") : _TRA("Find");
         case ToolbarFindPart::None:
@@ -910,37 +920,55 @@ static void ToolbarFindEnsureTip(ToolbarFindState* st) {
     SendMessageW(st->tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
 }
 
-// Right-hand accessories. Previous/Next sit together. The ellipsis is a
-// lighter secondary hit before the magnifier.
+// The magnifier is the left anchor. With a query the right side is
+// count, clear, previous/next, then the ellipsis.
 struct ToolbarFindCluster {
     int search = 0;
+    int clear = 0;
     int detail = 0;
     int nav = 0;
     int gapNavToDetail = 0;
-    int gapDetailToSearch = 0;
+    // Blank after the ellipsis, so the dots sit clear of the rounded cap.
+    int padEnd = 0;
 };
+
+// Toolbar icon bitmaps include the SVG's empty margin. The four search marks
+// use a tighter cell so that margin is not a gap between them.
+static int ToolbarFindToolbarIconPx(HWND hwnd) {
+    HWND toolbar = GetParent(hwnd);
+    int px = 0;
+    if (toolbar) {
+        HIMAGELIST himl = (HIMAGELIST)SendMessageW(toolbar, TB_GETIMAGELIST, 0, 0);
+        int ih = 0;
+        if (himl) {
+            ImageList_GetIconSize(himl, &px, &ih);
+        }
+    }
+    if (px < 8) {
+        px = DpiScale(hwnd, 18);
+    }
+    return px;
+}
 
 static void ToolbarFindClusterMetrics(HWND hwnd, int slot, ToolbarFindCluster* m) {
     m->search = slot;
-    int nav = slot - DpiScale(hwnd, 6);
-    int minNav = DpiScale(hwnd, 22);
-    if (nav < minNav) {
-        nav = minNav;
+    int icon = ToolbarFindToolbarIconPx(hwnd);
+    int ctrl = icon - DpiScale(hwnd, 4);
+    int minCtrl = DpiScale(hwnd, 14);
+    if (ctrl < minCtrl) {
+        ctrl = icon < minCtrl ? icon : minCtrl;
     }
-    if (nav > slot) {
-        nav = slot;
+    if (slot > 0 && ctrl > slot) {
+        ctrl = slot;
     }
-    m->nav = nav;
-    int detail = DpiScale(hwnd, 26);
-    if (detail < DpiScale(hwnd, 24)) {
-        detail = DpiScale(hwnd, 24);
+    if (ctrl < 1) {
+        ctrl = 1;
     }
-    if (detail > slot) {
-        detail = slot;
-    }
-    m->detail = detail;
-    m->gapNavToDetail = DpiScale(hwnd, 6);
-    m->gapDetailToSearch = DpiScale(hwnd, 4);
+    m->clear = ctrl;
+    m->nav = ctrl;
+    m->detail = ctrl;
+    m->gapNavToDetail = DpiScale(hwnd, 2);
+    m->padEnd = DpiScale(hwnd, 8);
 }
 
 static int ToolbarFindIconSlot(ToolbarFindState* st, int fieldH) {
@@ -995,12 +1023,27 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     ToolbarFindCluster cluster;
     ToolbarFindClusterMetrics(st->hwnd, slot, &cluster);
     auto clusterW = [&](bool detail) -> int {
-        int dx = cluster.search; // magnifier, always
+        int dx = 0;
+        int parts = 0;
+        auto add = [&](int width) {
+            if (parts > 0) {
+                dx += cluster.gapNavToDetail;
+            }
+            dx += width;
+            parts++;
+        };
         if (detail) {
-            dx += cluster.gapDetailToSearch + cluster.detail;
+            add(cluster.detail);
         }
         if (st->showNav) {
-            dx += cluster.gapNavToDetail + cluster.nav * 2;
+            add(cluster.nav);
+            add(cluster.nav);
+        }
+        if (st->hasQuery) {
+            add(cluster.clear);
+        }
+        if (parts > 0 || statusW > 0) {
+            dx += cluster.padEnd;
         }
         return dx + statusW;
     };
@@ -1009,10 +1052,13 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     int right = clusterW(st->showDetail);
     // Leave the outer two pixels for the border. The system edit erases one
     // pixel past its own left edge and wipes a stroke that starts at x=1.
+    // The magnifier occupies that left slot, so the edit starts after it.
     int editX = edge;
     if (editX < 4) {
         editX = 4;
     }
+    int iconX = editX;
+    editX += cluster.search;
     int editW = w - editX - right - edge;
     if (st->hasQuery && editW < minEdit && st->showDetail) {
         st->showDetail = false;
@@ -1032,6 +1078,13 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     }
     if (editW < 1) {
         editW = 1;
+    }
+    // No right-hand icon when the field is empty. The edit would otherwise
+    // run into the rounded cap and its square edge hides the right border.
+    int corner = DpiScale(st->hwnd, 8);
+    int rightOfEdit = right + edge;
+    if (rightOfEdit < corner && editW > corner - rightOfEdit + 1) {
+        editW -= corner - rightOfEdit;
     }
 
     // A single-line edit pins its text to the top. Size the control to the
@@ -1076,20 +1129,34 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     st->rcPrev = Rect();
     st->rcNext = Rect();
     st->rcDetail = Rect();
-    st->rcSearch = Rect();
-    // Magnifier is the right anchor. Previous/Next are one tight pair.
-    // The ellipsis sits a little apart from them, before the magnifier.
-    int x = w - edge - cluster.search;
-    st->rcSearch = Rect(x, 0, cluster.search, h);
+    st->rcClear = Rect();
+    st->rcSearch = Rect(iconX, 0, cluster.search, h);
+    // Magnifier stays on the left. With a query the right side reads
+    // count, clear, previous, next, then the ellipsis, then a little blank.
+    int trail = (st->showDetail || st->showNav || st->hasQuery || st->showStatus) ? cluster.padEnd : 0;
+    int x = w - edge - trail;
+    bool placed = false;
+    auto take = [&](int width) -> int {
+        if (placed) {
+            x -= cluster.gapNavToDetail;
+        }
+        x -= width;
+        placed = true;
+        return x;
+    };
     if (st->showDetail) {
-        x -= cluster.gapDetailToSearch + cluster.detail;
-        st->rcDetail = Rect(x, 0, cluster.detail, h);
+        int left = take(cluster.detail);
+        st->rcDetail = Rect(left, 0, cluster.detail, h);
     }
     if (st->showNav) {
-        x -= cluster.gapNavToDetail + cluster.nav;
-        st->rcNext = Rect(x, 0, cluster.nav, h);
-        x -= cluster.nav;
-        st->rcPrev = Rect(x, 0, cluster.nav, h);
+        int left = take(cluster.nav);
+        st->rcNext = Rect(left, 0, cluster.nav, h);
+        left = take(cluster.nav);
+        st->rcPrev = Rect(left, 0, cluster.nav, h);
+    }
+    if (st->hasQuery) {
+        int left = take(cluster.clear);
+        st->rcClear = Rect(left, 0, cluster.clear, h);
     }
     if (st->showStatus) {
         x -= statusW;
@@ -1182,36 +1249,52 @@ static void ToolbarFindDrawTbIcon(ToolbarFindState* st, HDC hdc, const Rect& hit
     }
     int x = hit.x + (hit.dx - dw) / 2;
     int y = hit.y + (hit.dy - dh) / 2;
-    if (icon == TbIcon::Search) {
+    // The four marks share a cell narrower than the toolbar bitmap, so the
+    // SVG margin is clipped and they sit closer together.
+    bool clipIcon = x < hit.x || y < hit.y || x + dw > hit.Right() || y + dh > hit.Bottom();
+    int savedDc = clipIcon ? SaveDC(hdc) : 0;
+    if (clipIcon) {
+        IntersectClipRect(hdc, hit.x, hit.y, hit.Right(), hit.Bottom());
+    }
+    // Magnifier and clear are drawn from the SVG at the final size. Shrinking
+    // a toolbar bitmap turns the X into a blot. The X is a step smaller than
+    // the chevrons so the four marks read at one scale.
+    if (icon == TbIcon::Search || icon == TbIcon::Close) {
         COLORREF color = ThemeWindowTextColor();
-        if (!st->searchIcon || st->searchIconSize != dw || st->searchIconColor != color) {
-            DeleteObject(st->searchIcon);
-            st->searchIcon = CreateSvgIconAlphaBitmap(dw, icon, color);
-            st->searchIconSize = dw;
-            st->searchIconColor = color;
+        HBITMAP* slot = icon == TbIcon::Search ? &st->searchIcon : &st->clearIcon;
+        int* slotSize = icon == TbIcon::Search ? &st->searchIconSize : &st->clearIconSize;
+        COLORREF* slotColor = icon == TbIcon::Search ? &st->searchIconColor : &st->clearIconColor;
+        if (!*slot || *slotSize != dw || *slotColor != color) {
+            DeleteObject(*slot);
+            *slot = CreateSvgIconAlphaBitmap(dw, icon, color);
+            *slotSize = dw;
+            *slotColor = color;
         }
-        if (st->searchIcon) {
-            // Rasterize the SVG at the final size. HICON downscaling and the
-            // toolbar's binary color-key alpha lose the fine circular edge.
+        if (*slot) {
             HDC memory = CreateCompatibleDC(hdc);
-            HGDIOBJ old = SelectObject(memory, st->searchIcon);
+            HGDIOBJ old = SelectObject(memory, *slot);
             BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
             AlphaBlend(hdc, x, y, dw, dh, memory, 0, 0, dw, dw, blend);
             SelectObject(memory, old);
             DeleteDC(memory);
+            if (savedDc) {
+                RestoreDC(hdc, savedDc);
+            }
             return;
         }
     }
     if (dw == iw && dh == ih) {
         ImageList_Draw(himl, (int)icon, hdc, x, y, ILD_TRANSPARENT);
-        return;
+    } else {
+        HICON hicon = ImageList_GetIcon(himl, (int)icon, ILD_TRANSPARENT);
+        if (hicon) {
+            DrawIconEx(hdc, x, y, hicon, dw, dh, 0, nullptr, DI_NORMAL);
+            DestroyIcon(hicon);
+        }
     }
-    HICON hicon = ImageList_GetIcon(himl, (int)icon, ILD_TRANSPARENT);
-    if (!hicon) {
-        return;
+    if (savedDc) {
+        RestoreDC(hdc, savedDc);
     }
-    DrawIconEx(hdc, x, y, hicon, dw, dh, 0, nullptr, DI_NORMAL);
-    DestroyIcon(hicon);
 }
 
 // The system Edit class is CS_PARENTDC, so WS_CLIPCHILDREN does not keep this
@@ -1306,6 +1389,7 @@ static void ToolbarFindPaint(ToolbarFindState* st, HDC hdc) {
     hover(st->rcPrev, ToolbarFindPart::Prev);
     hover(st->rcNext, ToolbarFindPart::Next);
     hover(st->rcDetail, ToolbarFindPart::Detail);
+    hover(st->rcClear, ToolbarFindPart::Clear);
     hover(st->rcSearch, ToolbarFindPart::Search);
 
     if (st->showStatus && !st->rcStatus.IsEmpty() && st->status.Get()) {
@@ -1324,9 +1408,15 @@ static void ToolbarFindPaint(ToolbarFindState* st, HDC hdc) {
     ToolbarFindDrawTbIcon(st, hdc, st->rcPrev, TbIcon::ChevronUp);
     ToolbarFindDrawTbIcon(st, hdc, st->rcNext, TbIcon::ChevronDown);
     ToolbarFindDrawEllipsis(st, hdc, st->rcDetail);
-    // The magnifier is smaller than the toolbar icons. Its hit rect stays full size.
+    // The magnifier stays smaller than the toolbar icons. The X glyph fills
+    // more of its box than the chevrons and the dots, so draw it a step smaller.
     int innerIcon = DpiScale(st->hwnd, 14);
+    int clearPx = ToolbarFindToolbarIconPx(st->hwnd) * 4 / 5;
+    if (clearPx < innerIcon) {
+        clearPx = innerIcon;
+    }
     ToolbarFindDrawTbIcon(st, hdc, st->rcSearch, TbIcon::Search, innerIcon);
+    ToolbarFindDrawTbIcon(st, hdc, st->rcClear, TbIcon::Close, clearPx);
     if (savedDc) {
         RestoreDC(hdc, savedDc);
     }
@@ -1358,6 +1448,12 @@ static void ToolbarFindActivate(ToolbarFindState* st, ToolbarFindPart part) {
         case ToolbarFindPart::Search:
             if (st->hasQuery) {
                 FindNext(win);
+            }
+            keepEditFocus();
+            break;
+        case ToolbarFindPart::Clear:
+            if (st->edit) {
+                HwndSetText(st->edit, "");
             }
             keepEditFocus();
             break;
@@ -1517,6 +1613,7 @@ static LRESULT CALLBACK ToolbarFindWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
             return 0;
         case WM_NCDESTROY:
             DeleteObject(st->searchIcon);
+            DeleteObject(st->clearIcon);
             if (st->fillBrush) {
                 DeleteObject(st->fillBrush);
             }
@@ -1663,23 +1760,43 @@ void ToolbarFindLayout(MainWindow* win) {
             visibleRight = std::min(visibleRight, (int)client.right);
         }
     }
-    // Keep the gap independent of document and scrollbar geometry.
-    int rightLimit = visibleRight - DpiScale(box, 16);
+    // Line the field up with the page. The blank on the right is the vertical
+    // scrollbar gutter.
+    int scrollGap = 0;
+    if (win->overlayScrollV && win->overlayScrollV->thickWidth > 0) {
+        scrollGap = win->overlayScrollV->thickWidth;
+    }
+    if (scrollGap < 1) {
+        scrollGap = GetSystemMetrics(SM_CXVSCROLL);
+    }
+    if (scrollGap < 1) {
+        scrollGap = DpiScale(box, 16);
+    }
+    int rightLimit = visibleRight - scrollGap;
     HFONT font = GetWindowFont(win->hwndToolbar);
     int cue = HwndMeasureText(box, _TRA("Find in document..."), font).dx;
     int status = HwndMeasureText(box, "0000 / 0000", font).dx + edge * 2;
     int queryMin = HwndMeasureText(box, "0000", font).dx;
     ToolbarFindCluster cluster;
     ToolbarFindClusterMetrics(box, slot, &cluster);
-    int fullRight =
-        cluster.search + cluster.gapDetailToSearch + cluster.detail + cluster.gapNavToDetail + cluster.nav * 2 + status;
+    int fullRight = cluster.clear + cluster.gapNavToDetail + cluster.nav + cluster.gapNavToDetail + cluster.nav +
+                    cluster.gapNavToDetail + cluster.detail + status + cluster.padEnd;
     // Cue and the full hit cluster share one width, so typing does not resize the field.
-    int preferred = edge * 2 + cue + edge + fullRight;
+    // The magnifier is on the left; the clear mark is reserved on the right.
+    int preferred = edge * 2 + cluster.search + cue + edge + fullRight;
     // Keep the same edit HWND. The field's secondary icons collapse before
     // the typed query; those commands remain in the overflow search menu.
-    int minShow = edge * 2 + std::max(queryMin, DpiScale(box, 88)) + cluster.search;
-    int reserve = std::max(minShow, std::min(preferred, DpiScale(box, 240)));
-    buttonsRight = LayoutToolbarOverflow(win, rightLimit - margin - reserve, rightLimit - margin - minShow);
+    // minShow is the last resort before the field is removed. fieldShow is the
+    // width kept while the reading controls are still on the bar, so a narrow
+    // window (two windows side by side) stays a text field instead of a magnifier.
+    int minShow = edge * 2 + std::max(queryMin, DpiScale(box, 88)) + cluster.search + cluster.clear;
+    int editKeep = std::max(queryMin, DpiScale(box, 100));
+    int fieldShow = edge * 2 + editKeep + cluster.search + cluster.clear;
+    if (fieldShow < minShow) {
+        fieldShow = minShow;
+    }
+    int reserve = std::max(fieldShow, std::min(preferred, DpiScale(box, 240)));
+    buttonsRight = LayoutToolbarOverflow(win, rightLimit - margin - reserve, rightLimit - margin - fieldShow);
     int avail = rightLimit - buttonsRight - margin;
     if (tbW <= 0 || tbH <= 0 || fieldH < 1 || avail < minShow) {
         ShowWindow(box, SW_HIDE);

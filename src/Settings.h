@@ -1321,7 +1321,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, lastDarkTheme), SettingType::String, (intptr_t)"Dark-Dracula", "切换到深色模式时的主题"},
     {offsetof(GlobalPrefs, lastLightTheme), SettingType::String, (intptr_t)"Light-Warm", "切换到浅色模式时的主题"},
     {offsetof(GlobalPrefs, documentColorMode), SettingType::String, (intptr_t)"theme",
-     "文档颜色模式 original/theme（原稿/匹配主题）"},
+     "文档颜色模式 original/theme（不关联主题/关联主题）"},
     {offsetof(GlobalPrefs, documentImageDarkStrategy), SettingType::String, (intptr_t)"auto", nullptr},
     {offsetof(GlobalPrefs, tocDy), SettingType::Int, 0, "目录区高度（与收藏同显时）"},
     {offsetof(GlobalPrefs, toolbarSize), SettingType::Int, 18, "工具栏高度"},

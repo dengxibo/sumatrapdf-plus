@@ -10,6 +10,8 @@ To build run: bun ./cmd/build.ts
 
 This creates ./out/dbg64/SumatraPDF-Plus.exe executable
 
+If the linker cannot write that EXE because it is still running (LNK1168), rename the existing EXE and build again. Do not kill the user's Sumatra process. The open window keeps using the renamed file, and the new EXE is written at the original path. Tell the user to close the old window and open the new EXE.
+
 To debug run: `windbgx -Q -o -g ./out/dbg64/SumatraPDF-Plus.exe`
 
 After making a change to .cpp, .c or .h file (and before running build.ts), run clang-format on those files to reformat them in place

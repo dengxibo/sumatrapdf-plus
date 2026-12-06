@@ -29,6 +29,78 @@ extern "C" {
 #include "PdfPageAudio.h"
 
 #include "utils/Log.h"
+#include "FzImgReader.h"
+
+#include <string.h>
+#include "AnnotTextIcons.inc"
+
+const char* AnnotationTextIconSvg(const char* name) {
+    return AnnotTextIconSvgNamed(name);
+}
+
+HBITMAP RenderAnnotationTextIconBitmap(const char* name, int sizePx, COLORREF color) {
+    const char* svgData = AnnotationTextIconSvg(name);
+    if (!svgData || sizePx < 1) {
+        return nullptr;
+    }
+    fz_context* ctx = fz_new_context_windows();
+    fz_buffer* buffer = nullptr;
+    fz_display_list* list = nullptr;
+    fz_pixmap* pixmap = nullptr;
+    HBITMAP bitmap = nullptr;
+    fz_var(buffer);
+    fz_var(list);
+    fz_var(pixmap);
+    fz_var(bitmap);
+    fz_try(ctx) {
+        TempStr svg = str::ReplaceTemp(svgData, "currentColor", SerializeColorTemp(color));
+        buffer = fz_new_buffer_from_copied_data(ctx, (u8*)svg, str::Len(svg));
+        float w = 0, h = 0;
+        list = fz_new_display_list_from_svg(ctx, buffer, nullptr, nullptr, &w, &h);
+        if (w < 1 || h < 1) {
+            fz_throw(ctx, FZ_ERROR_FORMAT, "text icon has no extent");
+        }
+        pixmap = fz_new_pixmap_from_display_list(ctx, list, fz_scale((float)sizePx / w, (float)sizePx / h),
+                                                 fz_device_rgb(ctx), 1);
+        if (!pixmap || pixmap->n != 4 || pixmap->w < sizePx || pixmap->h < sizePx) {
+            fz_throw(ctx, FZ_ERROR_FORMAT, "text icon raster size");
+        }
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = sizePx;
+        info.bmiHeader.biHeight = -sizePx;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* pixels = nullptr;
+        bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        if (bitmap && pixels) {
+            for (int y = 0; y < sizePx; y++) {
+                u8* source = pixmap->samples + y * pixmap->stride;
+                u8* dest = (u8*)pixels + y * sizePx * 4;
+                for (int x = 0; x < sizePx; x++, source += 4, dest += 4) {
+                    dest[0] = source[2];
+                    dest[1] = source[1];
+                    dest[2] = source[0];
+                    dest[3] = source[3];
+                }
+            }
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_pixmap(ctx, pixmap);
+        fz_drop_display_list(ctx, list);
+        fz_drop_buffer(ctx, buffer);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        if (bitmap) {
+            DeleteObject(bitmap);
+            bitmap = nullptr;
+        }
+    }
+    fz_drop_context_windows(ctx);
+    return bitmap;
+}
 
 /*
 Vec<RectF> GetQuadPointsAsRect(Annotation*);
@@ -1246,7 +1318,8 @@ HBITMAP RenderPlaceIconBitmap(EngineMupdf* engine, int pageNo, AnnotationType ty
         pdf_insert_page(ctx, doc, -1, pageObj);
         page = pdf_load_page(ctx, doc, 0);
         icon = pdf_create_annot(ctx, page, (enum pdf_annot_type)type);
-        SizeF sz = type == AnnotationType::Stamp ? GetDefaultStampSize() : SizeF{22, 22};
+        SizeF sz =
+            type == AnnotationType::Stamp ? GetDefaultStampSize() : SizeF{kAnnotTextIconSidePt, kAnnotTextIconSidePt};
         pdf_set_annot_rect(ctx, icon, {0, 0, sz.dx, sz.dy});
         pdf_set_annot_icon_name(ctx, icon, iconName);
         if (IsSpecialColor(color)) {
@@ -2836,8 +2909,8 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                     }
                 } break;
                 case AnnotationType::Text: {
-                    // The chip is 22pt. Center it on the click so it lands under the icon cursor.
-                    float side = 22.f;
+                    // Center it on the click so it lands under the icon cursor.
+                    float side = kAnnotTextIconSidePt;
                     fz_rect trect;
                     trect.x0 = pos.x - side / 2.f;
                     trect.x1 = pos.x + side / 2.f;

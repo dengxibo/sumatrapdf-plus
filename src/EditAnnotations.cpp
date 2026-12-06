@@ -980,13 +980,18 @@ static LRESULT CALLBACK AnnotTrackbarBgNotifyProc(HWND hwnd, UINT msg, WPARAM wp
 }
 
 static void RenderPdfIconPreview(Annotation* annot, AnnotationIconPreviewRequest* request) {
+    if (request->lineEnding < 0 && seqstrings::StrToIdxIS(gAnnotationTextIcons, request->name) >= 0) {
+        request->bitmap = RenderAnnotationTextIconBitmap(request->name, request->size, ThemeWindowTextColor());
+        return;
+    }
     request->bitmap =
         RenderAnnotationIconPreviewBitmap(annot, request->name, request->size, request->lineEnding, request->lineStart);
 }
 
 static void PreparePdfIconPreviews(AnnotIconDropDown* control, Annotation* annot) {
     control->renderPreview = MkFunc1(RenderPdfIconPreview, annot);
-    control->PreparePreviews(annot->type, GetColor(annot));
+    COLORREF color = annot->type == AnnotationType::Text ? ThemeWindowTextColor() : GetColor(annot);
+    control->PreparePreviews(annot->type, color);
 }
 
 struct EditAnnotationsWindow : Wnd {
@@ -1190,7 +1195,104 @@ static EbookAnnotation* CoverListItem(EditAnnotationsWindow* ew, int idx) {
     return ew->covers.isValidIndex(coverIndex) ? ew->covers.at(coverIndex) : nullptr;
 }
 
+static void ShowPdfCoverInspector(EditAnnotationsWindow* ew, EbookAnnotation* cover);
+
+// Multi-select uses the same Delete key and row button as one item. Remove every
+// selected row, then leave the highlight on the next remaining row.
+static void DeleteAnnotationRows(EditAnnotationsWindow* ew, const Vec<int>& rows) {
+    if (!ew || !ew->tab || rows.empty()) {
+        return;
+    }
+    Vec<Annotation*> annots;
+    Vec<EbookAnnotation*> covers;
+    int firstRow = rows.at(0);
+    for (int row : rows) {
+        if (row < firstRow) {
+            firstRow = row;
+        }
+        if (EbookAnnotation* cover = CoverListItem(ew, row)) {
+            if (!covers.Contains(cover)) {
+                covers.Append(cover);
+            }
+            continue;
+        }
+        int src = AnnotationListSource(ew, row);
+        if (!ew->annotations.isValidIndex(src)) {
+            continue;
+        }
+        Annotation* annot = ew->annotations.at(src);
+        if (annot && annot->engine && !annots.Contains(annot)) {
+            annots.Append(annot);
+        }
+    }
+    EndFreeTextInPlaceEditForTab(ew->tab, false);
+    Vec<int> pages;
+    bool removed = false;
+    for (Annotation* annot : annots) {
+        int pageNo = annot->pageNo;
+        PdfDeletedAnnotCover* ghost = RememberPdfDeletedAnnotCover(ew->tab, annot);
+        RemovePdfMarkupOverlayAnnot(ew->tab, annot);
+        DeleteAnnotation(annot);
+        if (annot->pdfannot) {
+            DropPdfDeletedAnnotCover(ew->tab, ghost);
+            continue;
+        }
+        removed = true;
+        if (ew->tab->selectedAnnotation == annot) {
+            ew->tab->selectedAnnotation = nullptr;
+        }
+        if (pageNo > 0 && !pages.Contains(pageNo)) {
+            pages.Append(pageNo);
+        }
+    }
+    for (EbookAnnotation* cover : covers) {
+        if (EbookAnnotationsDelete(ew->tab, cover)) {
+            removed = true;
+        }
+    }
+    if (!removed) {
+        return;
+    }
+    ew->tab->selectedAnnotation = nullptr;
+    ew->updatingControls = true;
+    ew->skipGoToPage = true;
+    UpdateAnnotationsList(ew);
+    int count = ew->listBox->GetCount();
+    int row = -1;
+    if (count > 0) {
+        row = firstRow >= count ? count - 1 : firstRow;
+        ew->listBox->SetCurrentSelection(row);
+    } else if (ew->listBox->GetCurrentSelection() >= 0) {
+        ew->listBox->SetCurrentSelection(-1);
+    }
+    ew->updatingControls = false;
+    if (EbookAnnotation* nextCover = row >= 0 ? CoverListItem(ew, row) : nullptr) {
+        ShowPdfCoverInspector(ew, nextCover);
+    } else {
+        Annotation* next = nullptr;
+        int src = AnnotationListSource(ew, row);
+        if (ew->annotations.isValidIndex(src)) {
+            next = ew->annotations.at(src);
+        }
+        ew->tab->selectedAnnotation = next;
+        UpdateUIForSelectedAnnotation(ew, next, false, EditAnnotFocus::List);
+    }
+    ew->skipGoToPage = false;
+    ToolbarUpdateStateForWindow(ew->tab->win, false);
+    if (pages.empty()) {
+        InvalidateRect(ew->tab->win->hwndCanvas, nullptr, FALSE);
+    } else {
+        for (int pageNo : pages) {
+            MainWindowRerenderAnnotationChange(ew->tab->win, pageNo, nullptr);
+        }
+    }
+}
+
 static void DeleteAnnotationListItem(EditAnnotationsWindow* ew, int idx) {
+    if (ew->listBox && ew->listBox->SelectionCount() > 1 && SendMessageW(ew->listBox->hwnd, LB_GETSEL, idx, 0) > 0) {
+        DeleteAnnotationRows(ew, ew->listBox->SelectedRows());
+        return;
+    }
     if (EbookAnnotation* cover = CoverListItem(ew, idx)) {
         if (EbookAnnotationsDelete(ew->tab, cover)) {
             RefreshPdfCoverAnnotationsList(ew->tab);
@@ -1482,6 +1584,10 @@ static void ApplyEditAnnotationsWindowTheme(EditAnnotationsWindow* ew, bool inst
         RemoveWindowSubclass(ew->buttonSaveToNewFile->hwnd, AnnotationSecondaryButtonProc, 0xA11D);
     }
 
+    if (ew->dropDownIcon && ew->tab && ew->tab->selectedAnnotation &&
+        ew->tab->selectedAnnotation->type == AnnotationType::Text) {
+        PreparePdfIconPreviews(ew->dropDownIcon, ew->tab->selectedAnnotation);
+    }
     uint flags = RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN;
     RedrawWindow(ew->hwnd, nullptr, nullptr, flags);
 }

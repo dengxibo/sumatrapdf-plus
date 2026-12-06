@@ -816,6 +816,9 @@
     <ClCompile Include="..\src\Tabs.cpp">
       <Filter>src</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\WindowCompare.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\TestPlugin.cpp">
       <Filter>src</Filter>
     </ClCompile>

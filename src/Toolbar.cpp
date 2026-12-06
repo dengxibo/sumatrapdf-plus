@@ -120,11 +120,6 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {TbIcon::EbookFontSizeDecrease, CmdEbookFontSizeDecrease, _TRN("Decrease Font Size")},
     {TbIcon::EpubParagraphLayout, CmdEpubParagraphLayout, _TRN("Paragraph Layout")},
     {TbIcon::None, 0, nullptr},
-    {TbIcon::DisplayFilter, CmdDisplayFilter, _TRN("Enhance Display")},
-    {TbIcon::DocColorOriginal, CmdSetPdfDocumentColorModeBlack,
-     _TRN("Document Color Mode: Match theme (use current theme colors)")},
-    {TbIcon::ThemeSun, CmdToggleLightDarkTheme, _TRN("Toggle &Light/Dark Theme")},
-    {TbIcon::None, 0, nullptr},
     {TbIcon::AnnotLine, CmdCreateAnnotLine, _TRN("Line Annotation (Ctrl+click or double-click to lock)")},
     {TbIcon::AnnotInk, CmdCreateAnnotInk, _TRN("Ink Annotation (Ctrl+click or double-click to lock)")},
     {TbIcon::AnnotPolyLine, CmdCreateAnnotPolyLine, _TRN("Poly Line Annotation (Ctrl+click or double-click to lock)")},
@@ -136,6 +131,11 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {TbIcon::AnnotStamp, CmdCreateAnnotStamp, _TRN("Stamp (Ctrl+click or double-click to lock)")},
     {TbIcon::AnnotSignature, CmdAddHandwrittenSignature, _TRN("Handwritten Signature")},
     {TbIcon::CapturePageRegion, CmdCapturePageRegion, _TRN("Capture Page Region")},
+    {TbIcon::None, 0, nullptr},
+    {TbIcon::DisplayFilter, CmdDisplayFilter, _TRN("Enhance Display")},
+    {TbIcon::DocColorOriginal, CmdSetPdfDocumentColorModeBlack,
+     _TRN("Document Color Mode: Match theme (use current theme colors)")},
+    {TbIcon::ThemeSun, CmdToggleLightDarkTheme, _TRN("Toggle &Light/Dark Theme")},
     {TbIcon::None, 0, nullptr},
     {TbIcon::Ocr, CmdToggleAutoOcr, _TRN("Auto OCR")},
     {TbIcon::Speak, CmdReadAloud, _TRN("Read Aloud")},
@@ -268,7 +268,9 @@ int LayoutToolbarOverflow(MainWindow* win, int buttonsRightLimit, int compactRig
     WindowTab* tab = win->CurrentTab();
     bool ebookToolsSupported = SupportsEbookFontSizeChange(tab) || SupportsEpubParagraphLayout(tab);
     for (int priority = -1; priority <= 10 && ToolbarVisibleRight(toolbar) > buttonsRightLimit; priority++) {
-        if (priority == 9) {
+        // Shrink the search field before the reading controls leave the bar:
+        // back/forward, zoom, fit, single/facing, splits, sidebar, page buttons.
+        if (priority == 6) {
             buttonsRightLimit = compactRightLimit;
             if (ToolbarVisibleRight(toolbar) <= buttonsRightLimit) break;
         }

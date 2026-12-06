@@ -816,8 +816,7 @@ static const char* gIconSelCover =
   <path d="M4.5 19.5h15" />
 </svg>)";
 
-// Stroke robot, same weight as the other selection icons. The sidebar keeps
-// the filled glyph.
+// Stroke robot. The selection toolbar uses the sidebar's filled face instead.
 static const char* gIconSelAi =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
@@ -828,6 +827,22 @@ static const char* gIconSelAi =
   <circle cx="15.2" cy="12.4" r="1.15" fill="currentColor" stroke="none" />
   <path d="M8.6 16.4c1.3 1.1 5.5 1.1 6.8 0" />
 </svg>)";
+
+// Same ink box and 1px stroke as the other selection glyphs. The artwork
+// runs nearly to the viewBox edge, so it is scaled down and the stroke is
+// thickened by the inverse so the line stays the same weight.
+static const char* gIconSelLookup =
+    R"SEL(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <g transform="translate(12 12) scale(0.76) translate(-12 -13)" stroke-width="1.316">
+    <path d="M6 2.5H19a2 2 0 0 1 2 2V17H6 a3 3 0 0 0 0 6H21" />
+    <path d="M3 20V5.5a3 3 0 0 1 3-3" />
+    <path d="M19 17v6" />
+    <path d="M7 11.5 9.5 6l2.5 5.5M8 9.5h3" />
+    <path d="M14 10h3.5L14 15h3.5" />
+    <path d="M7.5 20h4v3.5l-2-1.5-2 1.5Z" />
+  </g>
+</svg>)SEL";
 
 static const char* gIcons[] = {
     gIconFileOpen,
@@ -921,6 +936,7 @@ static const char* gIcons[] = {
     gIconSelCover,
     gIconSelAi,
     gIconThemeSun,
+    gIconSelLookup,
 };
 // clang-format on
 

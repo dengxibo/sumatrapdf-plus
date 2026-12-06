@@ -185,6 +185,10 @@ static void RedrawAnnotationDetailPanel(EbookAnnotationsWindow* window) {
 static void RenderEbookIconPreview(EbookAnnotationsWindow* window, AnnotationIconPreviewRequest* request) {
     EbookAnnotation* annotation = window->selected;
     if (!annotation) return;
+    if (request->lineEnding < 0 && seqstrings::StrToIdxIS(gAnnotationTextIcons, request->name) >= 0) {
+        request->bitmap = RenderAnnotationTextIconBitmap(request->name, request->size, ThemeWindowTextColor());
+        return;
+    }
     EngineMupdf* engine = AsEngineMupdf(window->tab->GetEngine());
     int pageNo = EbookAnnotationGetPageNo(window->tab, annotation);
     if (!engine || pageNo < 1) return;
@@ -204,6 +208,9 @@ static void PrepareEbookIconPreviews(EbookAnnotationsWindow* window, AnnotIconDr
     control->renderPreview = MkFunc1(RenderEbookIconPreview, window);
     COLORREF plate =
         EbookAnnotationTextPlateTransparent(window->selected) ? kColorUnset : EbookAnnotationGetColor(window->selected);
+    if (EbookAnnotationGetType(window->selected) == AnnotationType::Text) {
+        plate = ThemeWindowTextColor();
+    }
     control->PreparePreviews(EbookAnnotationGetType(window->selected), plate);
 }
 
@@ -299,6 +306,9 @@ static void ApplyEbookAnnotationsWindowTheme(EbookAnnotationsWindow* window, boo
         SetWindowSubclass(pane, EbookAnnotTrackbarBgNotifyProc, kEbookAnnotTrackbarBgNotifyId, 0);
     }
 
+    if (window->dropDownIcon && window->selected && EbookAnnotationGetType(window->selected) == AnnotationType::Text) {
+        PrepareEbookIconPreviews(window, window->dropDownIcon);
+    }
     uint flags = RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN;
     RedrawWindow(window->hwnd, nullptr, nullptr, flags);
 }
@@ -1319,7 +1329,62 @@ static void IconSelectionChanged(EbookAnnotationsWindow* window) {
     }
 }
 
+static void DeleteEbookAnnotationRows(EbookAnnotationsWindow* window, const Vec<int>& rows) {
+    if (!window || !window->tab || rows.empty()) {
+        return;
+    }
+    Vec<EbookAnnotation*> targets;
+    int firstRow = rows.at(0);
+    for (int row : rows) {
+        if (row < firstRow) {
+            firstRow = row;
+        }
+        int src = EbookListSource(window, row);
+        if (!window->annotations.isValidIndex(src)) {
+            continue;
+        }
+        EbookAnnotation* annotation = window->annotations.at(src);
+        if (annotation && !targets.Contains(annotation)) {
+            targets.Append(annotation);
+        }
+    }
+    if (targets.empty()) {
+        return;
+    }
+    FlushContentsFromEdit(window);
+    bool removed = false;
+    for (EbookAnnotation* annotation : targets) {
+        if (EbookAnnotationsDelete(window->tab, annotation)) {
+            removed = true;
+        }
+    }
+    if (!removed) {
+        return;
+    }
+    window->selected = nullptr;
+    window->tab->selectedEbookAnnotation = nullptr;
+    RebuildList(window);
+    int count = window->listBox->GetCount();
+    if (count > 0) {
+        int row = firstRow >= count ? count - 1 : firstRow;
+        int next = EbookListSource(window, row);
+        EbookAnnotation* fallback = window->annotations.isValidIndex(next) ? window->annotations.at(next) : nullptr;
+        UpdateSelectedAnnotation(window, fallback, EditAnnotFocus::List, false);
+    } else {
+        ClearAnnotationDetailControls(window);
+        RefreshAnnotationDetailPanel(window);
+    }
+    if (window->tab->win) {
+        RefreshAnnotationOverlay(window->tab->win);
+    }
+}
+
 static void DeleteAnnotationListItem(EbookAnnotationsWindow* window, int deletedIdx) {
+    if (window->listBox && window->listBox->SelectionCount() > 1 &&
+        SendMessageW(window->listBox->hwnd, LB_GETSEL, deletedIdx, 0) > 0) {
+        DeleteEbookAnnotationRows(window, window->listBox->SelectedRows());
+        return;
+    }
     int src = EbookListSource(window, deletedIdx);
     if (!window->annotations.isValidIndex(src)) return;
     FlushContentsFromEdit(window);

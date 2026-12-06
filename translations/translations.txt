@@ -14694,7 +14694,7 @@ bs:Način boja dokumenta: Prati temu (prati boje trenutne teme)
 by:Рэжым колеру дакумента: Пад тему (следуючы колерам бягучай темы)
 ca:Mode de color del document: Segueix el tema (segueix els colors del tema actual)
 ca-xv:Mode de color del document: Segueix el tema (segueix els colors del tema actual)
-cn:文档颜色模式：匹配主题（按当前主题着色）
+cn:文档颜色模式：关联主题（按当前主题着色）
 co:Modu di culore di u documentu: Segue u tema (seguì i colori di u tema attuale)
 cy:Modd lliw dogfen: Cyfateb thema (dilyn lliwiau'r thema gyfredol)
 cz:Barevný režim dokumentu: Podle motivu (barvy podle aktuálního motivu)
@@ -14767,7 +14767,7 @@ bs:Način boja dokumenta: Originalni (boje dokumenta nepromijenjene)
 by:Рэжым колеру дакумента: Арыгінал (колеры дакумента без змен)
 ca:Mode de color del document: Original (colors del document sense canvis)
 ca-xv:Mode de color del document: Original (colors del document sense canvis)
-cn:文档颜色模式：原版（保持文档原始颜色）
+cn:文档颜色模式：不关联主题（保持文档原始颜色）
 co:Modu di culore di u documentu: Originale (colori di u documentu senza mudifiche)
 cy:Modd lliw dogfen: Gwreiddiol (lliwiau'r ddogfen heb eu newid)
 cz:Barevný režim dokumentu: Původní (barvy dokumentu beze změny)
@@ -34823,7 +34823,7 @@ bs:Postavi način boja dokumenta: Prati temu
 by:Усталяваць рэжым колеру дакумента: Пад тему
 ca:Estableix mode de color del document: Segueix el tema
 ca-xv:Estableix mode de color del document: Segueix el tema
-cn:设置文档颜色模式：匹配主题
+cn:设置文档颜色模式：关联主题
 co:Impostà modu di culore di u documentu: Segue u tema
 cy:Gosod modd lliw dogfen: Cyfateb thema
 cz:Nastavit barevný režim dokumentu: Podle motivu
@@ -34896,7 +34896,7 @@ bs:Postavi način boja dokumenta: Originalni
 by:Усталяваць рэжым колеру дакумента: Арыгінал
 ca:Estableix mode de color del document: Original
 ca-xv:Estableix mode de color del document: Original
-cn:设置文档颜色模式：原版
+cn:设置文档颜色模式：不关联主题
 co:Impostà modu di culore di u documentu: Originale
 cy:Gosod modd lliw dogfen: Gwreiddiol
 cz:Nastavit barevný režim dokumentu: Původní
@@ -45243,3 +45243,79 @@ tw:折線
 :Poly Line Annotation (Ctrl+click or double-click to lock)
 cn:折线批注（Ctrl+点击或双击锁定）
 tw:折線註解（Ctrl+點選或按兩下鎖定）
+
+:Compare in Two Windows
+cn:双窗口对照
+tw:雙視窗對照
+:Open Same Document in New Window
+cn:打开同一文档
+tw:開啟同一文件
+:Open a File...
+cn:打开文件…
+tw:開啟檔案…
+:New Empty Window
+cn:新建空窗口
+tw:新增空白視窗
+:Side by Side
+cn:左右并排
+tw:左右並排
+:Top and Bottom
+cn:上下排列
+tw:上下排列
+:One Window per Screen
+cn:双屏各一窗
+tw:雙螢幕各一窗
+:Screen %d (%dx%d)
+cn:显示器 %d（%d×%d）
+tw:顯示器 %d（%d×%d）
+:The document tab is no longer open.
+cn:这个文档标签已经不在了。
+tw:這個文件標籤已經不在了。
+:The comparison document is no longer open.
+cn:要对照的文档已经不在了。
+tw:要對照的文件已經不在了。
+:Choose a different document.
+cn:请选择另一份文档。
+tw:請選擇另一份文件。
+:The other document has unsaved annotations. Save them before moving it to another window.
+cn:另一份文档有未保存的标注。请先保存，再把它移到另一个窗口。
+tw:另一份文件有未儲存的標註。請先儲存，再把它移到另一個視窗。
+:Could not open a comparison window.
+cn:无法打开对照窗口。
+tw:無法開啟對照視窗。
+:Comparison windows opened from this window are still open. Close them too?
+cn:这个窗口打开的对照窗口还没有关闭。要一起关闭吗？
+tw:這個視窗開啟的對照視窗還沒有關閉。要一起關閉嗎？
+:The screen is too small to place both windows.
+cn:屏幕放不下并排的两个窗口。
+tw:螢幕放不下並排的兩個視窗。
+:Could not open the comparison document. The original window was left unchanged.
+cn:对照文档没有打开。原来的窗口、标签和标注都还在。
+tw:對照文件沒有打開。原來的視窗、標籤和標註都還在。
+:One window per screen needs two monitors.
+cn:只有一块屏幕，不能各放一个窗口。
+tw:只有一塊螢幕，不能各放一個視窗。
+:Sync Scrolling
+cn:同步滚动
+tw:同步捲動
+:Open two comparison windows before syncing.
+cn:先打开两个对照窗口，再同步滚动。
+tw:先開啟兩個對照視窗，再同步捲動。
+:Sync scrolling follows page position. One of these documents has no pages.
+cn:同步滚动按页码跟随。其中一份文档没有可跟随的页面。
+tw:同步捲動按頁碼跟隨。其中一份文件沒有可跟隨的頁面。
+:Sync scrolling is on.
+cn:同步滚动已打开。
+tw:同步捲動已開啟。
+:Sync scrolling is off.
+cn:同步滚动已关闭。
+tw:同步捲動已關閉。
+:Sync scrolling stopped because a compared document changed.
+cn:对照的文档变了，同步滚动已解除。
+tw:對照的文件變了，同步捲動已解除。
+:Sync scrolling stopped because a compared pane was closed.
+cn:绑定的分屏关了，同步滚动已解除。
+tw:綁定的分割畫面關了，同步捲動已解除。
+:Sync scrolling stopped because a comparison window was closed.
+cn:对照窗口关了，同步滚动已解除。
+tw:對照視窗關了，同步捲動已解除。

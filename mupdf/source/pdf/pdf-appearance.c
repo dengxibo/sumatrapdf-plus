@@ -28,6 +28,7 @@
 #include <float.h>
 #include <limits.h>
 #include <string.h>
+#include "../../../src/AnnotTextIcons.inc"
 
 #include <time.h>
 
@@ -1349,37 +1350,134 @@ pdf_write_redact_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, f
 	}
 }
 
-/* Quarter-circle corners. k = 0.5523 * r. */
+/* Text notes are a transparent stroked (or, for Insert, filled) mark.
+ * The geometry is src/AnnotTextIcons.inc. No plate is painted behind it.
+ * Stroke width lives in the SVG and scales with the 22-pt box. */
 static void
-append_round_rect(fz_context *ctx, fz_buffer *buf, float x, float y, float w, float h, float r)
+pdf_icon_hex_color(fz_context *ctx, pdf_annot *annot, char *hex, size_t hexn)
 {
-	float x1 = x + w;
-	float y1 = y + h;
-	float k = 0.5523f * r;
+	float color[4];
+	int n, r, g, b;
 
-	fz_append_printf(ctx, buf, "%g %g m\n", x + r, y);
-	fz_append_printf(ctx, buf, "%g %g l\n", x1 - r, y);
-	fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n", x1 - r + k, y, x1, y + r - k, x1, y + r);
-	fz_append_printf(ctx, buf, "%g %g l\n", x1, y1 - r);
-	fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n", x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
-	fz_append_printf(ctx, buf, "%g %g l\n", x + r, y1);
-	fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n", x + r - k, y1, x, y1 - r + k, x, y1 - r);
-	fz_append_printf(ctx, buf, "%g %g l\n", x, y + r);
-	fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n", x, y + r - k, x + r - k, y, x + r, y);
-	fz_append_string(ctx, buf, "h\n");
+	pdf_annot_color(ctx, annot, &n, color);
+	if (n == 1)
+	{
+		r = g = b = (int)(color[0] * 255.f + 0.5f);
+	}
+	else if (n == 3)
+	{
+		r = (int)(color[0] * 255.f + 0.5f);
+		g = (int)(color[1] * 255.f + 0.5f);
+		b = (int)(color[2] * 255.f + 0.5f);
+	}
+	else if (n == 4)
+	{
+		float k = color[3];
+		r = (int)((1.f - color[0]) * (1.f - k) * 255.f + 0.5f);
+		g = (int)((1.f - color[1]) * (1.f - k) * 255.f + 0.5f);
+		b = (int)((1.f - color[2]) * (1.f - k) * 255.f + 0.5f);
+	}
+	else
+	{
+		/* No /C. Keep a visible mark and do not invent a plate. */
+		r = g = b = 0x29;
+	}
+	if (r < 0) r = 0;
+	if (g < 0) g = 0;
+	if (b < 0) b = 0;
+	if (r > 255) r = 255;
+	if (g > 255) g = 255;
+	if (b > 255) b = 255;
+	fz_snprintf(hex, hexn, "#%02x%02x%02x", r, g, b);
 }
 
 static void
-append_circle(fz_context *ctx, fz_buffer *buf, float cx, float cy, float r)
+pdf_append_text_icon_svg(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, const char *name)
 {
-	float k = 0.5523f * r;
+	const char *svg = AnnotTextIconSvgNamed(name);
+	const char *key = "currentColor";
+	const char *p;
+	char hex[8];
+	char colored[1600];
+	size_t keylen = 12;
+	size_t o = 0;
+	fz_buffer *svgbuf = NULL;
+	fz_display_list *list = NULL;
+	fz_device *dev = NULL;
+	fz_buffer *contents = NULL;
+	pdf_obj *devres = NULL;
+	/* 18pt. Same as kAnnotTextIconSidePt. The 24-unit SVG scales into this box. */
+	float side = 18.f;
+	float sx = side / 24.f;
+	float w = 0, h = 0;
+	fz_matrix ctm = { sx, 0, 0, -sx, 0, side };
 
-	fz_append_printf(ctx, buf, "%g %g m\n", cx + r, cy);
-	fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n", cx + r, cy + k, cx + k, cy + r, cx, cy + r);
-	fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n", cx - k, cy + r, cx - r, cy + k, cx - r, cy);
-	fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n", cx - r, cy - k, cx - k, cy - r, cx, cy - r);
-	fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n", cx + k, cy - r, cx + r, cy - k, cx + r, cy);
-	fz_append_string(ctx, buf, "h\n");
+	pdf_icon_hex_color(ctx, annot, hex, sizeof hex);
+	for (p = svg; *p && o + 8 < sizeof colored;)
+	{
+		if (strncmp(p, key, keylen) == 0)
+		{
+			size_t hl = strlen(hex);
+			if (o + hl >= sizeof colored)
+				break;
+			memcpy(colored + o, hex, hl);
+			o += hl;
+			p += keylen;
+		}
+		else
+			colored[o++] = *p++;
+	}
+	colored[o] = 0;
+
+	fz_var(svgbuf);
+	fz_var(list);
+	fz_var(dev);
+	fz_var(contents);
+	fz_var(devres);
+
+	fz_try(ctx)
+	{
+		svgbuf = fz_new_buffer_from_copied_data(ctx, (const unsigned char *)colored, o);
+		list = fz_new_display_list_from_svg(ctx, svgbuf, NULL, NULL, &w, &h);
+		contents = fz_new_buffer(ctx, 256);
+		devres = pdf_new_dict(ctx, annot->page->doc, 1);
+		dev = pdf_new_pdf_device(ctx, annot->page->doc, ctm, devres, contents);
+		fz_run_display_list(ctx, list, dev, fz_identity, fz_infinite_rect, NULL);
+		fz_close_device(ctx, dev);
+		fz_drop_device(ctx, dev);
+		dev = NULL;
+		fz_append_buffer(ctx, buf, contents);
+	}
+	fz_always(ctx)
+	{
+		fz_drop_device(ctx, dev);
+		pdf_drop_obj(ctx, devres);
+		fz_drop_buffer(ctx, contents);
+		fz_drop_display_list(ctx, list);
+		fz_drop_buffer(ctx, svgbuf);
+	}
+	fz_catch(ctx)
+	{
+		fz_report_error(ctx);
+		fz_warn(ctx, "cannot build text note icon");
+	}
+}
+
+
+static void
+pdf_write_caret_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, fz_rect *bbox, pdf_obj **res)
+{
+	float xc = (rect->x0 + rect->x1) / 2;
+	float yc = (rect->y0 + rect->y1) / 2;
+	float side = 18.f;
+
+	/* Real /Caret annotations use the same mark as a text note named Caret.
+	 * /Sy is left untouched. No plate. */
+	pdf_write_opacity(ctx, annot, buf, res);
+	pdf_append_text_icon_svg(ctx, annot, buf, "Caret");
+
+	*rect = fz_make_rect(xc - side / 2, yc - side / 2, xc + side / 2, yc + side / 2);
+	*bbox = fz_make_rect(0, 0, side, side);
 }
 
 static int
@@ -1388,164 +1486,6 @@ pdf_is_text_note_icon(const char *name)
 	return !strcmp(name, "Comment") || !strcmp(name, "Note") || !strcmp(name, "Help") ||
 		!strcmp(name, "Key") || !strcmp(name, "NewParagraph") || !strcmp(name, "Paragraph") ||
 		!strcmp(name, "Insert") || !strcmp(name, "Caret");
-}
-
-/* Map a glyph's box onto the note page (height 10, centered on 8,8).
- * Stroked marks use a smaller path box so the 0.85 stroke's outer edge
- * lands on that same box, and the width is divided back out of the scale. */
-static void
-pdf_begin_fitted_glyph(fz_context *ctx, fz_buffer *buf, float x0, float y0, float x1, float y1, int stroked)
-{
-	float w = x1 - x0;
-	float h = y1 - y0;
-	float maxd = w > h ? w : h;
-	float target = stroked ? 9.15f : 10.f;
-	float s = target / maxd;
-	float cx = (x0 + x1) * 0.5f;
-	float cy = (y0 + y1) * 0.5f;
-	fz_append_printf(ctx, buf, "q\n%g 0 0 %g %g %g cm\n", s, s, 8.f - s * cx, 8.f - s * cy);
-	if (stroked)
-		fz_append_printf(ctx, buf, "%g w\n1 J\n1 j\n", 0.85f / s);
-}
-
-/* SumatraPDF: text notes are a quiet color chip plus a line glyph.
- * The note border and pilcrow stems are about 0.85 wide. Every line icon
- * uses that same width, and each mark is fitted to the note's box. */
-static void
-pdf_write_text_note_glyph(fz_context *ctx, fz_buffer *buf, const char *name)
-{
-	fz_append_string(ctx, buf, "0.85 w\n1 J\n1 j\n");
-	if (!strcmp(name, "Comment"))
-	{
-		pdf_begin_fitted_glyph(ctx, buf, 4.1f, 3.3f, 12.0f, 11.2f, 1);
-		append_round_rect(ctx, buf, 4.2f, 5.6f, 7.8f, 5.6f, 1.45f);
-		fz_append_string(ctx, buf, "S\n");
-		fz_append_string(ctx, buf, "5.5 5.6 m\n4.1 3.3 l\n7.5 5.6 l\nS\n");
-		fz_append_string(ctx, buf, "Q\n");
-	}
-	else if (!strcmp(name, "Help"))
-	{
-		pdf_begin_fitted_glyph(ctx, buf, 6.0f, 5.2f, 10.5f, 13.0f, 1);
-		fz_append_string(ctx, buf, "6.0 10.7 m\n");
-		fz_append_string(ctx, buf, "6.0 12.2 6.9 13.0 8.1 13.0 c\n");
-		fz_append_string(ctx, buf, "9.5 13.0 10.5 12.1 10.5 10.7 c\n");
-		fz_append_string(ctx, buf, "10.5 9.4 9.2 8.9 8.1 8.1 c\n");
-		fz_append_string(ctx, buf, "8.1 7.3 l\nS\n");
-		fz_append_string(ctx, buf, "7.6 5.2 m\n8.6 5.2 l\nS\n");
-		fz_append_string(ctx, buf, "Q\n");
-	}
-	else if (!strcmp(name, "Key"))
-	{
-		pdf_begin_fitted_glyph(ctx, buf, 4.2f, 4.5f, 12.45f, 12.65f, 1);
-		append_circle(ctx, buf, 10.4f, 10.6f, 2.05f);
-		fz_append_string(ctx, buf, "S\n");
-		fz_append_string(ctx, buf, "8.9 9.2 m\n4.2 4.5 l\nS\n");
-		fz_append_string(ctx, buf, "5.6 5.9 m\n7.0 4.5 l\nS\n");
-		fz_append_string(ctx, buf, "Q\n");
-	}
-	else if (!strcmp(name, "NewParagraph"))
-	{
-		pdf_begin_fitted_glyph(ctx, buf, 4.3f, 3.8f, 10.7f, 11.8f, 1);
-		fz_append_string(ctx, buf, "10.7 11.8 m\n10.7 6.0 l\n4.3 6.0 l\nS\n");
-		fz_append_string(ctx, buf, "4.3 6.0 m\n6.5 8.2 l\nS\n");
-		fz_append_string(ctx, buf, "4.3 6.0 m\n6.5 3.8 l\nS\n");
-		fz_append_string(ctx, buf, "Q\n");
-	}
-	else if (!strcmp(name, "Paragraph"))
-	{
-		pdf_begin_fitted_glyph(ctx, buf, 3.91f, 3.f, 12.09f, 13.f, 0);
-		/* Filled pilcrow: bowl, two stems, top bar, with the bowl cut out. */
-		fz_append_string(ctx, buf, "6.64 13 m\n");
-		fz_append_string(ctx, buf, "5.14 13 3.91 11.77 3.91 10.27 c\n");
-		fz_append_string(ctx, buf, "3.91 8.77 5.14 7.55 6.64 7.55 c\n");
-		fz_append_string(ctx, buf, "8.45 7.55 l\n8.45 3 l\n9.36 3 l\n9.36 12.09 l\n");
-		fz_append_string(ctx, buf, "10.27 12.09 l\n10.27 3 l\n11.18 3 l\n11.18 12.09 l\n");
-		fz_append_string(ctx, buf, "12.09 12.09 l\n12.09 13 l\nh\n");
-		fz_append_string(ctx, buf, "6.64 12.09 m\n8.45 12.09 l\n8.45 8.45 l\n6.64 8.45 l\n");
-		fz_append_string(ctx, buf, "5.63 8.45 4.82 9.26 4.82 10.27 c\n");
-		fz_append_string(ctx, buf, "4.82 11.28 5.63 12.09 6.64 12.09 c\nh\n");
-		fz_append_string(ctx, buf, "f*\nQ\n");
-	}
-	else if (!strcmp(name, "Insert"))
-	{
-		/* Serifs are wider than the old 3.8 so the beam matches the other marks. */
-		pdf_begin_fitted_glyph(ctx, buf, 4.6f, 3.4f, 11.4f, 12.6f, 1);
-		fz_append_string(ctx, buf, "8 3.4 m\n8 12.6 l\nS\n");
-		fz_append_string(ctx, buf, "4.6 12.6 m\n11.4 12.6 l\nS\n");
-		fz_append_string(ctx, buf, "4.6 3.4 m\n11.4 3.4 l\nS\n");
-		fz_append_string(ctx, buf, "Q\n");
-	}
-	else if (!strcmp(name, "Caret"))
-	{
-		pdf_begin_fitted_glyph(ctx, buf, 4.0f, 3.8f, 12.0f, 12.6f, 1);
-		fz_append_string(ctx, buf, "4.0 3.8 m\n8 12.6 l\n12.0 3.8 l\nS\n");
-		fz_append_string(ctx, buf, "Q\n");
-	}
-	else
-	{
-		pdf_begin_fitted_glyph(ctx, buf, 3.83f, 3.f, 12.17f, 13.f, 0);
-		/* Note: rounded page with three text bars. Inner path cuts the page. */
-		fz_append_string(ctx, buf,
-			"11.33 13 m\n4.67 13 l\n"
-			"4.21 13 3.83 12.63 3.83 12.17 c\n"
-			"3.83 3.83 l\n"
-			"3.83 3.37 4.21 3 4.67 3 c\n"
-			"11.33 3 l\n"
-			"11.79 3 12.17 3.37 12.17 3.83 c\n"
-			"12.17 12.17 l\n"
-			"12.17 12.63 11.79 13 11.33 13 c\nh\n"
-			"11.33 4.25 m\n"
-			"11.33 4.02 11.15 3.83 10.92 3.83 c\n"
-			"5.08 3.83 l\n"
-			"4.85 3.83 4.67 4.02 4.67 4.25 c\n"
-			"4.67 11.75 l\n"
-			"4.67 11.98 4.85 12.17 5.08 12.17 c\n"
-			"10.92 12.17 l\n"
-			"11.15 12.17 11.33 11.98 11.33 11.75 c\nh\n"
-			"10.08 10.08 m\n10.08 9.85 9.90 9.67 9.67 9.67 c\n6.33 9.67 l\n"
-			"6.10 9.67 5.92 9.85 5.92 10.08 c\n"
-			"5.92 10.31 6.10 10.50 6.33 10.50 c\n9.67 10.50 l\n"
-			"9.90 10.50 10.08 10.31 10.08 10.08 c\nh\n"
-			"10.08 8 m\n10.08 7.77 9.90 7.58 9.67 7.58 c\n6.33 7.58 l\n"
-			"6.10 7.58 5.92 7.77 5.92 8 c\n"
-			"5.92 8.23 6.10 8.42 6.33 8.42 c\n9.67 8.42 l\n"
-			"9.90 8.42 10.08 8.23 10.08 8 c\nh\n"
-			"10.08 5.92 m\n10.08 5.69 9.90 5.50 9.67 5.50 c\n6.33 5.50 l\n"
-			"6.10 5.50 5.92 5.69 5.92 5.92 c\n"
-			"5.92 6.15 6.10 6.33 6.33 6.33 c\n9.67 6.33 l\n"
-			"9.90 6.33 10.08 6.15 10.08 5.92 c\nh\n"
-			"f*\nQ\n");
-	}
-}
-
-static void
-pdf_write_caret_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, fz_rect *bbox, pdf_obj **res)
-{
-	float xc = (rect->x0 + rect->x1) / 2;
-	float yc = (rect->y0 + rect->y1) / 2;
-	float side = 22.f;
-	int hasFill;
-
-	/* Same plate and chevron as a text note whose icon is Caret.
-	 * No /C is transparent: do not invent a white plate. */
-	pdf_write_opacity(ctx, annot, buf, res);
-	hasFill = pdf_write_fill_color_appearance(ctx, annot, buf);
-	fz_append_string(ctx, buf, "q\n1.375 0 0 1.375 0 0 cm\n");
-	if (hasFill)
-	{
-		append_round_rect(ctx, buf, 0.35f, 0.35f, 15.3f, 15.3f, 2.7f);
-		fz_append_string(ctx, buf, "f\n");
-	}
-	if (pdf_is_dark_fill_color(ctx, annot))
-		fz_append_string(ctx, buf, "1 RG\n1 rg\n");
-	else
-		fz_append_string(ctx, buf, "0.16 0.16 0.16 RG\n0.16 0.16 0.16 rg\n");
-	fz_append_string(ctx, buf, "q\n1.28 0 0 1.28 -2.24 -2.24 cm\n");
-	pdf_write_text_note_glyph(ctx, buf, "Caret");
-	fz_append_string(ctx, buf, "Q\nQ\n");
-
-	*rect = fz_make_rect(xc - side / 2, yc - side / 2, xc + side / 2, yc + side / 2);
-	*bbox = fz_make_rect(0, 0, side, side);
 }
 
 static void
@@ -1559,37 +1499,23 @@ pdf_write_icon_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_
 
 	pdf_write_opacity(ctx, annot, buf, res);
 
-	hasFill = pdf_write_fill_color_appearance(ctx, annot, buf);
-
 	name = pdf_annot_icon_name(ctx, annot);
 
-	/* Text notes: color chip and a line glyph. NoZoom displays the appearance
-	 * bbox in points, so 22 (was 16) is one size larger on the page.
-	 * No /C is transparent: do not invent a white plate. */
-	if (pdf_is_text_note_icon(name) || pdf_annot_type(ctx, annot) == PDF_ANNOT_TEXT)
+	/* Text notes: transparent stroked mark in the annotation color.
+	 * NoZoom displays the appearance bbox in points.
+	 * No /C stays a dark stroke. Do not invent a plate. */
+	if (pdf_annot_type(ctx, annot) == PDF_ANNOT_TEXT || (name && pdf_is_text_note_icon(name)))
 	{
-		float side = 22.f;
+		float side = 18.f;
 		x = rect->x0;
 		y = rect->y1 - side;
-		fz_append_string(ctx, buf, "q\n1.375 0 0 1.375 0 0 cm\n");
-		if (hasFill)
-		{
-			append_round_rect(ctx, buf, 0.35f, 0.35f, 15.3f, 15.3f, 2.7f);
-			fz_append_string(ctx, buf, "f\n");
-		}
-		if (pdf_is_dark_fill_color(ctx, annot))
-			fz_append_string(ctx, buf, "1 RG\n1 rg\n");
-		else
-			fz_append_string(ctx, buf, "0.16 0.16 0.16 RG\n0.16 0.16 0.16 rg\n");
-		/* Glyphs were drawn small inside the chip. Scale about the center so
-		 * the line mark fills the plate the way the old pictogram filled its square. */
-		fz_append_string(ctx, buf, "q\n1.28 0 0 1.28 -2.24 -2.24 cm\n");
-		pdf_write_text_note_glyph(ctx, buf, name);
-		fz_append_string(ctx, buf, "Q\nQ\n");
+		pdf_append_text_icon_svg(ctx, annot, buf, name);
 		*rect = fz_make_rect(x, y, x + side, y + side);
 		*bbox = fz_make_rect(0, 0, side, side);
 		return;
 	}
+
+	hasFill = pdf_write_fill_color_appearance(ctx, annot, buf);
 
 	if (!hasFill)
 		fz_append_string(ctx, buf, "1 g\n");
