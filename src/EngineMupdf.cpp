@@ -4795,7 +4795,7 @@ bool EngineMupdf::Load(const char* path, PasswordUI* pwdUI) {
     auto ext = path::GetExtTemp(path);
     str::ReplaceWithCopy(&defaultExt, ext);
 
-    // Classic OLE .doc: convert once via Word to a temp .docx, then open as OOXML.
+    // Classic Office: load the cached PDF viewing derivative or OOXML fallback.
     const char* loadPath = pathA;
     if (IsClassicOleWordDocPath(pathA)) {
         char err[256]{};

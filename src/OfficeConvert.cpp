@@ -1,6 +1,6 @@
 // Copyright 2026 Authors of SumatraPDF
 // License: GPLv3
-// Classic .doc → .docx via Microsoft Word Automation (read-only viewing).
+// Classic Office documents via Word/WPS Automation (read-only viewing).
 
 #include "utils/BaseUtil.h"
 #include "utils/FileUtil.h"
@@ -137,6 +137,36 @@ static IDispatch* InvokeGetDispatch(IDispatch* obj, const WCHAR* name) {
     return out;
 }
 
+static bool ExportWordReadingPdf(IDispatch* doc, const WCHAR* path) {
+    DISPID id = 0;
+    LPOLESTR name = (LPOLESTR)L"ExportAsFixedFormat";
+    if (FAILED(doc->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id))) {
+        return false;
+    }
+    // COM takes arguments in reverse order. Keep Word's defaults for the
+    // intervening optional parameters, and export headings as PDF bookmarks.
+    VARIANT args[11]{};
+    for (auto& arg : args) {
+        arg.vt = VT_ERROR;
+        arg.scode = DISP_E_PARAMNOTFOUND;
+    }
+    args[0].vt = VT_I4;
+    args[0].lVal = 1; // wdExportCreateHeadingBookmarks
+    args[9].vt = VT_I4;
+    args[9].lVal = 17; // wdExportFormatPDF
+    args[10].vt = VT_BSTR;
+    args[10].bstrVal = SysAllocString(path);
+    if (!args[10].bstrVal) {
+        return false;
+    }
+    DISPPARAMS params{};
+    params.cArgs = dimof(args);
+    params.rgvarg = args;
+    HRESULT hr = doc->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, nullptr, nullptr, nullptr);
+    VariantClear(&args[10]);
+    return SUCCEEDED(hr);
+}
+
 char* ConvertOleOfficeToDocx(const char* srcPath, char* errOut, int errOutLen) {
     if (errOut && errOutLen > 0) {
         errOut[0] = 0;
@@ -154,6 +184,8 @@ char* ConvertOleOfficeToDocx(const char* srcPath, char* errOut, int errOutLen) {
     }
 
     const char* ext = path::GetExtTemp(srcPath);
+    bool classicWord = str::EqI(ext, ".doc");
+    bool exportedWordPdf = false;
     bool presentation = str::EqI(ext, ".ppt") || str::EqI(ext, ".pptx") || str::EqI(ext, ".dps");
     // Preserve WPS's page layout. Its fixed line spacing and positioned text
     // do not survive the DOCX-to-HTML reflow path reliably.
@@ -187,7 +219,7 @@ char* ConvertOleOfficeToDocx(const char* srcPath, char* errOut, int errOutLen) {
     TempStr base = path::GetBaseNameTemp(srcPath);
     // Avoid "foo.doc.docx" looking odd: strip trailing .doc from basename for dest name.
     TempStr stem = base;
-    if (str::EndsWithI(stem, ".doc")) {
+    if (classicWord) {
         stem = str::DupTemp(stem);
         stem[str::Len(stem) - 4] = 0;
     }
@@ -285,8 +317,25 @@ char* ConvertOleOfficeToDocx(const char* srcPath, char* errOut, int errOutLen) {
         logf("OfficeConvert: opened at %llu ms\n", GetTickCount64() - started);
     }
 
-    // Document.SaveAs2(FileName, FileFormat:=12) — args reverse order for Invoke.
-    {
+    if (classicWord) {
+        TempStr pdfPath = str::JoinTemp(destA, ".pdf");
+        WCHAR pdfPathW[MAX_PATH]{};
+        if (MultiByteToWideChar(CP_UTF8, 0, pdfPath, -1, pdfPathW, dimof(pdfPathW))) {
+            // The original Word paginator keeps manual breaks and merged table
+            // cells in their print positions. Retain DOCX conversion for
+            // installations that cannot export fixed layout.
+            if (ExportWordReadingPdf(doc, pdfPathW) && file::Exists(pdfPath)) {
+                destA = pdfPath;
+                exportedWordPdf = true;
+                logf("OfficeConvert: exported Word layout at %llu ms\n", GetTickCount64() - started);
+            } else if (file::Exists(pdfPath)) {
+                file::Delete(pdfPath);
+            }
+        }
+    }
+
+    // SaveAs/SaveAs2 also handles WPS and PowerPoint's fixed-layout paths.
+    if (!exportedWordPdf) {
         DISPID id = 0;
         LPOLESTR n = (LPOLESTR)(presentation ? L"SaveAs" : L"SaveAs2");
         if (FAILED(doc->GetIDsOfNames(IID_NULL, &n, 1, LOCALE_USER_DEFAULT, &id))) {
@@ -313,7 +362,7 @@ char* ConvertOleOfficeToDocx(const char* srcPath, char* errOut, int errOutLen) {
         VariantClear(&args[0]);
         logf("OfficeConvert: exported at %llu ms\n", GetTickCount64() - started);
         if (FAILED(hr)) {
-            SetErr(errOut, errOutLen, "SaveAs docx failed");
+            SetErr(errOut, errOutLen, "Office SaveAs failed");
             goto cleanup;
         }
     }
@@ -338,7 +387,7 @@ char* ConvertOleOfficeToDocx(const char* srcPath, char* errOut, int errOutLen) {
         result = str::Dup(destA);
         RememberOleDocx(srcPath, result);
     } else {
-        SetErr(errOut, errOutLen, "docx not written");
+        SetErr(errOut, errOutLen, "Office output not written");
     }
 
 cleanup:
