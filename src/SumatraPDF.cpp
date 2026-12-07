@@ -9707,6 +9707,22 @@ static void TrackSplitDivider(PdfSplitView* split, int clientOffset) {
     split->pendingFirstPaneShare = MulDiv(leftWidth, 1000, width);
 }
 
+static RECT SplitDividerRect(const PdfSplitView* split, RECT divider) {
+    if (split->stacked) {
+        LONG thickness = std::min(divider.bottom - divider.top, (LONG)DpiScale(split->hwnd, 2));
+        if (split->primaryInSecondPane) {
+            divider.top = divider.bottom - thickness;
+        } else {
+            divider.bottom = divider.top + thickness;
+        }
+    } else if (split->primaryInSecondPane) {
+        divider.left = divider.right - 1;
+    } else {
+        divider.right = divider.left + 1;
+    }
+    return divider;
+}
+
 static void DrawSplitDividerLine(PdfSplitView* split) {
     Rect screen = ClientRect(split->hwnd);
     if (screen.IsEmpty()) {
@@ -9716,18 +9732,7 @@ static void DrawSplitDividerLine(PdfSplitView* split) {
     if (!hdc) {
         return;
     }
-    RECT divider = ToRECT(screen);
-    if (split->stacked) {
-        if (split->primaryInSecondPane) {
-            divider.top = divider.bottom - 1;
-        } else {
-            divider.bottom = 1;
-        }
-    } else if (split->primaryInSecondPane) {
-        divider.left = divider.right - 1;
-    } else {
-        divider.right = 1;
-    }
+    RECT divider = SplitDividerRect(split, ToRECT(screen));
     ScopedGdiObj<HBRUSH> line(CreateSolidBrush(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal)));
     FillRect(hdc, &divider, line);
     ReleaseDC(split->hwnd, hdc);
@@ -10058,18 +10063,7 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             }
             if (split->draggingDivider && !split->stacked && !split->chm) {
                 PaintSplitDragPreview(target, split->dragScaleFrame, screen.Size());
-                RECT divider = ToRECT(screen);
-                if (split->stacked) {
-                    if (split->primaryInSecondPane) {
-                        divider.top = divider.bottom - 1;
-                    } else {
-                        divider.bottom = 1;
-                    }
-                } else if (split->primaryInSecondPane) {
-                    divider.left = divider.right - 1;
-                } else {
-                    divider.right = 1;
-                }
+                RECT divider = SplitDividerRect(split, ToRECT(screen));
                 ScopedGdiObj<HBRUSH> line(CreateSolidBrush(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal)));
                 FillRect(target, &divider, line);
                 EndPaint(hwnd, &ps);
@@ -10146,16 +10140,7 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     split->dragScaleFrame = nullptr;
                 }
             }
-            RECT divider = client;
-            if (split->stacked) {
-                if (split->primaryInSecondPane)
-                    divider.top = divider.bottom - 1;
-                else
-                    divider.bottom = 1;
-            } else if (split->primaryInSecondPane)
-                divider.left = divider.right - 1;
-            else
-                divider.right = 1;
+            RECT divider = SplitDividerRect(split, client);
             ScopedGdiObj<HBRUSH> line(CreateSolidBrush(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal)));
             FillRect(target, &divider, line);
             if (split->active || split->primaryInSecondPane) {
