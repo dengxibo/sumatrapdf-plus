@@ -47,7 +47,8 @@ struct WindowTab {
     // state of the table of contents
     bool showToc = false;
     bool sidebarVisibilityManual = false;
-    // Keep page-count width stable across reflow reloads of this book.
+    // Max digit count of this book's page total. Layout never shrinks it.
+    // 0 means the total is not known yet and must not be stored as a width.
     int toolbarPageDigits = 0;
     bool showTocPresentation = false;
     // SidebarView: 0 bookmarks, 1 thumbnails, 2 favorites, 3 AI

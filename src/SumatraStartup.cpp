@@ -158,7 +158,6 @@ static bool RegisterWinClass() {
 static bool InstanceInit() {
     auto h = GetModuleHandleA(nullptr);
     gCursorDrag = LoadCursor(h, MAKEINTRESOURCE(IDC_CURSORDRAG));
-    gBitmapReloadingCue = LoadBitmap(h, MAKEINTRESOURCE(IDB_RELOADING_CUE));
     return true;
 }
 
@@ -2155,7 +2154,6 @@ Exit:
 
     DeleteCachedCursors();
     DeleteCreatedFonts();
-    DeleteBitmap(gBitmapReloadingCue);
 
     CleanupEngineDjVu();
     destroy_system_font_list();

@@ -28001,6 +28001,9 @@ tw:頁:
 uk:Сторінка:
 uz:Bet:
 vn:Trang:
+:Enter a page number and press Enter
+cn:输入页码并按 Enter 跳转
+tw:輸入頁碼並按 Enter 跳轉
 :Pages To Delete:
 br:Páginas a Apagar:
 cn:要删除的页面：

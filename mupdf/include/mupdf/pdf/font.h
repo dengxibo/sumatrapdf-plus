@@ -164,4 +164,16 @@ int pdf_font_writing_supported(fz_context *ctx, fz_font *font);
 */
 void pdf_subset_fonts(fz_context *ctx, pdf_document *doc, int pages_len, const int *pages);
 
+/*
+	SumatraPDF: free-text notes embed the chosen face so the appearance
+	matches on another machine. Identical copies are shared, then each
+	embedded face is reduced to the glyphs those notes actually use.
+	Page content fonts are left alone.
+
+	Returns 1 if a font file was merged or replaced by a smaller subset.
+	The caller should rewrite the document (not incremental) so the
+	discarded full font is not kept in the file.
+*/
+int pdf_subset_annotation_fonts(fz_context *ctx, pdf_document *doc);
+
 #endif

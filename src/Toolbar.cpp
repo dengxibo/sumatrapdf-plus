@@ -7,6 +7,7 @@ extern "C" {
 
 #include "utils/BaseUtil.h"
 #include "utils/ScopedWin.h"
+#include <oleacc.h>
 #include "utils/WinDynCalls.h"
 #include "utils/Dpi.h"
 #include "utils/WinUtil.h"
@@ -65,9 +66,11 @@ extern "C" {
 
 static int kButtonSpacingX = 4;
 
-constexpr int kTextPaddingRight = 6;
 // padding after the find separator line to "Find:"
 constexpr int kFindLabelPadAfterSep = 8;
+// Current-page box always holds at least this many digits.
+constexpr int kPageEditMinDigits = 3;
+static const WCHAR* kPageEditTipProp = L"SumatraPageTip";
 
 struct ToolbarButtonInfo {
     /* index in the toolbar bitmap (-1 for separators) */
@@ -85,19 +88,24 @@ constexpr int ToolbarMoreId = (int)CmdLast + 18;
 
 static void ShowToolbarOverflow(MainWindow* win);
 
-static void MoveToolbarChildIfChanged(HWND child, int x, int y, int dx, int dy, bool repaint) {
+static bool MoveToolbarChildIfChanged(HWND child, int x, int y, int dx, int dy, bool repaint) {
     RECT rc{};
-    if (!child || !GetWindowRect(child, &rc)) return;
+    if (!child || !GetWindowRect(child, &rc)) {
+        return false;
+    }
     MapWindowPoints(HWND_DESKTOP, GetParent(child), (POINT*)&rc, 2);
-    if (rc.left == x && rc.top == y && RectDx(rc) == dx && RectDy(rc) == dy) return;
+    if (rc.left == x && rc.top == y && RectDx(rc) == dx && RectDy(rc) == dy) {
+        return false;
+    }
     MoveWindow(child, x, y, dx, dy, repaint);
+    return true;
 }
 
 static ToolbarButtonInfo gToolbarButtons[] = {
     {TbIcon::Open, CmdOpenFile, _TRN("Open")},
     {TbIcon::Print, CmdPrint, _TRN("Print")},
     {TbIcon::None, 0, nullptr},
-    {TbIcon::None, PageInfoId, nullptr}, // text box for page number + show current page / no of pages
+    {TbIcon::None, PageInfoId, nullptr}, // current page box and " / total"
     {TbIcon::None, 0, nullptr},
     {TbIcon::PagePrev, CmdGoToPrevPage, _TRN("Previous Page")},
     {TbIcon::PageNext, CmdGoToNextPage, _TRN("Next Page")},
@@ -294,7 +302,7 @@ int LayoutToolbarOverflow(MainWindow* win, int buttonsRightLimit, int compactRig
     bool showPage = SendMessageW(toolbar, TB_GETRECT, PageInfoId, (LPARAM)&page) != 0;
     for (int idx : win->toolbarOverflow)
         if (GetToolbarButtonInfoByIdx(idx).cmdId == PageInfoId) showPage = false;
-    HWND fields[] = {win->hwndPageLabel, win->hwndPageBg, win->hwndPageEdit, win->hwndPageTotal};
+    HWND fields[] = {win->hwndPageBg, win->hwndPageEdit, win->hwndPageTotal};
     for (HWND field : fields) {
         if (!field) continue;
         if (showPage && win->toolbarPageSlotX >= 0) {
@@ -682,6 +690,17 @@ static void TbSetButtonDx(HWND hwndToolbar, int cmd, int dx) {
     TbSetButtonInfoById(hwndToolbar, cmd, &bi);
 }
 
+// PageInfoId is BTNS_SEP (TbIcon::None). Separator width lives in iBitmap on
+// add and in both cx and iImage on set — set both so the slot actually shrinks.
+static void TbSetPageSlotDx(HWND hwndToolbar, int dx) {
+    TbSetButtonDx(hwndToolbar, PageInfoId, dx);
+    TBBUTTONINFOW bi{};
+    bi.cbSize = sizeof(bi);
+    bi.dwMask = TBIF_IMAGE;
+    bi.iImage = dx;
+    TbSetButtonInfoById(hwndToolbar, PageInfoId, &bi);
+}
+
 // which documents support rotation
 static bool NeedsRotateUI(MainWindow* win) {
     if (win->AsChm()) {
@@ -883,6 +902,8 @@ static TBBUTTON TbButtonFromButtonInfo(const ToolbarButtonInfo& bi, bool noTrans
     return b;
 }
 
+static void RefreshPageEditAffordance(MainWindow* win);
+
 // Set toolbar button tooltips taking current language into account.
 void UpdateToolbarButtonsToolTipsForWindow(MainWindow* win) {
     TBBUTTONINFO binfo{};
@@ -919,6 +940,7 @@ void UpdateToolbarButtonsToolTipsForWindow(MainWindow* win) {
     UpdateDoubleClickWordLookupToolbarButton(win);
     UpdateAutoOcrToolbarButton(win);
     UpdateFullscreenToolbarButton(win);
+    RefreshPageEditAffordance(win);
 #if 0
     if (gCustomToolbarButtons) {
         int n = gCustomToolbarButtons->Size();
@@ -1956,7 +1978,6 @@ static LRESULT CALLBACK WndProcToolbar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             PaintToolbarGroupSeparatorLines(hwnd, memDC);
             MainWindow* paintWin = FindMainWindowByHwnd(hwnd);
             if (paintWin) {
-                ExcludeToolbarChild(hdc, hwnd, paintWin->hwndPageLabel);
                 ExcludeToolbarChild(hdc, hwnd, paintWin->hwndPageBg);
                 ExcludeToolbarChild(hdc, hwnd, paintWin->hwndPageEdit);
                 ExcludeToolbarChild(hdc, hwnd, paintWin->hwndPageTotal);
@@ -2322,6 +2343,12 @@ static void CreateFindBox(MainWindow* win, HFONT hfont, int iconDy) {
 
 static WNDPROC DefWndProcPageBox = nullptr;
 static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCDESTROY) {
+        HWND tip = (HWND)RemovePropW(hwnd, kPageEditTipProp);
+        if (tip) {
+            DestroyWindow(tip);
+        }
+    }
     if (msg == WM_PAINT && !HwndIsFocused(hwnd)) {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(hwnd, &ps);
@@ -2377,15 +2404,6 @@ static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             InvalidateRect(win->hwndPageBg, nullptr, FALSE);
         }
     } else if (WM_ERASEBKGND == msg) {
-        RECT r;
-        Edit_GetRect(hwnd, &r);
-        if (r.left == 0 && r.top == 0) { // virgin box
-            r.left += 4;
-            r.top += 3;
-            r.bottom += 3;
-            r.right -= 2;
-            Edit_SetRectNoPaint(hwnd, &r);
-        }
         // BeginPaint may request erasure before WM_PAINT reaches our buffer.
         // Keep the visible digits until the completed buffer is presented.
         // A focused edit retains native painting/erasure for caret and selection.
@@ -2397,26 +2415,316 @@ static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     return CallWindowProc(DefWndProcPageBox, hwnd, msg, wp, lp);
 }
 
+static int PageCountDigitCount(int pageCount) {
+    if (pageCount <= 0) {
+        return 0;
+    }
+    int digits = 1;
+    for (int n = pageCount; n >= 10; n /= 10) {
+        digits++;
+    }
+    return digits;
+}
+
+// Digits reserved for the total. Width follows the document total, not the
+// current page. A smaller recount does not shrink a width already given to
+// this book. An unknown count is not written into the cache.
+static int ToolbarPageReserveDigits(MainWindow* win, int pageCount) {
+    WindowTab* tab = win->CurrentTab();
+    bool cacheable = tab && !tab->IsAboutTab();
+    int known = PageCountDigitCount(pageCount);
+    if (known > 0 && cacheable) {
+        if (known > tab->toolbarPageDigits) {
+            tab->toolbarPageDigits = known;
+        }
+        return tab->toolbarPageDigits;
+    }
+    if (cacheable && tab->toolbarPageDigits > 0) {
+        return tab->toolbarPageDigits;
+    }
+    return kPageEditMinDigits;
+}
+
+// Static " / N" width. HwndMeasureText uses DT_EDITCONTROL and comes in short
+// of what a Static actually paints, which clipped the last digit and left the
+// slot looking padded on the right. Match the paint path: GetDC + the Static's
+// own font + GetTextExtentPoint32W.
+static int MeasurePageTotalDx(HWND hwnd, HFONT font, const char* txt) {
+    if (!txt || !*txt || !hwnd) {
+        return 0;
+    }
+    if (!font) {
+        font = GetWindowFont(hwnd);
+    }
+    ScopedGetDC dc(hwnd);
+    ScopedSelectFont prev(dc, font);
+    TempWStr sw = ToWStrTemp(txt);
+    int n = str::Leni(sw);
+    if (n < 1) {
+        return 0;
+    }
+    SIZE sz{};
+    if (!GetTextExtentPoint32W(dc, sw, n, &sz) || sz.cx < 1) {
+        // Fallback without DT_EDITCONTROL (that flag under-measures Static text).
+        RECT r{};
+        DrawTextW(dc, sw, n, &r, DT_CALCRECT | DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        return RectDx(r);
+    }
+    return sz.cx;
+}
+
+// Width of `digits` copies of the widest 0-9 glyph, measured as one run.
+// Summing single digits underestimates a proportional font.
+static int DigitRunDx(HWND hwnd, HFONT font, int digits) {
+    if (digits < 1) {
+        digits = 1;
+    }
+    if (digits > 24) {
+        digits = 24;
+    }
+    int widest = 0;
+    char sample[28];
+    for (char digit = '0'; digit <= '9'; digit++) {
+        for (int i = 0; i < digits; i++) {
+            sample[i] = digit;
+        }
+        sample[digits] = 0;
+        int dx = HwndMeasureText(hwnd, sample, font).dx;
+        if (dx > widest) {
+            widest = dx;
+        }
+    }
+    if (widest < 1) {
+        widest = 8 * digits;
+    }
+    return widest;
+}
+
+// Same inset on both sides. WM_SETFONT can put the font's own margins back.
+static void SetPageEditMargins(HWND edit, int margin) {
+    if (!edit) {
+        return;
+    }
+    if (margin < 0) {
+        margin = 0;
+    }
+    DWORD cur = (DWORD)SendMessageW(edit, EM_GETMARGINS, 0, 0);
+    if (LOWORD(cur) == margin && HIWORD(cur) == margin) {
+        return;
+    }
+    SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(margin, margin));
+}
+
+// Bounding box of the page box, the edit and the total, in toolbar coordinates.
+static RECT PageFieldsRect(MainWindow* win) {
+    RECT all{};
+    HWND fields[] = {win->hwndPageBg, win->hwndPageEdit, win->hwndPageTotal};
+    for (HWND field : fields) {
+        RECT r{};
+        if (!field || !GetWindowRect(field, &r)) {
+            continue;
+        }
+        MapWindowPoints(HWND_DESKTOP, win->hwndToolbar, (POINT*)&r, 2);
+        RECT merged{};
+        UnionRect(&merged, &all, &r);
+        all = merged;
+    }
+    return all;
+}
+
+// Single-line edits keep the formatting rectangle from CreateWindow. ES_RIGHT
+// then draws past the box after a resize. Rebuild at the final size instead.
+static bool PlacePageEdit(MainWindow* win, int x, int y, int dx, int dy, int margin) {
+    HWND edit = win->hwndPageEdit;
+    if (!edit || dx < 1 || dy < 1) {
+        return false;
+    }
+    RECT wr{};
+    if (!GetWindowRect(edit, &wr)) {
+        return false;
+    }
+    MapWindowPoints(HWND_DESKTOP, GetParent(edit), (LPPOINT)&wr, 2);
+    if (RectDx(wr) == dx && RectDy(wr) == dy) {
+        bool moved = MoveToolbarChildIfChanged(edit, x, y, dx, dy, false);
+        SetPageEditMargins(edit, margin);
+        return moved;
+    }
+
+    bool focused = HwndIsFocused(edit);
+    DWORD selStart = 0;
+    DWORD selEnd = 0;
+    SendMessageW(edit, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    char text[64];
+    str::BufSet(text, dimof(text), HwndGetTextTemp(edit));
+    HFONT font = GetWindowFont(edit);
+
+    HwndDestroyWindowSafe(&win->hwndPageEdit);
+
+    DWORD exStyle = 0;
+    if (IsUIRtl()) {
+        exStyle |= WS_EX_LAYOUTRTL;
+    }
+    DWORD style = WS_CHILD | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT;
+    HWND page = CreateWindowExW(exStyle, WC_EDIT, L"", style, x, y, dx, dy, win->hwndToolbar, nullptr,
+                                GetModuleHandle(nullptr), nullptr);
+    if (!page) {
+        return true;
+    }
+    if (font) {
+        SetWindowFont(page, font, FALSE);
+    }
+    if (!DefWndProcPageBox) {
+        DefWndProcPageBox = (WNDPROC)GetWindowLongPtr(page, GWLP_WNDPROC);
+    }
+    SetWindowLongPtr(page, GWLP_WNDPROC, (LONG_PTR)WndProcPageBox);
+    win->hwndPageEdit = page;
+    SetPageEditMargins(page, margin);
+    if (!str::IsEmpty(text)) {
+        HwndSetText(page, text);
+    }
+    SendMessageW(page, EM_SETSEL, selStart, selEnd);
+    RefreshPageEditAffordance(win);
+    ShowWindow(page, SW_SHOWNA);
+    if (focused) {
+        HwndSetFocus(page);
+    }
+    return true;
+}
+
+static void SetPageEditAccessibleName(HWND edit) {
+    if (!edit) {
+        return;
+    }
+    char name[96];
+    str::BufSet(name, dimof(name), _TRA("Page:"));
+    int n = str::Leni(name);
+    while (n > 0) {
+        unsigned char c = (unsigned char)name[n - 1];
+        if (c == ':' || c == ' ' || c == '\t') {
+            name[--n] = 0;
+            continue;
+        }
+        // Fullwidth colon, U+FF1A, as UTF-8.
+        if (n >= 3 && (unsigned char)name[n - 3] == 0xEF && (unsigned char)name[n - 2] == 0xBC &&
+            (unsigned char)name[n - 1] == 0x9A) {
+            n -= 3;
+            name[n] = 0;
+            continue;
+        }
+        break;
+    }
+    if (n <= 0) {
+        str::BufSet(name, dimof(name), "Page");
+    }
+
+    // CLSID_AccPropServices. The header only declares it; the GUID lives here
+    // so this file does not link oleacc.lib. COM loads oleacc.dll.
+    static const GUID kAccPropClsid = {0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7}};
+    static const GUID kAccName = {0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
+    IAccPropServices* services = nullptr;
+    HRESULT hr =
+        CoCreateInstance(kAccPropClsid, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IAccPropServices), (void**)&services);
+    if (FAILED(hr) || !services) {
+        return;
+    }
+    services->SetHwndPropStr(edit, (DWORD)OBJID_CLIENT, CHILDID_SELF, kAccName, ToWStrTemp(name));
+    services->Release();
+}
+
+static void RefreshPageEditAffordance(MainWindow* win) {
+    if (!win || !win->hwndPageEdit) {
+        return;
+    }
+    HWND edit = win->hwndPageEdit;
+    SetPageEditAccessibleName(edit);
+    const WCHAR* text = ToWStrTemp(_TRA("Enter a page number and press Enter"));
+    HWND tip = (HWND)GetPropW(edit, kPageEditTipProp);
+    if (!tip) {
+        tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                              CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, edit, nullptr,
+                              GetModuleHandle(nullptr), nullptr);
+        if (!tip) {
+            return;
+        }
+        ThemeTooltip(tip);
+        SetPropW(edit, kPageEditTipProp, tip);
+        TOOLINFOW info{};
+        info.cbSize = sizeof(info);
+        info.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+        info.hwnd = edit;
+        info.uId = (UINT_PTR)edit;
+        info.lpszText = (WCHAR*)text;
+        SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&info);
+        return;
+    }
+    TOOLINFOW info{};
+    info.cbSize = sizeof(info);
+    info.hwnd = edit;
+    info.uId = (UINT_PTR)edit;
+    info.lpszText = (WCHAR*)text;
+    SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+}
+
 void UpdateToolbarCurrentPageText(MainWindow* win, int pageNo) {
     if (!win->hwndPageEdit || HwndIsFocused(win->hwndPageEdit)) return;
     const char* text = str::FormatTemp("%d", pageNo);
     if (!str::Eq(HwndGetTextTemp(win->hwndPageEdit), text)) HwndSetText(win->hwndPageEdit, text);
 }
 
-void UpdateToolbarPageText(MainWindow* win, int pageCount, bool updateOnly) {
-    if (!win->hwndToolbar) {
+void UpdateToolbarPageText(MainWindow* win, int pageCount, bool) {
+    if (!win->hwndToolbar || !win->hwndPageBg || !win->hwndPageEdit || !win->hwndPageTotal) {
         return;
     }
-    const char* text = _TRA("Page:");
-    if (!updateOnly) {
-        if (!str::Eq(HwndGetTextTemp(win->hwndPageLabel), text)) HwndSetText(win->hwndPageLabel, text);
+    if (pageCount < 0 && win->ctrl) {
+        pageCount = win->ctrl->PageCount();
     }
-    int padX = DpiScale(win->hwndFrame, kTextPaddingRight);
-    Size size = HwndMeasureText(win->hwndPageLabel, text);
-    size.dx += padX;
-    size.dx += DpiScale(win->hwndFrame, kButtonSpacingX);
+    int totalDigits = ToolbarPageReserveDigits(win, pageCount);
+    int editDigits = totalDigits > kPageEditMinDigits ? totalDigits : kPageEditMinDigits;
+
+    HWND frame = win->hwndFrame;
+    HFONT font = GetWindowFont(win->hwndPageEdit);
+    int textDy = HwndMeasureText(win->hwndPageEdit, "8", font).dy;
+    if (textDy < 1) {
+        textDy = DpiScale(frame, 12);
+    }
+    int border = DpiScale(frame, 1);
+    if (border < 1) {
+        border = 1;
+    }
+    // Room between the box edge and the digits, plus a little slack so the
+    // edit never scrolls a full-length number.
+    int sidePad = DpiScale(frame, 6);
+    int editDx = DigitRunDx(win->hwndPageEdit, font, editDigits) + sidePad * 2 + DpiScale(frame, 2);
+    // Total is read-only: hug " / N". Group separator lines already sit in the
+    // middle of the neighboring BTNS_SEP, so any pad here stacks on that half
+    // and reads as a dead strip after 297. One DIP covers ClearType overhang.
+    // If this tab once needed more digits (reflow shrank the count), keep only
+    // that extra digit width so later icons stay put — never the widest run for
+    // digits we already show.
+    TempStr totalTxt = pageCount > 0 ? str::FormatTemp(" / %d", pageCount) : (TempStr) " ";
+    int paintPad = DpiScale(frame, 1);
+    if (paintPad < 1) {
+        paintPad = 1;
+    }
+    HFONT totalFont = GetWindowFont(win->hwndPageTotal);
+    if (!totalFont) {
+        totalFont = font;
+    }
+    int totalDx = MeasurePageTotalDx(win->hwndPageTotal, totalFont, totalTxt) + paintPad;
+    int shownDigits = PageCountDigitCount(pageCount);
+    if (shownDigits > 0 && totalDigits > shownDigits) {
+        totalDx += DigitRunDx(win->hwndPageTotal, font, totalDigits - shownDigits);
+    } else if (pageCount <= 0) {
+        totalDx = MeasurePageTotalDx(win->hwndPageTotal, totalFont, " / ") +
+                  DigitRunDx(win->hwndPageTotal, totalFont, totalDigits) + paintPad;
+    }
 
     Rect pageWndRect = WindowRect(win->hwndPageBg);
+    int bgDy = pageWndRect.dy;
+    int minBgDy = textDy + DpiScale(frame, 4);
+    if (bgDy < minBgDy) {
+        bgDy = minBgDy;
+    }
 
     // Anchor on the actual page slot: Open/Print can live in the overflow menu.
     RECT r{};
@@ -2425,94 +2733,105 @@ void UpdateToolbarPageText(MainWindow* win, int pageCount, bool updateOnly) {
     int currY;
     if (gotAnchor) {
         currX = r.left;
-        currY = (r.bottom - pageWndRect.dy) / 2;
+        currY = (r.bottom - bgDy) / 2;
+        if (currY < r.top) {
+            currY = r.top;
+        }
     } else {
         // anchor button is hidden (e.g. on the Home tab), so align to the left
         // of the toolbar with a small margin
-        currX = DpiScale(win->hwndFrame, 6);
+        currX = DpiScale(frame, 6);
         currY = 0;
     }
     win->toolbarPageSlotX = currX;
 
-    // Keep a compact slot for this book. Reflow may grow it when necessary,
-    // but a smaller page count must not pull the following buttons left.
-    if (pageCount == -1 && win->ctrl) pageCount = win->ctrl->PageCount();
-    int digits = 5;
-    for (int n = pageCount; n >= 100000; n /= 10) digits++;
-    WindowTab* tab = win->CurrentTab();
-    if (tab) {
-        tab->toolbarPageDigits = std::max(tab->toolbarPageDigits, digits);
-        digits = tab->toolbarPageDigits;
+    if (!str::Eq(HwndGetTextTemp(win->hwndPageTotal), totalTxt)) {
+        HwndSetText(win->hwndPageTotal, totalTxt);
     }
-    char countTemplate[32] = " / ";
-    for (int i = 0; i < digits && i < 27; i++) countTemplate[3 + i] = '9';
-    TempStr txt = pageCount > 0 ? str::FormatTemp(" / %d", pageCount) : (TempStr) " ";
-    Size size2 = HwndMeasureText(win->hwndPageTotal, countTemplate);
-    Size actualSize = HwndMeasureText(win->hwndPageTotal, txt);
-    size2.dx = std::max(size2.dx, actualSize.dx);
-    int labelDx = size2.dx;
-    if (!str::Eq(HwndGetTextTemp(win->hwndPageTotal), txt)) HwndSetText(win->hwndPageTotal, txt);
 
-    if (!HwndIsFocused(win->hwndPageEdit)) {
+    bool focused = HwndIsFocused(win->hwndPageEdit);
+    DWORD selStart = 0;
+    DWORD selEnd = 0;
+    if (focused) {
+        SendMessageW(win->hwndPageEdit, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    } else {
         DocController* ctrl = GetActivePdfPageController(win);
         if (ctrl && pageCount > 0 && ctrl->ValidPageNo(ctrl->CurrentPageNo())) {
             UpdateToolbarCurrentPageText(win, ctrl->CurrentPageNo());
         } else if (KeepToolbarLayoutOnHomeTab(win)) {
-            if (!str::IsEmpty(HwndGetTextTemp(win->hwndPageEdit))) HwndSetText(win->hwndPageEdit, "");
+            if (!str::IsEmpty(HwndGetTextTemp(win->hwndPageEdit))) {
+                HwndSetText(win->hwndPageEdit, "");
+            }
         }
     }
 
-    int padding = GetSystemMetrics(SM_CXEDGE);
-    int x = currX - 1;
-    int y = (pageWndRect.dy - size.dy + 1) / 2 + currY;
-    MoveToolbarChildIfChanged(win->hwndPageLabel, x, y, size.dx, size.dy, false);
+    // Separators already put ~half their width between the groove and this
+    // slot. lead/trail stay 0 so line→box and digits→line match; only the
+    // gap between the edit and " / N" needs air.
+    int lead = 0;
+    int gap = DpiScale(frame, 2);
+    int trail = 0;
+    int textY = currY + (bgDy - textDy + 1) / 2;
+    int bgX = currX + lead;
+    bool moved = false;
+    RECT oldFields = PageFieldsRect(win);
+    // In right-to-left layout the total comes before the current page number.
     if (IsUIRtl()) {
-        currX += size2.dx;
+        moved |= MoveToolbarChildIfChanged(win->hwndPageTotal, bgX, textY, totalDx, textDy, false);
+        bgX += totalDx + gap;
     }
-    x = currX + size.dx;
-    y = currY;
-    MoveToolbarChildIfChanged(win->hwndPageBg, x, y, pageWndRect.dx, pageWndRect.dy, false);
-    x = currX + size.dx + padding;
-    y = (pageWndRect.dy - size.dy + 1) / 2 + currY;
-    int dx = pageWndRect.dx - 2 * padding;
-    MoveToolbarChildIfChanged(win->hwndPageEdit, x, y, dx, size.dy, false);
+    moved |= MoveToolbarChildIfChanged(win->hwndPageBg, bgX, currY, editDx, bgDy, false);
+    int editWndDx = editDx - 2 * border;
+    if (editWndDx < 1) {
+        editWndDx = editDx;
+    }
+    bool editMoved = PlacePageEdit(win, bgX + border, textY, editWndDx, textDy, sidePad - border);
+    moved |= editMoved;
+    // Rebuild may have replaced the HWND. Put the current page into the live one.
+    if (!focused) {
+        DocController* ctrl = GetActivePdfPageController(win);
+        if (ctrl && pageCount > 0 && ctrl->ValidPageNo(ctrl->CurrentPageNo())) {
+            UpdateToolbarCurrentPageText(win, ctrl->CurrentPageNo());
+        }
+    }
     ClipEditToRoundField(win->hwndPageBg, win->hwndPageEdit);
-    // in right-to-left layout, the total comes "before" the current page number
-    if (IsUIRtl()) {
-        currX -= size2.dx;
-        x = currX + size.dx;
-        y = (pageWndRect.dy - size.dy + 1) / 2 + currY;
-        MoveToolbarChildIfChanged(win->hwndPageTotal, x, y, size2.dx, size.dy, false);
-    } else {
-        x = currX + size.dx + pageWndRect.dx;
-        int midX = 0;
-        y = (pageWndRect.dy - size.dy + 1) / 2 + currY;
-        MoveToolbarChildIfChanged(win->hwndPageTotal, x + midX, y, labelDx, size.dy, false);
+    if (!IsUIRtl()) {
+        moved |= MoveToolbarChildIfChanged(win->hwndPageTotal, bgX + editDx + gap, textY, totalDx, textDy, false);
+    }
+    if (focused && editMoved) {
+        SendMessageW(win->hwndPageEdit, EM_SETSEL, selStart, selEnd);
     }
 
+    int slotDx = lead + editDx + gap + totalDx + trail;
     TBBUTTONINFOW bi{};
     bi.cbSize = sizeof(bi);
     bi.dwMask = TBIF_SIZE;
     SendMessageW(win->hwndToolbar, TB_GETBUTTONINFO, PageInfoId, (LPARAM)&bi);
-    size2.dx += size.dx + pageWndRect.dx + DpiScale(win->hwndFrame, 1);
-    int oldPageSlotDx = bi.cx;
-    bool pageSlotResized = false;
-    if (bi.cx != size2.dx) {
-        TbSetButtonDx(win->hwndToolbar, PageInfoId, size2.dx);
-        pageSlotResized = (oldPageSlotDx != size2.dx);
-    }
+    bool pageSlotResized = bi.cx != (WORD)slotDx;
     if (pageSlotResized) {
+        TbSetPageSlotDx(win->hwndToolbar, slotDx);
         SendMessageW(win->hwndToolbar, TB_AUTOSIZE, 0, 0);
         UpdateWindow(win->hwndToolbar);
         if (NeedsFindUI(win)) {
             UpdateToolbarFindText(win);
         }
     }
-    if (pageSlotResized) {
-        InvalidateRect(win->hwndToolbar, nullptr, FALSE);
-    } else {
-        RECT pageRect = {currX - 1, currY, currX + size2.dx, currY + pageWndRect.dy};
-        InvalidateRect(win->hwndToolbar, &pageRect, FALSE);
+    if (pageSlotResized || moved) {
+        // The children were moved without a repaint, and the toolbar clips
+        // them out of its own invalidation. Without RDW_ALLCHILDREN the box
+        // keeps its old width on screen while the number is drawn at the new
+        // place, outside it.
+        RECT newFields = PageFieldsRect(win);
+        RECT dirty{};
+        UnionRect(&dirty, &oldFields, &newFields);
+        RECT slot = {currX, 0, currX + slotDx, 0};
+        RECT client{};
+        GetClientRect(win->hwndToolbar, &client);
+        slot.bottom = client.bottom;
+        RECT both{};
+        UnionRect(&both, &dirty, &slot);
+        const RECT* area = pageSlotResized ? nullptr : &both;
+        RedrawWindow(win->hwndToolbar, area, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     }
 }
 
@@ -2521,11 +2840,12 @@ static void CreatePageBox(MainWindow* win, HFONT font, int iconDy) {
 
     auto hwndFrame = win->hwndFrame;
     auto hwndToolbar = win->hwndToolbar;
-    int boxWidth = HwndMeasureText(hwndFrame, "99999", font).dx + DpiScale(hwndFrame, 8);
+    // Tiny placeholder. PlacePageEdit rebuilds the edit at the measured width
+    // so ES_RIGHT aligns inside the rounded box.
+    int dx = DpiScale(hwndFrame, 24);
+    int dy = iconDy + 2;
     DWORD style = WS_VISIBLE | WS_CHILD;
     auto h = GetModuleHandle(nullptr);
-    int dx = boxWidth;
-    int dy = iconDy + 2;
     DWORD exStyle = 0;
     if (isRtl) exStyle |= WS_EX_LAYOUTRTL;
 
@@ -2535,19 +2855,15 @@ static void CreatePageBox(MainWindow* win, HFONT font, int iconDy) {
         DefWndProcEditBg = (WNDPROC)GetWindowLongPtr(pageBg, GWLP_WNDPROC);
     }
     SetWindowLongPtr(pageBg, GWLP_WNDPROC, (LONG_PTR)WndProcEditBg);
-    HWND label = CreateWindowExW(0, WC_STATICW, L"", style, 0, 1, 0, 0, hwndToolbar, (HMENU) nullptr, h, nullptr);
     HWND total = CreateWindowExW(0, WC_STATICW, L"", style, 0, 1, 0, 0, hwndToolbar, (HMENU) nullptr, h, nullptr);
-    SetWindowSubclass(label, ToolbarPageTextSubclassProc, 0, 0);
     SetWindowSubclass(total, ToolbarPageTextSubclassProc, 0, 0);
 
     style = WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT;
-    dx = boxWidth - DpiScale(hwndFrame, 4); // 4 pixels padding on the right side of the text box
-    dy = iconDy;
     exStyle = 0;
     if (isRtl) exStyle |= WS_EX_LAYOUTRTL;
-    HWND page = CreateWindowExW(exStyle, WC_EDIT, L"0", style, 0, 1, dx, dy, hwndToolbar, (HMENU) nullptr, h, nullptr);
+    HWND page =
+        CreateWindowExW(exStyle, WC_EDIT, L"", style, 0, 1, dx, iconDy, hwndToolbar, (HMENU) nullptr, h, nullptr);
 
-    SetWindowFont(label, font, FALSE);
     SetWindowFont(page, font, FALSE);
     SetWindowFont(total, font, FALSE);
 
@@ -2556,10 +2872,10 @@ static void CreatePageBox(MainWindow* win, HFONT font, int iconDy) {
     }
     SetWindowLongPtr(page, GWLP_WNDPROC, (LONG_PTR)WndProcPageBox);
 
-    win->hwndPageLabel = label;
     win->hwndPageEdit = page;
     win->hwndPageBg = pageBg;
     win->hwndPageTotal = total;
+    RefreshPageEditAffordance(win);
 }
 
 static void BlitPixmap(u8* dstSamples, ptrdiff_t dstStride, fz_pixmap* src, int dstX, int dstY, COLORREF bgCol) {
@@ -3044,7 +3360,9 @@ void CreateToolbar(MainWindow* win) {
     SendMessageW(hwndToolbar, TB_SETEXTENDEDSTYLE, 0, exstyle);
 
     TBBUTTON tbButtons[kButtonsCount];
-    int sepDx = DpiScale(hwndParent, 12);
+    // 8 DIP keeps the page-total digits close to the framing groove without
+    // looking cramped against Open/Print or Prev/Next.
+    int sepDx = DpiScale(hwndParent, 8);
     for (int i = 0; i < kButtonsCount; i++) {
         const ToolbarButtonInfo& bi = gToolbarButtons[i];
         tbButtons[i] = TbButtonFromButtonInfo(bi, false, sepDx);
@@ -3179,7 +3497,7 @@ void RefreshToolbarForDpi(MainWindow* win) {
         metrics.cxButtonSpacing = MulDiv(win->toolbarBaseSpacing.dx, dpi, win->toolbarMetricsDpi);
         metrics.cyButtonSpacing = MulDiv(win->toolbarBaseSpacing.dy, dpi, win->toolbarMetricsDpi);
         TbSetMetrics(toolbar, &metrics);
-        int sepDx = DpiScale(win->hwndFrame, 12);
+        int sepDx = DpiScale(win->hwndFrame, 8);
         for (int i = 0; i < kButtonsCount; i++) {
             if (gToolbarButtons[i].cmdId != 0) continue;
             TBBUTTONINFOW info{};
@@ -3198,15 +3516,15 @@ void RefreshToolbarForDpi(MainWindow* win) {
     if (fontSize > maxFontSize) fontSize = maxFontSize;
     HFONT font = GetDefaultGuiFontOfSize(fontSize);
     // InvalidateUiFonts may have deleted the old handles even at the same DPI.
-    HWND textControls[] = {toolbar, win->hwndPageLabel, win->hwndPageEdit, win->hwndPageTotal, ToolbarFindEdit(win)};
+    HWND textControls[] = {toolbar, win->hwndPageEdit, win->hwndPageTotal, ToolbarFindEdit(win)};
     for (HWND child : textControls) {
         if (child) SetWindowFont(child, font, FALSE);
     }
     RECT page{};
     GetWindowRect(win->hwndPageBg, &page);
     MapWindowPoints(HWND_DESKTOP, toolbar, (POINT*)&page, 2);
-    int pageDx = HwndMeasureText(win->hwndFrame, "99999", font).dx + DpiScale(win->hwndFrame, 8);
-    MoveToolbarChildIfChanged(win->hwndPageBg, page.left, page.top, pageDx, iconSize + 2, false);
+    // Keep the current width. UpdateToolbarPageText recomputes it from the new font.
+    MoveToolbarChildIfChanged(win->hwndPageBg, page.left, page.top, page.right - page.left, iconSize + 2, false);
     UpdateToolbarPageText(win, -1);
     if (pageFocused) {
         if (!str::Eq(HwndGetTextTemp(win->hwndPageEdit), pageInput.Get())) {
@@ -3237,7 +3555,6 @@ void ReCreateToolbar(MainWindow* win) {
     bool focused = oldEdit && HwndIsFocused(oldEdit);
     if (oldEdit) SendMessageW(oldEdit, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
     if (win->hwndReBar) {
-        HwndDestroyWindowSafe(&win->hwndPageLabel);
         HwndDestroyWindowSafe(&win->hwndPageEdit);
         HwndDestroyWindowSafe(&win->hwndPageBg);
         HwndDestroyWindowSafe(&win->hwndPageTotal);

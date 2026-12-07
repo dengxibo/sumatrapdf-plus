@@ -72,8 +72,10 @@ void ResizePageImagePreview(HWND canvas) {
     HWND hwnd = FindWindowExW(canvas, nullptr, kImagePreviewClassName, nullptr);
     if (!hwnd) return;
     Rect size = ClientRect(canvas);
-    SetWindowPos(hwnd, nullptr, 0, 0, size.dx, size.dy, SWP_NOACTIVATE | SWP_NOZORDER);
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
+    // NOCOPYBITS: the default resize copies the old picture into the new size.
+    // The centered image and the three buttons then sit on the wrong patch
+    // until the next paint, which is the flash while dragging the sidebar.
+    SetWindowPos(hwnd, nullptr, 0, 0, size.dx, size.dy, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS);
 }
 
 struct PageImagePreview {
@@ -260,19 +262,33 @@ bool PageImagePreview::BrowseOnePage(HWND hwnd) {
 
 static void PaintPageImageButton(const DRAWITEMSTRUCT& item, const PageImagePreview& preview) {
     RECT area = item.rcItem;
-    HDC dc = item.hDC;
-    int saved = SaveDC(dc);
+    int width = area.right - area.left;
+    int height = area.bottom - area.top;
+    if (width <= 0 || height <= 0) return;
+    // Owner-draw hands us the live window DC. While the frame is resizing that
+    // DC can be mirrored, so the glyphs draw backwards for a frame. Compose
+    // the button in a memory DC that has no window transform, then copy it.
+    HDC mem = CreateCompatibleDC(item.hDC);
+    if (!mem) return;
+    HBITMAP bmp = CreateCompatibleBitmap(item.hDC, width, height);
+    if (!bmp) {
+        DeleteDC(mem);
+        return;
+    }
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+    SetLayout(mem, 0);
+    RECT local{0, 0, width, height};
     POINT origin{area.left, area.top};
     MapWindowPoints(item.hwndItem, GetParent(item.hwndItem), &origin, 1);
-    Rect patch{origin.x, origin.y, area.right - area.left, area.bottom - area.top};
-    bool onImage = preview.frameReady && !preview.frameImage.Intersect(patch).IsEmpty();
-    if (!onImage ||
-        !BitBlt(dc, area.left, area.top, patch.dx, patch.dy, preview.frame->GetDC(), patch.x, patch.y, SRCCOPY)) {
-        SetDCBrushColor(dc, ThemeWindowBackgroundColor());
-        FillRect(dc, &area, (HBRUSH)GetStockObject(DC_BRUSH));
+    Rect patch{origin.x, origin.y, width, height};
+    bool onImage = preview.frameReady && preview.frame && preview.frame->HasBitmap() &&
+                   !preview.frameImage.Intersect(patch).IsEmpty();
+    if (!onImage || !BitBlt(mem, 0, 0, width, height, preview.frame->GetDC(), patch.x, patch.y, SRCCOPY)) {
+        SetDCBrushColor(mem, ThemeWindowBackgroundColor());
+        FillRect(mem, &local, (HBRUSH)GetStockObject(DC_BRUSH));
     }
-    SelectObject(dc, GetStockObject(DC_BRUSH));
-    SelectObject(dc, GetStockObject(DC_PEN));
+    SelectObject(mem, GetStockObject(DC_BRUSH));
+    SelectObject(mem, GetStockObject(DC_PEN));
     bool focused = preview.keyboardButtonFocus && (item.itemState & ODS_FOCUS);
     bool hovered = item.hwndItem == preview.hoveredButton;
     bool pressed = (item.itemState & ODS_SELECTED) != 0;
@@ -280,38 +296,50 @@ static void PaintPageImageButton(const DRAWITEMSTRUCT& item, const PageImagePrev
         COLORREF bg = pressed   ? ThemeInspectorSelectedBackgroundColor()
                       : hovered ? ThemeInspectorHoverBackgroundColor()
                                 : ThemeWindowControlBackgroundColor();
-        SetDCBrushColor(dc, bg);
-        SetDCPenColor(dc, focused ? ThemeWindowLinkColor() : ThemeInspectorSeparatorColor());
+        SetDCBrushColor(mem, bg);
+        SetDCPenColor(mem, focused ? ThemeWindowLinkColor() : ThemeInspectorSeparatorColor());
         int inset = DpiScale(item.hwndItem, 2);
         int corner = DpiScale(item.hwndItem, 14);
-        RoundRect(dc, area.left + inset, area.top + inset, area.right - inset, area.bottom - inset, corner, corner);
+        RoundRect(mem, local.left + inset, local.top + inset, local.right - inset, local.bottom - inset, corner,
+                  corner);
     }
-    RestoreDC(dc, saved);
     COLORREF text = ThemeWindowTextColor();
     float scale = DpiScale(item.hwndItem, 96) / 96.f;
-    float x = (area.left + area.right) * 0.5f;
-    float y = (area.top + area.bottom) * 0.5f;
+    float x = width * 0.5f;
+    float y = height * 0.5f;
     float dx = (item.CtlID == PreviewPrevious ? 2.5f : -2.5f) * scale;
     float dy = 5.f * scale;
     Gdiplus::PointF points[] = {{x + dx, y - dy}, {x - dx, y}, {x + dx, y + dy}};
-    Graphics graphics(dc);
-    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::Pen arrow(Color(GetRValue(text), GetGValue(text), GetBValue(text)), 1.6f * scale);
-    arrow.SetLineJoin(Gdiplus::LineJoinRound);
-    arrow.SetStartCap(Gdiplus::LineCapRound);
-    arrow.SetEndCap(Gdiplus::LineCapRound);
-    if (item.CtlID == PreviewClose) {
-        float arm = 4.f * scale;
-        graphics.DrawLine(&arrow, x - arm, y - arm, x + arm, y + arm);
-        graphics.DrawLine(&arrow, x - arm, y + arm, x + arm, y - arm);
-    } else {
-        graphics.DrawLines(&arrow, points, dimof(points));
+    {
+        // Graphics locks the DC until it is destroyed.
+        Graphics graphics(mem);
+        graphics.ResetTransform();
+        graphics.SetPageUnit(Gdiplus::UnitPixel);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Pen arrow(Color(GetRValue(text), GetGValue(text), GetBValue(text)), 1.6f * scale);
+        arrow.SetLineJoin(Gdiplus::LineJoinRound);
+        arrow.SetStartCap(Gdiplus::LineCapRound);
+        arrow.SetEndCap(Gdiplus::LineCapRound);
+        if (item.CtlID == PreviewClose) {
+            float arm = 4.f * scale;
+            graphics.DrawLine(&arrow, x - arm, y - arm, x + arm, y + arm);
+            graphics.DrawLine(&arrow, x - arm, y + arm, x + arm, y - arm);
+        } else {
+            graphics.DrawLines(&arrow, points, dimof(points));
+        }
     }
+    BitBlt(item.hDC, area.left, area.top, width, height, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
 }
 
 static LRESULT CALLBACK PageImageButtonProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     auto* preview = (PageImagePreview*)GetWindowLongPtrW(GetParent(hwnd), GWLP_USERDATA);
     if (preview) {
+        if (msg == WM_ERASEBKGND) {
+            return 1;
+        }
         if (msg == WM_MOUSEMOVE && preview->hoveredButton != hwnd) {
             HWND previous = preview->hoveredButton;
             preview->hoveredButton = hwnd;
@@ -353,6 +381,9 @@ static LRESULT CALLBACK WndProcPageImagePreview(HWND hwnd, UINT msg, WPARAM wp, 
             return 0;
         }
         case WM_SIZE: {
+            // Drop the previous frame before the buttons move. A button painted
+            // now would copy the old picture at its new spot.
+            preview->frameReady = false;
             int edge = DpiScale(hwnd, 12);
             int size = DpiScale(hwnd, 32);
             Rect client = ClientRect(hwnd);
@@ -361,10 +392,17 @@ static LRESULT CALLBACK WndProcPageImagePreview(HWND hwnd, UINT msg, WPARAM wp, 
             for (int id = PreviewPrevious; id <= PreviewClose; ++id) {
                 HWND button = preview->buttons[id - 1];
                 if (!button) continue;
-                MoveWindow(button, id == PreviewPrevious ? edge : x, id == PreviewClose ? edge : middle, size, size,
-                           TRUE);
+                SetWindowPos(button, nullptr, id == PreviewPrevious ? edge : x, id == PreviewClose ? edge : middle,
+                             size, size, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW);
             }
-            InvalidateRect(hwnd, nullptr, FALSE);
+            HDC dc = GetDC(hwnd);
+            if (dc) {
+                preview->Paint(hwnd, dc, nullptr);
+                ReleaseDC(hwnd, dc);
+            }
+            for (HWND button : preview->buttons) {
+                if (button) RedrawWindow(button, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            }
             return 0;
         }
         case WM_DRAWITEM:
@@ -467,6 +505,9 @@ static bool OpenPageImagePreview(HWND canvas, PageImagePreview* preview) {
 
     WNDCLASSEXW wc{};
     FillWndClassEx(wc, kImagePreviewClassName, WndProcPageImagePreview);
+    // HREDRAW/VREDRAW erase the whole viewer on every size change, which
+    // flashes the close / previous / next buttons while the sidebar moves.
+    wc.style &= ~(CS_HREDRAW | CS_VREDRAW);
     wc.style |= CS_DBLCLKS;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {

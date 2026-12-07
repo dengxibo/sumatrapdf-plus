@@ -174,7 +174,6 @@ bool SettingsRememberOpenedFiles() {
 static Kind kNotifPersistentWarning = "persistentWarning";
 static Kind kNotifZoom = "zoom";
 
-HBITMAP gBitmapReloadingCue;
 RenderCache* gRenderCache;
 HCURSOR gCursorDrag;
 
@@ -5788,7 +5787,18 @@ void LoadModelIntoTab(WindowTab* tab) {
         // already owns that banner (PrepareLoadingTab marks asyncLoadPending, or
         // ReloadDocument below creates one). A second banner was never removed and
         // stuck after the load finished (stacked "Loading …" toasts).
-        ShowWindow(win->hwndFrame, SW_SHOW);
+        // The frame is already on screen. ShowWindow(SW_SHOW) in the first seconds
+        // after a maximized startup applies the still-unset restored placement and
+        // minimizes the window; it does not come back.
+        if (!IsWindowVisible(win->hwndFrame)) {
+            if (IsZoomed(win->hwndFrame)) {
+                ShowWindow(win->hwndFrame, SW_SHOWMAXIMIZED);
+            } else if (IsIconic(win->hwndFrame)) {
+                ShowWindow(win->hwndFrame, SW_RESTORE);
+            } else {
+                ShowWindow(win->hwndFrame, SW_SHOWNA);
+            }
+        }
         win->RedrawAll(true);
     }
     // ShowWindow / RedrawAll can pump messages, potentially destroying win
@@ -10449,7 +10459,13 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
         !win->suppressFrameRedraw && !liveSidebarDrag && !win->inSizeMove && IsWindowVisible(win->hwndFrame);
     if (suppressIntermediateRedraws) {
         // suppress intermediate repaints during relayout
+        // WM_SETREDRAW(FALSE) clears WS_VISIBLE. During the first seconds after
+        // startup the shell then minimizes the frame and leaves it there.
         SendMessageW(win->hwndFrame, WM_SETREDRAW, FALSE, 0);
+        LONG_PTR frameStyle = GetWindowLongPtrW(win->hwndFrame, GWL_STYLE);
+        if ((frameStyle & WS_VISIBLE) == 0) {
+            SetWindowLongPtrW(win->hwndFrame, GWL_STYLE, frameStyle | WS_VISIBLE);
+        }
     }
 
     DeferWinPosHelper dh;
@@ -10721,7 +10737,15 @@ static void BeginFrameRedrawSuppression(MainWindow* win) {
         return;
     }
     win->suppressFrameRedraw = true;
+    bool wasVisible = (GetWindowLongPtrW(win->hwndFrame, GWL_STYLE) & WS_VISIBLE) != 0;
     SendMessageW(win->hwndFrame, WM_SETREDRAW, FALSE, 0);
+    if (!wasVisible) {
+        return;
+    }
+    LONG_PTR frameStyle = GetWindowLongPtrW(win->hwndFrame, GWL_STYLE);
+    if ((frameStyle & WS_VISIBLE) == 0) {
+        SetWindowLongPtrW(win->hwndFrame, GWL_STYLE, frameStyle | WS_VISIBLE);
+    }
 }
 
 static void EndFrameRedrawSuppression(MainWindow* win) {

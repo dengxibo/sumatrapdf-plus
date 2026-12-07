@@ -4523,25 +4523,6 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
         }
         PaintPdfMarkupNoteBadgesPage(win->CurrentTab(), hdc, dm, pageNo);
         PaintPrintedTocOverlay(hdc, dm, pageNo);
-
-        if (!renderOutOfDateCue) {
-            continue;
-        }
-
-        HDC bmpDC = CreateCompatibleDC(hdc);
-        if (!bmpDC) {
-            continue;
-        }
-        SelectObject(bmpDC, gBitmapReloadingCue);
-        int size = DpiScale(win->hwndFrame, 16);
-        int cx = std::min(bounds.dx, 2 * size);
-        int cy = std::min(bounds.dy, 2 * size);
-        int x = bounds.x + bounds.dx - std::min((cx + size) / 2, cx);
-        int y = bounds.y + std::max((cy - size) / 2, 0);
-        int dxDest = std::min(cx, size);
-        int dyDest = std::min(cy, size);
-        StretchBlt(hdc, x, y, dxDest, dyDest, bmpDC, 0, 0, 16, 16, SRCCOPY);
-        DeleteDC(bmpDC);
     }
 
     WindowTab* tab = win->CurrentTab();

@@ -170,7 +170,6 @@ struct MainWindow {
     // the actual edit control.
     HWND hwndFindLabel = nullptr;
     HWND hwndFindBg = nullptr;
-    HWND hwndPageLabel = nullptr;
     HWND hwndPageEdit = nullptr;
     HWND hwndPageBg = nullptr;
     HWND hwndPageTotal = nullptr;

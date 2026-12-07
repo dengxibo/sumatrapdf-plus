@@ -57,6 +57,7 @@ typedef struct
 {
 	int max;
 	int len;
+	int changed; /* SumatraPDF: a duplicate font file was shared, or a file was replaced by a subset. */
 	font_usage_t *font;
 } fonts_usage_t;
 
@@ -212,7 +213,10 @@ font_analysis_Tf(fz_context *ctx, pdf_processor *proc, const char *name, pdf_fon
 		{
 			if (memcmp(digest, p->usage->font[i].digest, 16) == 0)
 			{
+				/* SumatraPDF: several notes each embedded the whole face.
+				 * Point them at one font file before subsetting that file. */
 				pdf_dict_put(ctx, fontdesc, key, p->usage->font[i].fontfile);
+				p->usage->changed = 1;
 				break;
 			}
 		}
@@ -795,4 +799,396 @@ pdf_subset_fonts(fz_context *ctx, pdf_document *doc, int len, const int *pages)
 	}
 	fz_catch(ctx)
 		fz_rethrow(ctx);
+}
+
+/* SumatraPDF: a free-text note that needs a face Helvetica cannot draw embeds
+ * that face in the appearance. Keep page fonts intact. Share identical copies,
+ * and when notes in the same SumatraFont face still point at a full font,
+ * cut one subset that contains every glyph those notes use. */
+#define SUMATRA_FULL_FONT_BYTES (512 * 1024)
+
+typedef struct
+{
+	int fontnum;
+	char name[160];
+} sumatra_font_name;
+
+static int
+num_in_list(const int *list, int n, int num)
+{
+	int i;
+	for (i = 0; i < n; i++)
+		if (list[i] == num)
+			return 1;
+	return 0;
+}
+
+static void
+add_num(fz_context *ctx, int **list, int *n, int *max, int num)
+{
+	if (num <= 0 || num_in_list(*list, *n, num))
+		return;
+	if (*n == *max)
+	{
+		int m = *max ? *max * 2 : 32;
+		*list = fz_realloc_array(ctx, *list, m, int);
+		*max = m;
+	}
+	(*list)[(*n)++] = num;
+}
+
+static void
+remember_fontfile(fz_context *ctx, pdf_obj *font, int **list, int *n, int *max)
+{
+	pdf_obj *subtype = pdf_dict_get(ctx, font, PDF_NAME(Subtype));
+	pdf_obj *fontdesc = NULL;
+	pdf_obj *file = NULL;
+
+	if (pdf_name_eq(ctx, subtype, PDF_NAME(Type0)))
+	{
+		pdf_obj *ddict = pdf_array_get(ctx, pdf_dict_get(ctx, font, PDF_NAME(DescendantFonts)), 0);
+		subtype = pdf_dict_get(ctx, ddict, PDF_NAME(Subtype));
+		fontdesc = pdf_dict_get(ctx, ddict, PDF_NAME(FontDescriptor));
+		if (pdf_name_eq(ctx, subtype, PDF_NAME(CIDFontType2)))
+			file = pdf_dict_get(ctx, fontdesc, PDF_NAME(FontFile2));
+		else if (pdf_name_eq(ctx, subtype, PDF_NAME(CIDFontType0)))
+			file = pdf_dict_get(ctx, fontdesc, PDF_NAME(FontFile3));
+	}
+	else if (pdf_name_eq(ctx, subtype, PDF_NAME(TrueType)))
+	{
+		fontdesc = pdf_dict_get(ctx, font, PDF_NAME(FontDescriptor));
+		file = pdf_dict_get(ctx, fontdesc, PDF_NAME(FontFile2));
+	}
+	else if (pdf_name_eq(ctx, subtype, PDF_NAME(Type1)) || pdf_name_eq(ctx, subtype, PDF_NAME(MMType1)))
+	{
+		fontdesc = pdf_dict_get(ctx, font, PDF_NAME(FontDescriptor));
+		file = pdf_dict_get(ctx, fontdesc, PDF_NAME(FontFile));
+	}
+	if (file)
+		add_num(ctx, list, n, max, pdf_to_num(ctx, file));
+}
+
+static void
+collect_resource_fontfiles(fz_context *ctx, pdf_obj *res, int **list, int *n, int *max, int **seen, int *seen_n, int *seen_max, int depth)
+{
+	pdf_obj *fonts, *xobjs;
+	int i, nf, nx;
+
+	if (!res || depth > 8)
+		return;
+	fonts = pdf_dict_get(ctx, res, PDF_NAME(Font));
+	nf = pdf_dict_len(ctx, fonts);
+	for (i = 0; i < nf; i++)
+		remember_fontfile(ctx, pdf_dict_get_val(ctx, fonts, i), list, n, max);
+
+	xobjs = pdf_dict_get(ctx, res, PDF_NAME(XObject));
+	nx = pdf_dict_len(ctx, xobjs);
+	for (i = 0; i < nx; i++)
+	{
+		pdf_obj *xobj = pdf_dict_get_val(ctx, xobjs, i);
+		int num = pdf_to_num(ctx, xobj);
+		if (pdf_dict_get(ctx, xobj, PDF_NAME(Subtype)) != PDF_NAME(Form))
+			continue;
+		if (num_in_list(*seen, *seen_n, num))
+			continue;
+		add_num(ctx, seen, seen_n, seen_max, num);
+		collect_resource_fontfiles(ctx, pdf_dict_get(ctx, xobj, PDF_NAME(Resources)), list, n, max, seen, seen_n, seen_max, depth + 1);
+	}
+}
+
+static void
+remember_sumatra_font(fz_context *ctx, pdf_annot *annot, sumatra_font_name **names, int *count, int *max)
+{
+	pdf_obj *sf = pdf_dict_gets(ctx, pdf_annot_obj(ctx, annot), "SumatraFont");
+	pdf_obj *ap, *normal, *fonts;
+	const char *text;
+	int i, nf;
+
+	if (!pdf_is_string(ctx, sf))
+		return;
+	text = pdf_to_text_string(ctx, sf);
+	if (!text || !text[0])
+		return;
+
+	ap = pdf_dict_get(ctx, pdf_annot_obj(ctx, annot), PDF_NAME(AP));
+	normal = pdf_dict_get(ctx, ap, PDF_NAME(N));
+	/* A state dict is not the appearance stream itself. */
+	if (pdf_is_dict(ctx, normal) && !pdf_is_stream(ctx, normal))
+		return;
+	fonts = pdf_dict_get(ctx, pdf_dict_get(ctx, normal, PDF_NAME(Resources)), PDF_NAME(Font));
+	nf = pdf_dict_len(ctx, fonts);
+	for (i = 0; i < nf; i++)
+	{
+		pdf_obj *font = pdf_dict_get_val(ctx, fonts, i);
+		int num = pdf_to_num(ctx, font);
+		sumatra_font_name *slot;
+		if (num <= 0)
+			continue;
+		if (*count == *max)
+		{
+			int m = *max ? *max * 2 : 8;
+			*names = fz_realloc_array(ctx, *names, m, sumatra_font_name);
+			*max = m;
+		}
+		slot = &(*names)[*count];
+		slot->fontnum = num;
+		fz_strlcpy(slot->name, text, sizeof slot->name);
+		(*count)++;
+	}
+}
+
+static void
+examine_annots(fz_context *ctx, pdf_page *page, fonts_usage_t *usage)
+{
+	pdf_processor *proc = pdf_new_font_analysis_processor(ctx, usage);
+	pdf_annot *annot, *widget;
+
+	fz_try(ctx)
+	{
+		for (annot = pdf_first_annot(ctx, page); annot; annot = pdf_next_annot(ctx, annot))
+			pdf_process_annot(ctx, proc, annot, NULL);
+		for (widget = pdf_first_widget(ctx, page); widget; widget = pdf_next_widget(ctx, widget))
+			pdf_process_annot(ctx, proc, widget, NULL);
+		pdf_close_processor(ctx, proc);
+	}
+	fz_always(ctx)
+		pdf_drop_processor(ctx, proc);
+	fz_catch(ctx)
+		fz_rethrow(ctx);
+}
+
+static const char *
+family_of_usage(fz_context *ctx, font_usage_t *font, sumatra_font_name *names, int name_count)
+{
+	int i, j;
+	for (i = 0; i < font->len; i++)
+	{
+		int num = pdf_to_num(ctx, font->font[i]);
+		for (j = 0; j < name_count; j++)
+			if (names[j].fontnum == num)
+				return names[j].name;
+	}
+	return NULL;
+}
+
+static size_t
+font_stream_bytes(fz_context *ctx, pdf_obj *fontfile)
+{
+	int n = pdf_dict_get_int(ctx, fontfile, PDF_NAME(Length1));
+	if (n > 0)
+		return (size_t)n;
+	n = pdf_dict_get_int(ctx, fontfile, PDF_NAME(Length));
+	return n > 0 ? (size_t)n : 0;
+}
+
+static void
+retarget_embedded_file(fz_context *ctx, pdf_obj *font, pdf_obj *file)
+{
+	pdf_obj *fontdesc = get_fontdesc(ctx, font);
+	if (!fontdesc || !file)
+		return;
+	if (pdf_dict_get(ctx, fontdesc, PDF_NAME(FontFile2)))
+		pdf_dict_put(ctx, fontdesc, PDF_NAME(FontFile2), file);
+	else if (pdf_dict_get(ctx, fontdesc, PDF_NAME(FontFile3)))
+		pdf_dict_put(ctx, fontdesc, PDF_NAME(FontFile3), file);
+	else if (pdf_dict_get(ctx, fontdesc, PDF_NAME(FontFile)))
+		pdf_dict_put(ctx, fontdesc, PDF_NAME(FontFile), file);
+}
+
+static void
+union_used_glyphs(fz_context *ctx, font_usage_t *dst, font_usage_t *src)
+{
+	int i;
+	for (i = 0; i < src->gids.len; i++)
+		fz_int_heap_insert(ctx, &dst->gids, src->gids.heap[i]);
+	for (i = 0; i < src->cids.len; i++)
+		fz_int_heap_insert(ctx, &dst->cids, src->cids.heap[i]);
+}
+
+/* Notes that share a SumatraFont name but not yet one file: the new note
+ * still carries the whole face, older notes may carry an earlier subset.
+ * Rebuild from the whole face so one subset covers every glyph in use. */
+static void
+share_sumatra_font_faces(fz_context *ctx, fonts_usage_t *usage, sumatra_font_name *names, int name_count, const int *page_files, int page_file_count)
+{
+	int i, j, k;
+	for (i = 0; i < usage->len; i++)
+	{
+		const char *name = family_of_usage(ctx, &usage->font[i], names, name_count);
+		int members[32];
+		int nm = 0;
+		int dst = -1;
+		size_t dst_len = 0;
+		int handled = 0;
+
+		if (!name)
+			continue;
+		for (j = 0; j < i; j++)
+		{
+			const char *earlier = family_of_usage(ctx, &usage->font[j], names, name_count);
+			if (earlier && !strcmp(earlier, name))
+				handled = 1;
+		}
+		if (handled)
+			continue;
+
+		for (j = i; j < usage->len && nm < 32; j++)
+		{
+			const char *other = family_of_usage(ctx, &usage->font[j], names, name_count);
+			if (other && !strcmp(other, name))
+				members[nm++] = j;
+		}
+		if (nm < 2)
+			continue;
+
+		for (k = 0; k < nm; k++)
+		{
+			font_usage_t *f = &usage->font[members[k]];
+			size_t len = font_stream_bytes(ctx, f->fontfile);
+			int num = pdf_to_num(ctx, f->fontfile);
+			if (num_in_list(page_files, page_file_count, num))
+				continue;
+			if (dst < 0 || len > dst_len)
+			{
+				dst = members[k];
+				dst_len = len;
+			}
+		}
+		/* Without a full face, two subsets no longer contain each other's outlines. */
+		if (dst < 0 || dst_len < SUMATRA_FULL_FONT_BYTES)
+			continue;
+
+		for (k = 0; k < nm; k++)
+		{
+			font_usage_t *src = &usage->font[members[k]];
+			if (members[k] == dst)
+				continue;
+			if (num_in_list(page_files, page_file_count, pdf_to_num(ctx, src->fontfile)))
+				continue;
+			union_used_glyphs(ctx, &usage->font[dst], src);
+			for (j = 0; j < src->len; j++)
+				retarget_embedded_file(ctx, src->font[j], usage->font[dst].fontfile);
+			src->gids.len = 0;
+			src->cids.len = 0;
+			usage->changed = 1;
+		}
+	}
+}
+
+int
+pdf_subset_annotation_fonts(fz_context *ctx, pdf_document *doc)
+{
+	int i, j;
+	pdf_page *page = NULL;
+	fonts_usage_t usage = { 0 };
+	int *page_files = NULL;
+	int page_file_count = 0;
+	int page_file_max = 0;
+	int *seen = NULL;
+	int seen_count = 0;
+	int seen_max = 0;
+	sumatra_font_name *names = NULL;
+	int name_count = 0;
+	int name_max = 0;
+
+	fz_var(page);
+	fz_var(page_files);
+	fz_var(seen);
+	fz_var(names);
+
+	fz_try(ctx)
+	{
+		int n = pdf_count_pages(ctx, doc);
+		for (i = 0; i < n; i++)
+		{
+			pdf_annot *annot;
+			page = pdf_load_page(ctx, doc, i);
+			collect_resource_fontfiles(ctx, pdf_page_resources(ctx, page), &page_files, &page_file_count, &page_file_max, &seen, &seen_count, &seen_max, 0);
+			for (annot = pdf_first_annot(ctx, page); annot; annot = pdf_next_annot(ctx, annot))
+				remember_sumatra_font(ctx, annot, &names, &name_count, &name_max);
+			examine_annots(ctx, page, &usage);
+			fz_drop_page(ctx, (fz_page *)page);
+			page = NULL;
+		}
+
+		share_sumatra_font_faces(ctx, &usage, names, name_count, page_files, page_file_count);
+
+		for (i = 0; i < usage.len; i++)
+		{
+			font_usage_t *font = &usage.font[i];
+			fz_int_heap_sort(ctx, &font->cids);
+			fz_int_heap_uniq(ctx, &font->cids);
+			fz_int_heap_sort(ctx, &font->gids);
+			fz_int_heap_uniq(ctx, &font->gids);
+		}
+
+		for (i = 0; i < usage.len; i++)
+		{
+			font_usage_t *font = &usage.font[i];
+			pdf_obj *subtype;
+			int symbolic;
+			size_t old_len;
+			int num = pdf_to_num(ctx, font->fontfile);
+
+			if (num_in_list(page_files, page_file_count, num))
+				continue;
+			if (font->gids.len == 0 || font->cids.len == 0)
+				continue;
+			old_len = font_stream_bytes(ctx, font->fontfile);
+			if (old_len < SUMATRA_FULL_FONT_BYTES)
+				continue;
+			subtype = get_subtype(ctx, font);
+			symbolic = get_symbolic(ctx, font);
+			if (symbolic < 0 || subtype == NULL)
+				continue;
+			if (!font->is_ttf && !font->is_cidfont)
+				continue;
+
+			fz_try(ctx)
+			{
+				if (font->is_ttf)
+					subset_ttf(ctx, doc, font, font->fontfile, symbolic, font->is_cidfont);
+				else
+					subset_cff(ctx, doc, font, font->fontfile, symbolic, font->is_cidfont);
+				/* The stream object changed. A later incremental save would
+				 * keep the old bytes, so the caller must rewrite the file. */
+				usage.changed = 1;
+			}
+			fz_catch(ctx)
+			{
+				fz_rethrow_if(ctx, FZ_ERROR_SYSTEM);
+				fz_report_error(ctx);
+				continue;
+			}
+
+			if (pdf_name_eq(ctx, subtype, PDF_NAME(TrueType)) || pdf_name_eq(ctx, subtype, PDF_NAME(Type1)))
+				adjust_simple_font(ctx, doc, font);
+			for (j = 0; j < font->len; j++)
+				prefix_font_name(ctx, doc, font->font[j], font->fontfile);
+		}
+	}
+	fz_always(ctx)
+	{
+		fz_drop_page(ctx, (fz_page *)page);
+		for (i = 0; i < usage.len; i++)
+		{
+			pdf_drop_obj(ctx, usage.font[i].fontfile);
+			fz_free(ctx, usage.font[i].cids.heap);
+			fz_free(ctx, usage.font[i].gids.heap);
+			for (j = 0; j < usage.font[i].len; j++)
+				pdf_drop_obj(ctx, usage.font[i].font[j]);
+			fz_free(ctx, usage.font[i].font);
+		}
+		fz_free(ctx, usage.font);
+		fz_free(ctx, page_files);
+		fz_free(ctx, seen);
+		fz_free(ctx, names);
+	}
+	fz_catch(ctx)
+	{
+		fz_rethrow_if(ctx, FZ_ERROR_SYSTEM);
+		fz_report_error(ctx);
+	}
+
+	return usage.changed;
 }

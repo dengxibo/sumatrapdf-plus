@@ -116,10 +116,6 @@ IDI_SUMATRAPDF          ICON "..\\gfx\\SumatraPDF-smaller.ico"
 
     /////////////////////////////////////////////////////////////////////////////
 
-IDB_RELOADING_CUE       BITMAP                  "reloading.bmp"
-
-/////////////////////////////////////////////////////////////////////////////
-
 IDD_DIALOG_AI_MODEL_PICK DIALOGEX 0, 0, 220, 196
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Choose a model"

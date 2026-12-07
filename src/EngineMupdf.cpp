@@ -644,20 +644,12 @@ static int ReflowChapterIndexForPageNo(EngineMupdf* e, int pageNo1) {
             chapter = ans;
         }
     }
-    if (chapter >= 0) {
-        return chapter;
-    }
-
-    fz_context* ctx = e->_ctx;
-    fz_location loc = fz_make_location(-1, 0);
-    fz_try(ctx) {
-        loc = fz_location_from_page_number(ctx, e->_doc, pageIdx);
-    }
-    fz_catch(ctx) {
-        fz_report_error(ctx);
-        return -1;
-    }
-    return loc.chapter;
+    // The chapter map is filled by the background loader. Until it exists,
+    // callers fall back to fz_load_page under docLock. Resolving the location
+    // here lays out the cover chapter with no lock, and F12 during open races
+    // that read with the loader. The shared zip then fails the cover JPEG and
+    // the page is stored as the text "[image]".
+    return chapter;
 }
 
 bool EngineMupdfGetReflowPageChapter(EngineBase* engine, int pageNo, int* chapterOut, int* chapterStartPageOut) {
@@ -16212,6 +16204,19 @@ bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErro
         EngineMupdfBakeDeskewIntoPdf(epdf);
     }
 
+    // Free-text notes embed the chosen face. Share one copy and keep only
+    // the glyphs those notes use. A full rewrite drops the discarded font.
+    int subsetAnnotFonts = 0;
+    fz_try(ctx) {
+        subsetAnnotFonts = pdf_subset_annotation_fonts(ctx, epdf->pdfdoc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        // Streams may already have been rewritten. Incremental save would
+        // keep the old font bytes in the file.
+        subsetAnnotFonts = 1;
+    }
+
     pdf_write_options save_opts{};
     save_opts = pdf_default_write_options2;
     save_opts.do_incremental = pdf_can_be_saved_incrementally(ctx, epdf->pdfdoc);
@@ -16220,6 +16225,11 @@ bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErro
     save_opts.do_compress_fonts = 1;
     if (epdf->pdfdoc->redacted) {
         save_opts.do_garbage = 1;
+    }
+    if (subsetAnnotFonts) {
+        save_opts.do_incremental = 0;
+        save_opts.do_garbage = 1;
+        logf("annotation fonts subset; rewriting PDF without the full font files\n");
     }
 
     const char* mupdfErr = nullptr;
