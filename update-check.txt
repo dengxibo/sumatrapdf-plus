@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.137
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.137/SumatraPDF-Plus.exe
-Notes: Compact page box without the Page label, no minimize on early tab switch, no reload corner cue, safer large-EPUB F12, smaller embedded annotation fonts, and no image-preview button flash while resizing.
-NotesZh: 工具栏页码更紧凑、去掉「页码：」标签；启动后马上切标签不再最小化；切标签不再画页角刷新标记；大 EPUB 按 F12 封面不再变成 [image]；批注嵌字体只留用到的字；看图拖分隔条时按钮不再反闪。
+Latest: 3.7.136
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.136/SumatraPDF-Plus.exe
+Notes: Classic .doc files opened through Word keep Word's print layout, including manual page breaks and merged table cells.
+NotesZh: 用 Word 打开老式 .doc 时，按 Word 的印刷版面显示。手动分页和合并单元格留在原来的位置。
