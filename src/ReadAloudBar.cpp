@@ -57,9 +57,7 @@ struct RabBar {
     ReadAloudBarSource* src = nullptr;
     HFONT font = nullptr;
     unsigned fontGeneration = 0;
-    HFONT iconFont = nullptr;
     HFONT rateFont = nullptr;
-    bool haveIcons = false;
     int dpi = 0;
     int layoutDpi = 0; // WM_DPICHANGED dpi; GetDpiForWindow can still be the old monitor
     Rect btn[kRabBtnCount];
@@ -96,20 +94,30 @@ static bool RabTraceOn() {
     return on == 1;
 }
 
-static const char* kRabIconPrev = "\xEE\xA2\x92";  // U+E892
-static const char* kRabIconNext = "\xEE\xA2\x93";  // U+E893
-static const char* kRabIconPlay = "\xEE\x9D\xA8";  // U+E768
-static const char* kRabIconPause = "\xEE\x9D\xA9"; // U+E769
-static const char* kRabIconClose =
-    "\xEE\x9C\x91"; // U+E711 Cancel; ChromeClose U+E8BB is a title-bar X and draws larger
-static const char* kRabIconSettings = "\xEE\x9C\x93"; // U+E713
 static float gRabVolumeRestore = 1.f;
+
+static constexpr int kRabIconDip = 20;
+static constexpr int kRabButtonDip = 28;
+static constexpr int kRabGapDip = 2;
+
+static const char* kRabSvgPrev =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5V19 M19 5L8 12L19 19Z"/></svg>)";
+static const char* kRabSvgNext =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5V19 M5 5L16 12L5 19Z"/></svg>)";
+static const char* kRabSvgPlay =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4L20 12L7 20Z"/></svg>)";
+static const char* kRabSvgPause =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5V19 M16 5V19"/></svg>)";
+static const char* kRabSvgSettings =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3H14.5L15 6L17 7L20 6L22 10 L19.5 12L19.5 14L21 16L18.5 20L15.5 19 L14 21H10L8.5 19L5.5 20L3 16 L4.5 14V12L2 10L4 6L7 7L9 6Z"/><circle cx="12" cy="12" r="3.3"/></svg>)";
+static const char* kRabSvgClose =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5L19 19 M19 5L5 19"/></svg>)";
 
 // 24×24 artwork. The speaker path is identical in every volume icon, so the body does not shift.
 static const char* kRabSvgEye =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">)"
-    R"(<path d="M2 12Q12 0 22 12Q12 24 2 12Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>)"
-    R"(<circle cx="12" cy="12" r="3.1" fill="currentColor"/>)"
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<path d="M2 12Q12 0 22 12Q12 24 2 12Z"/>)"
+    R"(<circle cx="12" cy="12" r="3.1" fill="currentColor" stroke="none"/>)"
     R"(</svg>)";
 static const char* kRabSvgVolumeMute =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
@@ -139,13 +147,9 @@ static const char* kRabSvgVolumeHigh =
     R"(<path d="M18.50 4.50A10.6 10.6 0 0 1 18.50 19.50"/>)"
     R"(</svg>)";
 
-static bool RabIsIconBtn(RabBar* bar, int i) {
-    return bar->haveIcons &&
-           (i == kRabBtnPrev || i == kRabBtnPlay || i == kRabBtnNext || i == kRabBtnClose || i == kRabBtnSettings);
-}
-
-static bool RabSharesIconPitch(RabBar* bar, int i) {
-    return i == kRabBtnFollow || RabIsIconBtn(bar, i);
+static bool RabIsSvgBtn(int i) {
+    return i == kRabBtnPrev || i == kRabBtnPlay || i == kRabBtnNext || i == kRabBtnFollow || i == kRabBtnSettings ||
+           i == kRabBtnClose;
 }
 
 static const char* RabVolumeSvg(float v) {
@@ -163,6 +167,29 @@ static const char* RabVolumeSvg(float v) {
         return kRabSvgVolumeMid;
     }
     return kRabSvgVolumeHigh;
+}
+
+static float RabVolume();
+
+static const char* RabButtonSvg(RabBar* bar, int i) {
+    switch (i) {
+        case kRabBtnPrev:
+            return kRabSvgPrev;
+        case kRabBtnNext:
+            return kRabSvgNext;
+        case kRabBtnPlay:
+            return bar->src && bar->src->IsPlaying(bar->win) ? kRabSvgPause : kRabSvgPlay;
+        case kRabBtnFollow:
+            return kRabSvgEye;
+        case kRabBtnSettings:
+            return kRabSvgSettings;
+        case kRabBtnClose:
+            return kRabSvgClose;
+        case kRabBtnVolume:
+            return RabVolumeSvg(RabVolume());
+        default:
+            return nullptr;
+    }
 }
 
 // the source does not offer this button at all (no slot is reserved for it)
@@ -429,32 +456,23 @@ static const char* RabLabel(RabBar* bar, int i) {
     ReadAloudBarSource* src = bar->src;
     switch (i) {
         case kRabBtnPrev:
-            return bar->haveIcons ? kRabIconPrev : "|<";
-        case kRabBtnBack:
-            return "-10s";
-        case kRabBtnPlay: {
-            bool playing = src->IsPlaying(win);
-            if (bar->haveIcons) {
-                return playing ? kRabIconPause : kRabIconPlay;
-            }
-            return playing ? _TRA("Pause") : _TRA("Play");
-        }
-        case kRabBtnFwd:
-            return "+10s";
         case kRabBtnNext:
-            return bar->haveIcons ? kRabIconNext : ">|";
-        case kRabBtnRate:
-            return RabRateLabelTemp(src->Rate(win));
+        case kRabBtnFollow:
+        case kRabBtnSettings:
+        case kRabBtnClose:
         case kRabBtnVolume:
             return "";
+        case kRabBtnBack:
+            return "-10s";
+        case kRabBtnPlay:
+            // Kept so a play/pause change still refreshes the bar. The glyph is the SVG.
+            return src->IsPlaying(win) ? "pause" : "play";
+        case kRabBtnFwd:
+            return "+10s";
+        case kRabBtnRate:
+            return RabRateLabelTemp(src->Rate(win));
         case kRabBtnTime:
             return src->HasTime(win) ? src->TimeLabelTemp(win) : (TempStr) "";
-        case kRabBtnFollow:
-            return "";
-        case kRabBtnSettings:
-            return bar->haveIcons ? kRabIconSettings : _TRA("Settings");
-        case kRabBtnClose:
-            return bar->haveIcons ? kRabIconClose : "x";
     }
     return "";
 }
@@ -531,10 +549,6 @@ static void RabEnsureFonts(RabBar* bar) {
     if (bar->font && bar->dpi == dpi && bar->fontGeneration == generation) {
         return;
     }
-    if (bar->iconFont) {
-        DeleteObject(bar->iconFont);
-        bar->iconFont = nullptr;
-    }
     if (bar->rateFont) {
         DeleteObject(bar->rateFont);
         bar->rateFont = nullptr;
@@ -544,22 +558,9 @@ static void RabEnsureFonts(RabBar* bar) {
     bar->font = GetAppFontForDpi(dpi);
     LOGFONTW rateLf{};
     if (GetObjectW(bar->font, sizeof(rateLf), &rateLf)) {
-        rateLf.lfHeight = -MulDiv(13, dpi, 72);
+        rateLf.lfHeight = -MulDiv(14, dpi, 96);
+        rateLf.lfWeight = FW_NORMAL;
         bar->rateFont = CreateFontIndirectW(&rateLf);
-    }
-    int h = -MulDiv(12, dpi, 72);
-    bar->iconFont = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe MDL2 Assets");
-    bar->haveIcons = false;
-    if (bar->iconFont) {
-        HDC hdc = GetDC(bar->hwnd);
-        HGDIOBJ prev = SelectObject(hdc, bar->iconFont);
-        WCHAR face[LF_FACESIZE]{};
-        GetTextFaceW(hdc, dimof(face), face);
-        SelectObject(hdc, prev);
-        ReleaseDC(bar->hwnd, hdc);
-        // GDI silently substitutes a missing font
-        bar->haveIcons = str::EqI(face, L"Segoe MDL2 Assets");
     }
 }
 
@@ -582,7 +583,9 @@ bool TestReadAloudBarDpiFonts() {
         printf("Read aloud bar DPI %d after font cache reset: %s\n", dpi, valid ? "PASS" : "FAIL");
         ok = ok && valid;
     }
-    if (bar.iconFont) DeleteObject(bar.iconFont);
+    if (bar.rateFont) {
+        DeleteObject(bar.rateFont);
+    }
     return ok;
 }
 
@@ -591,13 +594,13 @@ static void RabDrawLabel(RabBar* bar, HDC hdc, int i) {
     DrawCenteredText(hdc, bar->btn[i], RabLabel(bar, i));
 }
 
+static int RabPx(const RabBar* bar, int dip) {
+    int dpi = bar->dpi > 0 ? bar->dpi : 96;
+    return MulDiv(dip, dpi, 96);
+}
+
 static int RabTextDx(RabBar* bar, HDC hdc, int i, const char* s) {
-    HFONT f = bar->font;
-    if (RabIsIconBtn(bar, i)) {
-        f = bar->iconFont;
-    } else if (i == kRabBtnRate && bar->rateFont) {
-        f = bar->rateFont;
-    }
+    HFONT f = (i == kRabBtnRate && bar->rateFont) ? bar->rateFont : bar->font;
     HGDIOBJ prev = SelectObject(hdc, f);
     WCHAR* ws = ToWStrTemp(s);
     SIZE sz{};
@@ -610,9 +613,9 @@ static int RabTextDx(RabBar* bar, HDC hdc, int i, const char* s) {
 static Size RabLayout(RabBar* bar, int maxDx) {
     RabEnsureFonts(bar);
     HDC hdc = GetDC(bar->hwnd);
-    int pad = DpiScale(bar->hwnd, 6);
-    int btnDy = DpiScale(bar->hwnd, 28);
-    int gap = DpiScale(bar->hwnd, 2);
+    int pad = RabPx(bar, 6);
+    int btnDy = RabPx(bar, kRabButtonDip);
+    int gap = RabPx(bar, kRabGapDip);
     int dxs[kRabBtnCount];
     bool fits[kRabBtnCount];
     int total = 2 * pad - gap;
@@ -622,30 +625,21 @@ static Size RabLayout(RabBar* bar, int maxDx) {
         if (!fits[i]) {
             continue;
         }
-        const char* s = RabLabel(bar, i);
-        int dx = RabTextDx(bar, hdc, i, s) + DpiScale(bar->hwnd, 16);
-        if (i == kRabBtnTime) {
-            dx = RabTextDx(bar, hdc, i, "00:00:00 / 00:00:00") + DpiScale(bar->hwnd, 12);
-        } else if (i == kRabBtnRate) {
-            dx = RabTextDx(bar, hdc, i, "1.75x") + DpiScale(bar->hwnd, 16);
-        } else if (i == kRabBtnVolume) {
-            dx = btnDy + DpiScale(bar->hwnd, 84);
+        int dx = btnDy;
+        if (!RabIsSvgBtn(i)) {
+            const char* s = RabLabel(bar, i);
+            dx = RabTextDx(bar, hdc, i, s) + RabPx(bar, 16);
+            if (i == kRabBtnTime) {
+                dx = RabTextDx(bar, hdc, i, "00:00:00 / 00:00:00") + RabPx(bar, 12);
+            } else if (i == kRabBtnRate) {
+                dx = RabTextDx(bar, hdc, i, "1.75x") + RabPx(bar, 16);
+            } else if (i == kRabBtnVolume) {
+                dx = btnDy + RabPx(bar, 84);
+            }
+            dx = std::max(dx, btnDy);
         }
-        dxs[i] = std::max(dx, btnDy);
+        dxs[i] = dx;
         total += dxs[i] + gap;
-    }
-    // Icon buttons share one width, so Follow sits on the same pitch as the others.
-    int iconDx = btnDy;
-    for (int i = 0; i < kRabBtnCount; i++) {
-        if (fits[i] && RabSharesIconPitch(bar, i)) {
-            iconDx = std::max(iconDx, dxs[i]);
-        }
-    }
-    for (int i = 0; i < kRabBtnCount; i++) {
-        if (fits[i] && RabSharesIconPitch(bar, i) && dxs[i] != iconDx) {
-            total += iconDx - dxs[i];
-            dxs[i] = iconDx;
-        }
     }
     ReleaseDC(bar->hwnd, hdc);
     // narrow canvas: drop the least essential controls first
@@ -687,31 +681,9 @@ static void RabFillCapsule(Gdiplus::Graphics& g, float x, float y, float w, floa
     g.FillPath(&br, &path);
 }
 
-static int RabIconEmPx(RabBar* bar) {
-    int iconPx = DpiScale(bar->hwnd, 16);
-    if (bar->iconFont) {
-        LOGFONTW lf{};
-        if (GetObjectW(bar->iconFont, sizeof(lf), &lf) && lf.lfHeight != 0) {
-            int h = lf.lfHeight < 0 ? -lf.lfHeight : lf.lfHeight;
-            if (h > 0) {
-                iconPx = h;
-            }
-        }
-    }
-    return iconPx;
-}
-
-// unitsPerEm is how many design units map onto the settings glyph's em.
-// Larger means a smaller icon and a lighter stroke. Speaker and eye are tuned
-// separately: the eye fills more of the 24 box, so it uses a larger divisor.
-static Rect RabSvgDest(RabBar* bar, Rect host, int unitsPerEm) {
-    int px = MulDiv(RabIconEmPx(bar), 24, unitsPerEm);
-    if (px > host.dx) {
-        px = host.dx;
-    }
-    if (px > host.dy) {
-        px = host.dy;
-    }
+static Rect RabSvgDest(RabBar* bar, Rect host) {
+    int px = RabPx(bar, kRabIconDip);
+    px = std::min(px, std::min(host.dx, host.dy));
     return Rect(host.x + (host.dx - px) / 2, host.y + (host.dy - px) / 2, px, px);
 }
 
@@ -723,7 +695,7 @@ static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
         FillFloatingPopupRoundedRect(hdc, iconRc, DpiScale(bar->hwnd, 4), FloatingPopupHoverBg(bg));
     }
     float v = RabVolume();
-    DrawSvgIconData(hdc, RabSvgDest(bar, iconRc, 20), RabVolumeSvg(v), fg, 255);
+    DrawSvgIconData(hdc, RabSvgDest(bar, iconRc), RabButtonSvg(bar, kRabBtnVolume), fg, 255);
 
     Rect track = RabVolumeTrackRect(bar);
     int trackH = DpiScale(bar->hwnd, 2);
@@ -813,19 +785,15 @@ static void RabPaint(RabBar* bar) {
             COLORREF hb = i == kRabBtnClose ? FloatingPopupCloseHoverBg(bg) : FloatingPopupHoverBg(bg);
             FillFloatingPopupRoundedRect(hdc, r, DpiScale(bar->hwnd, 4), hb);
         }
-        if (i == kRabBtnFollow) {
-            // Disabled: about 30% of the normal foreground, with no hover or press fill.
-            DrawSvgIconData(hdc, RabSvgDest(bar, r, 22), kRabSvgEye, fg, followOn ? 255 : 77);
+        if (const char* svg = RabButtonSvg(bar, i)) {
+            // Disabled follow is the same ink at about 30% opacity. No per-icon colors.
+            BYTE opacity = (i == kRabBtnFollow && !followOn) ? 77 : 255;
+            DrawSvgIconData(hdc, RabSvgDest(bar, r), svg, fg, opacity);
             continue;
         }
         COLORREF col = i == kRabBtnTime ? muted : fg;
         SetTextColor(hdc, col);
-        HFONT textFont = bar->font;
-        if (RabIsIconBtn(bar, i)) {
-            textFont = bar->iconFont;
-        } else if (i == kRabBtnRate && bar->rateFont) {
-            textFont = bar->rateFont;
-        }
+        HFONT textFont = (i == kRabBtnRate && bar->rateFont) ? bar->rateFont : bar->font;
         HGDIOBJ prev = SelectObject(hdc, textFont);
         RabDrawLabel(bar, hdc, i);
         SelectObject(hdc, prev);
@@ -1254,9 +1222,6 @@ static void RabDestroy(RabBar* bar) {
     delete bar->tooltip;
     if (bar->hwnd) {
         DestroyWindow(bar->hwnd);
-    }
-    if (bar->iconFont) {
-        DeleteObject(bar->iconFont);
     }
     if (bar->rateFont) {
         DeleteObject(bar->rateFont);
