@@ -513,9 +513,10 @@ static const char* gIconAnnotSquare =
 </svg>)";
 
 static const char* gIconAnnotSquareArea =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.85" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <rect x="4" y="4" width="16" height="16" rx="2" />
-  <rect id="inner-outline" x="7.5" y="7.5" width="9" height="9" rx="1.5" />
+  <rect x="7.5" y="7.5" width="9" height="9" rx="1.5" stroke-width="0.75" stroke-opacity="0.8" />
 </svg>)";
 
 static const char* gIconAnnotCircle =

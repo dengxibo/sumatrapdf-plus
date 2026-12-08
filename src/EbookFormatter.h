@@ -26,6 +26,9 @@ class MobiFormatter : public HtmlFormatter {
     int blockquoteDepth = 0;
     bool injectedExthCover = false;
     ptrdiff_t embeddedCssStart = -1;
+    // Old MOBI novels (雪国) are "&nbsp;paragraph<br>" with no <p>. The next
+    // text run after a body <br> is a new paragraph and may need an indent.
+    bool pendingBodyParagraph = false;
 
     bool InTocLikeRegion() const { return inToc || (sawColophonPhone && !tocPageBreakDone); }
 
@@ -37,6 +40,8 @@ class MobiFormatter : public HtmlFormatter {
     bool BeforeTextRun(const char* s, size_t sLen) override;
     void HandleTagBlockquote(HtmlToken* t);
     void HandleSpacing_Mobi(HtmlToken* t);
+    bool InBodyBrParagraph() const;
+    void HandleBodyBr();
     SizeF MaxImageSize(HtmlToken* t);
     void HandleTagImg(HtmlToken* t) override;
     void HandleTagLink(HtmlToken* t) override;

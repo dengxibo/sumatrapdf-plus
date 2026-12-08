@@ -622,7 +622,7 @@ static void LayoutPad(HWND hwnd, SigPad* pad) {
     int okW = PadButtonWidth(pad->btnOk, minBtnW);
     int cancelW = PadButtonWidth(pad->btnCancel, minBtnW);
     int avail = rc.right - 2 * margin;
-    // Open Image and Clear sit together on the left. Cancel sits left of OK.
+    // Open Image and Clear sit together on the left. OK sits left of Cancel.
     int leftW = photoW + gap + clearW;
     int rightW = cancelW + gap + okW;
     int between = gap * 2;
@@ -663,13 +663,13 @@ static void LayoutPad(HWND hwnd, SigPad* pad) {
     if (pad->btnClear) {
         SetWindowPos(pad->btnClear, nullptr, x, btnY, clearW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    int rx = rc.right - margin - okW;
-    if (pad->btnOk) {
-        SetWindowPos(pad->btnOk, nullptr, rx, btnY, okW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    rx -= gap + cancelW;
+    int rx = rc.right - margin - cancelW;
     if (pad->btnCancel) {
         SetWindowPos(pad->btnCancel, nullptr, rx, btnY, cancelW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    rx -= gap + okW;
+    if (pad->btnOk) {
+        SetWindowPos(pad->btnOk, nullptr, rx, btnY, okW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (!pad->hasPhoto) {
         MapLoadedIntoPad(pad);

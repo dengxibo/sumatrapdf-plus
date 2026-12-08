@@ -99,12 +99,47 @@ static void ResetHomePageScroll(MainWindow* win) {
     win->RedrawAll(true);
 }
 
+// File cards in every home view (covers, list, thumbnails) are plain paths.
+// Toolbar and pin/remove targets start with '<' or are web links.
+static const char* HomeFilePathFromLink(const char* url) {
+    if (!url || !*url || url[0] == '<') {
+        return nullptr;
+    }
+    if (IsLink(url) || str::StartsWith(url, "Cmd")) {
+        return nullptr;
+    }
+    return url;
+}
+
+static void OpenHomePageFile(MainWindow* win, const char* path) {
+    if (!win || str::IsEmpty(path)) {
+        return;
+    }
+    // SelectOnly redraws and rebuilds the link the path points into.
+    TempStr owned = str::DupTemp(path);
+    HomePageSelectOnly(win, owned);
+    LoadArgs args(owned, win);
+    SetUserOpenActivateExisting(args);
+    StartLoadDocument(&args);
+}
+
+static bool gEatNextHomeClick = false;
+
 static void OnMouseLeftButtonUpAbout(MainWindow* win, int x, int y, WPARAM wp) {
     char* url = GetStaticLinkAtTemp(win->staticLinks, x, y, nullptr);
     char* prevUrl = win->urlOnLastButtonDown;
     bool clickedURL = url && str::Eq(url, prevUrl);
     win->urlOnLastButtonDown.Set(nullptr);
+    if (gEatNextHomeClick) {
+        gEatNextHomeClick = false;
+        return;
+    }
     if (!clickedURL) {
+        // Click on empty page background clears the selection, in every view.
+        if (!prevUrl && HomePageSelectedCount(win) > 0) {
+            HomePageClearSelection(win);
+            win->RedrawAll(true);
+        }
         return;
     }
     if (str::Eq(url, kLinkOpenFile)) {
@@ -160,12 +195,19 @@ static void OnMouseLeftButtonUpAbout(MainWindow* win, int x, int y, WPARAM wp) {
             HomePageSelectRangeTo(win, path);
             return;
         }
+        // Single click selects. Double-click and Enter open, as in Explorer.
         HomePageSelectOnly(win, path);
-        LoadArgs args(path, win);
-        SetUserOpenActivateExisting(args);
-        StartLoadDocument(&args);
     }
     // HwndSetFocus(win->hwndFrame);
+}
+
+static void OnMouseLeftButtonDblClkAbout(MainWindow* win, int x, int y) {
+    const char* path = HomeFilePathFromLink(GetStaticLinkAtTemp(win->staticLinks, x, y, nullptr));
+    if (!path) {
+        return;
+    }
+    gEatNextHomeClick = true;
+    OpenHomePageFile(win, path);
 }
 
 static void OnMouseRightButtonDownAbout(MainWindow* win, int x, int y, WPARAM) {
@@ -198,7 +240,9 @@ static LRESULT OnSetCursorAbout(MainWindow* win, HWND hwnd) {
         StaticLink* link;
         if (GetStaticLinkAtTemp(win->staticLinks, pt.x, pt.y, &link)) {
             win->ShowToolTip(link->tooltip, link->rect);
-            SetCursorCached(IDC_HAND);
+            // File cards are selected with a click, so they use the arrow.
+            // Buttons and web links stay a hand.
+            SetCursorCached(HomeFilePathFromLink(link->target) ? IDC_ARROW : IDC_HAND);
         } else {
             win->DeleteToolTip();
             SetCursorCached(IDC_ARROW);
@@ -243,6 +287,7 @@ LRESULT WndProcCanvasAbout(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, LPAR
 
         case WM_LBUTTONDBLCLK:
             OnMouseLeftButtonDownAbout(win, x, y, wp);
+            OnMouseLeftButtonDblClkAbout(win, x, y);
             return 0;
 
         case WM_RBUTTONDOWN:

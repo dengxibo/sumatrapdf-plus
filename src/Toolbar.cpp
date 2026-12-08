@@ -3124,22 +3124,15 @@ static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol, 
     bool darkChrome = ThemeUsesDarkChrome();
     for (int i = 0; i < nIcons; i++) {
         bool paragraphLayout = i == (int)TbIcon::EpubParagraphLayout;
-        bool rectangleArea = i == (int)TbIcon::AnnotSquareArea;
         // Blend the antialiased edges against the button's actual background.
         // Split icons stay on the same raster path as LayoutFacing so the frames align.
-        if ((paragraphLayout || rectangleArea) && dx == dy) {
-            int weight = rectangleArea ? 80 : (darkChrome ? 79 : 61);
-            if (paragraphLayout && disabled && IsCurrentThemeDefault()) {
+        if (paragraphLayout && dx == dy) {
+            int weight = darkChrome ? 79 : 61;
+            if (disabled && IsCurrentThemeDefault()) {
                 weight = 26;
             }
             COLORREF ink = blendInk(weight);
             const char* svg = GetSvgIcon((TbIcon)i);
-            if (rectangleArea) {
-                svg = str::ReplaceTemp(svg, R"(stroke-width="1")",
-                                       darkChrome ? R"(stroke-width="1.55")" : R"(stroke-width="0.95")");
-                svg = str::ReplaceTemp(svg, R"(id="inner-outline")",
-                                       disabled ? R"(stroke-opacity="0.70")" : R"(stroke-opacity="0.75")");
-            }
             if (paragraphLayout && darkChrome) {
                 svg = str::ReplaceTemp(svg, R"(stroke-width="1.1")", R"(stroke-width="1.25")");
                 svg = str::ReplaceTemp(svg, "<path ", R"(<path stroke-width="1.6" )");

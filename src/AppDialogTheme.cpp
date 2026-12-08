@@ -1433,6 +1433,103 @@ Size AppDialogButtonSize(HWND button, int dpi) {
             std::max(MulDiv(28, dpi, 96), text.dy + MulDiv(10, dpi, 96))};
 }
 
+constexpr int kMessageIconCtrlId = 0x4A30;
+constexpr int kMessageIconGapDip = 12;
+
+int AppDialogMessageIconPx(int dpi) {
+    return std::max(16, MulDiv(32, dpi, 96));
+}
+
+int AppDialogMessageIconGap(int dpi) {
+    return std::max(8, MulDiv(kMessageIconGapDip, dpi, 96));
+}
+
+void AppDialogPlaceMessageIcon(HWND hwnd, const WCHAR* stockIcon, int x, int y, int px) {
+    if (!hwnd || !stockIcon || px <= 0) {
+        return;
+    }
+    HWND icon = GetDlgItem(hwnd, kMessageIconCtrlId);
+    if (!icon) {
+        icon = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE | SS_ICON, x, y, px, px, hwnd,
+                               (HMENU)(INT_PTR)kMessageIconCtrlId, GetModuleHandleW(nullptr), nullptr);
+    }
+    if (!icon) {
+        return;
+    }
+    HICON image = (HICON)LoadImageW(nullptr, stockIcon, IMAGE_ICON, px, px, LR_SHARED | LR_DEFAULTCOLOR);
+    if (!image) {
+        image = (HICON)LoadImageW(nullptr, stockIcon, IMAGE_ICON, 0, 0, LR_SHARED | LR_DEFAULTSIZE);
+    }
+    if (image) {
+        SendMessageW(icon, STM_SETICON, (WPARAM)image, 0);
+    }
+    SetWindowPos(icon, nullptr, x, y, px, px, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static bool IsMessageTextStatic(HWND hwnd) {
+    WCHAR cls[32]{};
+    if (GetClassNameW(hwnd, cls, dimof(cls)) <= 0 || !str::EqI(cls, L"Static")) {
+        return false;
+    }
+    return (GetWindowLongPtrW(hwnd, GWL_STYLE) & SS_TYPEMASK) != SS_ICON;
+}
+
+// IsWindowVisible is false during WM_INITDIALOG, before the dialog is shown.
+static bool StyleIsVisible(HWND hwnd) {
+    return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
+}
+
+void AppDialogInsertMessageIcon(HWND hwnd, const WCHAR* stockIcon) {
+    if (!hwnd || !stockIcon || GetDlgItem(hwnd, kMessageIconCtrlId)) {
+        return;
+    }
+    int dpi = DpiGet(hwnd);
+    int px = AppDialogMessageIconPx(dpi);
+    int extra = px + AppDialogMessageIconGap(dpi);
+    int left = 0;
+    int top = 0;
+    int textBottom = 0;
+    bool found = false;
+    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (!StyleIsVisible(child) || !IsMessageTextStatic(child)) {
+            continue;
+        }
+        Rect rc = ChildPosWithinParent(child);
+        if (rc.dx <= 0 || rc.dy <= 0) {
+            continue;
+        }
+        if (!found || rc.x < left) {
+            left = rc.x;
+        }
+        if (!found || rc.y < top) {
+            top = rc.y;
+        }
+        textBottom = std::max(textBottom, rc.Bottom());
+        found = true;
+    }
+    if (!found) {
+        return;
+    }
+
+    Rect window = WindowRect(hwnd);
+    int overflow = std::max(0, top + px - textBottom);
+    SetWindowPos(hwnd, nullptr, 0, 0, window.dx + extra, window.dy + overflow,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (!StyleIsVisible(child)) {
+            continue;
+        }
+        Rect rc = ChildPosWithinParent(child);
+        if (IsMessageTextStatic(child)) {
+            MoveWindow(child, rc.x + extra, rc.y, rc.dx, rc.dy, FALSE);
+        } else if (IsPushButton(child)) {
+            MoveWindow(child, rc.x + extra, rc.y + overflow, rc.dx, rc.dy, FALSE);
+        }
+    }
+    AppDialogPlaceMessageIcon(hwnd, stockIcon, left, top, px);
+}
+
+// ids run left to right. A commit row ends with Cancel, so the affirmative button is not the rightmost.
 void AppDialogLayoutRightButtons(HWND hwnd, const int* ids, int count, int offsetY) {
     if (count < 1) return;
     int dpi = DpiGet(hwnd);
@@ -1473,6 +1570,29 @@ static void TranslateMessageBoxButtons(HWND hwnd) {
     }
 }
 
+// Windows commit order, left to right: OK/Yes/Abort, Retry/Try again, Continue, No, Ignore, Cancel.
+static int MessageBoxCommitRank(HWND button) {
+    switch (GetDlgCtrlID(button)) {
+        case IDOK:
+        case IDYES:
+        case IDABORT:
+            return 0;
+        case IDRETRY:
+        case IDTRYAGAIN:
+            return 1;
+        case IDCONTINUE:
+            return 2;
+        case IDNO:
+            return 3;
+        case IDIGNORE:
+            return 4;
+        case IDCANCEL:
+            return 5;
+        default:
+            return 6;
+    }
+}
+
 static void LayoutMessageBoxButtons(HWND hwnd, int contentWidth) {
     Vec<HWND> buttons;
     int dpi = DpiGet(hwnd);
@@ -1490,6 +1610,32 @@ static void LayoutMessageBoxButtons(HWND hwnd, int contentWidth) {
         first = false;
     }
     if (buttons.IsEmpty()) return;
+    // Child Z-order is not the commit order. Place by the Windows button order.
+    HWND ordered[8];
+    int n = 0;
+    for (HWND button : buttons) {
+        if (n < dimofi(ordered)) {
+            ordered[n++] = button;
+        }
+    }
+    for (int i = 1; i < n; i++) {
+        HWND button = ordered[i];
+        int rank = MessageBoxCommitRank(button);
+        int j = i;
+        while (j > 0 && MessageBoxCommitRank(ordered[j - 1]) > rank) {
+            ordered[j] = ordered[j - 1];
+            j--;
+        }
+        ordered[j] = button;
+    }
+    buttons.Reset();
+    for (int i = 0; i < n; i++) {
+        buttons.Append(ordered[i]);
+    }
+    width = 0;
+    for (HWND button : buttons) {
+        width += AppDialogButtonSize(button, dpi).dx;
+    }
     width += gap * (buttons.Size() - 1);
     Rect client = ClientRect(hwnd), window = WindowRect(hwnd);
     int extraW = std::max(0, width + MulDiv(32, dpi, 96) - contentWidth);
@@ -1584,7 +1730,7 @@ static void GrowReplaceFileName(HWND hwnd) {
         extra = cap;
     }
     SetWindowPos(label, nullptr, rc.x, rc.y, rc.dx, rc.dy + extra, SWP_NOZORDER | SWP_NOACTIVATE);
-    const int buttons[] = {IDCANCEL, IDYES};
+    const int buttons[] = {IDYES, IDCANCEL};
     for (int id : buttons) {
         HWND button = GetDlgItem(hwnd, id);
         Rect b = ChildPosWithinParent(button);
@@ -1617,7 +1763,8 @@ static INT_PTR CALLBACK ReplaceFileProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 SendDlgItemMessageW(hwnd, IDC_REPLACE_HEADING, WM_SETFONT, (WPARAM)data->fonts.semibold, FALSE);
             }
             GrowReplaceFileName(hwnd);
-            const int buttons[] = {IDCANCEL, IDYES};
+            AppDialogInsertMessageIcon(hwnd, IDI_WARNING);
+            const int buttons[] = {IDYES, IDCANCEL};
             AppDialogLayoutRightButtons(hwnd, buttons, dimofi(buttons));
             AppDialogUseRoundedButtons(hwnd);
             CenterDialog(hwnd, GetParent(hwnd));
@@ -1925,7 +2072,29 @@ static HRESULT CALLBACK AppMessageBoxTaskDialogExtra(HWND hwnd, UINT notificatio
     return S_OK;
 }
 
+// Callers that already name an icon keep it. A bare OK is a notice; a question
+// with Yes/No is a question; a failed operation (Retry / Abort) is a warning.
+static UINT EnsureMessageBoxIcon(UINT flags) {
+    if ((flags & MB_ICONMASK) != 0) {
+        return flags;
+    }
+    switch (flags & MB_TYPEMASK) {
+        case MB_OKCANCEL:
+        case MB_YESNO:
+        case MB_YESNOCANCEL:
+            return flags | MB_ICONQUESTION;
+        case MB_RETRYCANCEL:
+        case MB_ABORTRETRYIGNORE:
+        case MB_CANCELTRYCONTINUE:
+            return flags | MB_ICONWARNING;
+        case MB_OK:
+        default:
+            return flags | MB_ICONINFORMATION;
+    }
+}
+
 int AppMessageBoxW(HWND owner, const WCHAR* text, const WCHAR* caption, UINT flags) {
+    flags = EnsureMessageBoxIcon(flags);
     if (!InterlockedCompareExchange(&gNativeDialogThemeReady, 0, 0)) {
         return MessageBoxW(owner, text, caption, flags);
     }

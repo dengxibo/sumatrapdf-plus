@@ -825,6 +825,41 @@ static MenuDef menuDefContextImage[] = {
 };
 //] ACCESSKEY_GROUP Context Menu (Image)
 
+// Page repair and OCR. Not about the spot that was clicked, so they stay
+// behind one item instead of four rows on the page menu.
+//[ ACCESSKEY_GROUP Context Menu (Page tools)
+static MenuDef menuDefContextPage[] = {
+    {
+        _TRN("OCR region"),
+        CmdOcrRegion,
+    },
+    {
+        _TRN("Recognize Current Page"),
+        CmdOcrCurrentPage,
+    },
+    {
+        kMenuSeparator,
+        0,
+    },
+    {
+        _TRN("Deskew &Page"),
+        CmdDeskewPage,
+    },
+    {
+        _TRN("Manually Adjust Pages..."),
+        CmdPdfRotatePages,
+    },
+    {
+        _TRN("Set TOC Item to Current Page"),
+        CmdPdfTocSetCurrentPage,
+    },
+    {
+        nullptr,
+        0,
+    },
+};
+//] ACCESSKEY_GROUP Context Menu (Page tools)
+
 //[ ACCESSKEY_GROUP Context Menu (Main)
 static MenuDef menuDefContext[] = {
     {
@@ -840,10 +875,6 @@ static MenuDef menuDefContext[] = {
         0,
     },
     {
-        _TRN("Ask &AI"),
-        CmdAnalyzeSelectionWithDoubao,
-    },
-    {
         _TRN("&Copy Selection"),
         CmdCopySelection,
     },
@@ -852,24 +883,12 @@ static MenuDef menuDefContext[] = {
         CmdCopySelectionAsSingleParagraph,
     },
     {
-        _TRN("OCR region"),
-        CmdOcrRegion,
+        _TRN("Ask &AI"),
+        CmdAnalyzeSelectionWithDoubao,
     },
     {
-        _TRN("Recognize Current Page"),
-        CmdOcrCurrentPage,
-    },
-    {
-        _TRN("Deskew &Page"),
-        CmdDeskewPage,
-    },
-    {
-        _TRN("Manually Adjust Pages..."),
-        CmdPdfRotatePages,
-    },
-    {
-        _TRN("Create Annotation From Selection"),
-        (UINT_PTR)menuDefCreateAnnotFromSelection,
+        kMenuSeparator,
+        0,
     },
     {
         _TRN("Copy &Link Address"),
@@ -897,28 +916,40 @@ static MenuDef menuDefContext[] = {
         CmdFavoriteDel,
     },
     {
-        _TRN("Show &Favorites"),
-        CmdFavoriteToggle,
+        kMenuSeparator,
+        0,
     },
     {
-        _TRN("Show &Bookmarks"),
-        CmdToggleBookmarks,
-    },
-    {
-        _TRN("Show &Thumbnails"),
-        CmdToggleThumbnails,
-    },
-    {
-        _TRN("Set TOC Item to Current Page"),
-        CmdPdfTocSetCurrentPage,
-    },
-    {
-        _TRN("Show &Toolbar"),
-        CmdToggleToolbar,
+        _TRN("&Page Tools"),
+        (UINT_PTR)menuDefContextPage,
     },
     {
         kMenuSeparator,
         kMenuSeparatorID,
+    },
+    {
+        _TRN("Create Annotation From Selection"),
+        (UINT_PTR)menuDefCreateAnnotFromSelection,
+    },
+    {
+        _TRN("Create Annotation &Under Cursor"),
+        (UINT_PTR)menuDefCreateAnnotUnderCursor,
+    },
+    {
+        _TRN("Edit Annotations"),
+        CmdEditAnnotations,
+    },
+    {
+        _TRN("Delete Annotation"),
+        CmdDeleteAnnotation,
+    },
+    {
+        _TRN("Save changes to existing PDF"),
+        CmdSaveAnnotations,
+    },
+    {
+        kMenuSeparator,
+        0,
     },
     {
         _TRN("Reveal All Covers"),
@@ -933,28 +964,16 @@ static MenuDef menuDefContext[] = {
         CmdDeleteCover,
     },
     {
-        _TRN("Edit Annotations"),
-        CmdEditAnnotations,
-    },
-//    {
-//        _TRN("Create Annotation From Selection"),
-//        (UINT_PTR)menuDefCreateAnnotFromSelection,
-//    },
-    {
-        _TRN("Create Annotation &Under Cursor"),
-        (UINT_PTR)menuDefCreateAnnotUnderCursor,
-    },
-    {
-        _TRN("Delete Annotation"),
-        CmdDeleteAnnotation,
-    },
-    {
-        _TRN("Save changes to existing PDF"),
-        CmdSaveAnnotations,
+        kMenuSeparator,
+        0,
     },
     {
         _TRN("Show Errors"),
         CmdShowErrors,
+    },
+    {
+        _TRN("Show &Toolbar"),
+        CmdToggleToolbar,
     },
     {
         _TRN("E&xit Fullscreen"),
@@ -1445,6 +1464,47 @@ static void DynamicPartOfFileMenu(HMENU menu, BuildMenuCtx* ctx) {
     }
 }
 
+void RemoveBadMenuSeparators(HMENU menu);
+
+// MF_BYCOMMAND on the top popup does not always see items that live in a submenu.
+static HMENU MenuContainingItem(HMENU menu, UINT id) {
+    if (!menu) {
+        return nullptr;
+    }
+    if (MenuHasItem(menu, (int)id)) {
+        return menu;
+    }
+    int n = GetMenuItemCount(menu);
+    for (int i = 0; i < n; i++) {
+        HMENU sub = GetSubMenu(menu, i);
+        if (!sub) {
+            continue;
+        }
+        if (HMENU found = MenuContainingItem(sub, id)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+static void RemoveEmptySubmenus(HMENU menu) {
+    if (!menu) {
+        return;
+    }
+    for (int i = GetMenuItemCount(menu) - 1; i >= 0; --i) {
+        HMENU sub = GetSubMenu(menu, i);
+        if (!sub) {
+            continue;
+        }
+        RemoveBadMenuSeparators(sub);
+        RemoveEmptySubmenus(sub);
+        if (GetMenuItemCount(sub) == 0) {
+            RemoveMenu(menu, (UINT)i, MF_BYPOSITION);
+            DestroyMenu(sub);
+        }
+    }
+}
+
 void RemoveBadMenuSeparators(HMENU menu) {
     int nMenus;
     // remove separator items at the beginning
@@ -1746,6 +1806,12 @@ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
 
         if (isSubMenu) {
             HMENU subMenu = BuildMenuFromDef(subMenuDef, CreatePopupMenu(), ctx);
+            // A submenu whose commands were all filtered out (ebook with no page
+            // tools, image menu when the cursor is not on a picture) is noise.
+            if (GetMenuItemCount(subMenu) == 0) {
+                DestroyMenu(subMenu);
+                continue;
+            }
             UINT flags = MF_POPUP | (disableMenu ? MF_DISABLED : MF_ENABLED);
             if (subMenuDef == menuDefFile) {
                 DynamicPartOfFileMenu(subMenu, ctx);
@@ -2161,6 +2227,12 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
 
     HMENU popup = BuildMenuFromDef(menuDefContext, CreatePopupMenu(), ctx);
 
+    // Selected text already has Ask AI on the selection toolbar. The right-click
+    // item stays only when that toolbar is turned off (or this view has no toolbar).
+    if (gGlobalPrefs->annotations.selectionToolbar && dm) {
+        MenuRemove(popup, CmdAnalyzeSelectionWithDoubao);
+    }
+
     // in fullscreen, add "Menu" as first item containing the full menu bar
     bool isFullScreen = win->isFullScreen || win->presentation;
     if (isFullScreen) {
@@ -2261,12 +2333,23 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
     MenuSetEnabled(popup, CmdToggleThumbnails, SidebarViewAvailable(win, SidebarView::Thumbnails));
     MenuSetChecked(popup, CmdToggleThumbnails, win->tocVisible && CurrentSidebarView(win) == SidebarView::Thumbnails);
     bool canLinkTocPage = !GetCommandIdState(ctx, CmdPdfTocSetCurrentPage).first;
-    if (win->tocSelectedIds.Size() != 1 || !canLinkTocPage) {
-        MenuRemove(popup, CmdPdfTocSetCurrentPage);
-    } else if (pageNoUnderCursor > 0) {
-        TempStr pageLabel = win->ctrl->GetPageLabeTemp(pageNoUnderCursor);
-        MenuSetText(popup, CmdPdfTocSetCurrentPage,
-                    str::FormatTemp(_TRA("Link page %s to selected bookmark"), pageLabel));
+    HMENU tocItemMenu = MenuContainingItem(popup, CmdPdfTocSetCurrentPage);
+    if (tocItemMenu) {
+        if (win->tocSelectedIds.Size() != 1 || !canLinkTocPage) {
+            MenuRemove(tocItemMenu, CmdPdfTocSetCurrentPage);
+        } else if (pageNoUnderCursor > 0) {
+            TempStr pageLabel = win->ctrl->GetPageLabeTemp(pageNoUnderCursor);
+            MenuSetText(tocItemMenu, CmdPdfTocSetCurrentPage,
+                        str::FormatTemp(_TRA("Link page %s to selected bookmark"), pageLabel));
+        }
+    }
+    // Nothing under the cursor to delete, and nothing unsaved to write.
+    // A grayed row on every click is why the annotation block looked long.
+    if (!ctx->annotationUnderCursor && !ctx->ebookAnnotationUnderCursor) {
+        MenuRemove(popup, CmdDeleteAnnotation);
+    }
+    if (!ctx->hasUnsavedAnnotations) {
+        MenuRemove(popup, CmdSaveAnnotations);
     }
 
     MenuSetEnabled(popup, CmdFavoriteToggle, SidebarViewAvailable(win, SidebarView::Favorites));
@@ -2317,6 +2400,7 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
     if (gGlobalPrefs->showToolbar) {
         MenuRemove(popup, CmdToggleToolbar);
     }
+    RemoveEmptySubmenus(popup);
     RemoveBadMenuSeparators(popup);
 
     // highlight the element under cursor while context menu is open

@@ -346,7 +346,7 @@ static INT_PTR CALLBACK UpdatePromptProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             }
             AppDialogUseStandardControls(hwnd);
             HWND install = GetDlgItem(hwnd, IDOK);
-            const int buttons[] = {IDCANCEL, IDOK};
+            const int buttons[] = {IDOK, IDCANCEL};
             AppDialogLayoutRightButtons(hwnd, buttons, dimofi(buttons), -notesHeight);
             AppDialogUseRoundedButtons(hwnd);
             CenterDialog(hwnd, info->hwndParent);

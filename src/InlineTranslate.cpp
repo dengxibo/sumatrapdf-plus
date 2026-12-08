@@ -1857,20 +1857,24 @@ static void LayoutTranslateMinimal(InlineTranslatePopup* p) {
 
 static COLORREF AskComposerFill() {
     COLORREF bg = ThemeSidebarBackgroundColor();
-    // One small step, so the field is a footer on the sidebar and not a second panel.
+    // Same paper as the sidebar. The well is only a shade, so the field does not sit up off the page.
     if (ThemeUsesBlackChrome()) {
-        return AccentColor(bg, 8);
+        return AccentColor(bg, 6);
     }
-    if (ThemeUsesDarkChrome()) {
-        return AccentColor(bg, 5);
-    }
-    return AccentColor(bg, 4);
+    return AccentColor(bg, 5);
 }
 
 static COLORREF AskComposerBorder(bool focused) {
     COLORREF bg = ThemeSidebarBackgroundColor();
-    int step = focused ? (ThemeUsesBlackChrome() ? 16 : (ThemeUsesDarkChrome() ? 14 : 12))
-                       : (ThemeUsesBlackChrome() ? 8 : (ThemeUsesDarkChrome() ? 7 : 6));
+    // A 1px stroke near delta 6 disappears on the warm sidebar.
+    int step;
+    if (ThemeUsesBlackChrome()) {
+        step = focused ? 22 : 16;
+    } else if (ThemeUsesDarkChrome()) {
+        step = focused ? 19 : 14;
+    } else {
+        step = focused ? 26 : 20;
+    }
     return AccentColor(bg, step);
 }
 
@@ -1900,8 +1904,9 @@ static void LayoutAskSidebar(InlineTranslatePopup* p) {
     p->origRc = Rect();
 
     int lines = std::max(1, std::min(p->composerLines, 5));
-    int rowPad = Px(h, 16);
-    int rowH = std::max(lineH * lines + rowPad, Px(h, 40));
+    // One line sits just outside the 22px actions. Extra air made the empty field look tall.
+    int rowPad = Px(h, 4);
+    int rowH = std::max(lineH * lines + rowPad, Px(h, 28));
     int bottomPad = Px(h, 10);
     int hintH = aiOk ? 0 : std::min(MeasureTextHeight(h, p->font, HintText(p), rc.dx - padX * 2), lineH * 2);
     int bottomH = aiOk ? rowH : hintH;

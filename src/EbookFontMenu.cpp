@@ -1165,8 +1165,8 @@ static Size FontPickerLayout(FontPickerWnd* p, int dpi) {
         SetWindowPos(p->hwndList, nullptr, pad, y, clientW - pad * 2, listH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     y += listH + pad;
-    int okX = clientW - pad - btnW;
-    int cancelX = okX - gap - btnW;
+    int cancelX = clientW - pad - btnW;
+    int okX = cancelX - gap - btnW;
     if (p->hwndCancel) {
         SetWindowPos(p->hwndCancel, nullptr, cancelX, y, btnW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
     }

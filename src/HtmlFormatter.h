@@ -192,6 +192,10 @@ class HtmlFormatter {
     // 图注 sits under a centered illustration. Body indent would pin it to the left margin.
     virtual bool IsFigureCaption(HtmlToken*) { return false; }
     const EpubParagraphLayout* paragraphLayoutOverride = nullptr;
+    // Document-wide layout for MOBI. <p> still uses paragraphLayoutOverride;
+    // books whose paragraphs are only <br> never open a <p>, so line spacing
+    // and justification read this instead.
+    const EpubParagraphLayout* bodyParagraphLayout = nullptr;
     bool replaceLeadingParagraphWhitespace = false;
     bool paragraphHasContent = false;
     void HandleTagFont(HtmlToken* t);

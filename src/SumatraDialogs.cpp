@@ -2186,6 +2186,64 @@ struct AiModelPickData {
     char* chosen = nullptr;
 };
 
+static bool AiModelPickIsCurrent(AiModelPickData* data, LRESULT src) {
+    return data && data->current && data->current[0] && data->models && src >= 0 && src < data->models->Size() &&
+           str::EqI(data->models->At((int)src), data->current);
+}
+
+// Single-choice lists mark the item in use at the trailing edge. A leading
+// check column reads as a set of empty checkboxes.
+static void AiModelPickDrawItem(HWND hDlg, DRAWITEMSTRUCT* dis) {
+    if (!dis || dis->CtlID != IDC_AI_MODEL_LIST || dis->itemID == (UINT)-1) {
+        return;
+    }
+    HWND list = dis->hwndItem;
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    bool selected = (dis->itemState & ODS_SELECTED) != 0;
+    RECT row = rc;
+    row.right = std::max((LONG)row.left, row.right - DpiScale(list, 16));
+    COLORREF bg = ThemeSidebarBackgroundColor();
+    ScopedGdiObj<HBRUSH> background(CreateSolidBrush(bg));
+    FillRect(dc, &rc, background);
+    COLORREF text = ThemeWindowTextColor();
+    if (selected) {
+        ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(ThemeInspectorSelectedBackgroundColor()));
+        FillRect(dc, &row, brush);
+        text = ThemeInspectorSelectedTextColor();
+    }
+
+    WCHAR buf[512]{};
+    int n = (int)SendMessageW(list, LB_GETTEXT, dis->itemID, (LPARAM)buf);
+    if (n < 0) {
+        n = 0;
+        buf[0] = 0;
+    }
+
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, text);
+    HFONT font = (HFONT)SendMessageW(list, WM_GETFONT, 0, 0);
+    HFONT oldFont = font ? (HFONT)SelectObject(dc, font) : nullptr;
+    int pad = DpiScale(list, 8);
+    RECT textRc = row;
+    textRc.left = rc.left + pad;
+    if (AiModelPickIsCurrent((AiModelPickData*)GetWindowLongPtr(hDlg, GWLP_USERDATA), (LRESULT)dis->itemData)) {
+        SIZE markSz{};
+        GetTextExtentPoint32W(dc, L"✓", 1, &markSz);
+        int gap = DpiScale(list, 10);
+        int markW = std::max((int)markSz.cx, DpiScale(list, 12));
+        RECT markRc = row;
+        markRc.right -= gap;
+        markRc.left = markRc.right - markW;
+        textRc.right = markRc.left - gap;
+        DrawTextW(dc, L"✓", 1, &markRc, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+    }
+    DrawTextW(dc, buf, n, &textRc, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (oldFont) {
+        SelectObject(dc, oldFont);
+    }
+}
+
 static void AiModelPickFill(HWND hDlg, const char* filter) {
     auto* data = (AiModelPickData*)GetWindowLongPtr(hDlg, GWLP_USERDATA);
     HWND list = GetDlgItem(hDlg, IDC_AI_MODEL_LIST);
@@ -2205,14 +2263,14 @@ static void AiModelPickFill(HWND hDlg, const char* filter) {
             if (filter && *filter && !str::ContainsI(name, filter)) {
                 continue;
             }
+            bool isCurrent = AiModelPickIsCurrent(data, i);
             int idx = (int)SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)ToWStrTemp(name));
             if (idx < 0) {
                 continue;
             }
             SendMessageW(list, LB_SETITEMDATA, idx, (LPARAM)i);
             bool keep = keepSrc == i;
-            bool current = keepSrc < 0 && data->current && str::EqI(name, data->current);
-            if (keep || (selectShown < 0 && current)) {
+            if (keep || (selectShown < 0 && keepSrc < 0 && isCurrent)) {
                 selectShown = idx;
             }
         }
@@ -2249,12 +2307,20 @@ static INT_PTR CALLBACK Dialog_AiModelPick_Proc(HWND hDlg, UINT msg, WPARAM wp, 
         HwndSetText(hDlg, _TRA("Choose a model"));
         HwndSetDlgItemText(hDlg, IDOK, _TRA("OK"));
         HwndSetDlgItemText(hDlg, IDCANCEL, _TRA("Cancel"));
+        HWND list = GetDlgItem(hDlg, IDC_AI_MODEL_LIST);
+        SetWindowLongPtrW(list, GWL_STYLE, GetWindowLongPtrW(list, GWL_STYLE) | LBS_OWNERDRAWFIXED);
         HWND search = GetDlgItem(hDlg, IDC_AI_MODEL_SEARCH);
-        SendMessageW(search, EM_SETCUEBANNER, TRUE, (LPARAM)ToWStrTemp(_TRA("Search models")));
+        // Cue text, not the edit's value: dim until the user types, and it does not filter.
+        const WCHAR* cue = data->current && data->current[0] ? ToWStrTemp(data->current) : _TRW("Search models");
+        SendMessageW(search, EM_SETCUEBANNER, TRUE, (LPARAM)cue);
         AiModelPickFill(hDlg, nullptr);
         CenterDialog(hDlg);
         HwndSetFocus(search);
         return FALSE;
+    }
+    if (msg == WM_DRAWITEM) {
+        AiModelPickDrawItem(hDlg, (DRAWITEMSTRUCT*)lp);
+        return TRUE;
     }
     switch (msg) {
         case WM_COMMAND:

@@ -121,9 +121,13 @@ static INT_PTR CALLBACK TocDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         AppDialogApplyChrome(hwnd);
         AppDialogUseStandardControls(hwnd);
+        // The method picker is a choice form. Only the send confirmation is a message box.
+        if (!data->method) {
+            AppDialogInsertMessageIcon(hwnd, IDI_WARNING);
+        }
         // Same native measured button dimensions as annotation actions, while
         // retaining each group's right alignment and the existing page layout.
-        const int buttons[] = {100, 103, IDCANCEL, IDOK};
+        const int buttons[] = {100, 103, IDOK, IDCANCEL};
         int methodWidth = 0;
         if (data->method) {
             methodWidth =

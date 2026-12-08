@@ -3740,6 +3740,7 @@ static INT_PTR CALLBACK AiTocNoticeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         SetWindowTextW(hwnd, data->title);
         SetDlgItemTextW(hwnd, IDC_TOC_MESSAGE, data->text);
         SetDlgItemTextW(hwnd, IDOK, _TRW("OK"));
+        AppDialogInsertMessageIcon(hwnd, IDI_INFORMATION);
         AppDialogApplyChrome(hwnd);
         CenterDialog(hwnd);
         return TRUE;
@@ -3831,6 +3832,20 @@ static INT_PTR CALLBACK AiTocBodyMethodProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
             CheckRadioButton(hwnd, IDC_TOC_BODY_API, IDC_TOC_BODY_WEB,
                              data->useApi ? IDC_TOC_BODY_API : IDC_TOC_BODY_WEB);
             AppDialogApplyChrome(hwnd);
+            // Configure is a side command. Continue and Cancel are the commit row.
+            {
+                const int commit[] = {IDOK, IDCANCEL};
+                AppDialogLayoutRightButtons(hwnd, commit, dimofi(commit));
+                HWND configure = GetDlgItem(hwnd, IDC_TOC_BODY_CONFIGURE);
+                HWND ok = GetDlgItem(hwnd, IDOK);
+                if (configure && ok) {
+                    RECT okRc{};
+                    GetWindowRect(ok, &okRc);
+                    MapWindowPoints(nullptr, hwnd, (POINT*)&okRc, 2);
+                    Size size = AppDialogButtonSize(configure, DpiGet(hwnd));
+                    MoveWindow(configure, DpiScale(hwnd, 12), okRc.top, size.dx, okRc.bottom - okRc.top, FALSE);
+                }
+            }
             CenterDialog(hwnd);
             return TRUE;
         case WM_CTLCOLORDLG:

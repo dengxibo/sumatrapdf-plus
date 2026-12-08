@@ -83,4 +83,12 @@ BOOL AppGetSaveFileNameW(tagOFNW* ofn);
 Size AppDialogButtonSize(HWND button, int dpi);
 void AppDialogLayoutRightButtons(HWND hwnd, const int* ids, int count, int offsetY = 0);
 
+// System message-box icon (32px at 96 DPI). `stockIcon` is IDI_WARNING,
+// IDI_INFORMATION, IDI_ERROR, or IDI_QUESTION. The icon is shared; do not destroy it.
+int AppDialogMessageIconPx(int dpi);
+int AppDialogMessageIconGap(int dpi);
+void AppDialogPlaceMessageIcon(HWND hwnd, const WCHAR* stockIcon, int x, int y, int px);
+// One-shot: keep the text column's width, and make room for the icon in the leading margin.
+void AppDialogInsertMessageIcon(HWND hwnd, const WCHAR* stockIcon);
+
 void AppDialogRefreshPalette(HWND hwnd);

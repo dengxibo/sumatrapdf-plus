@@ -49397,3 +49397,6 @@ tw:綁定的分割畫面關了，同步捲動已解除。
 :Sync scrolling stopped because a comparison window was closed.
 cn:对照窗口关了，同步滚动已解除。
 tw:對照視窗關了，同步捲動已解除。
+:&Page Tools
+cn:页面工具(&P)
+tw:頁面工具(&P)

@@ -7285,6 +7285,8 @@ static void LayoutSaveAnnotationsDialog(HWND hwnd, SaveAnnotationsDialogData* da
     }
     AppDialogApplyFontToChildren(hwnd, data->bodyFont);
     int pad = MulDiv(20, dpi, 96), gap = MulDiv(8, dpi, 96);
+    int iconPx = AppDialogMessageIconPx(dpi);
+    int textX = pad + iconPx + AppDialogMessageIconGap(dpi);
     int buttonGap = MulDiv(8, dpi, 96);
     const int ids[] = {IDC_SAVE_ANNOT_EXISTING, IDC_SAVE_ANNOT_NEW, IDC_SAVE_ANNOT_DISCARD, IDCANCEL};
     Size sizes[4]{};
@@ -7321,22 +7323,25 @@ static void LayoutSaveAnnotationsDialog(HWND hwnd, SaveAnnotationsDialogData* da
     ReleaseDC(question, dc);
     int questionHeight = std::max(lineHeight, RectDy(questionRect));
     int questionY = messageY + messageHeight + gap;
-    int buttonY = questionY + questionHeight + pad;
+    int contentBottom = std::max(questionY + questionHeight, messageY + iconPx);
+    int buttonY = contentBottom + pad;
     RECT client{}, window{};
     GetClientRect(hwnd, &client);
     GetWindowRect(hwnd, &window);
-    SetWindowPos(hwnd, nullptr, 0, 0, contentWidth + pad * 2 + RectDx(window) - RectDx(client),
+    int clientW = textX + contentWidth + pad;
+    SetWindowPos(hwnd, nullptr, 0, 0, clientW + RectDx(window) - RectDx(client),
                  buttonY + buttonHeight + pad + RectDy(window) - RectDy(client),
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    MoveWindow(message, pad, messageY, textW, messageHeight, TRUE);
-    MoveWindow(question, pad, questionY, textW, questionHeight, TRUE);
+    AppDialogPlaceMessageIcon(hwnd, IDI_WARNING, pad, messageY, iconPx);
+    MoveWindow(message, textX, messageY, textW, messageHeight, TRUE);
+    MoveWindow(question, textX, questionY, textW, questionHeight, TRUE);
     data->filenameTip.SetSingle(path::GetBaseNameTemp(data->filePath), Rect(0, 0, textW, messageHeight), true);
     data->filenameTip.UpdateTheme();
     int buttonsWidth = buttonGap * (data->ebook ? 2 : 3);
     for (const auto& size : sizes) {
         buttonsWidth += size.dx;
     }
-    int x = pad + contentWidth - buttonsWidth;
+    int x = textX + contentWidth - buttonsWidth;
     for (int i = 0; i < dimof(ids); i++) {
         if (data->ebook && ids[i] == IDC_SAVE_ANNOT_NEW) {
             continue;
@@ -12395,9 +12400,6 @@ static void OnSidebarSplitterMove(Splitter::MoveEvent* ev) {
     Rect rFrame = ClientRect(win->hwndFrame);
     Rect rToc = ClientRect(win->hwndTocBox);
     int minDx = SidebarColumnMinDx(win);
-    if (CurrentSidebarView(win) == SidebarView::Ai) {
-        minDx = std::max(minDx, DpiScale(win->hwndFrame, 280));
-    }
     if (CurrentSidebarView(win) == SidebarView::Bookmarks && TocCalibIsActive(win) && win->tocTreeView &&
         win->tocTreeView->hwnd) {
         // Keep printed/pdf fields + title readable while calibrating.
@@ -14333,6 +14335,11 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdScrollDownPage: {
             if (win->IsCurrentTabAbout()) {
+                // Enter opens the home-page selection. Page Down still scrolls.
+                if (!HwndIsFocused(win->hwndHomeSearch) && HomePageSelectedCount(win) > 0) {
+                    HomePageOpenSelection(win);
+                    return 0;
+                }
                 HomePageOnVScroll(win, SB_PAGEDOWN);
                 return 0;
             }

@@ -705,16 +705,15 @@ float HtmlFormatter::CurrLineDx() {
 // return the height of the tallest element on the line
 float HtmlFormatter::CurrLineDy() {
     float dy = lineSpacing;
-    if (readerLineHeightEm > 0) {
+    // Same 1.25 / 1.55 / 1.85 steps as the EPUB stylesheet. Multiplying the
+    // 1.68 reader default by 0.95 made Compact look like Default.
+    const EpubParagraphLayout* layout = paragraphLayoutOverride ? paragraphLayoutOverride : bodyParagraphLayout;
+    if (layout && layout->lineSpacing >= 1 && layout->lineSpacing <= 3) {
+        const float heights[] = {1.25f, 1.55f, 1.85f};
+        dy = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f * heights[layout->lineSpacing - 1];
+    } else if (readerLineHeightEm > 0) {
         // GDI+ font sizes are in points, while the formatter lays out in pixels.
         dy = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f * readerLineHeightEm;
-    }
-    if (paragraphLayoutOverride) {
-        int spacing = paragraphLayoutOverride->lineSpacing;
-        if (spacing >= 1 && spacing <= 3) {
-            const float factors[] = {0.95f, 1.15f, 1.35f};
-            dy *= factors[spacing - 1];
-        }
     }
     for (DrawInstr& i : currLineInstr) {
         if (IsVisibleDrawInstr(i)) {
@@ -820,7 +819,8 @@ void HtmlFormatter::JustifyLineBoth() {
         spaces--;
     }
     if (0 == spaces) {
-        if (!paragraphLayoutOverride || paragraphLayoutOverride->alignment != 2 || !cjkTypography) {
+        const EpubParagraphLayout* layout = paragraphLayoutOverride ? paragraphLayoutOverride : bodyParagraphLayout;
+        if (!layout || layout->alignment != 2 || !cjkTypography) {
             return;
         }
         // Chinese text often has no elastic spaces. Use the measured glyph
@@ -1656,17 +1656,23 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             indent = CjkMobiIndentForChars(CurrFont()->GetSize());
         }
 
-        const auto* layout = isDiv ? nullptr : GetParagraphLayoutOverride(t, align);
+        // Divs are often a chapter wrapper, so they don't own the paragraph
+        // gap. An explicit indent still replaces the default CJK indent.
+        const auto* layout = GetParagraphLayoutOverride(t, align);
+        bool explicitIndent = layout && (layout->firstLineIndent == 1 || layout->firstLineIndent == 2);
         if (layout) {
-            if (layout->alignment == 1 || layout->alignment == 2) {
+            if (!isDiv && (layout->alignment == 1 || layout->alignment == 2)) {
                 align = layout->alignment == 1 ? AlignAttr::Left : AlignAttr::Justify;
             }
-            if (layout->firstLineIndent == 1 || layout->firstLineIndent == 2) {
-                indent = layout->firstLineIndent == 1 ? 0.f : 2.f * CurrFont()->GetSize();
-                if (indent > 0 && cjkTypography) {
-                    indent = CjkMobiIndentForChars(CurrFont()->GetSize());
-                }
+            if (explicitIndent) {
+                // Page coordinates are pixels. Font size is points on a 96 DPI
+                // measure DC, so a raw point em is a fraction of one character.
+                float emPx = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+                indent = layout->firstLineIndent == 1 ? 0.f : 2.f * emPx;
             }
+        }
+        if (isDiv) {
+            layout = nullptr;
         }
         if (IsFigureCaption(t)) {
             align = AlignAttr::Center;
@@ -1680,7 +1686,7 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
         BeginParagraphScope(isDiv ? Tag_Div : Tag_P);
         EmitParagraph(indent);
         paragraphLayoutOverride = layout;
-        replaceLeadingParagraphWhitespace = layout && layout->firstLineIndent != 0;
+        replaceLeadingParagraphWhitespace = (layout && layout->firstLineIndent != 0) || (isDiv && explicitIndent);
         paragraphHasContent = false;
     } else {
         if (paragraphLayoutOverride && paragraphLayoutOverride->paragraphSpacing && !paragraphHasContent) {
@@ -1698,7 +1704,6 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             }
         }
         FlushCurrLine(true);
-        float em = paragraphLayoutOverride ? CurrFont()->GetSize() : 0.f;
         int spacing = paragraphLayoutOverride ? paragraphLayoutOverride->paragraphSpacing : 0;
         paragraphLayoutOverride = nullptr;
         replaceLeadingParagraphWhitespace = false;
@@ -1706,7 +1711,8 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
         float gap = ExtraParagraphDy();
         if (spacing >= 1 && spacing <= 3) {
             const float margins[] = {0.15f, 0.6f, 1.f};
-            gap = paragraphHasContent ? em * margins[spacing - 1] : 0.f;
+            float emPx = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+            gap = paragraphHasContent ? emPx * margins[spacing - 1] : 0.f;
         }
         EmitEmptyLine(gap);
     }

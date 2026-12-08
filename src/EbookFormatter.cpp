@@ -84,6 +84,17 @@ MobiFormatter::MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypogra
     // MOBI/AZW3 reads better left-aligned; justify widens CJK lines awkwardly
     styleStack.Last().align = AlignAttr::Left;
     nextPageStyle.align = AlignAttr::Left;
+    if (readerStyle && paragraphLayout.HasAdjustments()) {
+        bodyParagraphLayout = &paragraphLayout;
+        if (paragraphLayout.alignment == 1) {
+            styleStack.Last().align = AlignAttr::Left;
+            nextPageStyle.align = AlignAttr::Left;
+        } else if (paragraphLayout.alignment == 2) {
+            styleStack.Last().align = AlignAttr::Justify;
+            nextPageStyle.align = AlignAttr::Justify;
+        }
+        pendingBodyParagraph = paragraphLayout.firstLineIndent != 0;
+    }
     if (readerStyle) {
         // Match the EPUB reader CSS for the same script mix.
         if (typographyKind == EbookTypographyKind::Cjk) {
@@ -189,8 +200,68 @@ void MobiFormatter::StartTocPage() {
     listDepth = 0;
 }
 
+bool MobiFormatter::InBodyBrParagraph() const {
+    if (!readerStyle || !paragraphLayout.HasAdjustments()) {
+        return false;
+    }
+    if (!paragraphLayout.paragraphSpacing && !paragraphLayout.firstLineIndent) {
+        return false;
+    }
+    if (InTocLikeRegion() || preFormatted) {
+        return false;
+    }
+    for (HtmlTag tag : tagNesting) {
+        if (tag == Tag_P || tag == Tag_Li || tag == Tag_Pre || tag == Tag_Table || tag == Tag_H1 || tag == Tag_H2 ||
+            tag == Tag_H3 || tag == Tag_H4 || tag == Tag_H5 || tag == Tag_H6 || tag == Tag_Blockquote ||
+            tag == Tag_Center) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void MobiFormatter::HandleBodyBr() {
+    if (!InBodyBrParagraph()) {
+        HtmlFormatter::HandleTagBr();
+        return;
+    }
+    bool hadContent = !IsCurrLineEmpty();
+    if (hadContent) {
+        FlushCurrLine(true);
+    }
+    if (hadContent && paragraphLayout.paragraphSpacing >= 1 && paragraphLayout.paragraphSpacing <= 3) {
+        const float margins[] = {0.15f, 0.6f, 1.f};
+        float emPx = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+        EmitEmptyLine(emPx * margins[paragraphLayout.paragraphSpacing - 1]);
+    } else if (!hadContent && !paragraphLayout.paragraphSpacing) {
+        EmitEmptyLine(lineSpacing);
+    }
+    pendingBodyParagraph = paragraphLayout.firstLineIndent != 0;
+    paragraphIndentEmitted = false;
+    paragraphHasContent = false;
+}
+
 bool MobiFormatter::BeforeTextRun(const char* s, size_t sLen) {
     UpdateTocState();
+    if (pendingBodyParagraph && InBodyBrParagraph()) {
+        const char* end = s + sLen;
+        const char* stripped = SkipEbookLeadingIndent(s, end);
+        if (stripped == end) {
+            // Publisher indent (&nbsp; / ideographic space) is the whole run.
+            // Drop it and keep waiting for the paragraph text.
+            replaceLeadingParagraphWhitespace = true;
+        } else {
+            float indent = 0.f;
+            if (paragraphLayout.firstLineIndent == 2) {
+                indent = 2.f * CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+            }
+            replaceLeadingParagraphWhitespace = true;
+            if (indent > 0.f && IsCurrLineEmpty()) {
+                EmitParagraph(indent);
+            }
+            pendingBodyParagraph = false;
+        }
+    }
     if (InTocLikeRegion() && IsDecorativeLineText(s, sLen)) {
         return false;
     }
@@ -639,9 +710,13 @@ void MobiFormatter::HandleHtmlTag(HtmlToken* t) {
         }
     } else if (Tag_Div == t->tag) {
         HtmlFormatter::HandleHtmlTag(t);
-        if (t->IsStartTag()) {
+        // An explicit indent already replaced the default. EnsureCjk would
+        // put the two-character indent back.
+        if (t->IsStartTag() && paragraphLayout.firstLineIndent == 0) {
             EnsureCjkParagraphIndent(t);
         }
+    } else if (Tag_Br == t->tag) {
+        HandleBodyBr();
     } else if (Tag_Center == t->tag) {
         if (!tocPageBreakDone && t->IsStartTag() && (sawColophonPhone || inTocRegion)) {
             StartTocPage();
