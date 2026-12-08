@@ -1107,6 +1107,231 @@ void SetToolbarButtonEnableState(MainWindow* win, int cmdId, bool isEnabled) {
         UpdateToolbarButtonStateByIdx(win->hwndToolbar, idx, isEnabled, TBSTATE_ENABLED);
     }
 }
+FullscreenToolbarMode GetFullscreenToolbarMode() {
+    const char* mode = gGlobalPrefs ? gGlobalPrefs->fullscreenToolbarMode : nullptr;
+    if (str::EqI(mode, "Always")) {
+        return FullscreenToolbarMode::Always;
+    }
+    if (str::EqI(mode, "Never")) {
+        return FullscreenToolbarMode::Never;
+    }
+    return FullscreenToolbarMode::AutoHide;
+}
+
+static bool FullscreenToolbarAutoHideActive(MainWindow* win) {
+    return win && win->hwndFrame && win->isFullScreen && !win->presentation && gGlobalPrefs &&
+           gGlobalPrefs->showToolbar && !win->isToolbarVisible &&
+           GetFullscreenToolbarMode() == FullscreenToolbarMode::AutoHide;
+}
+
+static int FullscreenMenuStripDy(MainWindow* win) {
+    if (!IsShowingMenuBarRebar(win) || !win->hwndMenuReBar || !IsWindowVisible(win->hwndMenuReBar)) {
+        return 0;
+    }
+    return (int)SendMessageW(win->hwndMenuReBar, RB_GETBARHEIGHT, 0, 0) + 1;
+}
+
+// Screen top of this window's monitor. DIP so the strip stays usable at high DPI.
+static bool CursorInFullscreenToolbarHotZone(MainWindow* win) {
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        return false;
+    }
+    HMONITOR mon = MonitorFromWindow(win->hwndFrame, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return false;
+    }
+    int hot = DpiScale(win->hwndFrame, 5);
+    if (hot < 1) {
+        hot = 1;
+    }
+    if (pt.y < mi.rcMonitor.top || pt.y >= mi.rcMonitor.top + hot || pt.x < mi.rcMonitor.left ||
+        pt.x >= mi.rcMonitor.right) {
+        return false;
+    }
+    // The sidebar header shares the screen top. Its tab buttons are not a toolbar trigger.
+    if (win->tocVisible && win->hwndTocBox && IsWindowVisible(win->hwndTocBox)) {
+        RECT side{};
+        if (GetWindowRect(win->hwndTocBox, &side) && pt.x >= side.left && pt.x < side.right) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool CursorOverFullscreenToolbar(MainWindow* win) {
+    if (!win->hwndReBar || !IsWindowVisible(win->hwndReBar)) {
+        return false;
+    }
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        return false;
+    }
+    HWND hit = WindowFromPoint(pt);
+    return hit == win->hwndReBar || (hit && IsChild(win->hwndReBar, hit));
+}
+
+static bool HwndBelongsToFullscreenToolbar(MainWindow* win, HWND hwnd) {
+    for (HWND h = hwnd; h;) {
+        if (h == win->hwndReBar || h == win->hwndToolbar || h == win->hwndFindEdit || h == win->hwndPageEdit) {
+            return true;
+        }
+        char cls[32]{};
+        if (GetClassNameA(h, cls, dimof(cls)) && str::EqI(cls, "ComboLBox")) {
+            return true;
+        }
+        HWND parent = GetParent(h);
+        if (!parent || parent == h) {
+            break;
+        }
+        h = parent;
+    }
+    return false;
+}
+
+// Edits, combo lists, and open menus keep the overlay up after the pointer leaves.
+static bool FullscreenToolbarInteractionPinned(MainWindow* win) {
+    GUITHREADINFO info{sizeof(info)};
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &info)) {
+        if (info.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) {
+            return true;
+        }
+    }
+    HWND focus = GetFocus();
+    if (focus && HwndBelongsToFullscreenToolbar(win, focus)) {
+        return true;
+    }
+    HWND captured = GetCapture();
+    return captured && HwndBelongsToFullscreenToolbar(win, captured);
+}
+
+static void HideFullscreenToolbarPopup(MainWindow* win) {
+    if (!win || !win->fullscreenToolbarOverlay) {
+        return;
+    }
+    win->fullscreenToolbarOverlay = false;
+    win->fullscreenToolbarOutsideTick = 0;
+    // The reserved toolbar is the real one. Only the overlay is hidden this way.
+    if (win->hwndReBar && !win->isToolbarVisible) {
+        ShowWindow(win->hwndReBar, SW_HIDE);
+    }
+}
+
+void FullscreenToolbarHideOverlay(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    if (win->hwndFrame) {
+        KillTimer(win->hwndFrame, kFullscreenToolbarTimerId);
+    }
+    win->fullscreenToolbarOutsideTick = 0;
+    HideFullscreenToolbarPopup(win);
+}
+
+void SyncFullscreenToolbarOverlay(MainWindow* win) {
+    if (!win || !win->fullscreenToolbarOverlay || !win->hwndReBar || !win->hwndFrame) {
+        return;
+    }
+    if (!win->isFullScreen || win->presentation || win->isToolbarVisible) {
+        return;
+    }
+    Rect rc = ClientRect(win->hwndFrame);
+    int y = FullscreenMenuStripDy(win);
+    int barDy = (int)SendMessageW(win->hwndReBar, RB_GETBARHEIGHT, 0, 0);
+    if (barDy <= 0) {
+        barDy = WindowRect(win->hwndReBar).dy;
+    }
+    if (barDy <= 0) {
+        barDy = DpiScale(win->hwndFrame, 28);
+    }
+    // Child z-order only. Raising the frame flashes the taskbar.
+    SetWindowPos(win->hwndReBar, HWND_TOP, rc.x, y, rc.dx, barDy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+static void ShowFullscreenToolbarOverlay(MainWindow* win) {
+    bool wasShown = win->fullscreenToolbarOverlay && IsWindowVisible(win->hwndReBar);
+    win->fullscreenToolbarOverlay = true;
+    win->fullscreenToolbarOutsideTick = 0;
+    if (!wasShown) {
+        SyncFullscreenToolbarOverlay(win);
+        SetTimer(win->hwndFrame, kFullscreenToolbarTimerId, 100, nullptr);
+    }
+}
+
+void FullscreenToolbarOnMouse(HWND hwnd) {
+    MainWindow* win = FindMainWindowByHwnd(hwnd);
+    if (!FullscreenToolbarAutoHideActive(win)) {
+        return;
+    }
+    if (CursorInFullscreenToolbarHotZone(win)) {
+        ShowFullscreenToolbarOverlay(win);
+        return;
+    }
+    if (!win->fullscreenToolbarOverlay) {
+        return;
+    }
+    if (CursorOverFullscreenToolbar(win) || FullscreenToolbarInteractionPinned(win)) {
+        win->fullscreenToolbarOutsideTick = 0;
+        return;
+    }
+    if (win->fullscreenToolbarOutsideTick == 0) {
+        DWORD now = GetTickCount();
+        win->fullscreenToolbarOutsideTick = now ? now : 1;
+        SetTimer(win->hwndFrame, kFullscreenToolbarTimerId, 100, nullptr);
+    }
+}
+
+void FullscreenToolbarOnTimer(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    if (!FullscreenToolbarAutoHideActive(win)) {
+        FullscreenToolbarHideOverlay(win);
+        return;
+    }
+    // Keep polling after a hide so the top edge still works over the menu bar.
+    if (CursorInFullscreenToolbarHotZone(win)) {
+        ShowFullscreenToolbarOverlay(win);
+        return;
+    }
+    if (!win->fullscreenToolbarOverlay) {
+        return;
+    }
+    if (CursorOverFullscreenToolbar(win) || FullscreenToolbarInteractionPinned(win)) {
+        win->fullscreenToolbarOutsideTick = 0;
+        return;
+    }
+    DWORD now = GetTickCount();
+    if (win->fullscreenToolbarOutsideTick == 0) {
+        win->fullscreenToolbarOutsideTick = now ? now : 1;
+        return;
+    }
+    if (now - win->fullscreenToolbarOutsideTick >= 500) {
+        HideFullscreenToolbarPopup(win);
+    }
+}
+
+void ApplyFullscreenToolbarMode(MainWindow* win) {
+    if (!win || !win->hwndFrame || win->presentation || !win->isFullScreen) {
+        return;
+    }
+    bool reserve = ShouldShowToolbar(win);
+    if (win->isToolbarVisible != reserve) {
+        FullscreenToolbarHideOverlay(win);
+        win->isToolbarVisible = reserve;
+        if (!reserve && (HwndIsFocused(win->hwndFindEdit) || HwndIsFocused(win->hwndPageEdit))) {
+            HwndSetFocus(win->hwndFrame);
+        }
+        RelayoutWindow(win);
+    } else if (!gGlobalPrefs->showToolbar || GetFullscreenToolbarMode() != FullscreenToolbarMode::AutoHide) {
+        FullscreenToolbarHideOverlay(win);
+    }
+    if (FullscreenToolbarAutoHideActive(win)) {
+        SetTimer(win->hwndFrame, kFullscreenToolbarTimerId, 100, nullptr);
+    }
+}
+
 bool ShouldShowToolbar(MainWindow* win) {
     if (!gGlobalPrefs->showToolbar) {
         return false;
@@ -1115,7 +1340,8 @@ bool ShouldShowToolbar(MainWindow* win) {
         return false;
     }
     if (win->isFullScreen) {
-        return gGlobalPrefs->fullscreen.showToolbar;
+        // Auto-hide and Never do not reserve a band. The overlay is separate.
+        return GetFullscreenToolbarMode() == FullscreenToolbarMode::Always;
     }
     // hide toolbar on about/home page when not using tabs
     if (!SettingsUseTabs() && win->IsCurrentTabAbout()) {
@@ -1125,6 +1351,13 @@ bool ShouldShowToolbar(MainWindow* win) {
 }
 
 void ShowOrHideToolbar(MainWindow* win) {
+    if (win->isFullScreen && !win->presentation) {
+        ApplyFullscreenToolbarMode(win);
+        return;
+    }
+    if (win->fullscreenToolbarOverlay) {
+        FullscreenToolbarHideOverlay(win);
+    }
     bool show = ShouldShowToolbar(win);
     if (show == win->isToolbarVisible) {
         return;
@@ -1756,6 +1989,9 @@ LRESULT CALLBACK ReBarWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
             PostMessageW(hwndFrame, WM_SYSCOMMAND, cmd, 0);
             return 0;
         }
+    }
+    if (WM_MOUSEMOVE == uMsg) {
+        FullscreenToolbarOnMouse(hWnd);
     }
     if (WM_NCDESTROY == uMsg) {
         RemoveWindowSubclass(hWnd, ReBarWndProc, uIdSubclass);
@@ -3284,7 +3520,7 @@ void CreateToolbar(MainWindow* win) {
     HINSTANCE hinst = GetModuleHandle(nullptr);
     HWND hwndParent = win->hwndFrame;
 
-    DWORD style = WS_CHILD | WS_CLIPCHILDREN | RBS_VARHEIGHT;
+    DWORD style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | RBS_VARHEIGHT;
     // no WS_BORDER (avoids 1px line) and no RBS_BANDBORDERS (avoids gray band separators)
     style |= CCS_NODIVIDER | CCS_NOPARENTALIGN | WS_VISIBLE;
     DWORD exStyle = WS_EX_TOOLWINDOW;
@@ -3583,6 +3819,9 @@ static LRESULT CALLBACK MenuBarReBarWndProc(HWND hWnd, UINT uMsg, WPARAM wParam,
         DeleteObject(bgBrush);
         return 1;
     }
+    if (WM_MOUSEMOVE == uMsg) {
+        FullscreenToolbarOnMouse(hWnd);
+    }
     if (WM_NOTIFY == uMsg) {
         auto win = FindMainWindowByHwnd(hWnd);
         NMHDR* hdr = (NMHDR*)lParam;
@@ -3618,6 +3857,9 @@ static LRESULT CALLBACK MenuBarToolbarWndProc(HWND hWnd, UINT uMsg, WPARAM wPara
         SetWindowSubclass(hWnd, MenuBarToolbarWndProc, uIdSubclass, GetUiFontGeneration());
         SendMessageW(hWnd, WM_SETFONT, (WPARAM)GetAppMenuFontForHwnd(hWnd), FALSE);
         SendMessageW(hWnd, TB_AUTOSIZE, 0, 0);
+    }
+    if (WM_MOUSEMOVE == uMsg) {
+        FullscreenToolbarOnMouse(hWnd);
     }
     if (WM_ERASEBKGND == uMsg) {
         // don't erase background here; toolbar paints its own background during WM_PAINT

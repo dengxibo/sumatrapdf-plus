@@ -952,6 +952,8 @@ static const int gSettingsReadingControls[] = {IDC_GROUP_DEFAULT_VIEW,
                                                IDC_EBOOK_FONT_SIZE_LABEL,
                                                IDC_EBOOK_FONT_SIZE,
                                                IDC_GROUP_FULLSCREEN,
+                                               IDC_FULLSCREEN_TOOLBAR_LABEL,
+                                               IDC_FULLSCREEN_TOOLBAR,
                                                IDC_PREVENT_SLEEP_FULLSCREEN,
                                                IDC_GROUP_COPY_TEXT,
                                                IDC_COPY_SINGLE_PARAGRAPH};
@@ -1099,10 +1101,10 @@ static void FitSettingsInterfaceLabels(HWND hDlg) {
 }
 
 static void FitSettingsReadingLabels(HWND hDlg) {
-    static const int labelIds[] = {IDC_DEFAULT_LAYOUT_LABEL, IDC_DEFAULT_ZOOM_LABEL, IDC_EBOOK_LATIN_FONT_LABEL,
-                                   IDC_EBOOK_CJK_FONT_LABEL, IDC_DEFAULT_AUTHOR_LABEL};
-    static const int fieldIds[] = {IDC_DEFAULT_LAYOUT, IDC_DEFAULT_ZOOM, IDC_EBOOK_LATIN_FONT, IDC_EBOOK_CJK_FONT,
-                                   IDC_DEFAULT_AUTHOR};
+    static const int labelIds[] = {IDC_DEFAULT_LAYOUT_LABEL, IDC_DEFAULT_ZOOM_LABEL,       IDC_EBOOK_LATIN_FONT_LABEL,
+                                   IDC_EBOOK_CJK_FONT_LABEL, IDC_FULLSCREEN_TOOLBAR_LABEL, IDC_DEFAULT_AUTHOR_LABEL};
+    static const int fieldIds[] = {IDC_DEFAULT_LAYOUT, IDC_DEFAULT_ZOOM,       IDC_EBOOK_LATIN_FONT,
+                                   IDC_EBOOK_CJK_FONT, IDC_FULLSCREEN_TOOLBAR, IDC_DEFAULT_AUTHOR};
     FitSettingsLabelColumn(hDlg, labelIds, dimof(labelIds), fieldIds, dimof(fieldIds), IDC_DEFAULT_LAYOUT);
 }
 
@@ -3017,6 +3019,17 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             CheckDlgButton(hDlg, IDC_RELOAD_MODIFIED, prefs->reloadModifiedDocuments ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_PREVENT_SLEEP_FULLSCREEN,
                            prefs->preventSleepInFullscreen ? BST_CHECKED : BST_UNCHECKED);
+            HWND fullscreenToolbar = GetDlgItem(hDlg, IDC_FULLSCREEN_TOOLBAR);
+            CbAddString(fullscreenToolbar, _TRA("Always show"));
+            CbAddString(fullscreenToolbar, _TRA("Auto-hide"));
+            CbAddString(fullscreenToolbar, _TRA("Always hide"));
+            int fullscreenToolbarSel = 1;
+            if (str::EqI(prefs->fullscreenToolbarMode, "Always")) {
+                fullscreenToolbarSel = 0;
+            } else if (str::EqI(prefs->fullscreenToolbarMode, "Never")) {
+                fullscreenToolbarSel = 2;
+            }
+            CbSetCurrentSelection(fullscreenToolbar, fullscreenToolbarSel);
             CheckDlgButton(hDlg, IDC_TREE_WRAP_LABELS, prefs->treeWrapLabels ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_FAST_SCROLL_OVER_SCROLLBAR,
                            prefs->fastScrollOverScrollbar ? BST_CHECKED : BST_UNCHECKED);
@@ -3257,6 +3270,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_GROUP_COPY_TEXT, _TRA("Copy text"));
             HwndSetDlgItemText(hDlg, IDC_COPY_SINGLE_PARAGRAPH, _TRA("Copy as one paragraph by default"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_FULLSCREEN, _TRA("Fullscreen"));
+            HwndSetDlgItemText(hDlg, IDC_FULLSCREEN_TOOLBAR_LABEL, _TRA("Fullscreen &toolbar:"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_ANNOT_AUTHOR, _TRA("Annotations"));
             HwndSetDlgItemText(hDlg, IDC_DEFAULT_AUTHOR_LABEL, _TRA("Default &author:"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_OCR, _TRA("OCR"));
@@ -3761,6 +3775,15 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     prefs->reloadModifiedDocuments = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_RELOAD_MODIFIED));
                     prefs->preventSleepInFullscreen =
                         (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_PREVENT_SLEEP_FULLSCREEN));
+                    int fullscreenToolbarSel =
+                        (int)SendDlgItemMessage(hDlg, IDC_FULLSCREEN_TOOLBAR, CB_GETCURSEL, 0, 0);
+                    const char* fullscreenToolbarMode = "AutoHide";
+                    if (fullscreenToolbarSel == 0) {
+                        fullscreenToolbarMode = "Always";
+                    } else if (fullscreenToolbarSel == 2) {
+                        fullscreenToolbarMode = "Never";
+                    }
+                    str::ReplaceWithCopy(&prefs->fullscreenToolbarMode, fullscreenToolbarMode);
                     prefs->treeWrapLabels = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_TREE_WRAP_LABELS));
                     prefs->fastScrollOverScrollbar =
                         (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_FAST_SCROLL_OVER_SCROLLBAR));

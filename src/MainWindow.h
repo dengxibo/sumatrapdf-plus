@@ -361,6 +361,9 @@ struct MainWindow {
     HWND hwndHomeSearch = nullptr;
 
     bool isToolbarVisible = false;
+    // Fullscreen auto-hide draws the rebar over the page. Layout does not reserve its height.
+    bool fullscreenToolbarOverlay = false;
+    DWORD fullscreenToolbarOutsideTick = 0;
     bool isFullScreen = false;
     // Hover affordance for exiting fullscreen / presentation when the toolbar is hidden.
     bool fullscreenExitHot = false;

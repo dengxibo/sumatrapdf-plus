@@ -1190,12 +1190,23 @@ static Rect GetFullscreenExitHotRect(MainWindow* win) {
     return Rect(r.dx - hot, 0, hot, hot);
 }
 
+// The vertical bar sits on the canvas's right edge and covers this button.
+// Shift by its width so the arrows stay clear of the track.
+static int FullscreenExitScrollbarInset(MainWindow* win) {
+    auto* sb = win ? win->overlayScrollV : nullptr;
+    if (!sb || !IsOverlayScrollbarActive(sb) || sb->thickWidth < 1) {
+        return 0;
+    }
+    return sb->thickWidth;
+}
+
 static Rect GetFullscreenExitButtonRect(MainWindow* win) {
     Rect hot = GetFullscreenExitHotRect(win);
     int dpi = DpiGet(win->hwndCanvas);
     int size = MulDiv(kFullscreenExitBtnSize, dpi, 96);
     int margin = MulDiv(10, dpi, 96);
-    return Rect(hot.x + hot.dx - size - margin, margin, size, size);
+    int inset = FullscreenExitScrollbarInset(win);
+    return Rect(hot.x + hot.dx - size - margin - inset, margin, size, size);
 }
 
 static void UpdateFullscreenExitHot(MainWindow* win, Point pt) {
@@ -5633,6 +5644,7 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
             return 0;
 
         case WM_MOUSEMOVE:
+            FullscreenToolbarOnMouse(hwnd);
             if (WindowTab* tab = win->CurrentTab(); tab && tab->ebookAnnotations) {
                 EbookAnnotation* cover = wp ? nullptr : CoverAnnotationsHoverAt(tab, {x, y});
                 if (cover != tab->hoveredCover) {

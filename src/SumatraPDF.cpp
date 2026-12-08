@@ -2262,7 +2262,14 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
             MoveWindow(win->hwndFrame, rect);
         }
         if (args->showWin) {
-            ShowWindow(win->hwndFrame, showType);
+            if (showAsFullScreen) {
+                // Same as startup: maximizing first sticks the window to the work area.
+                if (!IsWindowVisible(win->hwndFrame)) {
+                    ShowWindow(win->hwndFrame, SW_SHOW);
+                }
+            } else {
+                ShowWindow(win->hwndFrame, showType);
+            }
         }
 
 #if 0
@@ -3590,6 +3597,8 @@ static MainWindow* CreateMainWindow() {
     return win;
 }
 
+static void SettleFullscreenOverTaskbar(HWND hwnd);
+
 void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPaint, bool cloakFirstPaint) {
     bool previousSuppressFrameRedraw = win->suppressFrameRedraw;
     if (beforeFirstPaint) {
@@ -3607,7 +3616,9 @@ void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPa
         dwm::SetWindowAttribute(win->hwndFrame, DWMWA_CLOAK, &cloak, sizeof(cloak));
     }
 
-    if (WIN_STATE_FULLSCREEN == windowState || WIN_STATE_MAXIMIZED == windowState) {
+    // Fullscreen must not SW_MAXIMIZE first. That placement is the work area,
+    // and Windows then ignores the later monitor-sized resize, so the taskbar stays up.
+    if (WIN_STATE_MAXIMIZED == windowState) {
         ShowWindow(win->hwndFrame, SW_MAXIMIZE);
     } else if (cloakFirstPaint) {
         ShowWindow(win->hwndFrame, SW_SHOWNOACTIVATE);
@@ -3636,15 +3647,10 @@ void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPa
         win->suppressFrameRedraw = previousSuppressFrameRedraw;
     }
 
-    SendMessageW(win->hwndFrame, WM_SETREDRAW, TRUE, 0);
-    RedrawWindow(win->hwndFrame, nullptr, nullptr,
-                 RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
-    if (!beforeFirstPaint) {
-        HwndEnsureVisible(win->hwndFrame);
-    }
-
     // Process any WM_DPICHANGED posted by the first ShowWindow before we
     // apply our own DPI refresh (GetDpiForWindow can still be stale).
+    // Do this before fullscreen, and before the first paint, so the monitor
+    // rect is final and the work-area frame is never presented.
     MSG msg;
     while (PeekMessageW(&msg, win->hwndFrame, WM_DPICHANGED, WM_DPICHANGED, PM_REMOVE | PM_NOYIELD)) {
         DispatchMessageW(&msg);
@@ -3652,9 +3658,21 @@ void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPa
 
     OnMainWindowDpiChanged(win, win->hwndFrame, nullptr, 0, beforeFirstPaint == nullptr);
 
+    if (!beforeFirstPaint && WIN_STATE_FULLSCREEN != windowState) {
+        HwndEnsureVisible(win->hwndFrame);
+    }
+
     if (gWindows.Size() == 1 && !NeedsWindowEmbeddingHacks() && (true || IsDebuggerPresent())) {
         HwndToForeground(win->hwndFrame);
     }
+
+    if (WIN_STATE_FULLSCREEN == windowState) {
+        EnterFullScreen(win);
+    }
+
+    SendMessageW(win->hwndFrame, WM_SETREDRAW, TRUE, 0);
+    RedrawWindow(win->hwndFrame, nullptr, nullptr,
+                 RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
 
     if (win->tabsInTitlebar) {
         RECT r = ToRECT(win->captionRect);
@@ -3668,9 +3686,10 @@ void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPa
             RedrawWindow(win->tabsCtrl->hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW);
         }
     }
-
-    if (WIN_STATE_FULLSCREEN == windowState) {
-        EnterFullScreen(win);
+    // The shell ignores a fullscreen mark made while the window is still being shown.
+    // Repeat it now that the frame is visible, so the taskbar goes behind the page.
+    if (win->isFullScreen || win->presentation) {
+        SettleFullscreenOverTaskbar(win->hwndFrame);
     }
 }
 
@@ -10541,7 +10560,14 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
         rc.dy -= barDy + sep;
     }
     if (updateToolbars) {
-        ShowWindow(win->hwndReBar, win->isToolbarVisible ? SW_SHOW : SW_HIDE);
+        // The overlay stays visible without taking this band, so the page does not jump.
+        if (win->isToolbarVisible) {
+            ShowWindow(win->hwndReBar, SW_SHOW);
+        } else if (win->fullscreenToolbarOverlay && win->isFullScreen && !win->presentation) {
+            ShowWindow(win->hwndReBar, SW_SHOWNA);
+        } else {
+            ShowWindow(win->hwndReBar, SW_HIDE);
+        }
     }
 
     // One sidebar column. Favorites is a view inside hwndTocBox, not a second pane.
@@ -10622,6 +10648,9 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
     dh.MoveWindow(win->hwndCanvas, rc.x, rc.y, rc.dx, rc.dy, TRUE, livePosFlags);
 
     dh.End();
+    if (win->fullscreenToolbarOverlay) {
+        SyncFullscreenToolbarOverlay(win);
+    }
     if (split) {
         bool visibilityChanged = (IsWindowVisible(split) != FALSE) != showSplit;
         ShowWindow(split, showSplit ? SW_SHOWNA : SW_HIDE);
@@ -10838,11 +10867,20 @@ static void OnMenuChangeLanguage(HWND hwnd) {
 }
 
 static void OnMenuViewShowHideToolbar(MainWindow* win) {
-    if (win->isFullScreen) {
-        gGlobalPrefs->fullscreen.showToolbar = !gGlobalPrefs->fullscreen.showToolbar;
-    } else {
-        gGlobalPrefs->showToolbar = !gGlobalPrefs->showToolbar;
+    // Presentation keeps its own hidden toolbar. Fullscreen F8 switches Always and Auto-hide
+    // and leaves the windowed "show toolbar" setting alone. Never is only in Options.
+    if (win->isFullScreen && !win->presentation) {
+        const char* next = GetFullscreenToolbarMode() == FullscreenToolbarMode::Always ? "AutoHide" : "Always";
+        str::ReplaceWithCopy(&gGlobalPrefs->fullscreenToolbarMode, next);
+        SaveSettings();
+        for (MainWindow* w : gWindows) {
+            if (w->isFullScreen && !w->presentation) {
+                ApplyFullscreenToolbarMode(w);
+            }
+        }
+        return;
     }
+    gGlobalPrefs->showToolbar = !gGlobalPrefs->showToolbar;
     for (MainWindow* w : gWindows) {
         ShowOrHideToolbar(w);
     }
@@ -10970,6 +11008,7 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
     bool checkForUpdatesBefore = gGlobalPrefs->checkForUpdates;
     bool treeWrapLabelsBefore = gGlobalPrefs->treeWrapLabels;
     bool showToolbarBefore = gGlobalPrefs->showToolbar;
+    AutoFreeStr fullscreenToolbarModeBefore(str::Dup(gGlobalPrefs->fullscreenToolbarMode));
     bool showAnnotToolbarButtonsBefore = gGlobalPrefs->showAnnotToolbarButtons;
     bool showMenubarWithTabsBefore = gGlobalPrefs->showMenubarWithTabs;
     bool searchUIFloatingBefore = gGlobalPrefs->searchUIFloating;
@@ -11085,13 +11124,14 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
 
     bool toolbarLayoutChanged = gGlobalPrefs->showAnnotToolbarButtons != showAnnotToolbarButtonsBefore;
     bool toolbarVisibilityChanged = gGlobalPrefs->showToolbar != showToolbarBefore;
+    bool fullscreenToolbarModeChanged = !str::EqI(fullscreenToolbarModeBefore, gGlobalPrefs->fullscreenToolbarMode);
     bool menuVisibilityChanged = gGlobalPrefs->showMenubarWithTabs != showMenubarWithTabsBefore;
     bool searchUiChanged = gGlobalPrefs->searchUIFloating != searchUIFloatingBefore;
     for (MainWindow* win : gWindows) {
         if (toolbarLayoutChanged) {
             ReCreateToolbar(win);
         }
-        if (toolbarVisibilityChanged || toolbarLayoutChanged) {
+        if (toolbarVisibilityChanged || toolbarLayoutChanged || fullscreenToolbarModeChanged) {
             ShowOrHideToolbar(win);
         }
         if (menuVisibilityChanged) {
@@ -11397,9 +11437,24 @@ static void OnMenuGoToPage(MainWindow* win) {
     }
 }
 
-static void ApplyFullscreenZOrder(HWND hwnd) {
-    MarkShellFullscreenWindow(hwnd, true);
+// One shot after the window is actually visible. Marking during the first
+// ShowWindow is ignored, so the topmost taskbar keeps covering the bottom edge.
+static constexpr UINT_PTR kFullscreenTaskbarBehindTimerId = 0x106;
+
+static void SettleFullscreenOverTaskbar(HWND hwnd) {
+    if (!hwnd || !IsWindowVisible(hwnd)) {
+        return;
+    }
+    // Drop topmost first. Releasing it after the mark puts the taskbar back on top
+    // when Explorer has not accepted the fullscreen mark yet.
     CoverTopmostThenRelease(hwnd);
+    MarkShellFullscreenWindow(hwnd, true);
+    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetTimer(hwnd, kFullscreenTaskbarBehindTimerId, 100, nullptr);
+}
+
+static void ApplyFullscreenZOrder(HWND hwnd) {
+    SettleFullscreenOverTaskbar(hwnd);
 }
 
 void EnterFullScreen(MainWindow* win, bool presentation) {
@@ -11453,9 +11508,15 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
 
     // Set state flags; RelayoutFrame (triggered by SetWindowPos/WM_SIZE)
     // will handle the actual showing/hiding of toolbar and tabs.
-    bool showToolbarInFS = !presentation && gGlobalPrefs->fullscreen.showToolbar && gGlobalPrefs->showToolbar;
+    // Only Always reserves toolbar space. Auto-hide is an overlay after entry.
+    FullscreenToolbarHideOverlay(win);
+    bool showToolbarInFS =
+        !presentation && gGlobalPrefs->showToolbar && GetFullscreenToolbarMode() == FullscreenToolbarMode::Always;
     bool showMenubarInFS = !presentation && gGlobalPrefs->fullscreen.showMenubar;
     win->isToolbarVisible = showToolbarInFS;
+    if (!presentation && gGlobalPrefs->showToolbar && GetFullscreenToolbarMode() == FullscreenToolbarMode::AutoHide) {
+        SetTimer(win->hwndFrame, kFullscreenToolbarTimerId, 100, nullptr);
+    }
     win->tabsCtrl->SetIsVisible(false);
 
     // suppress redraws before any operations that trigger WM_SIZE
@@ -11471,8 +11532,14 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
         DestroyMenuBarRebar(win);
     }
 
-    // remove window styles that add to non-client area
-    ws &= ~(WS_CAPTION | WS_THICKFRAME);
+    // remove window styles that add to non-client area.
+    // Drop an existing maximize first. Its placement is the work area, and
+    // SetWindowPos will not grow it over the taskbar.
+    ws &= ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE);
+    SetWindowLong(win->hwndFrame, GWL_STYLE, ws);
+    if (IsZoomed(win->hwndFrame)) {
+        ShowWindow(win->hwndFrame, SW_SHOWNORMAL);
+    }
     ws |= WS_MAXIMIZE;
     Rect rect = GetFullscreenRect(win->hwndFrame);
 
@@ -11505,7 +11572,13 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
         SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
     }
     UpdateFullscreenToolbarButton(win);
+    if (WindowRect(win->hwndFrame) != rect) {
+        SetWindowPos(win->hwndFrame, nullptr, rect.x, rect.y, rect.dx, rect.dy,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     ApplyFullscreenZOrder(win->hwndFrame);
+    // Ask again once the shell has created the taskbar button.
+    SetTimer(win->hwndFrame, kFullscreenTaskbarBehindTimerId, 50, nullptr);
 }
 
 void ExitFullScreen(MainWindow* win) {
@@ -11536,6 +11609,8 @@ void ExitFullScreen(MainWindow* win) {
     }
 
     BeginFrameRedrawSuppression(win);
+    // Drop the overlay before the windowed toolbar is restored from ShouldShowToolbar.
+    FullscreenToolbarHideOverlay(win);
     bool tocVisible = win->CurrentTab() && win->CurrentTab()->showToc;
     SetSidebarVisibility(win, tocVisible, gGlobalPrefs->showFavorites, false);
 
@@ -11576,6 +11651,7 @@ void ExitFullScreen(MainWindow* win) {
     ShowMenuBarRebar(win);
     EndFrameRedrawSuppression(win);
     UpdateFullscreenToolbarButton(win);
+    KillTimer(win->hwndFrame, kFullscreenTaskbarBehindTimerId);
     MarkShellFullscreenWindow(win->hwndFrame, false);
 }
 
@@ -12763,6 +12839,10 @@ void SetSidebarVisibility(MainWindow* win, bool tocVisible, bool showFavorites, 
     win->favSplitter->isLive = false;
 
     ApplySidebarViewLayout(win);
+    // Reaffirm the shell mark only. The topmost/not-topmost switch flashes the taskbar.
+    if (win->isFullScreen || win->presentation) {
+        MarkShellFullscreenWindow(win->hwndFrame, true);
+    }
 
     if (relayout && column) {
         RedrawWindow(win->hwndTocBox, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
@@ -15559,10 +15639,22 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 constexpr LONG kWinMinDx = 500;
 constexpr LONG kWinMinDy = 320;
 
-static LRESULT OnFrameGetMinMaxInfo(MINMAXINFO* info) {
+static LRESULT OnFrameGetMinMaxInfo(HWND hwnd, MINMAXINFO* info) {
     // limit windows min width to prevent render loop when siderbar is too big
     info->ptMinTrackSize.x = kWinMinDx - kSidebarMinDx + gGlobalPrefs->sidebarDx;
     info->ptMinTrackSize.y = kWinMinDy;
+    // A maximized window is otherwise clamped to the work area. Fullscreen
+    // keeps that style, so a sidebar click would uncover the taskbar.
+    MainWindow* win = FindMainWindowByHwnd(hwnd);
+    if (win && (win->isFullScreen || win->presentation)) {
+        Rect fs = GetFullscreenRect(hwnd);
+        info->ptMaxPosition.x = fs.x;
+        info->ptMaxPosition.y = fs.y;
+        info->ptMaxSize.x = fs.dx;
+        info->ptMaxSize.y = fs.dy;
+        info->ptMaxTrackSize.x = fs.dx;
+        info->ptMaxTrackSize.y = fs.dy;
+    }
     return 0;
 }
 
@@ -16292,6 +16384,7 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             break;
 
         case WM_MOUSEMOVE: {
+            FullscreenToolbarOnMouse(hwnd);
             Point ptm{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             int btnIdx = CaptionButtonAt(win, ptm);
             bool allowHover = CaptionButtonsActive(win);
@@ -19963,6 +20056,20 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     }
 
     // This timer belongs to the frame in both caption modes.
+    if (msg == WM_TIMER && wp == kFullscreenToolbarTimerId) {
+        FullscreenToolbarOnTimer(win);
+        return 0;
+    }
+
+    if (msg == WM_TIMER && wp == kFullscreenTaskbarBehindTimerId) {
+        KillTimer(hwnd, kFullscreenTaskbarBehindTimerId);
+        if (win && (win->isFullScreen || win->presentation) && IsWindowVisible(hwnd)) {
+            MarkShellFullscreenWindow(hwnd, true);
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        return 0;
+    }
+
     if (msg == WM_TIMER && wp == kEbookFontSizeDebounceTimerId) {
         KillTimer(hwnd, kEbookFontSizeDebounceTimerId);
         if (gEbookFontSizeTask.timerHwnd == hwnd) {
@@ -20081,7 +20188,7 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             break;
 
         case WM_GETMINMAXINFO:
-            return OnFrameGetMinMaxInfo((MINMAXINFO*)lp);
+            return OnFrameGetMinMaxInfo(hwnd, (MINMAXINFO*)lp);
 
         case WM_MOVE:
             if (win) {
@@ -20169,6 +20276,27 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 return TRUE;
             }
             break;
+
+        case WM_WINDOWPOSCHANGING:
+            // A maximized window's proposed rect is the work area. Fullscreen
+            // has to keep covering the taskbar, including after a sidebar click.
+            if (win && (win->isFullScreen || win->presentation) && lp) {
+                LRESULT changed = DefWindowProc(hwnd, msg, wp, lp);
+                auto* pos = (WINDOWPOS*)lp;
+                if (!(pos->flags & SWP_HIDEWINDOW)) {
+                    Rect fs = GetFullscreenRect(hwnd);
+                    if (!(pos->flags & SWP_NOMOVE)) {
+                        pos->x = fs.x;
+                        pos->y = fs.y;
+                    }
+                    if (!(pos->flags & SWP_NOSIZE)) {
+                        pos->cx = fs.dx;
+                        pos->cy = fs.dy;
+                    }
+                }
+                return changed;
+            }
+            return DefWindowProc(hwnd, msg, wp, lp);
 
         case WM_ACTIVATE:
             if (LOWORD(wp) != WA_INACTIVE) {

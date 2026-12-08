@@ -19,6 +19,21 @@ void UpdateToolbarCurrentPageText(MainWindow* win, int pageNo);
 void UpdateFindbox(MainWindow*);
 void SetToolbarButtonEnableState(MainWindow*, int cmdId, bool isEnabled);
 void SetToolbarButtonCheckedState(MainWindow*, int cmdId, bool isChecked);
+enum class FullscreenToolbarMode {
+    Always,
+    AutoHide,
+    Never
+};
+
+// Frame timer while the fullscreen toolbar overlay is visible.
+constexpr UINT_PTR kFullscreenToolbarTimerId = 0x105;
+
+FullscreenToolbarMode GetFullscreenToolbarMode();
+void FullscreenToolbarOnMouse(HWND hwnd);
+void FullscreenToolbarOnTimer(MainWindow* win);
+void ApplyFullscreenToolbarMode(MainWindow* win);
+void FullscreenToolbarHideOverlay(MainWindow* win);
+void SyncFullscreenToolbarOverlay(MainWindow* win);
 bool ShouldShowToolbar(MainWindow*);
 void ShowOrHideToolbar(MainWindow*);
 void UpdateAnnotToolToolbarButtons(MainWindow* win);

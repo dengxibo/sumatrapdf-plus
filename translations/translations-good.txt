@@ -49400,3 +49400,15 @@ tw:對照視窗關了，同步捲動已解除。
 :&Page Tools
 cn:页面工具(&P)
 tw:頁面工具(&P)
+:Fullscreen &toolbar:
+cn:全屏工具栏(&T):
+tw:全螢幕工具列(&T):
+:Always show
+cn:始终显示
+tw:始終顯示
+:Auto-hide
+cn:自动隐藏
+tw:自動隱藏
+:Always hide
+cn:始终隐藏
+tw:始終隱藏

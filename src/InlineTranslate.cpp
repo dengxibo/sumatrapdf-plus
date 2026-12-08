@@ -1864,6 +1864,25 @@ static COLORREF AskComposerFill() {
     return AccentColor(bg, 5);
 }
 
+// Part of this child the sidebar parent actually shows. A docked page can be
+// taller than the column (WM_DPICHANGED hands out a screen rect); the composer
+// then sits past the bottom edge and fullscreen clips it away.
+static Rect DockedVisibleClient(HWND hwnd) {
+    Rect rc = ClientRect(hwnd);
+    HWND parent = GetParent(hwnd);
+    if (!parent) {
+        return rc;
+    }
+    RECT parentRc{};
+    GetClientRect(parent, &parentRc);
+    MapWindowPoints(parent, hwnd, (LPPOINT)&parentRc, 2);
+    Rect shown = rc.Intersect(Rect(parentRc));
+    if (shown.IsEmpty()) {
+        return rc;
+    }
+    return shown;
+}
+
 static COLORREF AskComposerBorder(bool focused) {
     COLORREF bg = ThemeSidebarBackgroundColor();
     // A 1px stroke near delta 6 disappears on the warm sidebar.
@@ -1882,6 +1901,11 @@ static COLORREF AskComposerBorder(bool focused) {
 static void LayoutAskSidebar(InlineTranslatePopup* p) {
     HWND h = p->hwnd;
     Rect rc = ClientRect(h);
+    Rect shown = DockedVisibleClient(h);
+    int visBottom = shown.y + shown.dy;
+    if (!shown.IsEmpty() && visBottom > 0 && visBottom < rc.y + rc.dy) {
+        rc.dy = visBottom - rc.y;
+    }
     int padX = Px(h, 14);
     int padY = Px(h, 10);
     int lineH = FontLineHeight(h, p->font);
@@ -4346,6 +4370,13 @@ static LRESULT CALLBACK InlineTranslateWndProc(HWND hwnd, UINT msg, WPARAM wp, L
             }
             dpi = RoundUp(dpi, 4);
             ApplyPopupFonts(p, dpi);
+            if (p->docked) {
+                // lParam is a screen rect. This page is a child of the sidebar.
+                // Applying it stretches the page to the monitor, and fullscreen
+                // then clips the composer off the bottom of the column.
+                LayoutPopup(p);
+                return 0;
+            }
             auto* prc = (RECT*)lp;
             SetWindowPos(hwnd, nullptr, prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);

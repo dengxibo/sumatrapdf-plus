@@ -2049,7 +2049,11 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
     MenuSetChecked(win->menu, CmdToggleBookmarks, column && sideView == SidebarView::Bookmarks);
     MenuSetChecked(win->menu, CmdToggleThumbnails, column && sideView == SidebarView::Thumbnails);
     MenuSetChecked(win->menu, CmdFavoriteToggle, column && sideView == SidebarView::Favorites);
-    MenuSetChecked(win->menu, CmdToggleToolbar, gGlobalPrefs->showToolbar);
+    bool toolbarChecked = gGlobalPrefs->showToolbar;
+    if (win->isFullScreen && !win->presentation) {
+        toolbarChecked = toolbarChecked && GetFullscreenToolbarMode() == FullscreenToolbarMode::Always;
+    }
+    MenuSetChecked(win->menu, CmdToggleToolbar, toolbarChecked);
     MenuSetChecked(win->menu, CmdToggleMenuBar, gGlobalPrefs->showMenubar);
     // CmdChangeScrollbar doesn't need a check mark - it opens a dialog
     MenuUpdateDisplayMode(win);

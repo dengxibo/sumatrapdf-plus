@@ -695,6 +695,9 @@ struct GlobalPrefs {
     // if true, prevents the screen from turning off when in fullscreen or
     // presentation mode
     bool preventSleepInFullscreen;
+    // main toolbar in fullscreen (not presentation): Always (reserve
+    // space), AutoHide (overlay), or Never
+    char* fullscreenToolbarMode;
     // maximum width of a single tab
     int tabWidth;
     // font size for the tab bar. 0 means use UIFontSize / Windows default
@@ -1234,8 +1237,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-131.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-131.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-139.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-139.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},
@@ -1310,6 +1313,8 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "垂直滚轮每格滚动行数：0=跟随 Windows，1-100=自定义，非法值跟随 Windows"},
     {offsetof(GlobalPrefs, fastScrollOverScrollbar), SettingType::Bool, false, "滚轮在滚动条区域时半页滚动"},
     {offsetof(GlobalPrefs, preventSleepInFullscreen), SettingType::Bool, true, "全屏/演示时阻止休眠"},
+    {offsetof(GlobalPrefs, fullscreenToolbarMode), SettingType::String, (intptr_t)"AutoHide",
+     "全屏工具栏：Always 始终显示，AutoHide 自动隐藏，Never 始终隐藏"},
     {offsetof(GlobalPrefs, tabWidth), SettingType::Int, 300, "单个标签最大宽度"},
     {offsetof(GlobalPrefs, tabFontSize), SettingType::Int, 0, "标签栏字号（0=自动）"},
     {offsetof(GlobalPrefs, tabBarHeight), SettingType::Int, 0, "标签栏高度（0=自动）"},
@@ -1321,7 +1326,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, lastDarkTheme), SettingType::String, (intptr_t)"Dark-Dracula", "切换到深色模式时的主题"},
     {offsetof(GlobalPrefs, lastLightTheme), SettingType::String, (intptr_t)"Light-Warm", "切换到浅色模式时的主题"},
     {offsetof(GlobalPrefs, documentColorMode), SettingType::String, (intptr_t)"theme",
-     "文档颜色模式 original/theme（不关联主题/关联主题）"},
+     "文档颜色模式 original/theme（原稿/匹配主题）"},
     {offsetof(GlobalPrefs, documentImageDarkStrategy), SettingType::String, (intptr_t)"auto", nullptr},
     {offsetof(GlobalPrefs, tocDy), SettingType::Int, 0, "目录区高度（与收藏同显时）"},
     {offsetof(GlobalPrefs, toolbarSize), SettingType::Int, 18, "工具栏高度"},
@@ -1412,7 +1417,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 154, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 155, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0HomePage"
     "ViewMode\0HomePageThumbnailDx\0ReloadModifiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSess"
@@ -1422,19 +1427,19 @@ static const StructInfo gGlobalPrefsInfo = {
     "ey\0AiTocApiModel\0AiTocApiProfiles\0AiChatApiProfile\0AiChatModel\0AiTocApiConcurrency\0AiTocBodyProvider\0AiChat"
     "UseDeepSeekInsteadOfDoubao\0EnableAskAI\0EnableInlineTranslate\0TranslateVolcAccessKey\0TranslateVolcSecretKey\0Tr"
     "anslateTargetMode\0ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0Scrollbars\0ScrollbarInSinglePage"
-    "\0SmoothScroll\0WheelScrollLines\0FastScrollOverScrollbar\0PreventSleepInFullscreen\0TabWidth\0TabFontSize\0TabBar"
-    "Height\0LightWarmIntensity\0LightWarmIntensityScale\0LightWarmBrightness\0LightCustomColor\0Theme\0LastDarkTheme\0"
-    "LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrategy\0TocDy\0ToolbarSize\0TreeFontName\0TreeFontSize\0Tree"
-    "WrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDrawingEnhance\0UseSysColors\0UseTabs\0TabsMru\0ZoomLevels\0Z"
-    "oomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0ImageOpenAfterSave\0PageImagesOpenFolderAfterExp"
-    "ort\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch\0\0PrinterDefaults\0\0Fullscreen"
-    "\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAloudSystemVoiceId\0ReadAloudOfflineVoiceId\0Read"
-    "AloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0ReadAloudSpeakingRate\0ReadAloudSpeakingRateZh\0R"
-    "eadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn\0ReadAloudSmartOnlineVoiceZh\0ReadAloudSmartO"
-    "nlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoFollow\0NarrationUseBookAudio\0Nar"
-    "rationUseBookHighlightColor\0NarrationSpeed\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowP"
-    "os\0SearchUIWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCo"
-    "untWeek\0PropWinPos\0\0"};
+    "\0SmoothScroll\0WheelScrollLines\0FastScrollOverScrollbar\0PreventSleepInFullscreen\0FullscreenToolbarMode\0TabWid"
+    "th\0TabFontSize\0TabBarHeight\0LightWarmIntensity\0LightWarmIntensityScale\0LightWarmBrightness\0LightCustomColor"
+    "\0Theme\0LastDarkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrategy\0TocDy\0ToolbarSize\0TreeFont"
+    "Name\0TreeFontSize\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDrawingEnhance\0UseSysColors\0UseTabs"
+    "\0TabsMru\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0ImageOpenAfterSave\0Page"
+    "ImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch\0\0Printe"
+    "rDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAloudSystemVoiceId\0ReadAl"
+    "oudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0ReadAloudSpeakingRate\0Rea"
+    "dAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn\0ReadAloudSmartOnlineV"
+    "oiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoFollow\0Nar"
+    "rationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0\0\0DefaultPasswords\0UiLanguage\0VersionToSki"
+    "p\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUp"
+    "dateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)"", "主题名称"},
     {offsetof(Theme, textColor), SettingType::Color, (intptr_t)"", "文字颜色"},

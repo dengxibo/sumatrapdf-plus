@@ -145,6 +145,7 @@ export const settingsInlineCommentsZh: Record<string, string> = {
   Fullscreen: "全屏模式设置",
   "Fullscreen.ShowToolbar": "全屏时显示工具栏",
   "Fullscreen.ShowMenubar": "全屏时显示菜单栏",
+  FullscreenToolbarMode: "全屏工具栏：Always 始终显示，AutoHide 自动隐藏，Never 始终隐藏",
   SelectionHandlers: "选中文字自定义搜索",
   "SelectionHandler.URL": "搜索 URL",
   "SelectionHandler.Name": "菜单名称",

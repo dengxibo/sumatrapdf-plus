@@ -128,12 +128,33 @@ static CustomTreeNode* CustomTreeNext(CustomTreeNode* n) {
     while (n && !n->next) n = n->parent;
     return n ? n->next : nullptr;
 }
+// The rectangle of this tree that the sidebar actually shows. Fullscreen can
+// leave the child taller than the column (WM_DPICHANGED's screen rect). The
+// extra height still counts as the page, so an outline that does not fit on
+// screen never gets a scrollbar.
+static RECT CustomTreeVisibleClient(HWND hwnd) {
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    HWND parent = GetParent(hwnd);
+    if (!parent) {
+        return rc;
+    }
+    RECT parentRc{};
+    GetClientRect(parent, &parentRc);
+    MapWindowPoints(parent, hwnd, (LPPOINT)&parentRc, 2);
+    RECT shown{};
+    if (!IntersectRect(&shown, &rc, &parentRc) || shown.right <= shown.left || shown.bottom <= shown.top) {
+        return rc;
+    }
+    return shown;
+}
+
 static void CustomTreeLayout(CustomTree* t) {
     if (t->layingOut) return;
-    RECT rc{};
-    GetClientRect(t->hwnd, &rc);
-    if (!t->dirty && t->viewportWidth == rc.right && t->viewportHeight == rc.bottom && t->syncedScrollY == t->scrollY)
-        return;
+    RECT rc = CustomTreeVisibleClient(t->hwnd);
+    int viewW = std::max(1L, rc.right - rc.left);
+    int viewH = std::max(1L, rc.bottom - rc.top);
+    if (!t->dirty && t->viewportWidth == viewW && t->viewportHeight == viewH && t->syncedScrollY == t->scrollY) return;
     t->layingOut = true;
     if (t->dirty) {
         t->rows.Reset();
@@ -147,15 +168,15 @@ static void CustomTreeLayout(CustomTree* t) {
         t->dirty = false;
     }
     int width = DpiScale(t->hwnd, 16);
-    t->contentRight = rc.right - (t->contentHeight > rc.bottom ? width : 0);
-    t->scrollY = std::clamp(t->scrollY, 0, std::max(0, t->contentHeight - (int)rc.bottom));
+    t->contentRight = rc.right - (t->contentHeight > viewH ? width : 0);
+    t->scrollY = std::clamp(t->scrollY, 0, std::max(0, t->contentHeight - viewH));
     SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
     si.nMax = std::max(0, t->contentHeight - 1);
-    si.nPage = std::max(1L, rc.bottom);
+    si.nPage = std::max(1L, (LONG)viewH);
     si.nPos = t->scrollY;
     SidebarScrollbarSetInfo(t->hwnd, si, width);
-    t->viewportWidth = rc.right;
-    t->viewportHeight = rc.bottom;
+    t->viewportWidth = viewW;
+    t->viewportHeight = viewH;
     t->syncedScrollY = t->scrollY;
     t->layingOut = false;
 }
@@ -234,13 +255,13 @@ static void CustomTreeEnsure(CustomTree* t, CustomTreeNode* n) {
     }
     if (expanded) CustomTreeInvalidate(t);
     CustomTreeLayout(t);
-    RECT rc{};
-    GetClientRect(t->hwnd, &rc);
+    RECT rc = CustomTreeVisibleClient(t->hwnd);
+    int viewH = std::max(1L, rc.bottom - rc.top);
     int bottom = n->top + t->rowHeight * n->integral;
     if (n->top < t->scrollY)
         CustomTreeScroll(t, n->top);
-    else if (bottom > t->scrollY + rc.bottom)
-        CustomTreeScroll(t, std::min(n->top, bottom - (int)rc.bottom));
+    else if (bottom > t->scrollY + viewH)
+        CustomTreeScroll(t, std::min(n->top, bottom - viewH));
 }
 static bool CustomTreeSelect(CustomTree* t, CustomTreeNode* n, UINT action) {
     if (n == t->selected) return true;
@@ -564,6 +585,14 @@ static LRESULT CALLBACK CustomTreeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_SIZE:
             CustomTreeLayout(t);
             CustomTreeInvalidate(t);
+            return 0;
+        case WM_DPICHANGED:
+            // lParam is a screen rect. DefWindowProc would resize this child to
+            // the monitor. Fullscreen then clips the outline and, because the
+            // page is the whole monitor, never shows a scrollbar. The sidebar
+            // column owns this window's size.
+            t->indent = DpiScale(hwnd, 16);
+            CustomTreeInvalidate(t, true);
             return 0;
         case WM_SETFONT: {
             t->font = (HFONT)wp;

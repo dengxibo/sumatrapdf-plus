@@ -1601,7 +1601,19 @@ void SidebarScrollbarSync(HWND host) {
     bool visible;
     if (sb->clientWidth) {
         info = sb->info;
+        // Use the part of the host the parent actually shows. A child taller
+        // than the sidebar otherwise puts the bar past the bottom edge.
         GetClientRect(host, &bar.rcScrollBar);
+        HWND clipParent = GetParent(host);
+        if (clipParent) {
+            RECT parentRc{};
+            GetClientRect(clipParent, &parentRc);
+            MapWindowPoints(clipParent, host, (LPPOINT)&parentRc, 2);
+            RECT shown{};
+            if (IntersectRect(&shown, &bar.rcScrollBar, &parentRc)) {
+                bar.rcScrollBar = shown;
+            }
+        }
         bar.rcScrollBar.left = std::max(bar.rcScrollBar.left, bar.rcScrollBar.right - sb->clientWidth);
         visible = IsWindowVisible(host) && info.nMax - info.nMin + 1 > (int)info.nPage;
     } else {

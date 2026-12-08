@@ -1145,6 +1145,15 @@ const globalPrefs: Field[] = [
     true,
     "if true, prevents the screen from turning off when in fullscreen or presentation mode",
   ),
+  setVersion(
+    mkField(
+      "FullscreenToolbarMode",
+      Str,
+      "AutoHide",
+      "main toolbar in fullscreen (not presentation): Always (reserve space), AutoHide (overlay), or Never",
+    ),
+    "3.7",
+  ),
   mkField("TabWidth", Int, 300, "maximum width of a single tab"),
   setVersion(
     mkField("TabFontSize", Int, 0, "font size for the tab bar. 0 means use UIFontSize / Windows default"),

@@ -250,6 +250,10 @@ FastScrollOverScrollbar = false
 ; presentation mode
 PreventSleepInFullscreen = true
 
+; main toolbar in fullscreen (not presentation): Always (reserve space),
+; AutoHide (overlay), or Never (introduced in version 3.7)
+FullscreenToolbarMode = AutoHide
+
 ; maximum width of a single tab
 TabWidth = 300
 

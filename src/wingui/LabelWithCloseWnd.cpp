@@ -292,6 +292,7 @@ LRESULT LabelWithCloseWnd::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     UnmirrorRtl(hwnd, cursorPos);
     Rect br = closeBtnPos;
     if (WM_MOUSEMOVE == msg) {
+        FullscreenToolbarOnMouse(hwnd);
         // logf("WM_MOUSEMOVE\n");
         // logf("closeBtnPos: (%d,%d) size: (%d, %d)\n", br.x, br.y, br.dx, br.dy);
         // logf("cursorPos: (%d, %d)\n", cursorPos.x, cursorPos.y);
