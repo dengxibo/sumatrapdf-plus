@@ -109,43 +109,45 @@ static const char* kRabSvgPlay =
 static const char* kRabSvgPause =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5V19 M16 5V19"/></svg>)";
 static const char* kRabSvgSettings =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3H14.5L15 6L17 7L20 6L22 10 L19.5 12L19.5 14L21 16L18.5 20L15.5 19 L14 21H10L8.5 19L5.5 20L3 16 L4.5 14V12L2 10L4 6L7 7L9 6Z"/><circle cx="12" cy="12" r="3.3"/></svg>)";
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.9) translate(-12 -12) " stroke-width="1.6667"><path d="M9.5 3H14.5L15 6L17 7L20 6L22 10 L19.5 12L19.5 14L21 16L18.5 20L15.5 19 L14 21H10L8.5 19L5.5 20L3 16 L4.5 14V12L2 10L4 6L7 7L9 6Z"/><circle cx="12" cy="12" r="3.3"/></g></svg>)";
 static const char* kRabSvgClose =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5L19 19 M19 5L5 19"/></svg>)";
 
 // 24×24 artwork. The speaker path is identical in every volume icon, so the body does not shift.
 static const char* kRabSvgEye =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<g transform="translate(12 12) scale(0.95) translate(-12 -12) " stroke-width="1.5789">)"
     R"(<path d="M2 12Q12 0 22 12Q12 24 2 12Z"/>)"
     R"(<circle cx="12" cy="12" r="3.1" fill="currentColor" stroke="none"/>)"
-    R"(</svg>)";
+    R"(</g></svg>)";
+// Speaker artwork is scaled 5% about the center. Stroke width is reduced by the same factor so the ink stays 1.5.
 static const char* kRabSvgVolumeMute =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(1.05) translate(-12 -12) " stroke-width="1.4286">)"
     R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
     R"(<path d="M15 9.5L20 14.5M20 9.5L15 14.5"/>)"
-    R"(</svg>)";
+    R"(</g></svg>)";
 static const char* kRabSvgVolumeMin =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(1.05) translate(-12 -12) " stroke-width="1.4286">)"
     R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
-    R"(</svg>)";
+    R"(</g></svg>)";
 static const char* kRabSvgVolumeLow =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(1.05) translate(-12 -12) " stroke-width="1.4286">)"
     R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
     R"(<path d="M13.83 9.17A4 4 0 0 1 13.83 14.83"/>)"
-    R"(</svg>)";
+    R"(</g></svg>)";
 static const char* kRabSvgVolumeMid =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(1.05) translate(-12 -12) " stroke-width="1.4286">)"
     R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
     R"(<path d="M13.83 9.17A4 4 0 0 1 13.83 14.83"/>)"
     R"(<path d="M16.16 6.84A7.3 7.3 0 0 1 16.16 17.16"/>)"
-    R"(</svg>)";
+    R"(</g></svg>)";
 static const char* kRabSvgVolumeHigh =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(1.05) translate(-12 -12) " stroke-width="1.4286">)"
     R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
     R"(<path d="M13.83 9.17A4 4 0 0 1 13.83 14.83"/>)"
     R"(<path d="M16.16 6.84A7.3 7.3 0 0 1 16.16 17.16"/>)"
     R"(<path d="M18.50 4.50A10.6 10.6 0 0 1 18.50 19.50"/>)"
-    R"(</svg>)";
+    R"(</g></svg>)";
 
 static bool RabIsSvgBtn(int i) {
     return i == kRabBtnPrev || i == kRabBtnPlay || i == kRabBtnNext || i == kRabBtnFollow || i == kRabBtnSettings ||
@@ -599,6 +601,11 @@ static int RabPx(const RabBar* bar, int dip) {
     return MulDiv(dip, dpi, 96);
 }
 
+static float RabPxF(const RabBar* bar, float dip) {
+    float dpi = bar->dpi > 0 ? (float)bar->dpi : 96.f;
+    return dip * dpi / 96.f;
+}
+
 static int RabTextDx(RabBar* bar, HDC hdc, int i, const char* s) {
     HFONT f = (i == kRabBtnRate && bar->rateFont) ? bar->rateFont : bar->font;
     HGDIOBJ prev = SelectObject(hdc, f);
@@ -698,18 +705,13 @@ static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
     DrawSvgIconData(hdc, RabSvgDest(bar, iconRc), RabButtonSvg(bar, kRabBtnVolume), fg, 255);
 
     Rect track = RabVolumeTrackRect(bar);
-    int trackH = DpiScale(bar->hwnd, 2);
-    if (trackH < 2) {
-        trackH = 2;
-    }
-    int thumb = DpiScale(bar->hwnd, 9);
-    if (thumb < 8) {
-        thumb = 8;
-    }
+    float trackH = RabPxF(bar, 2.f);
+    float thumb = RabPxF(bar, 10.f);
+    float borderW = RabPxF(bar, 1.2f);
     float cy = (float)slot.y + (float)slot.dy / 2.f;
     float grooveX = (float)track.x;
     float grooveW = (float)track.dx;
-    float grooveY = cy - (float)trackH / 2.f;
+    float grooveY = cy - trackH / 2.f;
     int fillDx = (int)(grooveW * v + 0.5f);
     if (fillDx < 0) {
         fillDx = 0;
@@ -718,8 +720,8 @@ static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
         fillDx = track.dx;
     }
     float cx = grooveX + (float)fillDx;
-    float minX = grooveX + (float)thumb / 2.f;
-    float maxX = grooveX + grooveW - (float)thumb / 2.f;
+    float minX = grooveX + thumb / 2.f;
+    float maxX = grooveX + grooveW - thumb / 2.f;
     if (cx < minX) {
         cx = minX;
     }
@@ -730,20 +732,27 @@ static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
     Gdiplus::Graphics g(hdc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    // Each app theme's link color, not the text color and not the Windows accent.
-    COLORREF accent = FloatingPopupAccentColor();
-    RabFillCapsule(g, grooveX, grooveY, grooveW, (float)trackH, BlendFloatingPopupColors(bg, accent, 0.32f));
-    float activeW = cx - grooveX;
-    if (activeW > (float)trackH) {
-        RabFillCapsule(g, grooveX, grooveY, activeW, (float)trackH, BlendFloatingPopupColors(bg, accent, 0.68f));
+    COLORREF trackColor = BlendFloatingPopupColors(bg, fg, 0.23f);
+    COLORREF activeColor = BlendFloatingPopupColors(bg, fg, 0.55f);
+    float ringMix = 0.75f;
+    if (bar->volumeDragging) {
+        ringMix = 1.f;
+    } else if (hot) {
+        ringMix = 0.90f;
     }
-    float rad = (float)thumb / 2.f;
-    COLORREF thumbFill = accent;
-    COLORREF ring = BlendFloatingPopupColors(accent, bg, 0.18f);
+    COLORREF thumbFill = bg;
+    COLORREF ring = BlendFloatingPopupColors(bg, fg, ringMix);
+    RabFillCapsule(g, grooveX, grooveY, grooveW, trackH, trackColor);
+    float activeW = cx - grooveX;
+    if (activeW > trackH) {
+        RabFillCapsule(g, grooveX, grooveY, activeW, trackH, activeColor);
+    }
+    // Opaque bar background under the ring, so the track does not cross the hole.
     Gdiplus::SolidBrush knob(Gdiplus::Color(GetRValue(thumbFill), GetGValue(thumbFill), GetBValue(thumbFill)));
-    Gdiplus::Pen border(Gdiplus::Color(GetRValue(ring), GetGValue(ring), GetBValue(ring)), 1.f);
-    g.FillEllipse(&knob, cx - rad, cy - rad, rad * 2.f, rad * 2.f);
-    g.DrawEllipse(&border, cx - rad, cy - rad, rad * 2.f, rad * 2.f);
+    g.FillEllipse(&knob, cx - thumb / 2.f, cy - thumb / 2.f, thumb, thumb);
+    float ringD = thumb - borderW;
+    Gdiplus::Pen border(Gdiplus::Color(GetRValue(ring), GetGValue(ring), GetBValue(ring)), borderW);
+    g.DrawEllipse(&border, cx - ringD / 2.f, cy - ringD / 2.f, ringD, ringD);
 }
 
 static void RabPaint(RabBar* bar) {
