@@ -3612,6 +3612,7 @@ static MainWindow* CreateMainWindow() {
 }
 
 static void SettleFullscreenOverTaskbar(HWND hwnd);
+static void ReaffirmFullscreenShellAfterThemeChange(MainWindow* win);
 
 void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPaint, bool cloakFirstPaint) {
     bool previousSuppressFrameRedraw = win->suppressFrameRedraw;
@@ -4388,20 +4389,24 @@ void UpdateAfterThemeChange() {
         RecreateFindBar(win);
         UpdateFindWindowTheme(win);
         if (UseDarkModeLib()) {
-            if (ThemeUsesDarkChrome()) {
-                DarkMode::setDarkTitleBarEx(win->hwndFrame, true);
-                DarkMode::setChildCtrlsTheme(win->hwndFrame);
-                DarkMode::setWindowMenuBarSubclass(win->hwndFrame);
-                InstallDarkMenuBarTheme(win->hwndFrame);
-                // DarkMode::setDarkTooltips(win->infotip->hwnd, (int)DarkMode::ToolTipsType::tooltip);
-            } else {
-                DarkMode::setDarkTitleBarEx(win->hwndFrame, false);
-                DarkMode::setChildCtrlsTheme(win->hwndFrame);
-                DarkMode::removeWindowMenuBarSubclass(win->hwndFrame);
-                if (!win->tabsInTitlebar) {
-                    dwm::ResetWindowCaptionColors(win->hwndFrame);
+            // Fullscreen has no caption. setDarkTitleBarEx turns rounded corners,
+            // Mica and the DWM frame back on, and a window that still carries a
+            // maximized placement then yields the bottom edge to the taskbar.
+            if (!win->isFullScreen && !win->presentation) {
+                if (ThemeUsesDarkChrome()) {
+                    DarkMode::setDarkTitleBarEx(win->hwndFrame, true);
+                    DarkMode::setWindowMenuBarSubclass(win->hwndFrame);
+                    InstallDarkMenuBarTheme(win->hwndFrame);
+                    // DarkMode::setDarkTooltips(win->infotip->hwnd, (int)DarkMode::ToolTipsType::tooltip);
+                } else {
+                    DarkMode::setDarkTitleBarEx(win->hwndFrame, false);
+                    DarkMode::removeWindowMenuBarSubclass(win->hwndFrame);
+                    if (!win->tabsInTitlebar) {
+                        dwm::ResetWindowCaptionColors(win->hwndFrame);
+                    }
                 }
             }
+            DarkMode::setChildCtrlsTheme(win->hwndFrame);
             SyncCanvasScrollBarTheme(win);
         }
         UpdateMainWindowNativeChrome(win);
@@ -4437,6 +4442,11 @@ void UpdateAfterThemeChange() {
                      RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
     }
     FinishInlineTranslatePopupTheme();
+    // After DWM has finished the color change. Do not re-enter fullscreen
+    // and do not toggle topmost; that flashes the taskbar.
+    for (auto win : gWindows) {
+        ReaffirmFullscreenShellAfterThemeChange(win);
+    }
     logf("ThemeChange: total %.2f ms\n", TimeSinceInMs(themeStart));
 }
 
@@ -11464,6 +11474,8 @@ static void OnMenuGoToPage(MainWindow* win) {
 // One shot after the window is actually visible. Marking during the first
 // ShowWindow is ignored, so the topmost taskbar keeps covering the bottom edge.
 static constexpr UINT_PTR kFullscreenTaskbarBehindTimerId = 0x106;
+// Theme-change reaffirm must not mark a window the user has already left.
+static bool gFullscreenShellMarkRequiresActive = false;
 
 static void SettleFullscreenOverTaskbar(HWND hwnd) {
     if (!hwnd || !IsWindowVisible(hwnd)) {
@@ -11479,6 +11491,32 @@ static void SettleFullscreenOverTaskbar(HWND hwnd) {
 
 static void ApplyFullscreenZOrder(HWND hwnd) {
     SettleFullscreenOverTaskbar(hwnd);
+}
+
+static bool FullscreenFrameIsActive(HWND hwnd) {
+    HWND fg = GetForegroundWindow();
+    if (!fg || !hwnd) {
+        return false;
+    }
+    HWND fgRoot = GetAncestor(fg, GA_ROOTOWNER);
+    return fg == hwnd || fgRoot == hwnd || IsChild(hwnd, fg);
+}
+
+static void ReaffirmFullscreenShellAfterThemeChange(MainWindow* win) {
+    if (!win || (!win->isFullScreen && !win->presentation)) {
+        return;
+    }
+    HWND hwnd = win->hwndFrame;
+    if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !FullscreenFrameIsActive(hwnd)) {
+        return;
+    }
+    Rect want = GetFullscreenRect(hwnd);
+    if (WindowRect(hwnd) != want) {
+        SetWindowPos(hwnd, nullptr, want.x, want.y, want.dx, want.dy, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    MarkShellFullscreenWindow(hwnd, true);
+    gFullscreenShellMarkRequiresActive = true;
+    SetTimer(hwnd, kFullscreenTaskbarBehindTimerId, 100, nullptr);
 }
 
 void EnterFullScreen(MainWindow* win, bool presentation) {
@@ -11561,12 +11599,16 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
 
     // remove window styles that add to non-client area.
     // Drop an existing maximize first. Its placement is the work area, and
-    // SetWindowPos will not grow it over the taskbar.
-    ws &= ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE);
-    SetWindowLong(win->hwndFrame, GWL_STYLE, ws);
-    if (IsZoomed(win->hwndFrame)) {
+    // SetWindowPos will not grow it over the taskbar. IsZoomed() after the
+    // style bit is cleared is not reliable: SetWindowLong caches GWL_STYLE
+    // until SWP_FRAMECHANGED, so a maximized window skips SW_SHOWNORMAL and
+    // keeps the work-area placement. A later caption refresh then uncovers
+    // the taskbar. The flag above was captured before any of that.
+    if (win->fullscreenRestoreMaximized) {
         ShowWindow(win->hwndFrame, SW_SHOWNORMAL);
     }
+    ws &= ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE);
+    SetWindowLong(win->hwndFrame, GWL_STYLE, ws);
     ws |= WS_MAXIMIZE;
     Rect rect = GetFullscreenRect(win->hwndFrame);
 
@@ -11695,6 +11737,21 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
     // show menu bar rebar after layout positions it correctly
     ShowMenuBarRebar(win);
     EndFrameRedrawSuppression(win);
+    // A theme change while fullscreen skips the caption update. Apply it now
+    // that the real frame is back, so exit does not keep the previous theme.
+    if (UseDarkModeLib()) {
+        if (ThemeUsesDarkChrome()) {
+            DarkMode::setDarkTitleBarEx(win->hwndFrame, true);
+            DarkMode::setWindowMenuBarSubclass(win->hwndFrame);
+            InstallDarkMenuBarTheme(win->hwndFrame);
+        } else {
+            DarkMode::setDarkTitleBarEx(win->hwndFrame, false);
+            DarkMode::removeWindowMenuBarSubclass(win->hwndFrame);
+            if (!win->tabsInTitlebar) {
+                dwm::ResetWindowCaptionColors(win->hwndFrame);
+            }
+        }
+    }
     UpdateWindowFrameBorderColor(win);
     UpdateFullscreenToolbarButton(win);
     KillTimer(win->hwndFrame, kFullscreenTaskbarBehindTimerId);
@@ -20382,7 +20439,10 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 
     if (msg == WM_TIMER && wp == kFullscreenTaskbarBehindTimerId) {
         KillTimer(hwnd, kFullscreenTaskbarBehindTimerId);
-        if (win && (win->isFullScreen || win->presentation) && IsWindowVisible(hwnd)) {
+        bool requireActive = gFullscreenShellMarkRequiresActive;
+        gFullscreenShellMarkRequiresActive = false;
+        bool stillHere = !requireActive || FullscreenFrameIsActive(hwnd);
+        if (stillHere && win && (win->isFullScreen || win->presentation) && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
             MarkShellFullscreenWindow(hwnd, true);
             SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
