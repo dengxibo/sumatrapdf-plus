@@ -201,6 +201,9 @@ ACCEL gBuiltInAccelerators[] = {
     {FVIRTKEY, 'P', CmdGoToPrevPage},
     //{FCONTROL | FVIRTKEY, VK_PRIOR, CmdGoToPrevPage},
 
+    {FSHIFT | FCONTROL | FVIRTKEY, VK_UP, CmdGoToPrevAnnotation},
+    {FSHIFT | FCONTROL | FVIRTKEY, VK_DOWN, CmdGoToNextAnnotation},
+
     {FVIRTKEY, VK_HOME, CmdGoToFirstPage},
     {FCONTROL | FVIRTKEY, VK_HOME, CmdGoToFirstPage},
     {FVIRTKEY, VK_END, CmdGoToLastPage},

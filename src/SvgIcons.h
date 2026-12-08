@@ -99,6 +99,8 @@ enum class TbIcon {
     SelAi,
     ThemeSun,
     SelLookup,
+    NewConversation,
+    ChooseModel,
     kMax
 };
 

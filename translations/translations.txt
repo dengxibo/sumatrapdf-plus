@@ -33822,6 +33822,12 @@ vn:Tìm mục yêu thích
 :Search Annotations
 cn:搜索标注
 tw:搜尋標註
+:Previous Annotation
+cn:上一条标注
+tw:上一則標註
+:Next Annotation
+cn:下一条标注
+tw:下一則標註
 :search files (Ctrl + F)
 br:Pesquisar arquivos (Ctrl + F)
 cn:搜索文件 (Ctrl + F)
@@ -44135,6 +44141,14 @@ tw:目錄辨識建議使用支援視覺與文字生成的模型。
 :New conversation
 cn:新对话
 tw:新對話
+
+:New Chat
+cn:新建对话
+tw:新建對話
+
+:Select AI Model
+cn:选择 AI 模型
+tw:選擇 AI 模型
 
 :Clear this conversation and start again?
 cn:清空当前对话并重新开始？

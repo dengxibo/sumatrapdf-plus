@@ -30,6 +30,7 @@
 #include "SumatraPDF.h"
 #include "SumatraDialogs.h"
 #include "Toolbar.h"
+#include "SvgIcons.h"
 #include "MainWindow.h"
 #include "EpubPerfLog.h"
 #include "DisplayModel.h"

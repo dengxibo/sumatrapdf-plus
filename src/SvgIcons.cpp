@@ -844,6 +844,23 @@ static const char* gIconSelLookup =
   </g>
 </svg>)SEL";
 
+// New Chat. Same paths; scaled so the ink box and 1px stroke match the trash icon.
+static const char* gIconNewConversation =
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+  <g transform="translate(12 12) scale(0.842105263) translate(-12.5 -11.294)" stroke-width="1.1875">
+    <path d="M12 3H6a3 3 0 0 0-3 3v9a3 3 0 0 0 3 3h1v2q0 1 1 .3l3-2.3h6a3 3 0 0 0 3-3v-3" />
+    <path d="M18 2v8M14 6h8" />
+  </g>
+</svg>)SVG";
+
+// Select AI Model. Same cube; same ink height, stroke, and center as trash.
+static const char* gIconChooseModel =
+    R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+  <g transform="translate(12 12) scale(0.869565217) translate(-12 -12)" stroke-width="1.15">
+    <path d="M12 2.8L19.8 7.2V16.8L12 21.2L4.2 16.8V7.2ZM4.2 7.2L12 11.6L19.8 7.2M12 11.6V21.2" />
+  </g>
+</svg>)SVG";
+
 static const char* gIcons[] = {
     gIconFileOpen,
     gIconPrint,
@@ -937,6 +954,8 @@ static const char* gIcons[] = {
     gIconSelAi,
     gIconThemeSun,
     gIconSelLookup,
+    gIconNewConversation,
+    gIconChooseModel,
 };
 // clang-format on
 

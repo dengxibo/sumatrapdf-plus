@@ -29,6 +29,9 @@ void LayoutAskAiSidebar(MainWindow* win);
 void ParkAskAiSidebar(WindowTab* tab);
 void BindAskAiSidebar(WindowTab* tab);
 void FreeTabAskAiState(WindowTab* tab);
+// Shell header actions (left of close): new chat and searchable model picker.
+void AskAiSidebarNewConversation(MainWindow* win);
+void AskAiSidebarChooseModel(MainWindow* win);
 
 // clearSelection drops the document highlight when the user dismisses the popup.
 void CloseInlineTranslatePopup(bool clearSelection = false);

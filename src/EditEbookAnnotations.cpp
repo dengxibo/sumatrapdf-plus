@@ -1006,6 +1006,35 @@ static void ListSelectionChanged(EbookAnnotationsWindow* window) {
     UpdateSelectedAnnotation(window, window->annotations.at(src), EditAnnotFocus::List);
 }
 
+bool GoToAdjacentEbookAnnotation(WindowTab* tab, int delta) {
+    if (!tab || delta == 0) {
+        return false;
+    }
+    EbookAnnotationsWindow* window = tab->editEbookAnnotsWindow;
+    if (!window || !window->listBox) {
+        ShowEditEbookAnnotationsWindow(tab, nullptr, EditAnnotFocus::List, true);
+        window = tab->editEbookAnnotsWindow;
+    }
+    if (!window || !window->listBox) {
+        return false;
+    }
+    int count = window->listBox->GetCount();
+    if (count <= 0) {
+        return false;
+    }
+    int cur = window->listBox->GetCurrentSelection();
+    int next = cur < 0 ? (delta > 0 ? 0 : count - 1) : cur + delta;
+    if (next < 0 || next >= count) {
+        return false;
+    }
+    SendMessageW(window->listBox->hwnd, LB_SETSEL, FALSE, -1);
+    SendMessageW(window->listBox->hwnd, LB_SETSEL, TRUE, next);
+    SendMessageW(window->listBox->hwnd, LB_SETTOPINDEX, next, 0);
+    ListSelectionChanged(window);
+    FocusEbookAnnotationsList(tab);
+    return true;
+}
+
 void SyncEbookFreeTextDraft(WindowTab* tab, EbookAnnotation* annotation, const char* text) {
     auto window = tab ? tab->editEbookAnnotsWindow : nullptr;
     if (!window || window->selected != annotation || !window->editContents || window->updatingControls) return;
@@ -1420,11 +1449,30 @@ static void DeleteAnnotationListItem(EbookAnnotationsWindow* window, int deleted
 }
 
 static void DeleteSelected(EbookAnnotationsWindow* window) {
-    int row = window->listBox ? window->listBox->GetCurrentSelection() : -1;
+    if (!window || !window->listBox) {
+        return;
+    }
+    if (window->listBox->SelectionCount() > 1) {
+        DeleteEbookAnnotationRows(window, window->listBox->SelectedRows());
+        return;
+    }
+    int row = window->listBox->GetCurrentSelection();
     if (row < 0) {
         row = window->listSource.Find(window->annotations.Find(window->selected));
     }
+    if (row < 0) {
+        return;
+    }
     DeleteAnnotationListItem(window, row);
+}
+
+bool DeleteSelectedEbookAnnotations(WindowTab* tab) {
+    EbookAnnotationsWindow* window = tab ? tab->editEbookAnnotsWindow : nullptr;
+    if (!window || !window->listBox || window->listBox->SelectionCount() <= 0) {
+        return false;
+    }
+    DeleteSelected(window);
+    return true;
 }
 
 static void ExportClicked(EbookAnnotationsWindow* window) {

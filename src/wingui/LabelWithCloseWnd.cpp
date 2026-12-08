@@ -156,6 +156,9 @@ static void PaintHDC(LabelWithCloseWnd* w, HDC hdc, const PAINTSTRUCT& ps) {
         if (x == 0 && w->nRightButtons > 0) {
             x = w->rightBtnPos[0].x;
         }
+        if (x == 0 && w->rightLabelPos.dx > 0) {
+            x = w->rightLabelPos.x;
+        }
         if (x == 0) {
             x = w->closeBtnPos.x - DpiScale(w->hwnd, kButtonSpaceDx);
         }
@@ -216,6 +219,29 @@ static void PaintHDC(LabelWithCloseWnd* w, HDC hdc, const PAINTSTRUCT& ps) {
                              iconCol);
     }
 
+    if (w->rightLabelText && w->rightLabelPos.dx > 0) {
+        const Rect& lr = w->rightLabelPos;
+        bool hot = lr.Contains(curPos) || w->pressedAction == 5;
+        COLORREF labelCol = hot ? ThemeWindowTextColor() : iconCol;
+        int chevron = DpiScale(hwnd, 12);
+        int gap = DpiScale(hwnd, 2);
+        RECT textRc = ToRECT(lr);
+        textRc.right = std::max(textRc.left, textRc.right - chevron - gap);
+        HGDIOBJ oldFont = nullptr;
+        if (w->font) {
+            oldFont = SelectObject(hdc, w->font);
+        }
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, labelCol);
+        HdcDrawText(hdc, w->rightLabelText, &textRc,
+                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (oldFont) {
+            SelectObject(hdc, oldFont);
+        }
+        Rect iconRc(lr.x + lr.dx - chevron, lr.y + (lr.dy - chevron) / 2, chevron, chevron);
+        DrawSvgIcon(hdc, iconRc, TbIcon::ChevronDown, labelCol, w->bgColor);
+    }
+
     if (w->font) {
         SelectObject(hdc, prevFont);
     }
@@ -224,6 +250,7 @@ static void PaintHDC(LabelWithCloseWnd* w, HDC hdc, const PAINTSTRUCT& ps) {
 LabelWithCloseWnd::~LabelWithCloseWnd() {
     delete actionsTooltip;
     DeleteObject(actionsTooltipFont);
+    str::Free(rightLabelText);
 }
 
 void LabelWithCloseWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
@@ -316,6 +343,8 @@ LRESULT LabelWithCloseWnd::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (idx < nRightButtons && rightBtns[idx].enabled && rightBtnPos[idx].Contains(cursorPos)) {
                 rightBtns[idx].onClick.Call();
             }
+        } else if (action == 5 && rightLabelPos.Contains(cursorPos) && rightLabelAction.IsValid()) {
+            rightLabelAction.Call();
         }
         return 0;
     }
@@ -334,6 +363,9 @@ LRESULT LabelWithCloseWnd::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 }
             }
+        }
+        if (pressedAction == 0 && rightLabelText && rightLabelPos.Contains(cursorPos) && rightLabelAction.IsValid()) {
+            pressedAction = 5;
         }
         if (pressedAction == 0) {
             if (firstActionPos.Contains(cursorPos)) {
@@ -513,6 +545,50 @@ void LabelWithCloseWnd::SetHeaderActionsVisible(bool visible) {
     Layout();
 }
 
+void LabelWithCloseWnd::SetRightLabel(const char* text, const Func0& onClick, const char* tooltip) {
+    if (str::IsEmptyOrWhiteSpace(text)) {
+        ClearRightLabel();
+        return;
+    }
+    // Callers often pass TempStr / DupTemp; own a durable copy.
+    str::ReplaceWithCopy(&rightLabelText, text);
+    rightLabelAction = onClick;
+    rightLabelTooltip = tooltip;
+    if (!actionsTooltip) {
+        Tooltip::CreateArgs args;
+        args.parent = hwnd;
+        LOGFONTW lf{};
+        GetObjectW(GetDefaultGuiFont(), sizeof(lf), &lf);
+        lf.lfUnderline = FALSE;
+        actionsTooltipFont = CreateFontIndirectW(&lf);
+        args.font = actionsTooltipFont;
+        args.isRtl = HwndIsRtl(hwnd);
+        actionsTooltip = new Tooltip();
+        actionsTooltip->Create(args);
+    }
+    const char* tip = rightLabelTooltip ? trans::GetTranslation(rightLabelTooltip) : "";
+    if (rightLabelTooltipId < 0) {
+        rightLabelTooltipId = actionsTooltip->Add(tip, rightLabelPos, false);
+    } else {
+        actionsTooltip->Update(rightLabelTooltipId, tip, rightLabelPos, false);
+    }
+    Layout();
+}
+
+void LabelWithCloseWnd::ClearRightLabel() {
+    if (!rightLabelText && !rightLabelAction.IsValid()) {
+        return;
+    }
+    str::FreePtr(&rightLabelText);
+    rightLabelAction = {};
+    rightLabelTooltip = nullptr;
+    rightLabelPos = {};
+    if (actionsTooltip && rightLabelTooltipId >= 0) {
+        actionsTooltip->Update(rightLabelTooltipId, "", Rect(), false);
+    }
+    Layout();
+}
+
 void LabelWithCloseWnd::SetLabel(const char* label) {
     HwndSetText(this->hwnd, label);
     this->Layout();
@@ -538,6 +614,7 @@ void LabelWithCloseWnd::Layout() {
     secondActionPos = {};
     thirdActionPos = {};
     locateActionPos = {};
+    rightLabelPos = {};
     int viewDx = DpiScale(hwnd, kViewBtnDx);
     int viewDy = DpiScale(hwnd, kViewBtnDy);
     int viewGap = DpiScale(hwnd, kViewBtnGapDx);
@@ -586,6 +663,36 @@ void LabelWithCloseWnd::Layout() {
     }
     for (int i = nViewButtons; i < 5; i++) {
         viewBtnPos[i] = {};
+    }
+    if (!isRtl && rightLabelText && rightLabelText[0]) {
+        int chevron = DpiScale(hwnd, 12);
+        int labelGap = DpiScale(hwnd, 2);
+        int textDx = HwndMeasureText(hwnd, rightLabelText, font).dx;
+        int maxText = DpiScale(hwnd, 160);
+        if (textDx > maxText) {
+            textDx = maxText;
+        }
+        int total = textDx + labelGap + chevron + DpiScale(hwnd, 4);
+        int leftLimit = padXScaled;
+        if (nViewButtons > 0) {
+            const Rect& last = viewBtnPos[nViewButtons - 1];
+            leftLimit = last.x + last.dx + viewGap;
+        }
+        int avail = anchorX - closeGapDx - leftLimit;
+        if (avail < DpiScale(hwnd, 28)) {
+            total = 0;
+        } else if (total > avail) {
+            total = avail;
+        }
+        if (total > 0) {
+            int labelY = 0;
+            int labelDy = std::max(rbDy, DpiScale(hwnd, kHeaderActionDy));
+            if (dy > labelDy) {
+                labelY = (dy - labelDy) / 2;
+            }
+            rightLabelPos = Rect(anchorX - closeGapDx - total, labelY, total, labelDy);
+            anchorX = rightLabelPos.x;
+        }
     }
     if (headerActionsVisible && firstAction.IsValid() && secondAction.IsValid()) {
         int actionDx = DpiScale(hwnd, kHeaderActionDx);
@@ -680,6 +787,15 @@ void LabelWithCloseWnd::Layout() {
             }
             actionsTooltip->Update(rightBtnTooltipId[i], tip, rc, false);
         }
+        if (rightLabelTooltipId >= 0) {
+            const char* tip = "";
+            Rect rc;
+            if (rightLabelText && rightLabelTooltip && rightLabelPos.dx > 0) {
+                tip = trans::GetTranslation(rightLabelTooltip);
+                rc = rightLabelPos;
+            }
+            actionsTooltip->Update(rightLabelTooltipId, tip, rc, false);
+        }
     }
     // logf("closeBtnPos: (%d,%d) size: (%d, %d)\n", x, y, btnDx, btnDy);
     HwndScheduleRepaint(hwnd);
@@ -757,6 +873,11 @@ int LabelWithCloseWnd::ButtonRowMinDx() const {
     bool headerActions = nRightButtons == 0 && headerActionsVisible && firstAction.IsValid() && secondAction.IsValid();
     if (nRightButtons > 0) {
         right += closeGap + nRightButtons * rbDx + (nRightButtons - 1) * rbGap;
+    }
+    if (rightLabelText && rightLabelText[0]) {
+        int chevron = DpiScale(hwnd, 12);
+        int textDx = std::min(HwndMeasureText(hwnd, rightLabelText, font).dx, DpiScale(hwnd, 160));
+        right += closeGap + textDx + DpiScale(hwnd, 6) + chevron;
     } else if (headerActions) {
         int actionDx = DpiScale(hwnd, kHeaderActionDx);
         int actionGap = DpiScale(hwnd, kHeaderActionGapDx);

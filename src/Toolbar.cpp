@@ -2978,7 +2978,8 @@ HBITMAP CreateSvgIconAlphaBitmap(int size, TbIcon icon, COLORREF color) {
 static HBITMAP RasterizeSvgIcon(TbIcon icon, int dx, int dy, COLORREF fgCol, COLORREF bgCol) {
     // Preserve the translucent edges of these open outlines. Color-keying a
     // flat raster leaves its white antialiasing fringe on the sidebar.
-    if (dx == dy && (icon == TbIcon::FavAdd || icon == TbIcon::InsertPage)) {
+    if (dx == dy && (icon == TbIcon::FavAdd || icon == TbIcon::InsertPage || icon == TbIcon::NewConversation ||
+                     icon == TbIcon::ChooseModel)) {
         return CreateSvgIconAlphaBitmap(dx, icon, fgCol);
     }
     fz_context* ctx = fz_new_context_windows();

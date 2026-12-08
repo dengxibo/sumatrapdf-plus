@@ -46,6 +46,7 @@
 #include "SelectionToolbar.h"
 #include "WindowTab.h"
 #include "SidebarThumbs.h"
+#include "wingui/LabelWithCloseWnd.h"
 #include "Notifications.h"
 #include "AiTocApi.h"
 #include "InlineTranslateLang.h"
@@ -1873,21 +1874,6 @@ static COLORREF AskComposerBorder(bool focused) {
     return AccentColor(bg, step);
 }
 
-static const char* AskCueText(InlineTranslatePopup* p) {
-    if (!p) {
-        return "";
-    }
-    return p->turns.Size() == 0 ? _TRA("Ask about this document...") : _TRA("Ask a follow-up...");
-}
-
-static void UpdateAskCue(InlineTranslatePopup* p) {
-    if (!p || !p->docked || !p->hwndInput) {
-        return;
-    }
-    // Multiline edits ignore EM_SETCUEBANNER. The input subclass paints this.
-    InvalidateRect(p->hwndInput, nullptr, FALSE);
-}
-
 // Docked AI page: header, conversation, sticky composer. No frame around the conversation.
 static void LayoutAskSidebar(InlineTranslatePopup* p) {
     HWND h = p->hwnd;
@@ -1901,19 +1887,17 @@ static void LayoutAskSidebar(InlineTranslatePopup* p) {
     bool aiOk = p->docked ? AiTocApiIsConfigured(p->chatCfg) : InlineTranslateAiApiIsConfigured();
     bool showChat = p->turns.Size() > 0 || p->asking;
 
-    int headerH = lineH + Px(h, 2);
-    p->headerRc = Rect(padX, padY, std::max(1, rc.dx - padX * 2), headerH);
-    // The sidebar shell already has the close. A second × next to the model name
-    // reads as another command (clear chat, dismiss the model, close the page).
+    // Shell header already names the page (robot tab + New chat / Model). No
+    // second "Ask AI" title inside the panel.
+    p->headerRc = Rect();
     p->closeRc = Rect();
     p->copyRc = Rect();
 
-    int y = padY + headerH + Px(h, 2);
+    int y = padY;
     // The user turn carries the request and quoted selection; no redundant
     // document/selection subtitle above the conversation.
     p->contextRc = Rect();
     p->origRc = Rect();
-    y += Px(h, 10);
 
     int lines = std::max(1, std::min(p->composerLines, 5));
     int rowPad = Px(h, 16);
@@ -1981,7 +1965,6 @@ static void LayoutAskSidebar(InlineTranslatePopup* p) {
         p->sendRc = Rect();
         p->hintRc = Rect(padX, composerTop, std::max(1, rc.dx - padX * 2), hintH);
     }
-    UpdateAskCue(p);
     InvalidateRect(h, nullptr, FALSE);
 }
 
@@ -2278,53 +2261,15 @@ static void PaintAskSidebar(InlineTranslatePopup* p, HDC hdcWnd) {
     FillRect(hdc, &full, bgBrush);
     SetBkMode(hdc, TRANSPARENT);
 
-    HFONT old = (HFONT)SelectObject(hdc, p->titleFont ? p->titleFont : p->font);
-    RECT titleRc{p->headerRc.x, p->headerRc.y, p->headerRc.x + p->headerRc.dx, p->headerRc.y + p->headerRc.dy};
-    SetTextColor(hdc, txt);
-    const char* title = _TRA("Ask AI");
-    DrawTextW(hdc, ToWStrTemp(title), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    RECT measured = titleRc;
-    DrawTextW(hdc, ToWStrTemp(title), -1, &measured, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(hdc, p->font);
-    TempStr model = HeaderSubtitleTemp(p);
-    if (str::IsEmptyOrWhiteSpace(model)) model = str::DupTemp(_TRA("AI settings..."));
+    HFONT old = (HFONT)SelectObject(hdc, p->font);
+    // New conversation and model picker live on the shell header (left of close).
     p->modelRc = Rect();
-    int actionDx = Px(h, 24);
-    p->newChatRc = Rect(measured.right + Px(h, 4), titleRc.top, actionDx, RectDy(titleRc));
-    // A simple plus, using the same linear stroke weight as the header icons.
-    RECT newRc = ToRECT(p->newChatRc);
-    if (p->hot == PopupHot::NewChat) {
-        ScopedGdiObj<HBRUSH> hover(CreateSolidBrush(ThemeInspectorHoverBackgroundColor()));
-        FillRect(hdc, &newRc, hover);
-    }
-    SetTextColor(hdc, p->hot == PopupHot::NewChat ? txt : muted);
-    DrawTextW(hdc, L"+", 1, &newRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    p->newChatRc = Rect();
     if (p->hwndTip) {
         TOOLINFOW ti{sizeof(ti)};
         ti.hwnd = h;
         ti.uId = 2;
         SendMessageW(p->hwndTip, TTM_DELTOOLW, 0, (LPARAM)&ti);
-        ti.uFlags = TTF_SUBCLASS | TTF_TRANSPARENT;
-        ti.rect = newRc;
-        lstrcpynW(p->newChatTip, ToWStrTemp(_TRA("New conversation")), dimof(p->newChatTip));
-        ti.lpszText = p->newChatTip;
-        SendMessageW(p->hwndTip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
-    }
-    if (!str::IsEmptyOrWhiteSpace(model)) {
-        RECT modelRc = titleRc;
-        modelRc.left = p->newChatRc.Right() + Px(h, 4);
-        if (modelRc.left < modelRc.right) {
-            int modelWidth = HwndMeasureText(h, model, p->font).dx + Px(h, 22);
-            modelRc.left = std::max(modelRc.left, modelRc.right - modelWidth);
-            p->modelRc = Rect(modelRc.left, modelRc.top, RectDx(modelRc), RectDy(modelRc));
-            modelRc.right -= Px(h, 18);
-            SetTextColor(hdc, p->hot == PopupHot::Model ? txt : muted);
-            DrawTextW(hdc, ToWStrTemp(model), -1, &modelRc,
-                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            RECT arrow = ToRECT(p->modelRc);
-            arrow.left = arrow.right - Px(h, 16);
-            DrawTextW(hdc, L"⌄", -1, &arrow, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        }
     }
 
     if (p->turns.Size() == 0 && !p->asking && !p->chatRc.IsEmpty()) {
@@ -3084,27 +3029,6 @@ static LRESULT CALLBACK InputSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 return 0;
             }
             break;
-        case WM_PAINT:
-            if (p && p->docked && GetWindowTextLengthW(hwnd) == 0) {
-                LRESULT painted = DefSubclassProc(hwnd, msg, wp, lp);
-                HDC hdc = GetDC(hwnd);
-                if (hdc) {
-                    RECT fr{};
-                    SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&fr);
-                    SetBkMode(hdc, TRANSPARENT);
-                    SetTextColor(hdc, FloatingPopupMutedTextColor());
-                    HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
-                    HFONT old = font ? (HFONT)SelectObject(hdc, font) : nullptr;
-                    DrawTextW(hdc, ToWStrTemp(AskCueText(p)), -1, &fr,
-                              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-                    if (old) {
-                        SelectObject(hdc, old);
-                    }
-                    ReleaseDC(hwnd, hdc);
-                }
-                return painted;
-            }
-            break;
         case WM_SETFOCUS:
         case WM_KILLFOCUS:
             InvalidateRect(GetParent(hwnd), nullptr, FALSE);
@@ -3616,8 +3540,9 @@ static InlineTranslatePopup* CreatePopup(MainWindow* win, bool docked) {
     SendMessageW(p->hwndTrans, WM_SETFONT, (WPARAM)reading, FALSE);
     SendMessageW(p->hwndChat, WM_SETFONT, (WPARAM)reading, FALSE);
     SendMessageW(p->hwndInput, WM_SETFONT, (WPARAM)p->font, FALSE);
-    const char* cue = docked ? _TRA("Ask a follow-up...") : _TRA("Ask about the selected text…");
-    SendMessageW(p->hwndInput, EM_SETCUEBANNER, TRUE, (LPARAM)ToWStrTemp(cue));
+    if (!docked) {
+        SendMessageW(p->hwndInput, EM_SETCUEBANNER, TRUE, (LPARAM)ToWStrTemp(_TRA("Ask about the selected text…")));
+    }
     SendMessageW(p->hwndInput, EM_SETLIMITTEXT, 2000, 0);
     SetWindowSubclass(p->hwndInput, InputSubclassProc, kInputSubclassId, (DWORD_PTR)p);
     if (docked) {
@@ -4135,6 +4060,9 @@ void RefreshAskAiSettings() {
         RefreshChatCfg(gAsk->chatCfg, &gAsk->chatProfileName, gAsk->chatUsesDefault);
         LayoutPopup(gAsk);
         InvalidateRect(gAsk->hwnd, nullptr, FALSE);
+        if (gAsk->win && IsMainWindowValid(gAsk->win)) {
+            UpdateSidebarViewButtons(gAsk->win);
+        }
     }
     for (MainWindow* win : gWindows)
         for (WindowTab* tab : win->Tabs()) {
@@ -4142,11 +4070,6 @@ void RefreshAskAiSettings() {
             if (state && (!gAsk || gAsk->boundTab != tab))
                 RefreshChatCfg(state->chatCfg, &state->chatProfileName, state->chatUsesDefault);
         }
-}
-
-static void OpenAskSettings() {
-    MainWindow* win = gAsk ? gAsk->win : nullptr;
-    if (win && IsMainWindowValid(win)) ShowOptionsDialogAtPage(win, kSettingsPageAi);
 }
 
 static void AskModelsReady(AskModelsRequest* request) {
@@ -4162,6 +4085,7 @@ static void AskModelsReady(AskModelsRequest* request) {
         MessageBoxWarning(p->hwnd, request->error, _TRA("Ask AI"));
         return;
     }
+    // Searchable model list dialog — not the full Options → AI page.
     char* chosen = PickAiModel(p->hwnd, request->models, p->chatCfg.model);
     if (gAsk == p && p->generation == request->generation && chosen) {
         free((void*)p->chatCfg.model);
@@ -4177,45 +4101,56 @@ static void AskModelsWorker(AskModelsRequest* request) {
     uitask::Post(MkFunc0(AskModelsReady, request), "AskModelsReady");
 }
 static void ShowAskModels(InlineTranslatePopup* p) {
-    if (!p->docked) return;
+    if (!p || !p->docked) {
+        return;
+    }
     EnsureChatCfg(p);
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(
-        menu, MF_STRING | MF_CHECKED | MF_DISABLED, 1,
-        ToWStrTemp(str::IsEmptyOrWhiteSpace(p->chatCfg.model) ? _TRA("No model configured") : p->chatCfg.model));
     bool canChoose = !p->asking && !gAskModelsLoading && HasPermission(Perm::InternetAccess) &&
                      !str::IsEmptyOrWhiteSpace(p->chatCfg.baseUrl) && !str::IsEmptyOrWhiteSpace(p->chatCfg.key);
-    AppendMenuW(menu, MF_STRING | (canChoose ? 0 : MF_GRAYED), 2, ToWStrTemp(_TRA("Choose a model")));
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 3, ToWStrTemp(_TRA("AI settings...")));
-    POINT origin{p->modelRc.Right(), p->modelRc.Bottom()};
-    ClientToScreen(p->hwnd, &origin);
-    int generation = p->generation;
-    MarkMenuOwnerDraw(menu);
-    UINT choice =
-        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN, origin.x, origin.y, 0, p->hwnd, nullptr);
-    FreeMenuOwnerDrawInfoData(menu);
-    DestroyMenu(menu);
-    if (gAsk == p && p->generation == generation) {
-        if (choice == 3)
-            uitask::Post(MkFunc0Void(OpenAskSettings), "AskAiSettings");
-        else if (choice == 2 && canChoose) {
-            auto* request = new AskModelsRequest();
-            request->cfg = CopyAiCfg(p->chatCfg);
-            request->hwnd = p->hwnd;
-            request->generation = generation;
-            gAskModelsLoading = true;
-            RunAsync(MkFunc0(AskModelsWorker, request), "AskModels");
+    if (!canChoose) {
+        if (p->asking || gAskModelsLoading) {
+            return;
         }
+        MessageBoxWarning(p->hwnd,
+                          _TRA("Configure the AI table of contents API (base URL, key and model) on the OCR and AI "
+                               "settings page first."),
+                          _TRA("Ask AI"));
+        return;
     }
+    auto* request = new AskModelsRequest();
+    request->cfg = CopyAiCfg(p->chatCfg);
+    request->hwnd = p->hwnd;
+    request->generation = p->generation;
+    gAskModelsLoading = true;
+    RunAsync(MkFunc0(AskModelsWorker, request), "AskModels");
+}
+
+static void NewAskConversation(InlineTranslatePopup* p);
+
+void AskAiSidebarNewConversation(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    EnsureAskAiSidebar(win);
+    if (!gAsk || gAsk->win != win || !gAsk->docked) {
+        return;
+    }
+    NewAskConversation(gAsk);
+}
+
+void AskAiSidebarChooseModel(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    EnsureAskAiSidebar(win);
+    if (!gAsk || gAsk->win != win || !gAsk->docked) {
+        return;
+    }
+    ShowAskModels(gAsk);
 }
 
 static void NewAskConversation(InlineTranslatePopup* p) {
     if (!p || !p->docked) return;
-    if (!p->turns.IsEmpty() &&
-        AppMessageBoxW(p->hwnd, ToWStrTemp(_TRA("Clear this conversation and start again?")),
-                       ToWStrTemp(_TRA("New conversation")), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
-        return;
     if (p->cancel) {
         p->cancel->Cancel();
         p->cancel->Release();

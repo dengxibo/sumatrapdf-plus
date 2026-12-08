@@ -1308,6 +1308,13 @@ static void DeleteAnnotationListItem(EditAnnotationsWindow* ew, int idx) {
 }
 
 static void DeleteSelectedAnnotation(EditAnnotationsWindow* ew) {
+    if (!ew || !ew->listBox) {
+        return;
+    }
+    if (ew->listBox->SelectionCount() > 1) {
+        DeleteAnnotationRows(ew, ew->listBox->SelectedRows());
+        return;
+    }
     int idx = ew->listBox->GetCurrentSelection();
     if (idx < 0) {
         ew->tab->selectedAnnotation = nullptr;
@@ -3376,6 +3383,63 @@ void RefilterAnnotationsSidebar(WindowTab* tab) {
     if (tab && tab->editAnnotsWindow) {
         RebuildAnnotationsListBox(tab->editAnnotsWindow);
     }
+}
+
+static bool GoToAdjacentPdfAnnotation(WindowTab* tab, int delta) {
+    if (!tab || delta == 0) {
+        return false;
+    }
+    EditAnnotationsWindow* ew = tab->editAnnotsWindow;
+    if (!ew || !ew->listBox) {
+        ShowEditAnnotationsWindow(tab, nullptr, EditAnnotFocus::List, true);
+        ew = tab->editAnnotsWindow;
+    }
+    if (!ew || !ew->listBox) {
+        return false;
+    }
+    int count = ew->listBox->GetCount();
+    if (count <= 0) {
+        return false;
+    }
+    int cur = ew->listBox->GetCurrentSelection();
+    int next = cur < 0 ? (delta > 0 ? 0 : count - 1) : cur + delta;
+    if (next < 0 || next >= count) {
+        return false;
+    }
+    // Extended-sel lists: clear others, then select the neighbor.
+    SendMessageW(ew->listBox->hwnd, LB_SETSEL, FALSE, -1);
+    SendMessageW(ew->listBox->hwnd, LB_SETSEL, TRUE, next);
+    SendMessageW(ew->listBox->hwnd, LB_SETTOPINDEX, next, 0);
+    ew->ListBoxSelectionChanged();
+    FocusEditAnnotationsList(tab);
+    return true;
+}
+
+bool GoToAdjacentAnnotation(WindowTab* tab, int delta) {
+    if (!tab || !tab->win || delta == 0) {
+        return false;
+    }
+    MainWindow* win = tab->win;
+    ShowSidebarPage(win, SidebarView::Annotations);
+    if (EbookAnnotationsSupported(tab)) {
+        return GoToAdjacentEbookAnnotation(tab, delta);
+    }
+    return GoToAdjacentPdfAnnotation(tab, delta);
+}
+
+bool DeleteSelectedSidebarAnnotations(WindowTab* tab) {
+    if (!tab) {
+        return false;
+    }
+    if (EbookAnnotationsSupported(tab)) {
+        return DeleteSelectedEbookAnnotations(tab);
+    }
+    EditAnnotationsWindow* ew = tab->editAnnotsWindow;
+    if (!ew || !ew->listBox || ew->listBox->SelectionCount() <= 0) {
+        return false;
+    }
+    DeleteSelectedAnnotation(ew);
+    return true;
 }
 
 void FocusEditAnnotationsList(WindowTab* tab) {

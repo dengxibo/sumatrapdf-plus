@@ -315,6 +315,8 @@ export const commands = [
     "CmdDisplayFilterLight", "Enhance Display: Light",
     "CmdDisplayFilterStandard", "Enhance Display: Standard",
     "CmdDisplayFilterStrong", "Enhance Display: Strong",
+    "CmdGoToPrevAnnotation", "Previous Annotation",
+    "CmdGoToNextAnnotation", "Next Annotation",
     "CmdNone", "Do nothing",
 ];
 

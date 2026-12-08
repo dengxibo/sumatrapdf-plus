@@ -1608,6 +1608,33 @@ static void OnFavRemoveCurrent(MainWindow* win) {
     DelFavorite(win->ctrl->GetFilePath(), win->currPageNo);
 }
 
+static void OnAnnotPrev(MainWindow* win) {
+    if (win && win->hwndFrame) {
+        HwndSendCommand(win->hwndFrame, CmdGoToPrevAnnotation);
+    }
+}
+
+static void OnAnnotNext(MainWindow* win) {
+    if (win && win->hwndFrame) {
+        HwndSendCommand(win->hwndFrame, CmdGoToNextAnnotation);
+    }
+}
+
+static void OnAnnotDelete(MainWindow* win) {
+    WindowTab* tab = win ? win->CurrentTab() : nullptr;
+    if (tab) {
+        DeleteSelectedSidebarAnnotations(tab);
+    }
+}
+
+static void OnAskAiNewConversation(MainWindow* win) {
+    AskAiSidebarNewConversation(win);
+}
+
+static void OnAskAiChooseModel(MainWindow* win) {
+    AskAiSidebarChooseModel(win);
+}
+
 static void OnSidebarAnnotations(MainWindow* win) {
     WindowTab* tab = win ? win->CurrentTab() : nullptr;
     if (!tab) {
@@ -1659,6 +1686,7 @@ void UpdateSidebarViewButtons(MainWindow* win) {
     win->tocLabelWithClose->SetViewButtons(btns, nBtns);
     win->tocLabelWithClose->SetHeaderActionsVisible(shown && cur == SidebarView::Bookmarks);
     if (shown && cur == SidebarView::Thumbnails) {
+        win->tocLabelWithClose->ClearRightLabel();
         auto* tab = win->CurrentTab();
         EngineBase* engine = tab ? tab->GetEngine() : nullptr;
         bool editable = EngineMupdfCanEditPdfToc(engine);
@@ -1682,6 +1710,7 @@ void UpdateSidebarViewButtons(MainWindow* win) {
         right[3].onClick = MkFunc0(OnThumbDelete, win);
         win->tocLabelWithClose->SetRightButtons(right, 4);
     } else if (shown && cur == SidebarView::Favorites) {
+        win->tocLabelWithClose->ClearRightLabel();
         LabelViewButton right[2];
         right[0].icon = TbIcon::FavAdd;
         right[0].tooltip = _TRN("Add current page to favorites");
@@ -1694,7 +1723,36 @@ void UpdateSidebarViewButtons(MainWindow* win) {
         right[1].chromeWell = false;
         right[1].onClick = MkFunc0(OnFavRemoveCurrent, win);
         win->tocLabelWithClose->SetRightButtons(right, 2);
+    } else if (shown && cur == SidebarView::Annotations) {
+        win->tocLabelWithClose->ClearRightLabel();
+        LabelViewButton right[3];
+        right[0].icon = TbIcon::ChevronUp;
+        right[0].tooltip = _TRN("Previous Annotation");
+        right[0].enabled = win->IsDocLoaded();
+        right[0].onClick = MkFunc0(OnAnnotPrev, win);
+        right[1].icon = TbIcon::ChevronDown;
+        right[1].tooltip = _TRN("Next Annotation");
+        right[1].enabled = win->IsDocLoaded();
+        right[1].onClick = MkFunc0(OnAnnotNext, win);
+        right[2].icon = TbIcon::Trash;
+        right[2].tooltip = _TRN("Delete Annotation");
+        right[2].enabled = win->IsDocLoaded();
+        right[2].onClick = MkFunc0(OnAnnotDelete, win);
+        win->tocLabelWithClose->SetRightButtons(right, 3);
+    } else if (shown && cur == SidebarView::Ai) {
+        win->tocLabelWithClose->ClearRightLabel();
+        LabelViewButton right[2];
+        right[0].icon = TbIcon::NewConversation;
+        right[0].tooltip = _TRN("New Chat");
+        right[0].enabled = true;
+        right[0].onClick = MkFunc0(OnAskAiNewConversation, win);
+        right[1].icon = TbIcon::ChooseModel;
+        right[1].tooltip = _TRN("Select AI Model");
+        right[1].enabled = true;
+        right[1].onClick = MkFunc0(OnAskAiChooseModel, win);
+        win->tocLabelWithClose->SetRightButtons(right, 2);
     } else {
+        win->tocLabelWithClose->ClearRightLabel();
         win->tocLabelWithClose->SetRightButtons(nullptr, 0);
     }
     // Switching into thumbnails (or a DPI change) can leave the column narrower

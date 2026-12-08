@@ -200,6 +200,8 @@ CmdCreateAnnotText,,Create Text Annotation,
 CmdCreateAnnotUnderline,"u, U",Create Underline Annotation,
 CmdDeleteAnnotation,Delete,Delete Annotation,
 CmdEditAnnotations,,Edit Annotations,
+CmdGoToPrevAnnotation,Shift + Ctrl + Up,Previous Annotation,ver 3.7+
+CmdGoToNextAnnotation,Shift + Ctrl + Down,Next Annotation,ver 3.7+
 CmdSaveAnnotations,Shift + Ctrl + S,Save changes to existing PDF,
 CmdSaveAnnotationsNewFile,,Save changes to a new PDF,ver 3.6+
 CmdPdfTocAddAfter,,PDF TOC: Add Item After,"PDF only, ver 3.7+"

@@ -320,7 +320,9 @@ enum {
     CmdDisplayFilterLight = 509,
     CmdDisplayFilterStandard = 510,
     CmdDisplayFilterStrong = 511,
-    CmdNone = 512,
+    CmdGoToPrevAnnotation = 512,
+    CmdGoToNextAnnotation = 513,
+    CmdNone = 514,
 
     /* range for file history */
     CmdFileHistoryFirst,

@@ -12190,22 +12190,14 @@ void SetSidebarColumnDx(MainWindow* win, int dx) {
     RelayoutFrame(win, false, dx);
 }
 
-// Bookmarks and AI keep separate widths. The AI width stays in this session.
+// Bookmarks and AI can remember different widths after the user drags the
+// splitter. Switching into AI must not invent a wider default — keep the
+// current column until AI has been sized in this session.
 static void SyncSidebarColumnWidth(MainWindow* win) {
     if (!win || !win->hwndTocBox || !win->hwndFrame || !win->tocVisible) {
         return;
     }
     bool ai = CurrentSidebarView(win) == SidebarView::Ai;
-    if (ai && win->sidebarWidthIsAi) {
-        int curNow = ClientRect(win->hwndTocBox).dx;
-        int minAi = DpiScale(win->hwndFrame, 280);
-        int maxDx = std::max(kSidebarMinDx, ClientRect(win->hwndFrame).dx / 2);
-        if (curNow > 0 && curNow < minAi && maxDx >= minAi) {
-            int want = win->aiSidebarDx >= minAi ? win->aiSidebarDx : DpiScale(win->hwndFrame, 400);
-            SetSidebarColumnDx(win, want);
-        }
-        return;
-    }
     if (ai == win->sidebarWidthIsAi) {
         return;
     }
@@ -12219,11 +12211,7 @@ static void SyncSidebarColumnWidth(MainWindow* win) {
     win->sidebarWidthIsAi = ai;
     int want = 0;
     if (ai) {
-        want = win->aiSidebarDx > 0 ? win->aiSidebarDx : DpiScale(win->hwndFrame, 400);
-        int minAi = DpiScale(win->hwndFrame, 280);
-        if (want < minAi) {
-            want = minAi;
-        }
+        want = win->aiSidebarDx > 0 ? win->aiSidebarDx : cur;
     } else {
         want = win->plainSidebarDx > 0 ? win->plainSidebarDx : gGlobalPrefs->sidebarDx;
     }
@@ -15217,6 +15205,17 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             ShowEditAnnotationsWindow(tab, annot);
             return 0;
         }
+
+        case CmdGoToPrevAnnotation:
+            if (tab) {
+                GoToAdjacentAnnotation(tab, -1);
+            }
+            return 0;
+        case CmdGoToNextAnnotation:
+            if (tab) {
+                GoToAdjacentAnnotation(tab, 1);
+            }
+            return 0;
 
         case CmdDeleteAnnotation: {
             if (!tab) return 0;

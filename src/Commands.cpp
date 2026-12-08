@@ -325,6 +325,8 @@ static SeqStrings gCommandNames =
     "CmdDisplayFilterLight\0"
     "CmdDisplayFilterStandard\0"
     "CmdDisplayFilterStrong\0"
+    "CmdGoToPrevAnnotation\0"
+    "CmdGoToNextAnnotation\0"
     "CmdNone\0"
     "\0";
 
@@ -640,6 +642,8 @@ static i32 gCommandIds[] = {
     CmdDisplayFilterLight,
     CmdDisplayFilterStandard,
     CmdDisplayFilterStrong,
+    CmdGoToPrevAnnotation,
+    CmdGoToNextAnnotation,
     CmdNone,
 };
 
@@ -955,6 +959,8 @@ SeqStrings gCommandDescriptions =
     "Enhance Display: Light\0"
     "Enhance Display: Standard\0"
     "Enhance Display: Strong\0"
+    "Previous Annotation\0"
+    "Next Annotation\0"
     "Do nothing\0"
     "\0";
 // clang-format on

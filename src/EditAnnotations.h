@@ -29,6 +29,10 @@ void SetSelectedAnnotation(WindowTab*, Annotation*, bool isNew = false, EditAnno
 void UpdateAnnotationsList(EditAnnotationsWindow*);
 void RefilterAnnotationsSidebar(WindowTab* tab);
 void FocusEditAnnotationsList(WindowTab* tab);
+// delta +1 = next, -1 = previous. Uses the filtered sidebar list order.
+bool GoToAdjacentAnnotation(WindowTab* tab, int delta);
+// Deletes the current sidebar selection (one or many). PDF and ebook.
+bool DeleteSelectedSidebarAnnotations(WindowTab* tab);
 bool SelectAllInAnnotationList(HWND hwnd);
 void RefreshPdfCoverAnnotationsList(WindowTab* tab);
 void NotifyAnnotationsChanged(EditAnnotationsWindow*);

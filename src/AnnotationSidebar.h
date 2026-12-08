@@ -379,42 +379,15 @@ struct AnnotSidebarList : ListBox {
     }
 
     Func1<int> onDelete;
-    int pressedAction = -1;
-    int hotAction = -1;
-    Tooltip deleteTooltip;
     bool paintingBuffered = false;
 
     void SyncScrollbar() { UpdateScrollbar(); }
-
-    void InvalidateAction(int idx) {
-        if (idx < 0) return;
-        RECT row{};
-        if (SendMessageW(hwnd, LB_GETITEMRECT, idx, (LPARAM)&row) == LB_ERR) return;
-        RECT action = ActionRect(hwnd, row);
-        InvalidateRect(hwnd, &action, FALSE);
-    }
 
     LRESULT OnMessageReflect(UINT msg, WPARAM wp, LPARAM lp) override {
         if (msg != WM_DRAWITEM || paintingBuffered) return ListBox::OnMessageReflect(msg, wp, lp);
         auto item = (DRAWITEMSTRUCT*)lp;
         InvalidateRect(hwnd, &item->rcItem, FALSE);
         return TRUE;
-    }
-
-    static RECT ActionRect(HWND hwnd, RECT row) {
-        row.right = std::max(row.left, row.right - DpiScale(hwnd, 16));
-        row.left = std::max(row.left, row.right - DpiScale(hwnd, 26));
-        return row;
-    }
-
-    int ActionAt(LPARAM lp) {
-        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        LRESULT hit = SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, lp);
-        if (HIWORD(hit) || LOWORD(hit) >= GetCount()) return -1;
-        RECT row{};
-        if (SendMessageW(hwnd, LB_GETITEMRECT, LOWORD(hit), (LPARAM)&row) == LB_ERR) return -1;
-        row = ActionRect(hwnd, row);
-        return PtInRect(&row, pt) ? LOWORD(hit) : -1;
     }
 
     void DeleteItem(int idx) {
@@ -470,44 +443,6 @@ struct AnnotSidebarList : ListBox {
                 if (memory) DeleteDC(memory);
             }
         }
-        if (msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE) {
-            int action = msg == WM_MOUSEMOVE ? ActionAt(lp) : -1;
-            if (action != hotAction) {
-                int previous = hotAction;
-                hotAction = action;
-                InvalidateAction(previous);
-                InvalidateAction(action);
-                if (!deleteTooltip.hwnd) {
-                    Tooltip::CreateArgs args;
-                    args.parent = hwnd;
-                    deleteTooltip.Create(args);
-                }
-                deleteTooltip.Delete();
-                if (action >= 0) {
-                    RECT row{};
-                    SendMessageW(hwnd, LB_GETITEMRECT, action, (LPARAM)&row);
-                    row = ActionRect(hwnd, row);
-                    deleteTooltip.SetSingle(_TRA("Delete Annotation"),
-                                            Rect(row.left, row.top, row.right - row.left, row.bottom - row.top), false);
-                }
-            }
-        }
-        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
-            int action = ActionAt(lp);
-            if (action >= 0) {
-                pressedAction = action;
-                SetCapture(hwnd);
-                return 0;
-            }
-        }
-        if (msg == WM_LBUTTONUP && pressedAction >= 0) {
-            int action = pressedAction;
-            pressedAction = -1;
-            ReleaseCapture();
-            if (ActionAt(lp) == action) DeleteItem(action);
-            return 0;
-        }
-        if (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) pressedAction = -1;
         if (msg == WM_KEYDOWN && wp == VK_DELETE) {
             if (SelectionCount() > 0) DeleteItem(GetCurrentSelection());
             return 0;
@@ -1403,7 +1338,6 @@ inline void DrawAnnotationSidebarRow(HWND sidebar, HWND list, ListBox::DrawItemE
                                      COLORREF c, const char* location, const char* typeName, const char* excerpt,
                                      int locationWidth) {
     RECT rc = ev->itemRect;
-    RECT action = AnnotSidebarList::ActionRect(list, rc);
     COLORREF bg = ThemeUsesDarkChrome() ? ThemeWindowBackgroundColor() : ThemeWindowControlBackgroundColor();
     COLORREF text = ThemeWindowTextColor();
     if (selected) {
@@ -1462,7 +1396,7 @@ inline void DrawAnnotationSidebarRow(HWND sidebar, HWND list, ListBox::DrawItemE
 
     RECT typeRc = rc;
     typeRc.left = pageRc.right + DpiScale(sidebar, 8);
-    typeRc.right = action.left - DpiScale(sidebar, 4);
+    typeRc.right = rc.right - DpiScale(sidebar, 8);
     RECT excerptRc = typeRc;
     typeRc.right = std::min(typeRc.right, typeRc.left + HwndMeasureText(list, typeName, font).dx);
     excerptRc.left = typeRc.right + DpiScale(sidebar, 6);
@@ -1480,43 +1414,6 @@ inline void DrawAnnotationSidebarRow(HWND sidebar, HWND list, ListBox::DrawItemE
         focus.top = focus.bottom - 1;
         ScopedGdiObj<HBRUSH> cue(CreateSolidBrush(ThemeInspectorSeparatorColor()));
         FillRect(ev->hdc, &focus, cue);
-    }
-    {
-        POINT cursor{};
-        GetCursorPos(&cursor);
-        ScreenToClient(list, &cursor);
-        bool hot = PtInRect(&action, cursor) != FALSE;
-        COLORREF icon = hot ? ThemeWindowLinkColor() : ThemeInspectorSecondaryTextColor();
-        int size = DpiScale(list, 16);
-        Rect dest(action.left + (action.right - action.left - size) / 2,
-                  action.top + (action.bottom - action.top - size) / 2, size, size);
-        // Same outline as the sidebar trash SVG, without a raster background
-        // that can differ from the selected/hovered row in Warm and Dracula.
-        u8 red, green, blue;
-        UnpackColor(icon, red, green, blue);
-        Gdiplus::Graphics graphics(ev->hdc);
-        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        graphics.TranslateTransform((float)dest.x, (float)dest.y);
-        graphics.ScaleTransform((float)dest.dx / 24.f, (float)dest.dy / 24.f);
-        Gdiplus::Pen pen(Gdiplus::Color(255, red, green, blue), 1.f);
-        pen.SetStartCap(Gdiplus::LineCapRound);
-        pen.SetEndCap(Gdiplus::LineCapRound);
-        pen.SetLineJoin(Gdiplus::LineJoinRound);
-        Gdiplus::GraphicsPath path;
-        path.AddLine(4.f, 7.f, 20.f, 7.f);
-        path.StartFigure();
-        path.AddLine(9.f, 7.f, 9.f, 4.f);
-        path.AddLine(9.f, 4.f, 15.f, 4.f);
-        path.AddLine(15.f, 4.f, 15.f, 7.f);
-        path.StartFigure();
-        path.AddLine(6.f, 7.f, 7.f, 20.f);
-        path.AddLine(7.f, 20.f, 17.f, 20.f);
-        path.AddLine(17.f, 20.f, 18.f, 7.f);
-        path.StartFigure();
-        path.AddLine(10.f, 10.f, 10.f, 17.f);
-        path.StartFigure();
-        path.AddLine(14.f, 10.f, 14.f, 17.f);
-        graphics.DrawPath(&pen, &path);
     }
     if (oldFont) {
         SelectObject(ev->hdc, oldFont);

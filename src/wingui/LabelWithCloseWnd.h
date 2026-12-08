@@ -46,6 +46,9 @@ struct LabelWithCloseWnd : Wnd {
     void UpdateHeaderActionTooltips();
     void SetViewButtons(const LabelViewButton* buttons, int count);
     void SetRightButtons(const LabelViewButton* buttons, int count);
+    // Text + chevron to the left of the close mark (Ask AI model picker).
+    void SetRightLabel(const char* text, const Func0& onClick, const char* tooltip);
+    void ClearRightLabel();
     void SetHeaderActionsVisible(bool visible);
     void Layout();
     // Client width that fits the view icons and the buttons on the right
@@ -74,6 +77,11 @@ struct LabelWithCloseWnd : Wnd {
     LabelViewButton rightBtns[kMaxRightHeaderButtons]{};
     int nRightButtons = 0;
     int rightBtnTooltipId[kMaxRightHeaderButtons]{-1, -1, -1, -1};
+    Rect rightLabelPos{};
+    char* rightLabelText = nullptr;
+    Func0 rightLabelAction;
+    const char* rightLabelTooltip = nullptr; // _TRN key
+    int rightLabelTooltipId = -1;
     bool headerActionsVisible = true;
 
     // in points
