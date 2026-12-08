@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.138
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.138/SumatraPDF-Plus.exe
-Notes: Includes the withdrawn 3.7.137 fixes, plus annotation prev/next/delete in the sidebar header, no auto-widen when opening Ask AI, and New Chat / Select AI Model buttons without a title or input placeholder.
-NotesZh: 含已撤回的 3.7.137。标注侧栏可上一条、下一条、删除；切到 Ask AI 不再自动加宽；关闭按钮左侧是新建对话和选择 AI 模型，不再显示标题和输入框提示。
+Latest: 3.7.139
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.139/SumatraPDF-Plus.exe
+Notes: Home page click selects and double-click or Enter opens. Document menu is grouped, with reading first. Dialogs use Windows button order and standard icons. MOBI paragraph layout applies to line-break books. Ask AI field is shorter and quieter.
+NotesZh: 主页单击选中、双击或 Enter 打开。文档右键菜单分组，朗读放在第一条。对话框按 Windows 按钮顺序，并带上对应图标。MOBI 段落版式作用到换行分段的书。Ask AI 输入框更矮、更安静。
