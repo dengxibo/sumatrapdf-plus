@@ -973,6 +973,11 @@ char* HwndPasswordUI::GetPassword(const char* path, u8* fileDigest, u8 decryptio
 // update global windowState for next default launch when either
 // no pdf is opened or a document without window dimension information
 void RememberDefaultWindowPosition(MainWindow* win) {
+    // Closing from fullscreen already stored that state. Teardown must not
+    // replace it when the frame leaves fullscreen or becomes hidden.
+    if (win->preserveSavedWindowState) {
+        return;
+    }
     // ignore spurious WM_SIZE and WM_MOVE messages happening during initialization
     if (!IsWindowVisible(win->hwndFrame)) {
         return;
@@ -1009,6 +1014,15 @@ void RememberDefaultWindowPosition(MainWindow* win) {
             gGlobalPrefs->windowPos = ToRect(wp.rcNormalPosition);
         }
     }
+}
+
+static void PersistWindowState(MainWindow* win) {
+    if (!win || win->preserveSavedWindowState) {
+        return;
+    }
+    // Memory only. Writing the settings file here would run during startup
+    // restore, before documents are back, and wipe the saved session.
+    RememberDefaultWindowPosition(win);
 }
 
 static void UpdateDisplayStateWindowRect(MainWindow* win, FileState* fs, bool updateGlobal = true) {
@@ -7897,6 +7911,16 @@ void CloseWindow(MainWindow* win, bool quitIfLast, bool forceClose) {
     }
     logf("CloseWindow: win: 0x%p, hwndFrame: 0x%x, quitIfLast: %d, forceClose: %d\n", win, win->hwndFrame,
          (int)quitIfLast, (int)forceClose);
+    // Save before the frame is hidden or presentation exit changes its size.
+    // A fullscreen close must stay fullscreen across that teardown.
+    if (!win->preserveSavedWindowState) {
+        bool closingFullscreen = win->isFullScreen && win->presentation == PM_DISABLED;
+        RememberDefaultWindowPosition(win);
+        if (closingFullscreen) {
+            gGlobalPrefs->windowState = WIN_STATE_FULLSCREEN;
+            win->preserveSavedWindowState = true;
+        }
+    }
     win->isBeingClosed = true;
     bool closingAll = quitIfLast && gWindows.size() == 1;
     if (closingAll) {
@@ -11445,8 +11469,8 @@ static void SettleFullscreenOverTaskbar(HWND hwnd) {
     if (!hwnd || !IsWindowVisible(hwnd)) {
         return;
     }
-    // Drop topmost first. Releasing it after the mark puts the taskbar back on top
-    // when Explorer has not accepted the fullscreen mark yet.
+    // Drop topmost before the shell mark. Releasing it after the mark puts
+    // the taskbar back on top.
     CoverTopmostThenRelease(hwnd);
     MarkShellFullscreenWindow(hwnd, true);
     SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -11471,6 +11495,9 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
     }
 
     ReportIf(presentation ? win->isFullScreen : win->presentation);
+    // Captured before SW_SHOWNORMAL drops WS_MAXIMIZE. Exit fullscreen uses it
+    // to return to a maximized window instead of the monitor-sized rect.
+    win->fullscreenRestoreMaximized = IsZoomed(win->hwndFrame) && !IsIconic(win->hwndFrame);
     if (presentation) {
         ReportIf(!win->ctrl);
         if (!win->IsDocLoaded()) {
@@ -11549,8 +11576,7 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
 
     SetWindowLong(win->hwndFrame, GWL_STYLE, ws);
     // Cover leftover topmost tray widgets (Win11 volume HUD, Qt notify
-    // windows) while sizing. Do not keep WS_EX_TOPMOST: that blocks Alt+Tab
-    // and unowned popups (Ctrl+Tab document switcher).
+    // windows) while sizing. Do not keep WS_EX_TOPMOST: that blocks Alt+Tab.
     uint flags = SWP_FRAMECHANGED | SWP_NOACTIVATE;
     SetWindowPos(win->hwndFrame, HWND_TOPMOST, rect.x, rect.y, rect.dx, rect.dy, flags);
 
@@ -11563,6 +11589,9 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
     // restore gGlobalPrefs->showFavorites changed by SetSidebarVisibility()
     gGlobalPrefs->showFavorites = showFavoritesTmp;
     EndFrameRedrawSuppression(win);
+    // Hide the old toolbar icon before the bar is measured, so the search
+    // field and the new window buttons share one layout.
+    UpdateFullscreenToolbarButton(win);
     // ensure layout is correct after fullscreen transition
     RelayoutFrame(win);
     // show menu bar rebar after layout positions it correctly
@@ -11579,14 +11608,13 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
     ApplyFullscreenZOrder(win->hwndFrame);
     // Ask again once the shell has created the taskbar button.
     SetTimer(win->hwndFrame, kFullscreenTaskbarBehindTimerId, 50, nullptr);
+    PersistWindowState(win);
 }
 
-void ExitFullScreen(MainWindow* win) {
+void ExitFullScreen(MainWindow* win, bool toMaximized) {
     if (!win->isFullScreen && !win->presentation) {
         return;
     }
-    win->fullscreenExitHot = false;
-
     if (gGlobalPrefs->preventSleepInFullscreen) {
         SetThreadExecutionState(ES_CONTINUOUS);
     }
@@ -11633,13 +11661,30 @@ void ExitFullScreen(MainWindow* win) {
 
     // restore DWM rounded corners and border
     dwm::SetWindowRoundedCorners(win->hwndFrame, true);
-    UpdateWindowFrameBorderColor(win);
 
     Rect cr = ClientRect(win->hwndFrame);
-    SetWindowLong(win->hwndFrame, GWL_STYLE, win->nonFullScreenWindowStyle);
+    // The maximize button always lands on a maximized window. The fullscreen
+    // button returns to whichever state was current before entering.
+    bool wantMaximized = toMaximized || win->fullscreenRestoreMaximized;
+    long style = win->nonFullScreenWindowStyle;
+    if (wantMaximized) {
+        style |= WS_MAXIMIZE;
+    } else {
+        style &= ~WS_MAXIMIZE;
+    }
+    SetWindowLong(win->hwndFrame, GWL_STYLE, style);
     uint flags = SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
     SetWindowPos(win->hwndFrame, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
-    MoveWindow(win->hwndFrame, win->nonFullScreenFrameRect);
+    // A close may already have hidden the frame. Showing it again flashes a
+    // window the user just dismissed.
+    if (IsWindowVisible(win->hwndFrame)) {
+        if (wantMaximized) {
+            ShowWindow(win->hwndFrame, SW_SHOWMAXIMIZED);
+        } else {
+            ShowWindow(win->hwndFrame, SW_SHOWNORMAL);
+            MoveWindow(win->hwndFrame, win->nonFullScreenFrameRect);
+        }
+    }
     // TODO: this ReportIf() fires in pre-release e.g. 64011
     // ReportIf(WindowRect(win.hwndFrame) != win.nonFullScreenFrameRect);
     // We have to relayout here, because it isn't done in the SetWindowPos nor MoveWindow,
@@ -11650,9 +11695,12 @@ void ExitFullScreen(MainWindow* win) {
     // show menu bar rebar after layout positions it correctly
     ShowMenuBarRebar(win);
     EndFrameRedrawSuppression(win);
+    UpdateWindowFrameBorderColor(win);
     UpdateFullscreenToolbarButton(win);
     KillTimer(win->hwndFrame, kFullscreenTaskbarBehindTimerId);
     MarkShellFullscreenWindow(win->hwndFrame, false);
+    win->fullscreenRestoreMaximized = false;
+    PersistWindowState(win);
 }
 
 void ToggleFullScreen(MainWindow* win, bool presentation) {
@@ -11666,6 +11714,11 @@ void ToggleFullScreen(MainWindow* win, bool presentation) {
 
     if (enterFullScreen && (!presentation || win->IsDocLoaded())) {
         EnterFullScreen(win, presentation);
+    }
+    // Startup restore calls EnterFullScreen directly and must not rewrite the
+    // session. A user toggle already has the documents loaded.
+    if (!win->preserveSavedWindowState) {
+        SaveSettings();
     }
 }
 
@@ -15695,14 +15748,25 @@ void OpenSystemMenu(MainWindow* win) {
     TrackCaptionPopupMenu(win, systemMenu, r);
 }
 
-static int CaptionButtonAt(MainWindow* win, Point pt) {
-    UnmirrorRtl(win->hwndFrame, pt);
+static int CaptionButtonAt(MainWindow* win, HWND hwnd, Point pt) {
+    UnmirrorRtl(hwnd, pt);
     for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
         if (win->captionBtn[i].visible && win->captionBtn[i].rect.Contains(pt)) {
             return i;
         }
     }
     return -1;
+}
+
+static bool CaptionButtonsOnFrame(MainWindow* win) {
+    return win && win->tabsInTitlebar && !win->isFullScreen && !win->presentation;
+}
+
+static HWND CaptionButtonHost(MainWindow* win) {
+    if (win->isFullScreen && !win->presentation && win->hwndToolbar) {
+        return win->hwndToolbar;
+    }
+    return win->hwndFrame;
 }
 
 constexpr int kCaptionButtonHoverAccent = 8;
@@ -15726,12 +15790,13 @@ static Color CaptionInactiveIconColor(COLORREF chromeBg, COLORREF textCol) {
                  mix(GetBValue(textCol), GetBValue(chromeBg)));
 }
 
-static void RepaintButton(HWND hwnd, int btnIdx, MainWindow* win) {
+static void RepaintButton(HWND, int btnIdx, MainWindow* win) {
+    HWND host = CaptionButtonHost(win);
     if (win->captionBtn[btnIdx].visible) {
         RECT rc = ToRECT(win->captionBtn[btnIdx].rect);
-        InvalidateRect(hwnd, &rc, FALSE);
+        InvalidateRect(host, &rc, FALSE);
     } else {
-        InvalidateRect(hwnd, nullptr, FALSE);
+        InvalidateRect(host, nullptr, FALSE);
     }
 }
 
@@ -15811,10 +15876,21 @@ static void HandleCaptionClick(MainWindow* win, int btnIdx) {
             PostMessageW(win->hwndFrame, WM_SYSCOMMAND, SC_MINIMIZE, 0);
             break;
         case CB_MAXIMIZE:
-            PostMessageW(win->hwndFrame, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+            // From fullscreen this is "go to a maximized window", not restore.
+            if (win->isFullScreen) {
+                ExitFullScreen(win, true);
+                if (!win->preserveSavedWindowState) {
+                    SaveSettings();
+                }
+            } else {
+                PostMessageW(win->hwndFrame, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+            }
             break;
         case CB_RESTORE:
             PostMessageW(win->hwndFrame, WM_SYSCOMMAND, SC_RESTORE, 0);
+            break;
+        case CB_FULLSCREEN:
+            ToggleFullScreen(win, false);
             break;
         case CB_CLOSE:
             PostMessageW(win->hwndFrame, WM_SYSCOMMAND, SC_CLOSE, 0);
@@ -15839,8 +15915,14 @@ static void HandleCaptionClick(MainWindow* win, int btnIdx) {
     }
 }
 
-constexpr int kCaptionButtonWidthDip = 46;
+// Pitch matches the PotPlayer cluster: icon centers about 2.6 glyph-widths apart,
+// with a small gap so the hover rects do not touch.
+constexpr int kCaptionButtonWidthDip = 22;
+constexpr int kCaptionButtonGapDip = 4;
 constexpr int kTabsButtonGapDip = 32;
+constexpr int kCaptionChromeGlyphDip = 10;
+
+static CaptionSysButtonKind CaptionSysButtonKindFromId(MainWindow* win, int button);
 
 static int CaptionSysButtonWidth(HWND hwnd) {
     return DpiScale(hwnd, kCaptionButtonWidthDip);
@@ -15848,24 +15930,235 @@ static int CaptionSysButtonWidth(HWND hwnd) {
 
 static void LayoutCaptionSysButtons(MainWindow* win, Rect& rc, int btnY, int btnDy, bool maximized) {
     int btnDx = CaptionSysButtonWidth(win->hwndFrame);
+    int gap = DpiScale(win->hwndFrame, kCaptionButtonGapDip);
+    bool placed = false;
+    auto place = [&](int id, bool visible) {
+        if (!visible) {
+            win->captionBtn[id].visible = false;
+            return;
+        }
+        if (placed) {
+            rc.dx -= gap;
+        }
+        int x = rc.x + rc.dx - btnDx;
+        win->captionBtn[id].rect = {x, btnY, btnDx, btnDy};
+        win->captionBtn[id].visible = true;
+        rc.dx -= btnDx;
+        placed = true;
+    };
 
+    // Minimize, maximize/restore, fullscreen, close. Maximize and restore share one slot.
+    bool showFullscreen = !gPluginMode && HasPermission(Perm::FullscreenAccess);
+    place(CB_CLOSE, true);
+    place(CB_FULLSCREEN, showFullscreen);
+    if (placed) {
+        rc.dx -= gap;
+    }
     int x = rc.x + rc.dx - btnDx;
-    win->captionBtn[CB_CLOSE].rect = {x, btnY, btnDx, btnDy};
-    win->captionBtn[CB_CLOSE].visible = true;
-    rc.dx -= btnDx;
-
-    x = rc.x + rc.dx - btnDx;
     win->captionBtn[CB_RESTORE].rect = {x, btnY, btnDx, btnDy};
     win->captionBtn[CB_RESTORE].visible = maximized;
-
     win->captionBtn[CB_MAXIMIZE].rect = {x, btnY, btnDx, btnDy};
     win->captionBtn[CB_MAXIMIZE].visible = !maximized;
     rc.dx -= btnDx;
+    placed = true;
+    place(CB_MINIMIZE, true);
+}
 
-    x = rc.x + rc.dx - btnDx;
-    win->captionBtn[CB_MINIMIZE].rect = {x, btnY, btnDx, btnDy};
-    win->captionBtn[CB_MINIMIZE].visible = true;
-    rc.dx -= btnDx;
+static const char* WindowButtonTipText(MainWindow* win, int button) {
+    switch (button) {
+        case CB_MINIMIZE:
+            return _TRA("Minimize");
+        case CB_MAXIMIZE:
+            return _TRA("Maximize");
+        case CB_RESTORE:
+            return _TRA("Restore window");
+        case CB_FULLSCREEN:
+            return win->isFullScreen ? _TRA("Exit Fullscreen (Esc)") : _TRA("Toggle Fullscreen (F11)");
+        case CB_CLOSE:
+            return _TRA("Close");
+    }
+    return nullptr;
+}
+
+void UpdateWindowCaptionButtonTooltips(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    HWND host = nullptr;
+    if (win->isFullScreen && !win->presentation && win->hwndToolbar) {
+        host = win->hwndToolbar;
+    } else if (CaptionButtonsOnFrame(win)) {
+        host = win->hwndFrame;
+    }
+    if (!host) {
+        delete win->windowBtnTip;
+        win->windowBtnTip = nullptr;
+        win->windowBtnTipHost = nullptr;
+        for (int i = 0; i < CB_BTN_COUNT; i++) {
+            win->windowBtnTipId[i] = 0;
+        }
+        return;
+    }
+    if (win->windowBtnTip && win->windowBtnTipHost != host) {
+        delete win->windowBtnTip;
+        win->windowBtnTip = nullptr;
+        for (int i = 0; i < CB_BTN_COUNT; i++) {
+            win->windowBtnTipId[i] = 0;
+        }
+    }
+    if (!win->windowBtnTip) {
+        win->windowBtnTip = new Tooltip();
+        Tooltip::CreateArgs args;
+        args.parent = host;
+        win->windowBtnTip->Create(args);
+        win->windowBtnTipHost = host;
+    }
+    for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
+        const char* text = WindowButtonTipText(win, i);
+        bool want = text && win->captionBtn[i].visible;
+        if (!want) {
+            if (win->windowBtnTipId[i]) {
+                win->windowBtnTip->Delete(win->windowBtnTipId[i]);
+                win->windowBtnTipId[i] = 0;
+            }
+            continue;
+        }
+        Rect rc = win->captionBtn[i].rect;
+        if (!win->windowBtnTipId[i]) {
+            win->windowBtnTipId[i] = win->windowBtnTip->Add(text, rc, false);
+        } else {
+            win->windowBtnTip->Update(win->windowBtnTipId[i], text, rc, false);
+        }
+    }
+}
+
+static bool IsFullscreenToolbarWindowButton(int id) {
+    return id == CB_MINIMIZE || id == CB_MAXIMIZE || id == CB_FULLSCREEN || id == CB_CLOSE;
+}
+
+int FullscreenToolbarWindowButtonsDx(MainWindow* win) {
+    if (!win || !win->isFullScreen || win->presentation || !win->hwndToolbar) {
+        return 0;
+    }
+    HWND hwnd = win->hwndToolbar;
+    int w = CaptionSysButtonWidth(hwnd);
+    int gap = DpiScale(hwnd, kCaptionButtonGapDip);
+    return 4 * w + 3 * gap;
+}
+
+void LayoutFullscreenToolbarWindowButtons(MainWindow* win) {
+    if (!win || !win->hwndToolbar || !win->isFullScreen || win->presentation) {
+        return;
+    }
+    RECT trc{};
+    GetClientRect(win->hwndToolbar, &trc);
+    int btnDx = CaptionSysButtonWidth(win->hwndToolbar);
+    int btnDy = trc.bottom - trc.top;
+    if (btnDx < 1 || btnDy < 1) {
+        return;
+    }
+    int x = trc.right;
+    int gap = DpiScale(win->hwndToolbar, kCaptionButtonGapDip);
+    bool placed = false;
+    auto place = [&](int id) {
+        if (placed) {
+            x -= gap;
+        }
+        x -= btnDx;
+        win->captionBtn[id].id = id;
+        win->captionBtn[id].rect = {x, 0, btnDx, btnDy};
+        win->captionBtn[id].visible = true;
+        placed = true;
+    };
+    win->captionBtn[CB_MENU].visible = false;
+    win->captionBtn[CB_SYSTEM_MENU].visible = false;
+    win->captionBtn[CB_RESTORE].visible = false;
+    place(CB_CLOSE);
+    place(CB_FULLSCREEN);
+    place(CB_MAXIMIZE);
+    place(CB_MINIMIZE);
+    UpdateWindowCaptionButtonTooltips(win);
+    InvalidateRect(win->hwndToolbar, nullptr, FALSE);
+}
+
+void PaintFullscreenToolbarWindowButtons(MainWindow* win, HDC hdc) {
+    if (!win || !hdc || !win->isFullScreen || win->presentation) {
+        return;
+    }
+    int glyph = DpiScale(win->hwndToolbar ? win->hwndToolbar : win->hwndFrame, kCaptionChromeGlyphDip);
+    int ids[] = {CB_MINIMIZE, CB_MAXIMIZE, CB_FULLSCREEN, CB_CLOSE};
+    for (int id : ids) {
+        ButtonInfo* bi = &win->captionBtn[id];
+        if (!bi->visible) {
+            continue;
+        }
+        DrawCaptionSysButton(hdc, CaptionSysButtonKindFromId(win, id), bi->rect, ThemeChromeBackgroundColor(),
+                             ThemeWindowTextColor(), glyph, bi->highlighted, bi->pressed, !bi->inactive);
+    }
+}
+
+bool OnFullscreenToolbarWindowButtonMsg(MainWindow* win, HWND hwnd, UINT msg, WPARAM, LPARAM lp) {
+    if (!win || !win->isFullScreen || win->presentation) {
+        return false;
+    }
+    Point pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    int btnIdx = CaptionButtonAt(win, hwnd, pt);
+    bool onButton = IsFullscreenToolbarWindowButton(btnIdx);
+    if (msg == WM_MOUSEMOVE) {
+        bool allowHover = CaptionButtonsActive(win);
+        for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
+            bool windowBtn = IsFullscreenToolbarWindowButton(i);
+            bool shouldHighlight = allowHover && windowBtn && i == btnIdx;
+            if (win->captionBtn[i].highlighted != shouldHighlight) {
+                win->captionBtn[i].highlighted = shouldHighlight;
+                RepaintButton(hwnd, i, win);
+            }
+        }
+        if (onButton && allowHover) {
+            TrackMouseLeave(hwnd);
+        }
+        return false;
+    }
+    if (msg == WM_MOUSELEAVE) {
+        ClearAllHighlights(win);
+        return false;
+    }
+    if (msg == WM_LBUTTONDBLCLK) {
+        return onButton;
+    }
+    if (msg == WM_LBUTTONDOWN) {
+        if (!onButton || !CaptionButtonsActive(win)) {
+            return false;
+        }
+        win->captionBtn[btnIdx].pressed = true;
+        RepaintButton(hwnd, btnIdx, win);
+        SetCapture(hwnd);
+        return true;
+    }
+    if (msg == WM_LBUTTONUP) {
+        // The toolbar captures the mouse for its own buttons. That capture is not
+        // ours; eating the button-up here drops the toolbar's WM_COMMAND.
+        int pressedId = -1;
+        for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
+            if (!win->captionBtn[i].pressed || !IsFullscreenToolbarWindowButton(i)) {
+                continue;
+            }
+            win->captionBtn[i].pressed = false;
+            RepaintButton(hwnd, i, win);
+            pressedId = i;
+        }
+        if (pressedId < 0) {
+            return false;
+        }
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+        if (pressedId == btnIdx) {
+            HandleCaptionClick(win, pressedId);
+        }
+        return true;
+    }
+    return false;
 }
 
 void RelayoutCaption(MainWindow* win) {
@@ -15965,6 +16258,7 @@ void RelayoutCaption(MainWindow* win) {
     }
 
     UpdateTabWidth(win);
+    UpdateWindowCaptionButtonTooltips(win);
 
     for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
         if (win->captionBtn[i].visible) {
@@ -15993,9 +16287,7 @@ static void DrawCaptionMenuSeparator(MainWindow* win, HDC hdc) {
     DeleteObject(pen);
 }
 
-constexpr int kCaptionChromeGlyphDip = 10;
-
-static CaptionSysButtonKind CaptionSysButtonKindFromId(int button) {
+static CaptionSysButtonKind CaptionSysButtonKindFromId(MainWindow* win, int button) {
     switch (button) {
         case CB_MINIMIZE:
             return CaptionSysButtonKind::Minimize;
@@ -16003,6 +16295,9 @@ static CaptionSysButtonKind CaptionSysButtonKindFromId(int button) {
             return CaptionSysButtonKind::Maximize;
         case CB_RESTORE:
             return CaptionSysButtonKind::Restore;
+        case CB_FULLSCREEN:
+            return (win && win->isFullScreen) ? CaptionSysButtonKind::ExitFullscreen
+                                              : CaptionSysButtonKind::EnterFullscreen;
         case CB_CLOSE:
             return CaptionSysButtonKind::Close;
     }
@@ -16017,7 +16312,8 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
     Rect rButton = bi->rect;
     Rect rc = rButton;
 
-    bool isSysButton = (button == CB_MINIMIZE || button == CB_MAXIMIZE || button == CB_RESTORE || button == CB_CLOSE);
+    bool isSysButton = (button == CB_MINIMIZE || button == CB_MAXIMIZE || button == CB_RESTORE ||
+                        button == CB_FULLSCREEN || button == CB_CLOSE);
 
     int stateId;
     if (bi->pressed) {
@@ -16034,7 +16330,7 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
     gfx.SetSmoothingMode(Gdiplus::SmoothingModeNone);
 
     if (isSysButton) {
-        DrawCaptionSysButton(hdc, CaptionSysButtonKindFromId(button), rc, ThemeChromeBackgroundColor(),
+        DrawCaptionSysButton(hdc, CaptionSysButtonKindFromId(win, button), rc, ThemeChromeBackgroundColor(),
                              ThemeWindowTextColor(), DpiScale(win->hwndFrame, kCaptionChromeGlyphDip),
                              stateId == CBS_HOT, stateId == CBS_PUSHED, stateId != CBS_INACTIVE);
     } else if (button == CB_MENU) {
@@ -16323,10 +16619,10 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                 }
             }
 
-            {
+            if (CaptionButtonsOnFrame(win)) {
                 Point ptClient{x, y};
                 HwndScreenToClient(hwnd, ptClient);
-                int btnIdx = CaptionButtonAt(win, ptClient);
+                int btnIdx = CaptionButtonAt(win, hwnd, ptClient);
                 if (btnIdx >= 0) {
                     if (btnIdx == CB_MAXIMIZE || btnIdx == CB_RESTORE) {
                         *callDef = false;
@@ -16365,6 +16661,9 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             break;
 
         case WM_NCMOUSEMOVE: {
+            if (!CaptionButtonsOnFrame(win)) {
+                break;
+            }
             int btnIdx = IsZoomed(hwnd) ? CB_RESTORE : CB_MAXIMIZE;
             if (wp == HTMAXBUTTON && CaptionButtonsActive(win)) {
                 if (!win->captionBtn[btnIdx].highlighted) {
@@ -16380,13 +16679,18 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         } break;
 
         case WM_NCMOUSELEAVE:
-            ClearAllHighlights(win);
+            if (CaptionButtonsOnFrame(win)) {
+                ClearAllHighlights(win);
+            }
             break;
 
         case WM_MOUSEMOVE: {
             FullscreenToolbarOnMouse(hwnd);
+            if (!CaptionButtonsOnFrame(win)) {
+                break;
+            }
             Point ptm{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            int btnIdx = CaptionButtonAt(win, ptm);
+            int btnIdx = CaptionButtonAt(win, hwnd, ptm);
             bool allowHover = CaptionButtonsActive(win);
             for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
                 bool shouldHighlight = allowHover && (i == btnIdx);
@@ -16401,12 +16705,17 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         } break;
 
         case WM_MOUSELEAVE:
-            ClearAllHighlights(win);
+            if (CaptionButtonsOnFrame(win)) {
+                ClearAllHighlights(win);
+            }
             break;
 
         case WM_LBUTTONDOWN: {
+            if (!CaptionButtonsOnFrame(win)) {
+                break;
+            }
             Point ptd{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            int btnIdx = CaptionButtonAt(win, ptd);
+            int btnIdx = CaptionButtonAt(win, hwnd, ptd);
             if (btnIdx >= 0 && CaptionButtonsActive(win)) {
                 win->captionBtn[btnIdx].pressed = true;
                 RepaintButton(hwnd, btnIdx, win);
@@ -16417,11 +16726,14 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         } break;
 
         case WM_LBUTTONUP: {
+            if (!CaptionButtonsOnFrame(win)) {
+                break;
+            }
             if (GetCapture() == hwnd) {
                 ReleaseCapture();
             }
             Point ptu{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            int btnIdx = CaptionButtonAt(win, ptu);
+            int btnIdx = CaptionButtonAt(win, hwnd, ptu);
             for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
                 if (win->captionBtn[i].pressed) {
                     win->captionBtn[i].pressed = false;
@@ -16436,8 +16748,11 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         }
 
         case WM_LBUTTONDBLCLK: {
+            if (!CaptionButtonsOnFrame(win)) {
+                break;
+            }
             Point ptdc{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            int btnIdx = CaptionButtonAt(win, ptdc);
+            int btnIdx = CaptionButtonAt(win, hwnd, ptdc);
             if (btnIdx == CB_SYSTEM_MENU) {
                 PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
                 *callDef = false;
@@ -19114,6 +19429,10 @@ struct TtsBarSource : ReadAloudBarSource {
         }
         return ReadAloudFollowEnabled() && tab->readAloudAutoScroll;
     }
+    bool CanFollow(MainWindow* win) override {
+        WindowTab* tab = ReadAloudBarTab(win);
+        return tab && !ReadAloudHighlightFullyVisible(tab);
+    }
     const char* PrevTooltip() override { return _TRA("Previous sentence"); }
     const char* NextTooltip() override { return _TRA("Next sentence"); }
     const char* PlayTooltip() override { return _TRA("Play / Pause reading"); }
@@ -20284,14 +20603,23 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 LRESULT changed = DefWindowProc(hwnd, msg, wp, lp);
                 auto* pos = (WINDOWPOS*)lp;
                 if (!(pos->flags & SWP_HIDEWINDOW)) {
-                    Rect fs = GetFullscreenRect(hwnd);
-                    if (!(pos->flags & SWP_NOMOVE)) {
-                        pos->x = fs.x;
-                        pos->y = fs.y;
-                    }
-                    if (!(pos->flags & SWP_NOSIZE)) {
-                        pos->cx = fs.dx;
-                        pos->cy = fs.dy;
+                    // SC_MINIMIZE parks the window off-screen. Forcing the
+                    // monitor rect here would cancel that and keep the taskbar
+                    // button from restoring a fullscreen window.
+                    int minDx = GetSystemMetrics(SM_CXMINIMIZED);
+                    int minDy = GetSystemMetrics(SM_CYMINIMIZED);
+                    bool toIcon = pos->x <= -32000 || pos->y <= -32000 ||
+                                  (pos->cx > 0 && pos->cx <= minDx + 16 && pos->cy > 0 && pos->cy <= minDy + 16);
+                    if (!toIcon) {
+                        Rect fs = GetFullscreenRect(hwnd);
+                        if (!(pos->flags & SWP_NOMOVE)) {
+                            pos->x = fs.x;
+                            pos->y = fs.y;
+                        }
+                        if (!(pos->flags & SWP_NOSIZE)) {
+                            pos->cx = fs.dx;
+                            pos->cy = fs.dy;
+                        }
                     }
                 }
                 return changed;
@@ -20488,8 +20816,18 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
         } break;
 
+        case WM_QUERYENDSESSION:
+            if (win && !win->preserveSavedWindowState) {
+                RememberDefaultWindowPosition(win);
+            }
+            SaveSettings();
+            return TRUE;
+
         case WM_ENDSESSION:
             // TODO: check for unfinished print jobs in WM_QUERYENDSESSION?
+            if (win && !win->preserveSavedWindowState) {
+                RememberDefaultWindowPosition(win);
+            }
             SaveSettings();
             gDontSaveSettings = true;
             if (wp == TRUE) {

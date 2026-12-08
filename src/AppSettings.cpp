@@ -42,6 +42,7 @@
 #include "Theme.h"
 #include "EbookFontMenu.h"
 #include "TextToSpeech.h"
+#include "MediaOverlayAudio.h"
 #include "OfflineSpeech.h"
 #include "AiTocApi.h"
 #include "InlineTranslate.h"
@@ -147,6 +148,22 @@ static void ApplyReadAloudSpeakingRateFromSettings() {
     }
     // Start with Chinese rate; speak-chunk logic switches per language.
     TtsSetSpeakingRate(zh);
+}
+
+static void ApplyReadAloudVolumeFromSettings() {
+    if (!gGlobalPrefs) {
+        return;
+    }
+    float v = gGlobalPrefs->readAloudVolume;
+    if (v < 0.f) {
+        v = 0.f;
+    }
+    if (v > 1.f) {
+        v = 1.f;
+    }
+    gGlobalPrefs->readAloudVolume = v;
+    TtsSetVolume(v);
+    MoAudioSetVolume(v);
 }
 
 static bool IsValidAiChatProvider(const char* provider) {
@@ -725,6 +742,7 @@ bool LoadSettings() {
 
     bool readAloudVoiceCleared = ApplyReadAloudVoiceFromSettings();
     ApplyReadAloudSpeakingRateFromSettings();
+    ApplyReadAloudVolumeFromSettings();
 
     if (!file::Exists(settingsPath)) {
         SaveSettings();

@@ -147,7 +147,6 @@ static ToolbarButtonInfo gToolbarButtons[] = {
     {TbIcon::None, 0, nullptr},
     {TbIcon::Ocr, CmdToggleAutoOcr, _TRN("Auto OCR")},
     {TbIcon::Speak, CmdReadAloud, _TRN("Read Aloud")},
-    {TbIcon::Fullscreen, CmdToggleFullscreen, _TRN("Toggle Fullscreen (F11)")},
 };
 // unicode chars: https://www.compart.com/en/unicode/U+25BC
 
@@ -588,16 +587,15 @@ void UpdateFullscreenToolbarButton(MainWindow* win) {
     if (!win || !win->hwndToolbar) {
         return;
     }
+    // Fullscreen lives on the window-button cluster. A custom toolbar entry for
+    // the same command stays hidden so it cannot come back beside the search box.
     int buttons[4];
     int n = GetToolbarButtonsByID(CmdToggleFullscreen, buttons);
-    if (n == 0) {
-        return;
-    }
-    bool fullScreen = win->isFullScreen;
-    SetToolbarButtonCheckedState(win, CmdToggleFullscreen, fullScreen);
-    TbIcon icon = fullScreen ? TbIcon::FullscreenExit : TbIcon::Fullscreen;
     for (int i = 0; i < n; i++) {
-        SetToolbarButtonImageByIdx(win->hwndToolbar, buttons[i], icon);
+        UpdateToolbarButtonStateByIdx(win->hwndToolbar, buttons[i], true, TBSTATE_HIDDEN);
+    }
+    if (n > 0 && !win->toolbarLayoutBusy) {
+        ToolbarFindLayout(win);
     }
 }
 
@@ -940,6 +938,7 @@ void UpdateToolbarButtonsToolTipsForWindow(MainWindow* win) {
     UpdateDoubleClickWordLookupToolbarButton(win);
     UpdateAutoOcrToolbarButton(win);
     UpdateFullscreenToolbarButton(win);
+    UpdateWindowCaptionButtonTooltips(win);
     RefreshPageEditAffordance(win);
 #if 0
     if (gCustomToolbarButtons) {
@@ -980,7 +979,7 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility, boo
             // Still honor the explicit preference to hide annotation tools.
             bool annotationTool = IsToolbarAnnotationCreationCommand(cmdId) || cmdId == CmdAddHandwrittenSignature ||
                                   cmdId == CmdCapturePageRegion;
-            bool hide = annotationTool && !gGlobalPrefs->showAnnotToolbarButtons;
+            bool hide = cmdId == CmdToggleFullscreen || (annotationTool && !gGlobalPrefs->showAnnotToolbarButtons);
             UpdateToolbarButtonStateByIdx(hwnd, i, hide, TBSTATE_HIDDEN);
         }
         if (SkipBuiltInButton(tb)) {
@@ -2214,6 +2213,7 @@ static LRESULT CALLBACK WndProcToolbar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             PaintToolbarGroupSeparatorLines(hwnd, memDC);
             MainWindow* paintWin = FindMainWindowByHwnd(hwnd);
             if (paintWin) {
+                PaintFullscreenToolbarWindowButtons(paintWin, memDC);
                 ExcludeToolbarChild(hdc, hwnd, paintWin->hwndPageBg);
                 ExcludeToolbarChild(hdc, hwnd, paintWin->hwndPageEdit);
                 ExcludeToolbarChild(hdc, hwnd, paintWin->hwndPageTotal);
@@ -2263,6 +2263,14 @@ static LRESULT CALLBACK WndProcToolbar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (wasModified) {
                 OnFindBarTextChanged(win);
             }
+        }
+    }
+
+    if (msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+        msg == WM_LBUTTONDBLCLK) {
+        MainWindow* buttonWin = FindMainWindowByHwnd(hwnd);
+        if (buttonWin && OnFullscreenToolbarWindowButtonMsg(buttonWin, hwnd, msg, wp, lp)) {
+            return 0;
         }
     }
 
@@ -3209,6 +3217,52 @@ static HBITMAP CreateSvgIconAlphaBitmap(int size, const char* svgData, COLORREF 
 
 HBITMAP CreateSvgIconAlphaBitmap(int size, TbIcon icon, COLORREF color) {
     return CreateSvgIconAlphaBitmap(size, GetSvgIcon(icon), color);
+}
+
+struct SvgDataCacheEntry {
+    const char* svg = nullptr;
+    int size = 0;
+    COLORREF color = 0;
+    HBITMAP bmp = nullptr;
+};
+static SvgDataCacheEntry gSvgDataCache[32];
+static int gSvgDataCacheNext = 0;
+
+void DrawSvgIconData(HDC hdc, const Rect& dest, const char* svg, COLORREF color, BYTE alpha) {
+    if (!hdc || !svg || dest.dx <= 0 || dest.dy <= 0 || alpha == 0) {
+        return;
+    }
+    int size = dest.dx < dest.dy ? dest.dx : dest.dy;
+    HBITMAP hbmp = nullptr;
+    for (auto& e : gSvgDataCache) {
+        if (e.bmp && e.svg == svg && e.size == size && e.color == color) {
+            hbmp = e.bmp;
+            break;
+        }
+    }
+    if (!hbmp) {
+        hbmp = CreateSvgIconAlphaBitmap(size, svg, color);
+        if (!hbmp) {
+            return;
+        }
+        auto& slot = gSvgDataCache[gSvgDataCacheNext];
+        gSvgDataCacheNext = (gSvgDataCacheNext + 1) % (int)dimof(gSvgDataCache);
+        if (slot.bmp) {
+            DeleteObject(slot.bmp);
+        }
+        slot = {svg, size, color, hbmp};
+    }
+    int x = dest.x + (dest.dx - size) / 2;
+    int y = dest.y + (dest.dy - size) / 2;
+    HDC memDC = CreateCompatibleDC(hdc);
+    HGDIOBJ prev = SelectObject(memDC, hbmp);
+    BLENDFUNCTION bf{};
+    bf.BlendOp = AC_SRC_OVER;
+    bf.SourceConstantAlpha = alpha;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+    AlphaBlend(hdc, x, y, size, size, memDC, 0, 0, size, size, bf);
+    SelectObject(memDC, prev);
+    DeleteDC(memDC);
 }
 
 static HBITMAP RasterizeSvgIcon(TbIcon icon, int dx, int dy, COLORREF fgCol, COLORREF bgCol) {

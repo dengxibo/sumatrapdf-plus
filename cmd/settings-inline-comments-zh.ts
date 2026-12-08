@@ -175,6 +175,7 @@ export const settingsInlineCommentsZh: Record<string, string> = {
   ReadAloudMultilingualVoice: "在线多语言语音",
   ReadAloudHighlightColor: "朗读高亮色",
   ReadAloudAutoFollow: "朗读时自动跟随",
+  ReadAloudVolume: "朗读音量，0 到 1，不改系统音量",
   NarrationUseBookAudio: "有声书使用书内录音",
   NarrationUseBookHighlightColor: "有声书使用书内高亮色",
   NarrationSpeed: "有声书播放倍速",

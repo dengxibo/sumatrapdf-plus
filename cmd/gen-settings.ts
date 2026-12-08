@@ -1469,6 +1469,15 @@ const globalPrefs: Field[] = [
   ),
   setVersion(
     mkField(
+      "ReadAloudVolume",
+      Float,
+      1.0,
+      "read-aloud playback volume from 0 to 1; does not change the system volume",
+    ),
+    "3.7",
+  ),
+  setVersion(
+    mkField(
       "NarrationUseBookAudio",
       Bool,
       true,

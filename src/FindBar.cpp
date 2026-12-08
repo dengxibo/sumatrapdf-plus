@@ -920,15 +920,15 @@ static void ToolbarFindEnsureTip(ToolbarFindState* st) {
     SendMessageW(st->tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
 }
 
-// The magnifier is the left anchor. With a query the right side is
-// count, clear, previous/next, then the ellipsis.
+// The magnifier sits on the right edge of the field. With a query the
+// controls to its left are count, clear, previous/next, then the ellipsis.
 struct ToolbarFindCluster {
     int search = 0;
     int clear = 0;
     int detail = 0;
     int nav = 0;
     int gapNavToDetail = 0;
-    // Blank after the ellipsis, so the dots sit clear of the rounded cap.
+    // No trailing blank. The magnifier is the rightmost mark and sits on the cap.
     int padEnd = 0;
 };
 
@@ -951,7 +951,16 @@ static int ToolbarFindToolbarIconPx(HWND hwnd) {
 }
 
 static void ToolbarFindClusterMetrics(HWND hwnd, int slot, ToolbarFindCluster* m) {
-    m->search = slot;
+    // The glyph itself, not the toolbar button cell. A wider cell centers the
+    // magnifier and leaves a gap before the field's right edge.
+    int search = DpiScale(hwnd, 14);
+    if (search < 1) {
+        search = 1;
+    }
+    if (slot > 0 && search > slot) {
+        search = slot;
+    }
+    m->search = search;
     int icon = ToolbarFindToolbarIconPx(hwnd);
     int ctrl = icon - DpiScale(hwnd, 4);
     int minCtrl = DpiScale(hwnd, 14);
@@ -968,7 +977,7 @@ static void ToolbarFindClusterMetrics(HWND hwnd, int slot, ToolbarFindCluster* m
     m->nav = ctrl;
     m->detail = ctrl;
     m->gapNavToDetail = DpiScale(hwnd, 2);
-    m->padEnd = DpiScale(hwnd, 8);
+    m->padEnd = 0;
 }
 
 static int ToolbarFindIconSlot(ToolbarFindState* st, int fieldH) {
@@ -1032,6 +1041,7 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
             dx += width;
             parts++;
         };
+        add(cluster.search);
         if (detail) {
             add(cluster.detail);
         }
@@ -1042,9 +1052,7 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
         if (st->hasQuery) {
             add(cluster.clear);
         }
-        if (parts > 0 || statusW > 0) {
-            dx += cluster.padEnd;
-        }
+        dx += cluster.padEnd;
         return dx + statusW;
     };
 
@@ -1052,13 +1060,10 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     int right = clusterW(st->showDetail);
     // Leave the outer two pixels for the border. The system edit erases one
     // pixel past its own left edge and wipes a stroke that starts at x=1.
-    // The magnifier occupies that left slot, so the edit starts after it.
     int editX = edge;
     if (editX < 4) {
         editX = 4;
     }
-    int iconX = editX;
-    editX += cluster.search;
     int editW = w - editX - right - edge;
     if (st->hasQuery && editW < minEdit && st->showDetail) {
         st->showDetail = false;
@@ -1079,8 +1084,8 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     if (editW < 1) {
         editW = 1;
     }
-    // No right-hand icon when the field is empty. The edit would otherwise
-    // run into the rounded cap and its square edge hides the right border.
+    // The magnifier normally keeps the edit clear of the rounded right cap.
+    // Shrink the edit only if that slot is somehow narrower than the corner.
     int corner = DpiScale(st->hwnd, 8);
     int rightOfEdit = right + edge;
     if (rightOfEdit < corner && editW > corner - rightOfEdit + 1) {
@@ -1130,10 +1135,10 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     st->rcNext = Rect();
     st->rcDetail = Rect();
     st->rcClear = Rect();
-    st->rcSearch = Rect(iconX, 0, cluster.search, h);
-    // Magnifier stays on the left. With a query the right side reads
-    // count, clear, previous, next, then the ellipsis, then a little blank.
-    int trail = (st->showDetail || st->showNav || st->hasQuery || st->showStatus) ? cluster.padEnd : 0;
+    st->rcSearch = Rect();
+    // Magnifier is the rightmost mark. With a query, to its left: ellipsis,
+    // next, previous, clear, then the count.
+    int trail = cluster.padEnd;
     int x = w - edge - trail;
     bool placed = false;
     auto take = [&](int width) -> int {
@@ -1144,6 +1149,10 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
         placed = true;
         return x;
     };
+    {
+        int left = take(cluster.search);
+        st->rcSearch = Rect(left, 0, cluster.search, h);
+    }
     if (st->showDetail) {
         int left = take(cluster.detail);
         st->rcDetail = Rect(left, 0, cluster.detail, h);
@@ -1746,7 +1755,10 @@ void ToolbarFindLayout(MainWindow* win) {
     if (st) {
         st->iconSlot = slot;
     }
-    int margin = DpiScale(box, 4);
+    int gap = DpiScale(box, 8);
+    if (gap < 1) {
+        gap = 1;
+    }
     int visibleRight = tbW;
     // During document loading the rebar can clip its toolbar child before
     // the toolbar's own client width catches up with the frame.
@@ -1760,19 +1772,14 @@ void ToolbarFindLayout(MainWindow* win) {
             visibleRight = std::min(visibleRight, (int)client.right);
         }
     }
-    // Line the field up with the page. The blank on the right is the vertical
-    // scrollbar gutter.
-    int scrollGap = 0;
-    if (win->overlayScrollV && win->overlayScrollV->thickWidth > 0) {
-        scrollGap = win->overlayScrollV->thickWidth;
+    // The field sits after the last reading button. Blank space stays to its
+    // right. In fullscreen that blank ends at the window buttons.
+    int windowBtnDx = FullscreenToolbarWindowButtonsDx(win);
+    int rightPad = windowBtnDx > 0 ? gap : 0;
+    int contentRight = visibleRight - windowBtnDx - rightPad;
+    if (contentRight < 0) {
+        contentRight = 0;
     }
-    if (scrollGap < 1) {
-        scrollGap = GetSystemMetrics(SM_CXVSCROLL);
-    }
-    if (scrollGap < 1) {
-        scrollGap = DpiScale(box, 16);
-    }
-    int rightLimit = visibleRight - scrollGap;
     HFONT font = GetWindowFont(win->hwndToolbar);
     int cue = HwndMeasureText(box, _TRA("Find in document..."), font).dx;
     int status = HwndMeasureText(box, "0000 / 0000", font).dx + edge * 2;
@@ -1782,7 +1789,7 @@ void ToolbarFindLayout(MainWindow* win) {
     int fullRight = cluster.clear + cluster.gapNavToDetail + cluster.nav + cluster.gapNavToDetail + cluster.nav +
                     cluster.gapNavToDetail + cluster.detail + status + cluster.padEnd;
     // Cue and the full hit cluster share one width, so typing does not resize the field.
-    // The magnifier is on the left; the clear mark is reserved on the right.
+    // The magnifier is reserved on the right, with the clear mark to its left.
     int preferred = edge * 2 + cluster.search + cue + edge + fullRight;
     // Keep the same edit HWND. The field's secondary icons collapse before
     // the typed query; those commands remain in the overflow search menu.
@@ -1796,27 +1803,26 @@ void ToolbarFindLayout(MainWindow* win) {
         fieldShow = minShow;
     }
     int reserve = std::max(fieldShow, std::min(preferred, DpiScale(box, 240)));
-    buttonsRight = LayoutToolbarOverflow(win, rightLimit - margin - reserve, rightLimit - margin - fieldShow);
-    int avail = rightLimit - buttonsRight - margin;
+    buttonsRight = LayoutToolbarOverflow(win, contentRight - gap - reserve, contentRight - gap - fieldShow);
+    int x = buttonsRight + gap;
+    int avail = contentRight - x;
     if (tbW <= 0 || tbH <= 0 || fieldH < 1 || avail < minShow) {
         ShowWindow(box, SW_HIDE);
+        LayoutFullscreenToolbarWindowButtons(win);
         return;
     }
     int width = preferred;
     if (width > avail) {
         width = avail;
     }
-    int x = rightLimit - width;
-    if (x < buttonsRight + margin) {
-        x = buttonsRight + margin;
-        width = rightLimit - x;
-    }
     if (width < minShow) {
         ShowWindow(box, SW_HIDE);
+        LayoutFullscreenToolbarWindowButtons(win);
         return;
     }
     ShowWindow(box, SW_SHOW);
     SetWindowPos(box, HWND_TOP, x, y, width, fieldH, SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    LayoutFullscreenToolbarWindowButtons(win);
 }
 
 void ToolbarFindUpdateTheme(MainWindow* win) {

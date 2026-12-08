@@ -10,6 +10,8 @@ enum class CaptionSysButtonKind {
     Maximize,
     Restore,
     Close,
+    EnterFullscreen,
+    ExitFullscreen,
 };
 
 void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, COLORREF iconCol, int iconPx);

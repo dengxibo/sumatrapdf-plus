@@ -1662,6 +1662,21 @@ struct MoBarSource : ReadAloudBarSource {
     bool IsFollowing(MainWindow* win) override {
         return !MoIsSessionOfWindow(win) || (gMo->follow && ReadAloudFollowEnabled());
     }
+    bool CanFollow(MainWindow* win) override {
+        if (!MoIsSessionOfWindow(win)) {
+            return false;
+        }
+        DisplayModel* dm = MoDisplayModel();
+        if (!dm) {
+            return false;
+        }
+        RectF r;
+        int pageNo = MoHighlightPage(&r);
+        if (pageNo <= 0 || !dm->ValidPageNo(pageNo)) {
+            return false;
+        }
+        return !ReadAloudFollowFullyVisible(dm, pageNo, r);
+    }
     const char* PrevTooltip() override { return _TRA("Previous phrase"); }
     const char* NextTooltip() override { return _TRA("Next phrase"); }
     const char* PlayTooltip() override { return _TRA("Play / Pause narration"); }

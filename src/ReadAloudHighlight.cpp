@@ -1280,6 +1280,96 @@ static bool ReadAloudGetCurrentAnchor(WindowTab* tab, DisplayModel* dm, int* pag
     return true;
 }
 
+// Glyphs around an absolute text offset. Used when speech is paused and only the saved
+// position remains. The rect is the text itself, not the whole page.
+static bool ReadAloudGlyphSpanAt(ReadAloudHighlightMap* map, int absPos, int* pageNoOut, RectF* rectOut) {
+    if (!map || !map->locs || !pageNoOut || !rectOut || absPos < 0 || absPos >= map->len) {
+        return false;
+    }
+    int from = absPos - 8;
+    if (from < 0) {
+        from = 0;
+    }
+    int to = absPos + 32;
+    if (to > map->len) {
+        to = map->len;
+    }
+    int pageNo = 0;
+    RectF rect;
+    bool have = false;
+    for (int i = from; i < to; i++) {
+        ReadAloudByteLoc& loc = map->locs[i];
+        if (!ReadAloudByteLocHasRect(loc)) {
+            if (have && i > absPos) {
+                break;
+            }
+            continue;
+        }
+        RectF g = ToRectF(ReadAloudByteLocToRect(loc));
+        if (!have) {
+            pageNo = loc.pageNo;
+            rect = g;
+            have = true;
+            continue;
+        }
+        if (loc.pageNo != pageNo) {
+            if (i >= absPos) {
+                break;
+            }
+            pageNo = loc.pageNo;
+            rect = g;
+            continue;
+        }
+        rect = rect.Union(g);
+    }
+    if (!have || pageNo <= 0) {
+        return false;
+    }
+    *pageNoOut = pageNo;
+    *rectOut = rect;
+    return true;
+}
+
+static int ReadAloudSavedAbsPos(WindowTab* tab) {
+    if (!tab) {
+        return -1;
+    }
+    if (tab->readAloudResumePos > 0) {
+        return tab->readAloudResumePos;
+    }
+    if (tab->readAloudChunkEnd > tab->readAloudChunkStart && tab->readAloudChunkStart >= 0) {
+        return tab->readAloudHighlightBase + tab->readAloudChunkStart;
+    }
+    return -1;
+}
+
+static bool ReadAloudCurrentOrSavedAnchor(WindowTab* tab, DisplayModel* dm, int* pageNoOut, RectF* rectOut) {
+    if (!tab || !dm || !pageNoOut || !rectOut) {
+        return false;
+    }
+    Rect screen;
+    if (ReadAloudGetCurrentAnchor(tab, dm, pageNoOut, rectOut, &screen)) {
+        return true;
+    }
+    return ReadAloudGlyphSpanAt(tab->readAloudHighlight, ReadAloudSavedAbsPos(tab), pageNoOut, rectOut);
+}
+
+bool ReadAloudHighlightFullyVisible(WindowTab* tab) {
+    if (!tab) {
+        return true;
+    }
+    DisplayModel* dm = tab->AsFixed();
+    if (!dm) {
+        return true;
+    }
+    int pageNo = 0;
+    RectF pageRect;
+    if (!ReadAloudCurrentOrSavedAnchor(tab, dm, &pageNo, &pageRect)) {
+        return true;
+    }
+    return ReadAloudFollowFullyVisible(dm, pageNo, pageRect);
+}
+
 static void ReadAloudSyncViewToAnchor(MainWindow* win, DisplayModel* dm, int pageNo, const RectF& pageRect) {
     ReadAloudFollowScrollTo(win, dm, pageNo, pageRect);
 }
@@ -1288,12 +1378,17 @@ void ReadAloudOnUserViewChanged(MainWindow* win) {
     MediaOverlayOnUserViewChanged(win);
     PdfPageAudioOnUserViewChanged(win);
     // follow scrolls set this and do not notify. A notification with it set is our own scroll.
-    if (!win || win->readAloudScrollFromCode || !TtsIsSpeaking()) {
+    if (!win || win->readAloudScrollFromCode) {
         return;
     }
 
     WindowTab* tab = GetReadAloudSourceTab();
-    if (!tab || tab->win != win || win->CurrentTab() != tab || !tab->readAloudAutoScroll) {
+    if (!tab || tab->win != win || win->CurrentTab() != tab) {
+        return;
+    }
+    // Scrolled away, or not speaking: refresh Follow. It enables only once the highlight leaves the view.
+    if (!TtsIsSpeaking() || !tab->readAloudAutoScroll) {
+        ReadAloudBarUpdate(win);
         return;
     }
 
@@ -1305,8 +1400,9 @@ void ReadAloudOnUserViewChanged(MainWindow* win) {
     int pageNo = 0;
     RectF pageRect;
     Rect anchorScreen;
-    // Outside the safe zone, including on another page: stop and show Follow.
-    // Leaving this until the text is fully off screen lets the follow timer pull the page back.
+    // Outside the safe zone, including on another page: stop. The Follow icon enables once the
+    // highlight leaves the viewport. Leaving this until the text is fully off screen lets the
+    // follow timer pull the page back.
     if (!ReadAloudGetCurrentAnchor(tab, dm, &pageNo, &pageRect, &anchorScreen) ||
         !ReadAloudFollowInSafeZone(dm, pageNo, pageRect)) {
         tab->readAloudAutoScroll = false;
@@ -1328,16 +1424,18 @@ void ReadAloudUserTookTheView(MainWindow* win) {
 
 void ReadAloudFollowNow(MainWindow* win) {
     WindowTab* tab = GetReadAloudSourceTab();
-    DisplayModel* dm = tab && tab->win == win ? tab->AsFixed() : nullptr;
+    if (!tab || tab->win != win) {
+        tab = win ? win->CurrentTab() : nullptr;
+    }
+    DisplayModel* dm = tab ? tab->AsFixed() : nullptr;
     if (!dm) {
         return;
     }
     int pageNo = 0;
     RectF pageRect;
-    Rect anchorScreen;
     tab->readAloudAutoScroll = true;
     tab->readAloudAutoScrollHold = false;
-    if (ReadAloudGetCurrentAnchor(tab, dm, &pageNo, &pageRect, &anchorScreen)) {
+    if (ReadAloudCurrentOrSavedAnchor(tab, dm, &pageNo, &pageRect)) {
         ReadAloudSyncViewToAnchor(win, dm, pageNo, pageRect);
     }
     ReadAloudBarUpdate(win);
@@ -1370,8 +1468,8 @@ void ReadAloudUpdateAutoScroll(MainWindow* win) {
         if (!win->readAloudScrollFromCode && ReadAloudFollowInSafeZone(dm, pageNo, pageRect)) {
             tab->readAloudAutoScroll = true;
             tab->readAloudAutoScrollHold = false;
-            ReadAloudBarUpdate(win);
         }
+        ReadAloudBarUpdate(win);
         return;
     }
 

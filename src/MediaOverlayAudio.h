@@ -21,6 +21,9 @@ void MoAudioSeekUs(i64 us);
 i64 MoAudioPositionUs();
 i64 MoAudioDurationUs();
 void MoAudioSetRate(double rate);
+// 0..1. Per playback engine, not the system volume.
+void MoAudioSetVolume(double volume);
+double MoAudioGetVolume();
 
 // applies deferred seek/play; call from the playback timer
 void MoAudioTick();

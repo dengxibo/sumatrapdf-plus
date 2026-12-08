@@ -846,6 +846,9 @@ struct GlobalPrefs {
     ParsedColor readAloudHighlightColorParsed;
     // if true, the view scrolls to keep the text being read aloud visible
     bool readAloudAutoFollow;
+    // read-aloud playback volume from 0 to 1; does not change the system
+    // volume
+    float readAloudVolume;
     // if true, EPUB 3 books with media overlays are read aloud with the
     // publisher's recorded narration instead of text-to-speech
     bool narrationUseBookAudio;
@@ -1392,6 +1395,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, readAloudMultilingualVoice), SettingType::String, 0, "在线多语言语音"},
     {offsetof(GlobalPrefs, readAloudHighlightColor), SettingType::Color, (intptr_t)"#ffff00", "朗读高亮色"},
     {offsetof(GlobalPrefs, readAloudAutoFollow), SettingType::Bool, true, "朗读时自动跟随"},
+    {offsetof(GlobalPrefs, readAloudVolume), SettingType::Float, (intptr_t)"1", "朗读音量，0 到 1，不改系统音量"},
     {offsetof(GlobalPrefs, narrationUseBookAudio), SettingType::Bool, true, "有声书使用书内录音"},
     {offsetof(GlobalPrefs, narrationUseBookHighlightColor), SettingType::Bool, true, "有声书使用书内高亮色"},
     {offsetof(GlobalPrefs, narrationSpeed), SettingType::Float, (intptr_t)"1", "有声书播放倍速"},
@@ -1417,7 +1421,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 155, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 156, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0HomePage"
     "ViewMode\0HomePageThumbnailDx\0ReloadModifiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSess"
@@ -1436,10 +1440,10 @@ static const StructInfo gGlobalPrefsInfo = {
     "rDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAloudSystemVoiceId\0ReadAl"
     "oudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0ReadAloudSpeakingRate\0Rea"
     "dAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn\0ReadAloudSmartOnlineV"
-    "oiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoFollow\0Nar"
-    "rationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0\0\0DefaultPasswords\0UiLanguage\0VersionToSki"
-    "p\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUp"
-    "dateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
+    "oiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoFollow\0Rea"
+    "dAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0\0\0DefaultPasswords\0UiLangu"
+    "age\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpda"
+    "teCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)"", "主题名称"},
     {offsetof(Theme, textColor), SettingType::Color, (intptr_t)"", "文字颜色"},

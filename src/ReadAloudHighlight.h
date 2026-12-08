@@ -61,6 +61,8 @@ void ReadAloudUserTookTheView(MainWindow* win);
 void ReadAloudUpdateAutoScroll(MainWindow* win);
 // the Follow button: scroll to the text being spoken and keep following it
 void ReadAloudFollowNow(MainWindow* win);
+// true when there is no highlight, or the current highlight is fully in view
+bool ReadAloudHighlightFullyVisible(WindowTab* tab);
 
 bool ReadAloudGetProgressPage(WindowTab* tab, int* pageOut, int* pageCountOut);
 

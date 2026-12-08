@@ -333,7 +333,14 @@ uint MbRtlReadingMaybe();
 void MessageBoxWarning(HWND hwnd, const char* msg, const char* title = nullptr);
 void UpdateCursorPositionHelper(MainWindow* win, Point pos, NotificationWnd* wnd);
 void EnterFullScreen(MainWindow* win, bool presentation = false);
-void ExitFullScreen(MainWindow* win);
+// toMaximized leaves fullscreen directly into a maximized window.
+// Otherwise the window returns to the size it had before fullscreen.
+void ExitFullScreen(MainWindow* win, bool toMaximized = false);
+int FullscreenToolbarWindowButtonsDx(MainWindow* win);
+void LayoutFullscreenToolbarWindowButtons(MainWindow* win);
+void PaintFullscreenToolbarWindowButtons(MainWindow* win, HDC hdc);
+bool OnFullscreenToolbarWindowButtonMsg(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+void UpdateWindowCaptionButtonTooltips(MainWindow* win);
 void SetCurrentLang(const char* langCode);
 void RebuildMenuBarForWindow(MainWindow* win);
 void DeleteMainWindow(MainWindow* win);

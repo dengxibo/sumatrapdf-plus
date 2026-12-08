@@ -11,6 +11,7 @@
 #include "wingui/WinGui.h"
 
 #include "Settings.h"
+#include "GlobalPrefs.h"
 #include "AppSettings.h"
 #include "DocController.h"
 #include "EngineBase.h"
@@ -20,10 +21,13 @@
 #include "WindowTab.h"
 #include "MainWindow.h"
 #include "Commands.h"
+#include "Toolbar.h"
 #include "FloatingPopupStyle.h"
 #include "Translations.h"
 #include "ReadAloudBar.h"
 #include "PdfPageAudio.h"
+#include "TextToSpeech.h"
+#include "MediaOverlayAudio.h"
 
 // indices are part of the trace log read by the UI test scripts: append new buttons
 enum RabBtn {
@@ -37,12 +41,14 @@ enum RabBtn {
     kRabBtnFollow,
     kRabBtnClose,
     kRabBtnSettings,
+    kRabBtnVolume,
     kRabBtnCount,
 };
 
 // left to right
-static const int kRabLayoutOrder[] = {kRabBtnPrev, kRabBtnBack, kRabBtnPlay,   kRabBtnFwd,      kRabBtnNext,
-                                      kRabBtnRate, kRabBtnTime, kRabBtnFollow, kRabBtnSettings, kRabBtnClose};
+static const int kRabLayoutOrder[] = {kRabBtnPrev,   kRabBtnBack,     kRabBtnPlay,   kRabBtnFwd,
+                                      kRabBtnNext,   kRabBtnRate,     kRabBtnVolume, kRabBtnTime,
+                                      kRabBtnFollow, kRabBtnSettings, kRabBtnClose};
 static_assert(dimof(kRabLayoutOrder) == kRabBtnCount);
 
 struct RabBar {
@@ -52,6 +58,7 @@ struct RabBar {
     HFONT font = nullptr;
     unsigned fontGeneration = 0;
     HFONT iconFont = nullptr;
+    HFONT rateFont = nullptr;
     bool haveIcons = false;
     int dpi = 0;
     int layoutDpi = 0; // WM_DPICHANGED dpi; GetDpiForWindow can still be the old monitor
@@ -64,7 +71,7 @@ struct RabBar {
     Tooltip* tooltip = nullptr;
     int tipIds[kRabBtnCount]{};
     char* tips[kRabBtnCount]{};
-    bool followShown = false;
+    bool followEnabled = false;
     bool shownPlaying = false;
     // Top-left in the canvas after a drag. Kept only while this bar stays open.
     bool userPlaced = false;
@@ -72,6 +79,8 @@ struct RabBar {
     int placeY = 0;
     bool dragging = false;
     bool dragPending = false;
+    bool volumeDragging = false;
+    bool volumePressIcon = false;
     POINT dragDownScreen{};
     int dragOriginX = 0;
     int dragOriginY = 0;
@@ -94,10 +103,66 @@ static const char* kRabIconPause = "\xEE\x9D\xA9"; // U+E769
 static const char* kRabIconClose =
     "\xEE\x9C\x91"; // U+E711 Cancel; ChromeClose U+E8BB is a title-bar X and draws larger
 static const char* kRabIconSettings = "\xEE\x9C\x93"; // U+E713
+static float gRabVolumeRestore = 1.f;
+
+// 24×24 artwork. The speaker path is identical in every volume icon, so the body does not shift.
+static const char* kRabSvgEye =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">)"
+    R"(<path d="M2 12Q12 0 22 12Q12 24 2 12Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>)"
+    R"(<circle cx="12" cy="12" r="3.1" fill="currentColor"/>)"
+    R"(</svg>)";
+static const char* kRabSvgVolumeMute =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
+    R"(<path d="M15 9.5L20 14.5M20 9.5L15 14.5"/>)"
+    R"(</svg>)";
+static const char* kRabSvgVolumeMin =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
+    R"(</svg>)";
+static const char* kRabSvgVolumeLow =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
+    R"(<path d="M13.83 9.17A4 4 0 0 1 13.83 14.83"/>)"
+    R"(</svg>)";
+static const char* kRabSvgVolumeMid =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
+    R"(<path d="M13.83 9.17A4 4 0 0 1 13.83 14.83"/>)"
+    R"(<path d="M16.16 6.84A7.3 7.3 0 0 1 16.16 17.16"/>)"
+    R"(</svg>)";
+static const char* kRabSvgVolumeHigh =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">)"
+    R"(<path d="M3 9H6.5L11 5V19L6.5 15H3Z"/>)"
+    R"(<path d="M13.83 9.17A4 4 0 0 1 13.83 14.83"/>)"
+    R"(<path d="M16.16 6.84A7.3 7.3 0 0 1 16.16 17.16"/>)"
+    R"(<path d="M18.50 4.50A10.6 10.6 0 0 1 18.50 19.50"/>)"
+    R"(</svg>)";
 
 static bool RabIsIconBtn(RabBar* bar, int i) {
     return bar->haveIcons &&
            (i == kRabBtnPrev || i == kRabBtnPlay || i == kRabBtnNext || i == kRabBtnClose || i == kRabBtnSettings);
+}
+
+static bool RabSharesIconPitch(RabBar* bar, int i) {
+    return i == kRabBtnFollow || RabIsIconBtn(bar, i);
+}
+
+static const char* RabVolumeSvg(float v) {
+    int pct = (int)(v * 100.f + 0.5f);
+    if (pct <= 0) {
+        return kRabSvgVolumeMute;
+    }
+    if (pct <= 10) {
+        return kRabSvgVolumeMin;
+    }
+    if (pct <= 33) {
+        return kRabSvgVolumeLow;
+    }
+    if (pct <= 66) {
+        return kRabSvgVolumeMid;
+    }
+    return kRabSvgVolumeHigh;
 }
 
 // the source does not offer this button at all (no slot is reserved for it)
@@ -380,16 +445,46 @@ static const char* RabLabel(RabBar* bar, int i) {
             return bar->haveIcons ? kRabIconNext : ">|";
         case kRabBtnRate:
             return RabRateLabelTemp(src->Rate(win));
+        case kRabBtnVolume:
+            return "";
         case kRabBtnTime:
             return src->HasTime(win) ? src->TimeLabelTemp(win) : (TempStr) "";
         case kRabBtnFollow:
-            return _TRA("Follow");
+            return "";
         case kRabBtnSettings:
             return bar->haveIcons ? kRabIconSettings : _TRA("Settings");
         case kRabBtnClose:
             return bar->haveIcons ? kRabIconClose : "x";
     }
     return "";
+}
+
+static float RabVolume() {
+    float v = gGlobalPrefs ? gGlobalPrefs->readAloudVolume : 1.f;
+    if (v < 0.f) {
+        v = 0.f;
+    }
+    if (v > 1.f) {
+        v = 1.f;
+    }
+    return v;
+}
+
+static Rect RabVolumeIconRect(RabBar* bar) {
+    Rect r = bar->btn[kRabBtnVolume];
+    return Rect(r.x, r.y, r.dy, r.dy);
+}
+
+static Rect RabVolumeTrackRect(RabBar* bar) {
+    Rect r = bar->btn[kRabBtnVolume];
+    int gap = DpiScale(bar->hwnd, 6);
+    int pad = DpiScale(bar->hwnd, 6);
+    int x = r.x + r.dy + gap;
+    int dx = r.dx - (x - r.x) - pad;
+    if (dx < 1) {
+        dx = 1;
+    }
+    return Rect(x, r.y, dx, r.dy);
 }
 
 static const char* RabTooltip(RabBar* bar, int i) {
@@ -407,8 +502,12 @@ static const char* RabTooltip(RabBar* bar, int i) {
             return src->NextTooltip();
         case kRabBtnRate:
             return _TRA("Playback speed");
+        case kRabBtnVolume: {
+            int pct = (int)(RabVolume() * 100.f + 0.5f);
+            return str::FormatTemp("%s %d%%", _TRA("Volume"), pct);
+        }
         case kRabBtnFollow:
-            return _TRA("Scroll to the text being read");
+            return _TRA("Go to current reading position");
         case kRabBtnSettings:
             return _TRA("Read Aloud Settings");
         case kRabBtnClose:
@@ -436,9 +535,18 @@ static void RabEnsureFonts(RabBar* bar) {
         DeleteObject(bar->iconFont);
         bar->iconFont = nullptr;
     }
+    if (bar->rateFont) {
+        DeleteObject(bar->rateFont);
+        bar->rateFont = nullptr;
+    }
     bar->dpi = dpi;
     bar->fontGeneration = generation;
     bar->font = GetAppFontForDpi(dpi);
+    LOGFONTW rateLf{};
+    if (GetObjectW(bar->font, sizeof(rateLf), &rateLf)) {
+        rateLf.lfHeight = -MulDiv(13, dpi, 72);
+        bar->rateFont = CreateFontIndirectW(&rateLf);
+    }
     int h = -MulDiv(12, dpi, 72);
     bar->iconFont = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe MDL2 Assets");
@@ -484,7 +592,12 @@ static void RabDrawLabel(RabBar* bar, HDC hdc, int i) {
 }
 
 static int RabTextDx(RabBar* bar, HDC hdc, int i, const char* s) {
-    HFONT f = RabIsIconBtn(bar, i) ? bar->iconFont : bar->font;
+    HFONT f = bar->font;
+    if (RabIsIconBtn(bar, i)) {
+        f = bar->iconFont;
+    } else if (i == kRabBtnRate && bar->rateFont) {
+        f = bar->rateFont;
+    }
     HGDIOBJ prev = SelectObject(hdc, f);
     WCHAR* ws = ToWStrTemp(s);
     SIZE sz{};
@@ -515,16 +628,28 @@ static Size RabLayout(RabBar* bar, int maxDx) {
             dx = RabTextDx(bar, hdc, i, "00:00:00 / 00:00:00") + DpiScale(bar->hwnd, 12);
         } else if (i == kRabBtnRate) {
             dx = RabTextDx(bar, hdc, i, "1.75x") + DpiScale(bar->hwnd, 16);
-        } else if (i == kRabBtnFollow) {
-            // the slot is reserved even when hidden, so buttons don't shift under the pointer
-            dx = RabTextDx(bar, hdc, i, _TRA("Follow")) + DpiScale(bar->hwnd, 16);
+        } else if (i == kRabBtnVolume) {
+            dx = btnDy + DpiScale(bar->hwnd, 84);
         }
         dxs[i] = std::max(dx, btnDy);
         total += dxs[i] + gap;
     }
+    // Icon buttons share one width, so Follow sits on the same pitch as the others.
+    int iconDx = btnDy;
+    for (int i = 0; i < kRabBtnCount; i++) {
+        if (fits[i] && RabSharesIconPitch(bar, i)) {
+            iconDx = std::max(iconDx, dxs[i]);
+        }
+    }
+    for (int i = 0; i < kRabBtnCount; i++) {
+        if (fits[i] && RabSharesIconPitch(bar, i) && dxs[i] != iconDx) {
+            total += iconDx - dxs[i];
+            dxs[i] = iconDx;
+        }
+    }
     ReleaseDC(bar->hwnd, hdc);
     // narrow canvas: drop the least essential controls first
-    static const int kDropOrder[] = {kRabBtnTime, kRabBtnRate, kRabBtnBack, kRabBtnFwd, kRabBtnSettings};
+    static const int kDropOrder[] = {kRabBtnTime, kRabBtnRate, kRabBtnBack, kRabBtnFwd, kRabBtnSettings, kRabBtnVolume};
     for (int k = 0; k < (int)dimof(kDropOrder) && total > maxDx; k++) {
         int i = kDropOrder[k];
         if (fits[i]) {
@@ -532,7 +657,6 @@ static Size RabLayout(RabBar* bar, int maxDx) {
             total -= dxs[i] + gap;
         }
     }
-    bool showFollow = !bar->src->IsFollowing(bar->win);
     int x = pad;
     for (int i : kRabLayoutOrder) {
         if (!fits[i]) {
@@ -540,11 +664,114 @@ static Size RabLayout(RabBar* bar, int maxDx) {
             bar->visibleBtn[i] = false;
             continue;
         }
-        bar->visibleBtn[i] = i != kRabBtnFollow || showFollow;
+        bar->visibleBtn[i] = true;
         bar->btn[i] = Rect(x, pad, dxs[i], btnDy);
         x += dxs[i] + gap;
     }
     return Size(x - gap + pad, btnDy + 2 * pad);
+}
+
+static void RabFillCapsule(Gdiplus::Graphics& g, float x, float y, float w, float h, COLORREF col) {
+    if (w < 1.f || h < 1.f) {
+        return;
+    }
+    Gdiplus::SolidBrush br(Gdiplus::Color(GetRValue(col), GetGValue(col), GetBValue(col)));
+    if (w <= h) {
+        g.FillEllipse(&br, x, y, w, h);
+        return;
+    }
+    Gdiplus::GraphicsPath path;
+    path.AddArc(x, y, h, h, 90.f, 180.f);
+    path.AddArc(x + w - h, y, h, h, 270.f, 180.f);
+    path.CloseFigure();
+    g.FillPath(&br, &path);
+}
+
+static int RabIconEmPx(RabBar* bar) {
+    int iconPx = DpiScale(bar->hwnd, 16);
+    if (bar->iconFont) {
+        LOGFONTW lf{};
+        if (GetObjectW(bar->iconFont, sizeof(lf), &lf) && lf.lfHeight != 0) {
+            int h = lf.lfHeight < 0 ? -lf.lfHeight : lf.lfHeight;
+            if (h > 0) {
+                iconPx = h;
+            }
+        }
+    }
+    return iconPx;
+}
+
+// unitsPerEm is how many design units map onto the settings glyph's em.
+// Larger means a smaller icon and a lighter stroke. Speaker and eye are tuned
+// separately: the eye fills more of the 24 box, so it uses a larger divisor.
+static Rect RabSvgDest(RabBar* bar, Rect host, int unitsPerEm) {
+    int px = MulDiv(RabIconEmPx(bar), 24, unitsPerEm);
+    if (px > host.dx) {
+        px = host.dx;
+    }
+    if (px > host.dy) {
+        px = host.dy;
+    }
+    return Rect(host.x + (host.dx - px) / 2, host.y + (host.dy - px) / 2, px, px);
+}
+
+static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
+    Rect slot = bar->btn[kRabBtnVolume];
+    Rect iconRc = RabVolumeIconRect(bar);
+    bool hot = bar->hot == kRabBtnVolume || bar->pressed == kRabBtnVolume;
+    if (hot && !bar->volumeDragging) {
+        FillFloatingPopupRoundedRect(hdc, iconRc, DpiScale(bar->hwnd, 4), FloatingPopupHoverBg(bg));
+    }
+    float v = RabVolume();
+    DrawSvgIconData(hdc, RabSvgDest(bar, iconRc, 20), RabVolumeSvg(v), fg, 255);
+
+    Rect track = RabVolumeTrackRect(bar);
+    int trackH = DpiScale(bar->hwnd, 2);
+    if (trackH < 2) {
+        trackH = 2;
+    }
+    int thumb = DpiScale(bar->hwnd, 9);
+    if (thumb < 8) {
+        thumb = 8;
+    }
+    float cy = (float)slot.y + (float)slot.dy / 2.f;
+    float grooveX = (float)track.x;
+    float grooveW = (float)track.dx;
+    float grooveY = cy - (float)trackH / 2.f;
+    int fillDx = (int)(grooveW * v + 0.5f);
+    if (fillDx < 0) {
+        fillDx = 0;
+    }
+    if (fillDx > track.dx) {
+        fillDx = track.dx;
+    }
+    float cx = grooveX + (float)fillDx;
+    float minX = grooveX + (float)thumb / 2.f;
+    float maxX = grooveX + grooveW - (float)thumb / 2.f;
+    if (cx < minX) {
+        cx = minX;
+    }
+    if (cx > maxX) {
+        cx = maxX;
+    }
+
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    // Each app theme's link color, not the text color and not the Windows accent.
+    COLORREF accent = FloatingPopupAccentColor();
+    RabFillCapsule(g, grooveX, grooveY, grooveW, (float)trackH, BlendFloatingPopupColors(bg, accent, 0.32f));
+    float activeW = cx - grooveX;
+    if (activeW > (float)trackH) {
+        RabFillCapsule(g, grooveX, grooveY, activeW, (float)trackH, BlendFloatingPopupColors(bg, accent, 0.68f));
+    }
+    float rad = (float)thumb / 2.f;
+    COLORREF thumbFill = accent;
+    COLORREF ring = BlendFloatingPopupColors(accent, bg, 0.18f);
+    Gdiplus::SolidBrush knob(Gdiplus::Color(GetRValue(thumbFill), GetGValue(thumbFill), GetBValue(thumbFill)));
+    Gdiplus::Pen border(Gdiplus::Color(GetRValue(ring), GetGValue(ring), GetBValue(ring)), 1.f);
+    g.FillEllipse(&knob, cx - rad, cy - rad, rad * 2.f, rad * 2.f);
+    g.DrawEllipse(&border, cx - rad, cy - rad, rad * 2.f, rad * 2.f);
 }
 
 static void RabPaint(RabBar* bar) {
@@ -575,18 +802,31 @@ static void RabPaint(RabBar* bar) {
         if (!bar->visibleBtn[i]) {
             continue;
         }
+        if (i == kRabBtnVolume) {
+            RabPaintVolume(bar, hdc, fg, bg);
+            continue;
+        }
         Rect r = bar->btn[i];
-        bool clickable = i != kRabBtnTime;
+        bool followOn = i != kRabBtnFollow || bar->followEnabled;
+        bool clickable = i != kRabBtnTime && followOn;
         if (clickable && (bar->hot == i || bar->pressed == i)) {
             COLORREF hb = i == kRabBtnClose ? FloatingPopupCloseHoverBg(bg) : FloatingPopupHoverBg(bg);
             FillFloatingPopupRoundedRect(hdc, r, DpiScale(bar->hwnd, 4), hb);
         }
-        COLORREF col = i == kRabBtnTime ? muted : fg;
         if (i == kRabBtnFollow) {
-            col = FloatingPopupAccentColor();
+            // Disabled: about 30% of the normal foreground, with no hover or press fill.
+            DrawSvgIconData(hdc, RabSvgDest(bar, r, 22), kRabSvgEye, fg, followOn ? 255 : 77);
+            continue;
         }
+        COLORREF col = i == kRabBtnTime ? muted : fg;
         SetTextColor(hdc, col);
-        HGDIOBJ prev = SelectObject(hdc, RabIsIconBtn(bar, i) ? bar->iconFont : bar->font);
+        HFONT textFont = bar->font;
+        if (RabIsIconBtn(bar, i)) {
+            textFont = bar->iconFont;
+        } else if (i == kRabBtnRate && bar->rateFont) {
+            textFont = bar->rateFont;
+        }
+        HGDIOBJ prev = SelectObject(hdc, textFont);
         RabDrawLabel(bar, hdc, i);
         SelectObject(hdc, prev);
     }
@@ -632,6 +872,9 @@ static void RabClick(RabBar* bar, int i) {
             RabChooseRate(bar);
             break;
         case kRabBtnFollow:
+            if (!src->CanFollow(win)) {
+                return;
+            }
             src->Follow(win);
             break;
         case kRabBtnSettings:
@@ -723,12 +966,55 @@ static Point RabClampPos(RabBar* bar, int x, int y, int w, int h) {
     return Point(x, y);
 }
 
+static void RabSetVolume(float v, bool save) {
+    if (v < 0.f) {
+        v = 0.f;
+    }
+    if (v > 1.f) {
+        v = 1.f;
+    }
+    if (gGlobalPrefs) {
+        gGlobalPrefs->readAloudVolume = v;
+    }
+    TtsSetVolume(v);
+    MoAudioSetVolume(v);
+    for (RabBar* b : gRabBars) {
+        if (!b->hwnd) {
+            continue;
+        }
+        RabUpdateTooltips(b);
+        InvalidateRect(b->hwnd, nullptr, FALSE);
+    }
+    if (save) {
+        SaveSettings();
+    }
+}
+
+static void RabSetVolumeFromX(RabBar* bar, int x, bool save) {
+    Rect track = RabVolumeTrackRect(bar);
+    float t = track.dx > 0 ? (float)(x - track.x) / (float)track.dx : 0.f;
+    RabSetVolume(t, save);
+}
+
+static void RabToggleVolumeMute() {
+    float cur = RabVolume();
+    if (cur > 0.01f) {
+        gRabVolumeRestore = cur;
+        RabSetVolume(0.f, true);
+        return;
+    }
+    float back = gRabVolumeRestore > 0.01f ? gRabVolumeRestore : 1.f;
+    RabSetVolume(back, true);
+}
+
 static void RabResetPlace(RabBar* bar) {
     bar->userPlaced = false;
     bar->placeX = 0;
     bar->placeY = 0;
     bar->dragging = false;
     bar->dragPending = false;
+    bar->volumeDragging = false;
+    bar->volumePressIcon = false;
     bar->pressed = -1;
 }
 
@@ -782,6 +1068,13 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return TRUE;
         }
         case WM_MOUSEMOVE: {
+            if (bar->volumeDragging) {
+                RabSetVolumeFromX(bar, GET_X_LPARAM(lp), false);
+                return 0;
+            }
+            if (bar->pressed == kRabBtnVolume && bar->volumePressIcon) {
+                return 0;
+            }
             if (bar->dragPending || bar->dragging) {
                 POINT pt{};
                 GetCursorPos(&pt);
@@ -831,7 +1124,26 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK: {
-            bar->pressed = RabHitTest(bar, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            int hit = RabHitTest(bar, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit == kRabBtnVolume) {
+                Point pt(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+                bar->pressed = hit;
+                bar->dragPending = false;
+                bar->dragging = false;
+                bar->volumePressIcon = RabVolumeIconRect(bar).Contains(pt);
+                bar->volumeDragging = !bar->volumePressIcon;
+                if (bar->volumeDragging) {
+                    float cur = RabVolume();
+                    if (cur > 0.05f) {
+                        gRabVolumeRestore = cur;
+                    }
+                    RabSetVolumeFromX(bar, pt.x, false);
+                }
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            bar->pressed = hit;
             bar->dragPending = true;
             bar->dragging = false;
             GetCursorPos(&bar->dragDownScreen);
@@ -847,29 +1159,60 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONUP: {
             int i = bar->pressed;
             bool wasDragging = bar->dragging;
+            bool toggleMute = bar->volumePressIcon && !bar->volumeDragging && i == kRabBtnVolume &&
+                              RabVolumeIconRect(bar).Contains(Point(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)));
+            bool saveVolume = bar->volumeDragging;
             bar->pressed = -1;
             bar->dragging = false;
             bar->dragPending = false;
+            bar->volumeDragging = false;
+            bar->volumePressIcon = false;
             if (GetCapture() == hwnd) {
                 ReleaseCapture();
             }
             InvalidateRect(hwnd, nullptr, FALSE);
-            if (!wasDragging && i >= 0 && i == RabHitTest(bar, GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) {
+            if (toggleMute) {
+                RabToggleVolumeMute();
+            } else if (saveVolume) {
+                SaveSettings();
+            } else if (!wasDragging && i >= 0 && i != kRabBtnVolume &&
+                       i == RabHitTest(bar, GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) {
                 RabClick(bar, i);
             }
             return 0;
         }
         case WM_CAPTURECHANGED:
             if ((HWND)lp != hwnd) {
+                bool saveVolume = bar->volumeDragging;
                 bar->dragging = false;
                 bar->dragPending = false;
+                bar->volumeDragging = false;
+                bar->volumePressIcon = false;
                 bar->pressed = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
+                if (saveVolume) {
+                    SaveSettings();
+                }
             }
             return 0;
-        case WM_MOUSEWHEEL:
+        case WM_MOUSEWHEEL: {
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd, &pt);
+            if (RabHitTest(bar, pt.x, pt.y) == kRabBtnVolume) {
+                int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                float step = delta > 0 ? 0.05f : (delta < 0 ? -0.05f : 0.f);
+                if (step != 0.f) {
+                    float cur = RabVolume();
+                    if (cur > 0.05f) {
+                        gRabVolumeRestore = cur;
+                    }
+                    RabSetVolume(cur + step, true);
+                }
+                return 0;
+            }
             // keep the canvas scrollable with the pointer over the bar
             return SendMessageW(GetParent(hwnd), msg, wp, lp);
+        }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -914,6 +1257,9 @@ static void RabDestroy(RabBar* bar) {
     }
     if (bar->iconFont) {
         DeleteObject(bar->iconFont);
+    }
+    if (bar->rateFont) {
+        DeleteObject(bar->rateFont);
     }
     for (char*& s : bar->labels) {
         str::FreePtr(&s);
@@ -1011,13 +1357,16 @@ void ReadAloudBarUpdate(MainWindow* win) {
     GetWindowRect(bar->hwnd, &wr);
     MapWindowPoints(HWND_DESKTOP, win->hwndCanvas, (POINT*)&wr, 2);
     bool moved = wr.left != x || wr.top != y || wr.right - wr.left != sz.dx || wr.bottom - wr.top != sz.dy;
-    bool followShown = bar->visibleBtn[kRabBtnFollow];
+    bool canFollow = src->CanFollow(win);
     if (moved) {
         SetWindowPos(bar->hwnd, HWND_TOP, x, y, sz.dx, sz.dy, SWP_NOACTIVATE);
         UpdateFloatingPopupWindowRgn(bar->hwnd, DpiScale(bar->hwnd, 8));
     }
-    if (moved || srcChanged || followShown != bar->followShown || RabTooltipsChanged(bar)) {
-        bar->followShown = followShown;
+    if (canFollow != bar->followEnabled) {
+        bar->followEnabled = canFollow;
+        changed = true;
+    }
+    if (moved || srcChanged || RabTooltipsChanged(bar)) {
         RabUpdateTooltips(bar);
         changed = true;
         if (RabTraceOn()) {
@@ -1026,7 +1375,7 @@ void ReadAloudBarUpdate(MainWindow* win) {
                 Rect r = bar->visibleBtn[i] ? bar->btn[i] : Rect();
                 s.AppendFmt(" %d:%d,%d,%d,%d", i, r.x, r.y, r.dx, r.dy);
             }
-            logf("mo: bar hwnd=%p src=%s follow=%d btns%s\n", bar->hwnd, src->Name(), (int)followShown, s.Get());
+            logf("mo: bar hwnd=%p src=%s follow=%d btns%s\n", bar->hwnd, src->Name(), (int)canFollow, s.Get());
         }
     }
     if (!IsWindowVisible(bar->hwnd)) {

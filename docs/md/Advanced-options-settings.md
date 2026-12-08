@@ -773,6 +773,10 @@ ReadAloudHighlightColor = #ffff00
 ; (introduced in version 3.7)
 ReadAloudAutoFollow = true
 
+; read-aloud playback volume from 0 to 1; does not change the system volume
+; (introduced in version 3.7)
+ReadAloudVolume = 1
+
 ; if true, EPUB 3 books with media overlays are read aloud with the publisher's
 ; recorded narration instead of text-to-speech (introduced in version 3.7)
 NarrationUseBookAudio = true

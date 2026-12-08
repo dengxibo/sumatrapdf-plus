@@ -192,6 +192,7 @@ MainWindow::~MainWindow() {
     DeleteDisplayFilterPanel(this);
 
     delete frameRateWnd;
+    delete windowBtnTip;
     delete infotip;
     delete tocTreeView;
     delete tocFilterEdit;
@@ -1016,6 +1017,9 @@ void UpdateControlsColors(MainWindow* win) {
 
     if (win->infotip) {
         win->infotip->UpdateTheme();
+    }
+    if (win->windowBtnTip) {
+        win->windowBtnTip->UpdateTheme();
     }
 }
 

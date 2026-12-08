@@ -45,6 +45,7 @@ enum CaptionButtons {
     CB_MINIMIZE = CB_BTN_FIRST,
     CB_MAXIMIZE,
     CB_RESTORE,
+    CB_FULLSCREEN,
     CB_CLOSE,
     CB_MENU,
     CB_SYSTEM_MENU,
@@ -243,6 +244,11 @@ struct MainWindow {
     ButtonInfo captionBtn[CB_BTN_COUNT];
     bool isMenuOpen = false;
     Rect captionRect{};
+    // Tooltips for minimize / maximize / fullscreen / close. The host is the
+    // frame in a normal window and the toolbar while fullscreen.
+    Tooltip* windowBtnTip = nullptr;
+    HWND windowBtnTipHost = nullptr;
+    int windowBtnTipId[CB_BTN_COUNT] = {};
 
     Tooltip* infotip = nullptr;
 
@@ -365,8 +371,6 @@ struct MainWindow {
     bool fullscreenToolbarOverlay = false;
     DWORD fullscreenToolbarOutsideTick = 0;
     bool isFullScreen = false;
-    // Hover affordance for exiting fullscreen / presentation when the toolbar is hidden.
-    bool fullscreenExitHot = false;
     UiMenuDocKind uiMenuDocKind = UiMenuDocKind::None;
     PresentationMode presentation = PM_DISABLED;
     int windowStateBeforePresentation = 0;
@@ -391,6 +395,11 @@ struct MainWindow {
 
     long nonFullScreenWindowStyle = 0;
     Rect nonFullScreenFrameRect;
+    // True when fullscreen was entered from a maximized window.
+    bool fullscreenRestoreMaximized = false;
+    // Close from fullscreen must keep WIN_STATE_FULLSCREEN. Later teardown
+    // that leaves fullscreen must not overwrite it.
+    bool preserveSavedWindowState = false;
 
     Rect canvasRc; // size of the canvas (excluding any scroll bars)
 

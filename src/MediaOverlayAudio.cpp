@@ -81,6 +81,14 @@ static MoEngineNotify* gNotify = nullptr;
 static bool gWantPlay = false;
 static i64 gPendingSeekUs = -1;
 static double gRate = 1.0;
+static double gVolume = 1.0;
+
+static void MoAudioApplyVolume() {
+    if (!gEngine) {
+        return;
+    }
+    gEngine->SetVolume(gVolume);
+}
 
 static void MoAudioApplyRateToEngine() {
     if (!gEngine) {
@@ -150,6 +158,7 @@ static bool CreateEngine() {
     }
     gEngine->SetAutoPlay(FALSE);
     gEngine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+    MoAudioApplyVolume();
     return true;
 }
 
@@ -272,6 +281,7 @@ void MoAudioTick() {
     if (cur < gRate - 0.01 || cur > gRate + 0.01) {
         MoAudioApplyRateToEngine();
     }
+    MoAudioApplyVolume();
 }
 
 void MoAudioPlay() {
@@ -327,6 +337,21 @@ i64 MoAudioDurationUs() {
         return -1;
     }
     return (i64)(d * 1e6);
+}
+
+void MoAudioSetVolume(double volume) {
+    if (volume < 0) {
+        volume = 0;
+    }
+    if (volume > 1) {
+        volume = 1;
+    }
+    gVolume = volume;
+    MoAudioApplyVolume();
+}
+
+double MoAudioGetVolume() {
+    return gVolume;
 }
 
 void MoAudioSetRate(double rate) {

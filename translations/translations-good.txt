@@ -43678,6 +43678,9 @@ tr:Tam ekranı aç/kapat (F11)
 tw:切換全螢幕 (F11)
 uk:Перемкнути повний екран (F11)
 vn:Bật/tắt toàn màn hình (F11)
+:Exit Fullscreen (Esc)
+cn:退出全屏 (Esc)
+tw:退出全螢幕 (Esc)
 :Toggle Inverse Search
 am:Միացնել/անջատել հակադարձ որոնումը
 br:Ativar/Desativar a Busca Invertida
@@ -47445,6 +47448,9 @@ tw:最小化
 :Maximize
 cn:最大化
 tw:最大化
+:Restore window
+cn:还原
+tw:還原
 :Check the angle and reopen this dialog if the document has changed.
 cn:请检查角度；文档若已变化，请重新打开此窗口。
 tw:請檢查角度；文件若已變更，請重新開啟此視窗。
@@ -49412,3 +49418,9 @@ tw:自動隱藏
 :Always hide
 cn:始终隐藏
 tw:始終隱藏
+:Volume
+cn:音量
+tw:音量
+:Go to current reading position
+cn:返回当前朗读位置
+tw:返回目前朗讀位置

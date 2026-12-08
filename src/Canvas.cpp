@@ -60,6 +60,7 @@
 #include "Selection.h"
 #include "SelectionToolbar.h"
 #include "ReadAloudHighlight.h"
+#include "ReadAloudBar.h"
 #include "TextToSpeech.h"
 #include "SelectionToolbar.h"
 #include "WordLookup.h"
@@ -1174,163 +1175,6 @@ static void StartEbookAnnotationDrag(MainWindow* win, EbookAnnotation* annotatio
 static void PumpAnnotationResizeRender(MainWindow* win);
 static void ClearAnnotResizePreview(MainWindow* win);
 
-// Top-right hotspot to leave fullscreen / presentation when the toolbar is hidden.
-// Slightly larger than the painted button so it is easy to hit with the mouse.
-constexpr int kFullscreenExitHotSize = 72;
-constexpr int kFullscreenExitBtnSize = 36;
-
-static bool FullscreenNeedsMouseExit(MainWindow* win) {
-    return win && (win->isFullScreen || win->presentation) && !win->isToolbarVisible;
-}
-
-static Rect GetFullscreenExitHotRect(MainWindow* win) {
-    Rect r = ClientRect(win->hwndCanvas);
-    int dpi = DpiGet(win->hwndCanvas);
-    int hot = MulDiv(kFullscreenExitHotSize, dpi, 96);
-    return Rect(r.dx - hot, 0, hot, hot);
-}
-
-// The vertical bar sits on the canvas's right edge and covers this button.
-// Shift by its width so the arrows stay clear of the track.
-static int FullscreenExitScrollbarInset(MainWindow* win) {
-    auto* sb = win ? win->overlayScrollV : nullptr;
-    if (!sb || !IsOverlayScrollbarActive(sb) || sb->thickWidth < 1) {
-        return 0;
-    }
-    return sb->thickWidth;
-}
-
-static Rect GetFullscreenExitButtonRect(MainWindow* win) {
-    Rect hot = GetFullscreenExitHotRect(win);
-    int dpi = DpiGet(win->hwndCanvas);
-    int size = MulDiv(kFullscreenExitBtnSize, dpi, 96);
-    int margin = MulDiv(10, dpi, 96);
-    int inset = FullscreenExitScrollbarInset(win);
-    return Rect(hot.x + hot.dx - size - margin - inset, margin, size, size);
-}
-
-static void UpdateFullscreenExitHot(MainWindow* win, Point pt) {
-    if (!FullscreenNeedsMouseExit(win)) {
-        if (win->fullscreenExitHot) {
-            win->fullscreenExitHot = false;
-            InvalidateRect(win->hwndCanvas, nullptr, FALSE);
-        }
-        return;
-    }
-    bool hot = GetFullscreenExitHotRect(win).Contains(pt);
-    if (hot == win->fullscreenExitHot) {
-        return;
-    }
-    win->fullscreenExitHot = hot;
-    Rect r = GetFullscreenExitHotRect(win);
-    RECT rc = ToRECT(r);
-    InvalidateRect(win->hwndCanvas, &rc, FALSE);
-}
-
-static void AddFullscreenExitRoundRect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r) {
-    if (r * 2.f > w) {
-        r = w * 0.5f;
-    }
-    if (r * 2.f > h) {
-        r = h * 0.5f;
-    }
-    float d = r * 2.f;
-    path.AddArc(x, y, d, d, 180.f, 90.f);
-    path.AddArc(x + w - d, y, d, d, 270.f, 90.f);
-    path.AddArc(x + w - d, y + h - d, d, d, 0.f, 90.f);
-    path.AddArc(x, y + h - d, d, d, 90.f, 90.f);
-    path.CloseFigure();
-}
-
-static void DrawFullscreenExitAffordance(MainWindow* win, HDC hdc, const RECT& dirty) {
-    if (!win->fullscreenExitHot || !FullscreenNeedsMouseExit(win)) {
-        return;
-    }
-    Rect btn = GetFullscreenExitButtonRect(win);
-    RECT bounds = ToRECT(btn);
-    RECT clip;
-    if (!IntersectRect(&clip, &bounds, &dirty)) {
-        return;
-    }
-    // Match toolbar chrome for all four themes. Draw with Gdiplus only — DrawSvgIcon
-    // leaves a keyed square on Warm/dark because MuPDF clears the SVG canvas to white.
-    COLORREF page = ThemeChromeBackgroundColor();
-    COLORREF ink = ThemeWindowTextColor();
-    COLORREF border;
-    if (ThemeUsesBlackChrome()) {
-        border = AccentColor(page, 48);
-    } else if (ThemeUsesDarkChrome()) {
-        border = AccentColor(page, 32);
-    } else if (ThemeUsesEyeCareChrome()) {
-        border = AccentColor(page, 28);
-    } else {
-        border = AccentColor(page, 36);
-    }
-    int dpi = DpiGet(win->hwndCanvas);
-    float rad = (float)MulDiv(8, dpi, 96);
-    float x = (float)btn.x;
-    float y = (float)btn.y;
-    float w = (float)btn.dx;
-    float h = (float)btn.dy;
-
-    Gdiplus::Graphics g(hdc);
-    g.SetClip(Gdiplus::Rect(clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top));
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-
-    Gdiplus::GraphicsPath plate;
-    AddFullscreenExitRoundRect(plate, x + 0.5f, y + 0.5f, w - 1.f, h - 1.f, rad);
-    Gdiplus::SolidBrush fillBr(Gdiplus::Color(255, GetRValue(page), GetGValue(page), GetBValue(page)));
-    g.FillPath(&fillBr, &plate);
-    Gdiplus::Pen borderPen(Gdiplus::Color(255, GetRValue(border), GetGValue(border), GetBValue(border)), 1.f);
-    g.DrawPath(&borderPen, &plate);
-
-    // Tabler arrows-minimize geometry in a 24×24 box, centered in the plate.
-    float pad = (float)MulDiv(7, dpi, 96);
-    float ix = x + pad;
-    float iy = y + pad;
-    float iw = w - pad * 2.f;
-    float ih = h - pad * 2.f;
-    auto sx = [&](float v) { return ix + v * iw / 24.f; };
-    auto sy = [&](float v) { return iy + v * ih / 24.f; };
-    float stroke = std::max(1.f, (float)MulDiv(1, dpi, 96));
-    Gdiplus::Pen inkPen(Gdiplus::Color(255, GetRValue(ink), GetGValue(ink), GetBValue(ink)), stroke);
-    inkPen.SetStartCap(Gdiplus::LineCapRound);
-    inkPen.SetEndCap(Gdiplus::LineCapRound);
-    inkPen.SetLineJoin(Gdiplus::LineJoinRound);
-
-    // Top-left
-    g.DrawLine(&inkPen, sx(5), sy(9), sx(9), sy(9));
-    g.DrawLine(&inkPen, sx(9), sy(9), sx(9), sy(5));
-    g.DrawLine(&inkPen, sx(3), sy(3), sx(9), sy(9));
-    // Bottom-left
-    g.DrawLine(&inkPen, sx(5), sy(15), sx(9), sy(15));
-    g.DrawLine(&inkPen, sx(9), sy(15), sx(9), sy(19));
-    g.DrawLine(&inkPen, sx(3), sy(21), sx(9), sy(15));
-    // Top-right
-    g.DrawLine(&inkPen, sx(15), sy(9), sx(19), sy(9));
-    g.DrawLine(&inkPen, sx(15), sy(9), sx(15), sy(5));
-    g.DrawLine(&inkPen, sx(15), sy(9), sx(21), sy(3));
-    // Bottom-right
-    g.DrawLine(&inkPen, sx(15), sy(15), sx(19), sy(15));
-    g.DrawLine(&inkPen, sx(15), sy(15), sx(15), sy(19));
-    g.DrawLine(&inkPen, sx(15), sy(15), sx(21), sy(21));
-}
-
-// Single-click exits only via the painted button; double-click may use the whole hotspot.
-static bool TryExitFullscreenByMouse(MainWindow* win, Point pt, bool wholeHotspot) {
-    if (!FullscreenNeedsMouseExit(win)) {
-        return false;
-    }
-    bool hit = wholeHotspot ? GetFullscreenExitHotRect(win).Contains(pt)
-                            : (win->fullscreenExitHot && GetFullscreenExitButtonRect(win).Contains(pt));
-    if (!hit) {
-        return false;
-    }
-    ExitFullScreen(win);
-    return true;
-}
-
 static bool PolyLineToolActive(MainWindow* win) {
     return win && win->annotCreateToolCmd == CmdCreateAnnotPolyLine;
 }
@@ -1366,8 +1210,6 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
     if (!dm) {
         return;
     }
-
-    UpdateFullscreenExitHot(win, Point{x, y});
 
     if (win->mouseAction != MouseAction::ImageRegion && HandwrittenSignatureOnMouseMove(win, x, y)) {
         return;
@@ -3176,10 +3018,6 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     }
 
     Point pt{x, y};
-    // Single-click the top-right exit control (shown on hover) to leave fullscreen.
-    if (TryExitFullscreenByMouse(win, pt, false)) {
-        return;
-    }
 
     HwndSetFocus(win->hwndFrame);
     win->ocrImageLinkSelection = false;
@@ -3868,10 +3706,6 @@ static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
     Point mousePos = Point(x, y);
     // Double-click may load text on demand (same as single-click selection).
     bool isOverText = dm->IsOverText(mousePos, true);
-
-    if (isLeft && TryExitFullscreenByMouse(win, mousePos, true)) {
-        return;
-    }
 
     int elementPageNo = -1;
     IPageElement* pageEl = dm->GetElementAtPos(mousePos, &elementPageNo, true);
@@ -4630,8 +4464,7 @@ static void OnPaintDocument(MainWindow* win) {
             ReleaseDC(win->hwndCanvas, raw);
         }
     } else if (!gNoFlickerRender || shouldPaint || win->pdfSplitSettlePaint) {
-        // Present the page, read-aloud highlight and exit button together.
-        DrawFullscreenExitAffordance(win, buffer, ps.rcPaint);
+        // Present the page and read-aloud highlight together.
         if (win->pdfSplitSettlePaint) {
             HDC raw = GetDC(win->hwndCanvas);
             if (raw) {
@@ -4646,9 +4479,6 @@ static void OnPaintDocument(MainWindow* win) {
         } else {
             win->buffer->Flush(hdc, &ps.rcPaint);
         }
-    } else {
-        // Keep the last rendered page while new tiles are unavailable.
-        DrawFullscreenExitAffordance(win, hdc, ps.rcPaint);
     }
 
     EndPaint(win->hwndCanvas, &ps);
@@ -4681,10 +4511,6 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     if (!dm || !GetCursor() || pt.IsEmpty()) {
         win->DeleteToolTip();
         return FALSE;
-    }
-    if (win->fullscreenExitHot && GetFullscreenExitButtonRect(win).Contains(pt)) {
-        SetCursorCached(IDC_HAND);
-        return TRUE;
     }
     if (PlaceIconTool(win->annotCreateToolCmd) || HandwrittenSignatureIsPlacing(win)) {
         // The painted stamp is the cursor. Hide the crosshair.
@@ -6018,6 +5844,7 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
                 KillTimer(hwnd, kSmoothScrollTimerID);
                 if (readAloudScroll) {
                     win->readAloudScrollFromCode = false;
+                    ReadAloudBarUpdate(win);
                 } else {
                     WindowCompareNoteUserScroll(dm);
                 }
@@ -6034,7 +5861,9 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
                     // target is out of reach (clamped scroll range, relayout); stop instead of spinning
                     KillTimer(hwnd, kSmoothScrollTimerID);
                     win->readAloudScrollFromCode = false;
-                    if (!readAloudScroll) {
+                    if (readAloudScroll) {
+                        ReadAloudBarUpdate(win);
+                    } else {
                         WindowCompareNoteUserScroll(dm);
                     }
                     break;

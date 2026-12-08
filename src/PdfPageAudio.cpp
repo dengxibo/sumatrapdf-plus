@@ -1102,6 +1102,17 @@ struct PdfBarSource : ReadAloudBarSource {
         }
         return gFollow && ReadAloudFollowEnabled();
     }
+    bool CanFollow(MainWindow* win) override {
+        if (!PdfSessionFor(win) || gWordIdx < 0 || gWordIdx >= gWords.Size()) {
+            return false;
+        }
+        DisplayModel* dm = gPdf->tab->AsFixed();
+        if (!dm) {
+            return false;
+        }
+        const PdfHlWord& w = gWords[gWordIdx];
+        return !ReadAloudFollowFullyVisible(dm, w.page, w.r);
+    }
     const char* PrevTooltip() override { return _TRA("Previous page recording"); }
     const char* NextTooltip() override { return _TRA("Next page recording"); }
     const char* PlayTooltip() override { return _TRA("Play / Pause narration"); }

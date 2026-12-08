@@ -425,6 +425,7 @@ static SynthAsyncOp* gWinSynthOp = nullptr;
 
 // playback of the synthesized WAV stream
 static HWAVEOUT gWinWaveOut = nullptr;
+static float gTtsVolume = 1.f;
 static WAVEHDR gWinWaveHdr{};
 static char* gWinWavData = nullptr; // the whole WAV file
 static DWORD gWinAvgBytesPerSec = 0;
@@ -1454,6 +1455,24 @@ static void ReleasePreparedOutput() {
     if (output) waveOutClose(output);
 }
 
+static void ApplyTtsWaveVolume() {
+    if (!gWinWaveOut) {
+        return;
+    }
+    float v = gTtsVolume;
+    if (v < 0.f) {
+        v = 0.f;
+    }
+    if (v > 1.f) {
+        v = 1.f;
+    }
+    DWORD sample = (DWORD)(v * 65535.f + 0.5f);
+    if (sample > 0xFFFF) {
+        sample = 0xFFFF;
+    }
+    waveOutSetVolume(gWinWaveOut, sample | (sample << 16));
+}
+
 static bool WinTtsStartPlayback() {
     DWORD wavSize = gWinWaveHdr.dwBufferLength;
     gWinWaveHdr = {};
@@ -1472,6 +1491,7 @@ static bool WinTtsStartPlayback() {
         gWinWaveOut = nullptr;
         return false;
     }
+    ApplyTtsWaveVolume();
 
     gWinAvgBytesPerSec = wfx.nAvgBytesPerSec;
     gWinSamplesPerSec = wfx.nSamplesPerSec;
@@ -1511,6 +1531,7 @@ static void WinTtsProcessEvents() {
                 logf("TTS: audio device opened after %llu ms\n", GetTickCount64() - opening);
                 failed = result != MMSYSERR_NOERROR;
                 if (!failed) {
+                    ApplyTtsWaveVolume();
                     gGeneratedPlayback = job;
                     gWinAvgBytesPerSec = job->format.nAvgBytesPerSec;
                     gWinSamplesPerSec = job->format.nSamplesPerSec;
@@ -2322,6 +2343,21 @@ bool TtsSetSpeakingRate(float rate) {
 
 float TtsGetSpeakingRate() {
     return gTtsSpeakingRate > 0 ? gTtsSpeakingRate : 1.0f;
+}
+
+void TtsSetVolume(float volume) {
+    if (volume < 0.f) {
+        volume = 0.f;
+    }
+    if (volume > 1.f) {
+        volume = 1.f;
+    }
+    gTtsVolume = volume;
+    ApplyTtsWaveVolume();
+}
+
+float TtsGetVolume() {
+    return gTtsVolume;
 }
 
 void TtsFreeVoices(Vec<TtsVoiceInfo>& voices) {

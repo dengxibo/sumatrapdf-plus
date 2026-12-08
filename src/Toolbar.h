@@ -42,6 +42,8 @@ void UpdateToolbarViewState(MainWindow*);
 void UpdateToolbarAfterThemeChange(MainWindow*);
 HIMAGELIST BuildStdToolbarImageList(int dx);
 void DrawSvgIcon(HDC hdc, const Rect& dest, TbIcon icon, COLORREF fgCol, COLORREF bgCol);
+// Rasterize one SVG (currentColor becomes color) and blend it. alpha is 0..255.
+void DrawSvgIconData(HDC hdc, const Rect& dest, const char* svg, COLORREF color, BYTE alpha);
 HBITMAP CreateSvgIconAlphaBitmap(int size, TbIcon icon, COLORREF color);
 Rect GetToolbarButtonScreenRect(MainWindow*, int cmdId);
 void UpdateDoubleClickWordLookupToolbarButton(MainWindow*);

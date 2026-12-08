@@ -242,6 +242,49 @@ static void BuildClosePath(Gdiplus::GraphicsPath* path) {
     b.ClosePath();
 }
 
+// Same outer square and same 205-unit band as the maximize glyph, so the
+// corners share its size and ink weight. Enter: two outward corners.
+// Exit: four inward corners that do not meet. Overlap at the elbow is filled
+// with winding so the joint stays solid.
+static void AddThickH(Gdiplus::GraphicsPath* path, float x, float y, float dx) {
+    path->AddRectangle(Gdiplus::RectF(x, y, dx, 205.0f));
+}
+
+static void AddThickV(Gdiplus::GraphicsPath* path, float x, float y, float dy) {
+    path->AddRectangle(Gdiplus::RectF(x, y, 205.0f, dy));
+}
+
+static void BuildEnterFullscreenPath(Gdiplus::GraphicsPath* path) {
+    path->SetFillMode(Gdiplus::FillModeWinding);
+    const float s = kCaptionGlyphEm;
+    const float arm = s * 0.5f;
+    const float w = 205.0f;
+    // Top-right and bottom-left, outer edges on the same box as maximize.
+    AddThickH(path, s - arm, s - w, arm);
+    AddThickV(path, s - w, s - arm, arm);
+    AddThickH(path, 0, 0, arm);
+    AddThickV(path, 0, 0, arm);
+}
+
+static void BuildExitFullscreenPath(Gdiplus::GraphicsPath* path) {
+    path->SetFillMode(Gdiplus::FillModeWinding);
+    const float s = kCaptionGlyphEm;
+    const float arm = s * (5.0f / 16.0f);
+    const float w = 205.0f;
+    const float half = w * 0.5f;
+    // Elbow sits 5/16 in from the corner. Tips lie on the outer box.
+    auto corner = [&](float elbowX, float elbowY, float tipX, float tipY) {
+        float x = tipX < elbowX ? tipX : elbowX;
+        AddThickH(path, x, elbowY - half, fabsf(elbowX - tipX));
+        float y = tipY < elbowY ? tipY : elbowY;
+        AddThickV(path, elbowX - half, y, fabsf(elbowY - tipY));
+    };
+    corner(arm, s - arm, 0, s);
+    corner(s - arm, s - arm, s, s);
+    corner(arm, arm, 0, 0);
+    corner(s - arm, arm, s, 0);
+}
+
 static void BuildCaptionSysButtonPath(CaptionSysButtonKind kind, Gdiplus::GraphicsPath* path) {
     switch (kind) {
         case CaptionSysButtonKind::Minimize:
@@ -256,6 +299,12 @@ static void BuildCaptionSysButtonPath(CaptionSysButtonKind kind, Gdiplus::Graphi
         case CaptionSysButtonKind::Close:
             BuildClosePath(path);
             break;
+        case CaptionSysButtonKind::EnterFullscreen:
+            BuildEnterFullscreenPath(path);
+            break;
+        case CaptionSysButtonKind::ExitFullscreen:
+            BuildExitFullscreenPath(path);
+            break;
     }
 }
 
@@ -265,6 +314,27 @@ void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, COLO
     }
     Gdiplus::GraphicsPath path(Gdiplus::FillModeAlternate);
     BuildCaptionSysButtonPath(kind, &path);
+    // Same box as maximize. Scale around the em center so the ink stays on
+    // the same point as minimize, maximize, and close.
+    if (kind == CaptionSysButtonKind::EnterFullscreen || kind == CaptionSysButtonKind::ExitFullscreen) {
+        Gdiplus::Matrix shrink;
+        float c = kCaptionGlyphEm * 0.5f;
+        constexpr float kFullscreenGlyphScale = 1.00f;
+        shrink.Translate(-c, -c, Gdiplus::MatrixOrderAppend);
+        shrink.Scale(kFullscreenGlyphScale, kFullscreenGlyphScale, Gdiplus::MatrixOrderAppend);
+        shrink.Translate(c, c, Gdiplus::MatrixOrderAppend);
+        path.Transform(&shrink);
+        // Keep the ink's bounding-box center on the same em point as the other glyphs.
+        Gdiplus::RectF bounds;
+        path.GetBounds(&bounds);
+        float dx = c - (bounds.X + bounds.Width * 0.5f);
+        float dy = c - (bounds.Y + bounds.Height * 0.5f);
+        if (dx != 0.f || dy != 0.f) {
+            Gdiplus::Matrix recenter;
+            recenter.Translate(dx, dy);
+            path.Transform(&recenter);
+        }
+    }
 
     float scale = (float)iconPx / kCaptionGlyphEm;
     float ox = (float)rc.x + ((float)rc.dx - (float)iconPx) / 2.0f;
@@ -277,6 +347,7 @@ void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, COLO
 
     Gdiplus::Graphics gfx(hdc);
     gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    gfx.SetClip(Gdiplus::Rect(rc.x, rc.y, rc.dx, rc.dy));
     Gdiplus::SolidBrush br(Gdiplus::Color(GetRValue(iconCol), GetGValue(iconCol), GetBValue(iconCol)));
     gfx.FillPath(&br, &path);
 }

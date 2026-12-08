@@ -20,8 +20,10 @@ struct ReadAloudBarSource {
     virtual bool HasTime(MainWindow* win) = 0;
     virtual TempStr TimeLabelTemp(MainWindow* win) = 0;
     virtual double Rate(MainWindow* win) = 0;
-    // following the text being read; when false the bar offers Follow
+    // the view is tracking the highlight on its own
     virtual bool IsFollowing(MainWindow* win) = 0;
+    // the highlight is outside the viewport, so Follow can be used
+    virtual bool CanFollow(MainWindow* win) = 0;
     virtual const char* PrevTooltip() = 0;
     virtual const char* NextTooltip() = 0;
     virtual const char* PlayTooltip() = 0;

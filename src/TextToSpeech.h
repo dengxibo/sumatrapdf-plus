@@ -54,3 +54,7 @@ const char* TtsGetVoiceId();
 
 bool TtsSetSpeakingRate(float rate);
 float TtsGetSpeakingRate();
+
+// 0..1. Applies to this app's speech playback, not the system volume.
+void TtsSetVolume(float volume);
+float TtsGetVolume();
