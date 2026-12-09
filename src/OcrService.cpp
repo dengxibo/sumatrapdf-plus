@@ -187,7 +187,7 @@ bool OcrEngineKindSupported(EngineBase* engine) {
     }
     Kind k = engine->kind;
     return k == kindEngineMupdf || k == kindEngineDjVu || k == kindEngineImage || k == kindEngineImageDir ||
-           k == kindEngineComicBooks || k == kindEnginePostScript;
+           k == kindEngineComicBooks || k == kindEnginePostScript || k == kindEngineMobi;
 }
 
 bool OcrAutoEnabled(MainWindow* win) {
@@ -354,11 +354,13 @@ static bool OcrExplainVcRuntimeProblem(HWND hwnd, bool always) {
     HWND parent = hwnd && IsWindow(hwnd) ? GetAncestor(hwnd, GA_ROOT) : nullptr;
     const char* content =
         problem == OcrVcRuntimeProblem::Missing
-            ? _TRA("Text recognition (OCR) needs the Microsoft Visual C++ 2015-2022 Redistributable (%s), "
-                   "which is not installed on this computer.\n\nInstall it, then restart SumatraPDF.")
-            : _TRA("Text recognition (OCR) needs the Microsoft Visual C++ 2015-2022 Redistributable (%s). "
-                   "The version installed on this computer is too old.\n\nInstall the latest version, then "
-                   "restart SumatraPDF.");
+            ? _TRA(
+                  "Text recognition (OCR) needs the Microsoft Visual C++ 2015-2022 Redistributable (%s), "
+                  "which is not installed on this computer.\n\nInstall it, then restart SumatraPDF.")
+            : _TRA(
+                  "Text recognition (OCR) needs the Microsoft Visual C++ 2015-2022 Redistributable (%s). "
+                  "The version installed on this computer is too old.\n\nInstall the latest version, then "
+                  "restart SumatraPDF.");
     TASKDIALOG_BUTTON buttons[2]{};
     buttons[0].nButtonID = IDYES;
     buttons[0].pszButtonText = ToWStrTemp(_TRA("Download Visual C++ Redistributable"));
@@ -476,6 +478,26 @@ static u8* CopyBitmapToRgb(HBITMAP hbmp, int* wOut, int* hOut, int* strideOut) {
     *hOut = h;
     *strideOut = dstStride;
     return rgb;
+}
+
+// GDI+ GetHBITMAP stores the bottom row first. MuPDF page bitmaps are top-down,
+// and CopyBitmapToRgb reads row 0 as the top. Flip so ebook pictures are upright.
+static void FlipRgbVertical(u8* rgb, int w, int h, int stride) {
+    if (!rgb || w < 1 || h < 2 || stride < w * 3) {
+        return;
+    }
+    u8* tmp = AllocArray<u8>((size_t)stride);
+    if (!tmp) {
+        return;
+    }
+    for (int y = 0; y < h / 2; y++) {
+        u8* a = rgb + (size_t)y * (size_t)stride;
+        u8* b = rgb + (size_t)(h - 1 - y) * (size_t)stride;
+        memcpy(tmp, a, (size_t)stride);
+        memcpy(a, b, (size_t)stride);
+        memcpy(b, tmp, (size_t)stride);
+    }
+    free(tmp);
 }
 
 static RenderedBitmap* RenderPageForOcr(EngineBase* engine, int pageNo, const RectF* clip = nullptr,
@@ -2438,6 +2460,90 @@ static void FinishOcrFlight(OcrFlight* owned) {
     delete owned;
 }
 
+// Pictures inside a MOBI/AZW page. Icons and hairlines are not worth a model pass.
+static bool MobiImageWorthOcr(RectF rc) {
+    return rc.dx >= 48.f && rc.dy >= 48.f;
+}
+
+// Keep the HTML text. Recognize pictures on the page and append that text.
+// Returns true when the page is done. An image-only page with no picture
+// element returns false so the caller can OCR the whole page.
+static bool OcrRecognizeMobiImages(EngineBase* engine, int pageNo, OcrProfile profile, bool* okOut) {
+    if (okOut) {
+        *okOut = false;
+    }
+    if (engine->GetOcrCacheQuality(pageNo) > 0) {
+        if (okOut) {
+            *okOut = true;
+        }
+        return true;
+    }
+    // Put the HTML text in the cache first. Appending onto an empty cache would
+    // hide the real paragraph text behind the picture text.
+    engine->GetTextForPage(pageNo);
+    bool hasText = engine->PageHasUsableText(pageNo);
+
+    Vec<IPageElement*> els = engine->GetElements(pageNo);
+    bool anyImage = false;
+    bool gotText = false;
+    for (IPageElement* el : els) {
+        if (!el || !el->Is(kindPageElementImage) || !MobiImageWorthOcr(el->GetRect())) {
+            continue;
+        }
+        RenderedBitmap* bmp = engine->GetImageForPageElement(el);
+        if (!bmp || !bmp->IsValid()) {
+            delete bmp;
+            continue;
+        }
+        int w = 0, h = 0, stride = 0;
+        u8* rgb = CopyBitmapToRgb(bmp->GetBitmap(), &w, &h, &stride);
+        delete bmp;
+        if (!rgb) {
+            continue;
+        }
+        FlipRgbVertical(rgb, w, h, stride);
+        if (w < 64 && h < 64) {
+            free(rgb);
+            continue;
+        }
+        anyImage = true;
+        Vec<OcrBox> boxes;
+        bool recognized = OcrRecognizeRgb(rgb, w, h, stride, boxes, profile);
+        if (recognized && ScoreOcrBoxes(boxes) > 0) {
+            PageText pt{};
+            PageTextUtf8 utf8{};
+            BoxesToPageText(boxes, rgb, w, h, stride, el->GetRect(), &pt, &utf8);
+            if (pt.text && pt.len > 0) {
+                engine->AppendCachedPageText(pageNo, pt, utf8);
+                gotText = true;
+            } else {
+                FreePageText(&pt);
+                FreePageTextUtf8(&utf8);
+            }
+        }
+        FreeOcrBoxes(boxes);
+        free(rgb);
+    }
+    if (!anyImage) {
+        if (hasText) {
+            engine->MarkOcrTried(pageNo);
+            if (okOut) {
+                *okOut = true;
+            }
+            return true;
+        }
+        return false;
+    }
+    engine->MarkOcrTried(pageNo);
+    if (gotText) {
+        engine->SetOcrCacheQuality(pageNo, OcrQualityForProfile(profile));
+    }
+    if (okOut) {
+        *okOut = gotText || hasText;
+    }
+    return true;
+}
+
 bool OcrRecognizeEnginePage(EngineBase* engine, int pageNo, bool forceOcr, OcrOperation op, LARGE_INTEGER tQueued) {
     if (!engine || pageNo < 1 || pageNo > engine->PageCount()) {
         return false;
@@ -2479,6 +2585,19 @@ bool OcrRecognizeEnginePage(EngineBase* engine, int pageNo, bool forceOcr, OcrOp
 
     bool ok = false;
     if (OcrModelsAvailable()) {
+        if (engine->kind == kindEngineMobi) {
+            if (EngineIsProgressiveEbookLoading(engine) && pageNo > EngineEbookGetFormattedPageCount(engine)) {
+                FinishOcrFlight(owned);
+                logfa("OCR[%d] EXIT mobi page not formatted yet\n", pageNo);
+                return false;
+            }
+            bool okImg = false;
+            if (OcrRecognizeMobiImages(engine, pageNo, GetOcrProfileForOperation(op), &okImg)) {
+                FinishOcrFlight(owned);
+                logfa("OCR[%d] EXIT mobi-images ok=%d\n", pageNo, okImg);
+                return okImg;
+            }
+        }
         bool scanned = OcrPageLooksScanned(engine, pageNo);
         logfa("OCR[%d] scanned=%d forceOcr=%d\n", pageNo, scanned, forceOcr);
         if (!scanned && !forceOcr) {

@@ -356,8 +356,11 @@ void TabsCtrl::Paint(HDC hdc, const RECT& rc) {
         tabBgHighlight = AccentColor(tabBaseBg, 10, 18);
         tabBgSelected = AccentColor(tabBaseBg, 22, 36);
     } else {
-        tabBgBackground = AccentColor(tabBaseBg, 25);
-        tabBgHighlight = AccentColor(tabBaseBg, 35);
+        // Light chrome: the open tab is the darker chip. The others stay with
+        // the page, the same tone as the bar behind them.
+        tabBgBackground = tabBaseBg;
+        tabBgHighlight = AccentColor(tabBaseBg, 12);
+        tabBgSelected = AccentColor(tabBaseBg, 25);
     }
 
     COLORREF tabBgCol;

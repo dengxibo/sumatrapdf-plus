@@ -199,6 +199,10 @@ struct WindowTab {
     bool readAloudAutoScrollHold = false;
     int readAloudAutoScrollHoldPageNo = -1;
     float readAloudAutoScrollHoldLineY = -1.f;
+    // Font reload replaces pagination. Old page numbers and glyph boxes must
+    // not drive the highlight or follow until they are rebuilt.
+    bool readAloudLayoutStale = false;
+    int readAloudStaleScanPages = -1;
 
     enum ReadAloudScope {
         ReadAloudScopeSmart = 1,

@@ -319,12 +319,12 @@ void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, COLO
     if (kind == CaptionSysButtonKind::EnterFullscreen || kind == CaptionSysButtonKind::ExitFullscreen) {
         Gdiplus::Matrix shrink;
         float c = kCaptionGlyphEm * 0.5f;
-        // Slightly inside the maximize box. The four corners otherwise read
-        // larger than that square. Scale is about the em center, and the
-        // bounds are shifted back onto that center afterwards.
-        constexpr float kFullscreenGlyphScale = 0.94f;
+        // Enter stays a little inside the maximize box. Exit is a touch
+        // larger so its inward corners match that weight. Scale about the
+        // em center, then shift the bounds back onto the same horizontal line.
+        float glyphScale = kind == CaptionSysButtonKind::ExitFullscreen ? 0.96f : 0.93f;
         shrink.Translate(-c, -c, Gdiplus::MatrixOrderAppend);
-        shrink.Scale(kFullscreenGlyphScale, kFullscreenGlyphScale, Gdiplus::MatrixOrderAppend);
+        shrink.Scale(glyphScale, glyphScale, Gdiplus::MatrixOrderAppend);
         shrink.Translate(c, c, Gdiplus::MatrixOrderAppend);
         path.Transform(&shrink);
         // Keep the ink's bounding-box center on the same em point as the other glyphs.

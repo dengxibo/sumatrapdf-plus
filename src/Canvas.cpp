@@ -4418,6 +4418,71 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
     return shouldPaint;
 }
 
+static void SubtractWindowFromRegion(HRGN rgn, HWND hwnd, HWND canvas) {
+    if (!hwnd || hwnd == canvas || !IsWindowVisible(hwnd)) {
+        return;
+    }
+    RECT wr{};
+    if (!GetWindowRect(hwnd, &wr)) {
+        return;
+    }
+    MapWindowPoints(HWND_DESKTOP, canvas, (POINT*)&wr, 2);
+    HRGN hole = CreateRectRgnIndirect(&wr);
+    if (!hole) {
+        return;
+    }
+    CombineRgn(rgn, rgn, hole, RGN_DIFF);
+    DeleteObject(hole);
+}
+
+// A fullscreen canvas is the monitor. The paint region omits the taskbar
+// strip, a toolbar overlay, and child scrollbars. The new font is on screen
+// once that visible page has been presented.
+static bool PaintCoversVisibleViewport(MainWindow* win, const RECT& rcPaint, Rect viewport) {
+    HWND canvas = win->hwndCanvas;
+    Rect required = viewport.Intersect(ClientRect(canvas));
+    if (required.IsEmpty()) {
+        return true;
+    }
+
+    RECT screen = ToRECT(required);
+    MapWindowPoints(canvas, HWND_DESKTOP, (POINT*)&screen, 2);
+    Rect work = GetWorkAreaRect(WindowRect(win->hwndFrame), win->hwndFrame);
+    RECT onScreen{};
+    RECT workRc = ToRECT(work);
+    if (!IntersectRect(&onScreen, &screen, &workRc)) {
+        return true;
+    }
+    MapWindowPoints(HWND_DESKTOP, canvas, (POINT*)&onScreen, 2);
+    required = ToRect(onScreen);
+    if (required.IsEmpty()) {
+        return true;
+    }
+
+    HRGN visible = CreateRectRgn(required.x, required.y, required.Right(), required.Bottom());
+    if (!visible) {
+        return rcPaint.left <= required.x && rcPaint.top <= required.y && rcPaint.right >= required.Right() &&
+               rcPaint.bottom >= required.Bottom();
+    }
+    for (HWND child = GetWindow(canvas, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        SubtractWindowFromRegion(visible, child, canvas);
+    }
+    for (HWND sib = GetWindow(canvas, GW_HWNDPREV); sib; sib = GetWindow(sib, GW_HWNDPREV)) {
+        SubtractWindowFromRegion(visible, sib, canvas);
+    }
+
+    RECT box{};
+    int kind = GetRgnBox(visible, &box);
+    DeleteObject(visible);
+    if (kind == NULLREGION || kind == ERROR) {
+        return true;
+    }
+    // One pixel of rounding between the overlay and the update region must not
+    // leave the bar short of the end.
+    return rcPaint.left <= box.left + 1 && rcPaint.top <= box.top + 1 && rcPaint.right + 1 >= box.right &&
+           rcPaint.bottom + 1 >= box.bottom;
+}
+
 static void OnPaintDocument(MainWindow* win) {
     RepositionFreeTextInPlaceEdit(win);
     auto t = TimeGet();
@@ -4482,11 +4547,11 @@ static void OnPaintDocument(MainWindow* win) {
     }
 
     EndPaint(win->hwndCanvas, &ps);
-    // Child scrollbars are excluded from the paint region. Only the document
-    // viewport needs to have been presented before finishing a font reload.
-    Rect canvas = win->AsFixed() ? Rect(Point(), win->AsFixed()->GetViewPort().Size()) : ClientRect(win->hwndCanvas);
+    // Finish once the visible page is on screen. Fullscreen omits the taskbar
+    // strip and the toolbar overlay from this paint; those pixels are not the page.
+    Rect viewport = win->AsFixed() ? Rect(Point(), win->AsFixed()->GetViewPort().Size()) : ClientRect(win->hwndCanvas);
     bool fullPaint =
-        ps.rcPaint.left <= 0 && ps.rcPaint.top <= 0 && ps.rcPaint.right >= canvas.dx && ps.rcPaint.bottom >= canvas.dy;
+        !paintTab || !paintTab->fontReloadProgressPending || PaintCoversVisibleViewport(win, ps.rcPaint, viewport);
     NotifyEbookFontViewportPainted(win, viewportRendered && fullPaint, viewportFailed);
     if (paintTab && paintTab->fontReloadProgressPending && viewportRendered && !fullPaint) {
         ScheduleRepaint(win, 0);

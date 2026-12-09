@@ -451,7 +451,9 @@ struct SpeechSynthesisJob {
     WAVEFORMATEX format{};
     int submitted = 0;
     DWORD earlyPcmBytes = 0;
-    int nextMp3Probe = 2000;
+    // The first Edge packet is about 850 bytes. Probe there so playback can
+    // start on that packet instead of waiting for a later, larger prefix.
+    int nextMp3Probe = 800;
     int prefixDecodes = 0;
     SpeechSynthesisJob() { InitializeCriticalSection(&lock); }
     ~SpeechSynthesisJob() {
@@ -588,8 +590,6 @@ static void PublishEdgePrefix(void* context, EdgeSpeechResponse& response) {
     if (job->prefixDecodes >= 6 || response.mp3.Size() < job->nextMp3Probe) {
         return;
     }
-    job->nextMp3Probe = response.mp3.Size() + 4000;
-    job->prefixDecodes++;
     DWORD size = 0;
     char* wav = DecodeSpeechMp3ToWave((const u8*)response.mp3.Get(), response.mp3.size(), job->cancel, &size);
     defer {
@@ -599,13 +599,19 @@ static void PublishEdgePrefix(void* context, EdgeSpeechResponse& response) {
     const char* pcm = nullptr;
     DWORD pcmSize = 0;
     if (!wav || !WinTtsParseWav(wav, size, &format, &pcm, &pcmSize) || !format.nBlockAlign) {
+        job->nextMp3Probe = (int)response.mp3.Size() + 400;
         return;
     }
-    // Leave the last MP3 frame for the final decode, including decoder end padding.
+    // Hold back the last frame so the final decode can replace decoder padding.
+    // A prefix that cannot yet yield 40 ms past that frame is retried when more
+    // MP3 arrives, without skipping several kilobytes ahead.
     DWORD guardBytes = 1152 * format.nBlockAlign;
-    if (pcmSize <= guardBytes + format.nAvgBytesPerSec / 10) {
+    if (pcmSize <= guardBytes + format.nAvgBytesPerSec / 25) {
+        job->nextMp3Probe = (int)response.mp3.Size() + 400;
         return;
     }
+    job->prefixDecodes++;
+    job->nextMp3Probe = (int)response.mp3.Size() + 4000;
     DWORD available = (pcmSize - guardBytes) / format.nBlockAlign * format.nBlockAlign;
     if (available <= job->earlyPcmBytes) return;
     DWORD published = job->earlyPcmBytes;

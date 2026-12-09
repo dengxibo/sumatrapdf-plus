@@ -178,6 +178,40 @@ void RaiseDocumentLoadingNotification(HWND hwndFrame, HWND hwndCanvas) {
     }
 }
 
+// Fullscreen auto-hide paints the toolbar over the page. These banners are
+// children of that page, pinned to its top-left, so the bar covers them.
+// A toolbar that already reserves its own band does not intersect the page.
+static int FullscreenToolbarCoverDy(HWND container) {
+    if (!container) {
+        return 0;
+    }
+    MainWindow* win = FindMainWindowByHwnd(container);
+    if (!win || !win->isFullScreen || win->presentation || !win->hwndReBar || !IsWindowVisible(win->hwndReBar)) {
+        return 0;
+    }
+    RECT bar{};
+    RECT host{};
+    if (!GetWindowRect(win->hwndReBar, &bar) || !GetWindowRect(container, &host)) {
+        return 0;
+    }
+    RECT overlap{};
+    if (!IntersectRect(&overlap, &bar, &host)) {
+        return 0;
+    }
+    POINT origin{0, 0};
+    ClientToScreen(container, &origin);
+    int covered = overlap.bottom - origin.y;
+    if (covered < 0) {
+        covered = 0;
+    }
+    RECT client{};
+    GetClientRect(container, &client);
+    if (covered > client.bottom) {
+        covered = client.bottom;
+    }
+    return covered;
+}
+
 void RelayoutNotifications(HWND hwnd) {
     NotificationWnd* wnds[kMaxNotifs];
     // Callers pass either a notification hwnd or the container (canvas/frame).
@@ -195,7 +229,7 @@ void RelayoutNotifications(HWND hwnd) {
     bool compact = IsDocumentLoadingGroup(wnds[0]->groupId);
     int topLeftMargin = DpiScale(container, compact ? kLoadingTopLeftMargin : kTopLeftMargin);
     int dyPadding = DpiScale(container, kPadding);
-    int y = topLeftMargin;
+    int y = topLeftMargin + FullscreenToolbarCoverDy(container);
     for (int i = 0; i < nWnds; i++) {
         NotificationWnd* wnd = wnds[i];
         if (wnd->delayTimerId != 0) {

@@ -356,8 +356,18 @@ int main(int argc, char** argv) {
         }
         gLogToConsole = true;
         if (const char* warm = GetEnvVariableTemp("SUMATRA_EDGE_PROBE_PREPARE_MS")) {
-            EdgeSpeechPrepare();
+            EdgeSpeechPrepare(voice->shortName);
             Sleep((DWORD)atoi(warm));
+        }
+        if (const char* warmup = GetEnvVariableTemp("SUMATRA_EDGE_PROBE_WARMUP")) {
+            EdgeSpeechResponse discarded(warmup);
+            ULONGLONG warmStart = GetTickCount64();
+            auto warmed = EdgeSpeechSynthesizeOnline(warmup, voice->shortName, 1.0f, nullptr, discarded, true);
+            printf("Edge warmup error %lu, %d bytes, %llu ms\n", warmed.error, discarded.mp3.Size(),
+                   GetTickCount64() - warmStart);
+            if (const char* pause = GetEnvVariableTemp("SUMATRA_EDGE_PROBE_WARMUP_PAUSE_MS")) {
+                Sleep((DWORD)atoi(pause));
+            }
         }
         int repeats = 1;
         if (const char* count = GetEnvVariableTemp("SUMATRA_EDGE_PROBE_REPEATS")) repeats = atoi(count);

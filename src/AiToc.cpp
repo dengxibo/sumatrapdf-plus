@@ -2801,6 +2801,15 @@ static constexpr int kAiTocThumbCols = 3;
 // Recognize via API (1005) and the other footer buttons.
 static constexpr int kAiTocImgBaseId = 20000;
 
+static LRESULT CALLBACK AiTocThumbSlotProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    // STATIC erases with COLOR_BTNFACE before the owner-draw card. That is the
+    // one-frame white flash when the thumbnail page first appears.
+    if (msg == WM_ERASEBKGND) {
+        return 1;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 static void AiTocCreateThumbnailSlot(AiTocDialog* dlg) {
     // SS_NOTIFY makes the thumbnail itself clickable, matching the home-page
     // book-cover selection style instead of a detached checkbox below.
@@ -2809,6 +2818,8 @@ static void AiTocCreateThumbnailSlot(AiTocDialog* dlg) {
                         (HMENU)(INT_PTR)kAiTocImgBaseId, GetModuleHandleW(nullptr), nullptr);
     dlg->thumbnailImages.Append(image);
     if (UseDarkModeLib()) DarkMode::setChildCtrlsSubclassAndTheme(dlg->thumbnailPane);
+    // After theme subclassing, so this erase swallow runs first.
+    SetWindowSubclass(image, AiTocThumbSlotProc, 1, 0);
 }
 
 // (Re)compute the grid geometry from the current viewport width and DPI:
@@ -2904,7 +2915,9 @@ static void AiTocRenderVisibleThumbnails(AiTocDialog* dlg) {
         }
         auto* bitmap = i < dlg->detectWork->thumbnails.Size() ? dlg->detectWork->thumbnails[i] : nullptr;
         SetWindowLongPtrW(dlg->thumbnailImages[slot], GWLP_USERDATA, (LONG_PTR)bitmap);
-        InvalidateRect(dlg->thumbnailImages[slot], nullptr, TRUE);
+        // The card paints its own background in WM_DRAWITEM. Erasing first
+        // flashes the static's white class brush.
+        InvalidateRect(dlg->thumbnailImages[slot], nullptr, FALSE);
         ShowWindow(dlg->thumbnailImages[slot], SW_SHOWNA);
     }
 }
@@ -3071,20 +3084,27 @@ static void AiTocLayoutControls(AiTocDialog* dlg) {
     GetClientRect(hwnd, &oldClient);
     int frameW = (outer.right - outer.left) - oldClient.right;
     int frameH = (outer.bottom - outer.top) - oldClient.bottom;
-    if ((dlg->review || fallback) && IsWindowVisible(hwnd)) {
-        // State transition, not a new window: keep left/top (and the width,
-        // which is identical in both states) and only grow downward. Shift
-        // up by the minimal overflow only when the bottom would cross the
-        // work area — never re-center.
-        int newH = mt.clientH + frameH;
-        int newTop = outer.top;
-        if (newTop + newH > safeBottom) {
-            newTop = std::max(safeTop, newTop - (newTop + newH - safeBottom));
-        }
-        SetWindowPos(hwnd, nullptr, outer.left, newTop, mt.w + frameW, newH, SWP_NOZORDER | SWP_NOACTIVATE);
+    int newW = mt.w + frameW;
+    int newH = mt.clientH + frameH;
+    int newLeft = outer.left;
+    int newTop = outer.top;
+    // State transition, not a new window: keep left/top (and the width, which
+    // is identical in both states) and only grow downward. Shift up by the
+    // minimal overflow only when the bottom would cross the work area.
+    bool anchor = (dlg->review || fallback) && IsWindowVisible(hwnd);
+    if (anchor && newTop + newH > safeBottom) {
+        newTop = std::max(safeTop, newTop - (newTop + newH - safeBottom));
+    }
+    bool sizeChanged = IsWindowVisible(hwnd) && (newW != outer.right - outer.left || newH != outer.bottom - outer.top ||
+                                                 (anchor && (newLeft != outer.left || newTop != outer.top)));
+    // A visible resize is composited before the new client is painted. Cloak
+    // until the thumbnails and chrome are in the frame, or that frame is white.
+    BOOL cloak = TRUE;
+    bool cloaked = sizeChanged && SUCCEEDED(dwm::SetWindowAttribute(hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak)));
+    if (anchor) {
+        SetWindowPos(hwnd, nullptr, newLeft, newTop, newW, newH, SWP_NOZORDER | SWP_NOACTIVATE);
     } else {
-        SetWindowPos(hwnd, nullptr, 0, 0, mt.w + frameW, mt.clientH + frameH,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, nullptr, 0, 0, newW, newH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     GetClientRect(hwnd, &oldClient);
 
@@ -3310,7 +3330,15 @@ static void AiTocLayoutControls(AiTocDialog* dlg) {
             AiTocRenderVisibleThumbnails(dlg);
         }
     }
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+    UINT redraw = RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN;
+    if (cloaked || sizeChanged) {
+        redraw |= RDW_FRAME | RDW_UPDATENOW;
+    }
+    RedrawWindow(hwnd, nullptr, nullptr, redraw);
+    if (cloaked) {
+        cloak = FALSE;
+        dwm::SetWindowAttribute(hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+    }
 }
 
 // Transition from the scanning phase to the review phase in place: same
@@ -4394,7 +4422,10 @@ static void RegisterAiTocClasses() {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.hInstance = h;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    // No class brush. COLOR_BTNFACE is paper-white, and Windows paints it for
+    // one frame before WM_ERASEBKGND on the first show and on the grow into
+    // the thumbnail page.
+    wc.hbrBackground = nullptr;
     wc.lpszClassName = kAiTocDialogClass;
     wc.lpfnWndProc = AiTocDialogProc;
     WCHAR* iconName = MAKEINTRESOURCEW(GetAppIconID());
@@ -4592,7 +4623,16 @@ void StartAiTocProofOfConcept(MainWindow* win) {
     AiTocApplyPageFieldChrome(dlg);
     RegisterAppDialogForTheme(hwnd, AiTocThemeRefreshCb, dlg);
     AiTocCenterOverMainWindow(dlg);
+    // Stay out of the compositor until the themed frame has been painted.
+    // The first ShowWindow otherwise presents the default white window.
+    BOOL cloak = TRUE;
+    bool cloaked = SUCCEEDED(dwm::SetWindowAttribute(hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak)));
     ShowWindow(hwnd, SW_SHOWNORMAL);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    if (cloaked) {
+        cloak = FALSE;
+        dwm::SetWindowAttribute(hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+    }
     // Scanning marquee: 300 ms per phase, invalidating only the dots rect.
     SetTimer(hwnd, 2, 300, nullptr);
     // Ownerless-dialog watchdog: die together with the main frame.

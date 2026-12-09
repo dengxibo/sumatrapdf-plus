@@ -60,6 +60,14 @@ static DWORD EdgeReadWebSocket(const EdgeWebSocketApi& api, HINTERNET socket, HA
             return EdgeTurnCancelled(cancelEvent) ? ERROR_CANCELLED : error;
         }
         if (type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) {
+            USHORT status = 0;
+            char reason[240]{};
+            DWORD reasonLen = 0;
+            if (WinHttpWebSocketQueryCloseStatus(socket, &status, reason, sizeof(reason) - 1, &reasonLen) ==
+                ERROR_SUCCESS) {
+                reason[reasonLen < sizeof(reason) ? reasonLen : sizeof(reason) - 1] = 0;
+                logf("Edge speech: socket closed %u %s\n", status, reason);
+            }
             return ERROR_HANDLE_EOF;
         }
         if (count > maxMessageSize - message.size() || !message.Append(buffer, count)) {
@@ -72,8 +80,12 @@ static DWORD EdgeReadWebSocket(const EdgeWebSocketApi& api, HINTERNET socket, HA
         if (EdgeTurnCancelled(cancelEvent)) {
             return ERROR_CANCELLED;
         }
-        auto parsed =
-            response.Receive(type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE, message.Get(), message.size());
+        bool binary = type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE;
+        if (binary && response.mp3.IsEmpty()) {
+            logf("Edge speech: first audio frame after %llu ms, %d bytes\n", GetTickCount64() - start,
+                 (int)message.size());
+        }
+        auto parsed = response.Receive(binary, message.Get(), message.size());
         message.Reset();
         if (parsed == EdgeSpeechMessage::Invalid) {
             return ERROR_INVALID_DATA;
@@ -158,8 +170,12 @@ static SRWLOCK gEdgeConnectionLock = SRWLOCK_INIT;
 static EdgeConnection gEdgePreparedConnection;
 static ULONGLONG gEdgePreparedAt = 0;
 static bool gEdgePreparing = false;
+static HANDLE gEdgePreparedEvent = nullptr;
+static char gEdgePrepareVoice[128];
 static constexpr ULONGLONG kEdgeConnectionIdleMs = 20000;
 static bool BuildEdgeRequest(WStrBuilder& target, WStrBuilder& headers);
+static bool IsEdgeVoiceName(const char* voice);
+static bool WarmEdgeConnection(EdgeConnection& connection, const char* voice);
 
 static void SaveEdgeConnection(EdgeConnection& connection) {
     AcquireSRWLockExclusive(&gEdgeConnectionLock);
@@ -183,23 +199,38 @@ static bool TakeEdgeConnection(EdgeConnection& connection) {
 }
 
 static DWORD WINAPI PrepareEdgeConnection(void*) {
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    defer {
+        AcquireSRWLockExclusive(&gEdgeConnectionLock);
+        gEdgePreparing = false;
+        ReleaseSRWLockExclusive(&gEdgeConnectionLock);
+        if (gEdgePreparedEvent) SetEvent(gEdgePreparedEvent);
+        if (SUCCEEDED(com)) CoUninitialize();
+        DestroyTempAllocator();
+    };
     EdgeConnection connection;
     WStrBuilder target, headers;
-    if (BuildEdgeRequest(target, headers)) {
-        EdgeSpeechTurn turn{};
-        turn.resource = target.Get();
-        turn.headers = headers.Get();
-        if (OpenEdgeConnection(turn, nullptr, connection).error == ERROR_SUCCESS) SaveEdgeConnection(connection);
-    }
-    connection.Reset();
+    if (!BuildEdgeRequest(target, headers)) return 0;
+    EdgeSpeechTurn turn{};
+    turn.resource = target.Get();
+    turn.headers = headers.Get();
+    if (OpenEdgeConnection(turn, nullptr, connection).error != ERROR_SUCCESS) return 0;
+    char voice[128];
     AcquireSRWLockExclusive(&gEdgeConnectionLock);
-    gEdgePreparing = false;
+    str::BufSet(voice, dimof(voice), gEdgePrepareVoice);
     ReleaseSRWLockExclusive(&gEdgeConnectionLock);
-    DestroyTempAllocator();
+    // A throwaway turn pays Emma's cold start while nobody is listening. If it
+    // fails, keep a plain socket so reading can still start.
+    if (voice[0] && !WarmEdgeConnection(connection, voice)) {
+        connection.Reset();
+        if (OpenEdgeConnection(turn, nullptr, connection).error != ERROR_SUCCESS) return 0;
+    }
+    SaveEdgeConnection(connection);
+    connection.Reset();
     return 0;
 }
 
-static void PrepareEdgeSpeech(ULONGLONG maxAge) {
+static void PrepareEdgeSpeech(ULONGLONG maxAge, const char* voice) {
     AcquireSRWLockExclusive(&gEdgeConnectionLock);
     bool ready = gEdgePreparedConnection.socket && GetTickCount64() - gEdgePreparedAt <= maxAge;
     if (ready || gEdgePreparing) {
@@ -207,6 +238,14 @@ static void PrepareEdgeSpeech(ULONGLONG maxAge) {
         return;
     }
     gEdgePreparing = true;
+    gEdgePrepareVoice[0] = 0;
+    bool catalogVoice = false;
+    for (int i = 0; i < gEdgeReadAloudVoiceCount && IsEdgeVoiceName(voice); i++) {
+        if (str::Eq(gEdgeReadAloudVoices[i].shortName, voice)) catalogVoice = true;
+    }
+    if (catalogVoice) str::BufSet(gEdgePrepareVoice, dimof(gEdgePrepareVoice), voice);
+    if (!gEdgePreparedEvent) gEdgePreparedEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (gEdgePreparedEvent) ResetEvent(gEdgePreparedEvent);
     ReleaseSRWLockExclusive(&gEdgeConnectionLock);
     HANDLE worker = CreateThread(nullptr, 0, PrepareEdgeConnection, nullptr, 0, nullptr);
     if (worker)
@@ -215,16 +254,30 @@ static void PrepareEdgeSpeech(ULONGLONG maxAge) {
         AcquireSRWLockExclusive(&gEdgeConnectionLock);
         gEdgePreparing = false;
         ReleaseSRWLockExclusive(&gEdgeConnectionLock);
+        if (gEdgePreparedEvent) SetEvent(gEdgePreparedEvent);
     }
 }
 
-void EdgeSpeechPrepare() {
-    PrepareEdgeSpeech(kEdgeConnectionIdleMs);
+void EdgeSpeechPrepare(const char* voiceShortName) {
+    PrepareEdgeSpeech(kEdgeConnectionIdleMs, voiceShortName);
 }
 
-void EdgeSpeechRefreshPreparation() {
-    // Leave time to establish a replacement before the current socket expires.
-    PrepareEdgeSpeech(12000);
+void EdgeSpeechRefreshPreparation(const char* voiceShortName) {
+    // Leave time to open and warm a replacement before the current socket expires.
+    PrepareEdgeSpeech(10000, voiceShortName);
+}
+
+// Block until the in-flight prepare publishes a socket, or until it gives up.
+// Opening a second handshake here loses to one that is already partway done.
+static void WaitForPreparedEdge(HANDLE cancelEvent) {
+    AcquireSRWLockExclusive(&gEdgeConnectionLock);
+    bool preparing = gEdgePreparing;
+    HANDLE event = gEdgePreparedEvent;
+    ReleaseSRWLockExclusive(&gEdgeConnectionLock);
+    if (!preparing || !event || EdgeTurnCancelled(cancelEvent)) return;
+    HANDLE waits[2] = {event, cancelEvent};
+    DWORD count = cancelEvent ? 2 : 1;
+    WaitForMultipleObjects(count, waits, FALSE, 8000);
 }
 
 EdgeSpeechTransportResult EdgeSpeechReceiveTurn(const EdgeSpeechTurn& turn, HANDLE cancelEvent,
@@ -248,7 +301,11 @@ EdgeSpeechTransportResult EdgeSpeechReceiveTurn(const EdgeSpeechTurn& turn, HAND
     defer {
         connection.Reset();
     };
-    bool reused = turn.allowPreparedConnection && TakeEdgeConnection(connection);
+    if (turn.allowPreparedConnection && !TakeEdgeConnection(connection) && !EdgeTurnCancelled(cancelEvent)) {
+        WaitForPreparedEdge(cancelEvent);
+        TakeEdgeConnection(connection);
+    }
+    bool reused = connection.socket != nullptr;
     if (reused) log("Edge speech: using prepared WebSocket\n");
     for (int attempt = 0; attempt < 2; attempt++) {
         if (EdgeTurnCancelled(cancelEvent)) return {ERROR_CANCELLED};
@@ -314,6 +371,78 @@ static bool AppendEdgeSsmlText(StrBuilder& ssml, const char* text) {
                 break;
         }
     }
+    return true;
+}
+
+// Multilingual voices such as Emma often sit silent for a couple of seconds on
+// the first Chinese sentence. A short idle turn makes the next one start quickly.
+static const char* EdgeWarmupText(const char* voice) {
+    if (strstr(voice, "Multilingual") || str::StartsWith(voice, "zh-")) {
+        return "测试。";
+    }
+    return "a";
+}
+
+static bool WarmEdgeConnection(EdgeConnection& connection, const char* voice) {
+    if (!connection.socket || !IsEdgeVoiceName(voice)) {
+        return true;
+    }
+    const char* text = EdgeWarmupText(voice);
+    SYSTEMTIME utc;
+    GetSystemTime(&utc);
+    WCHAR httpTime[WINHTTP_TIME_FORMAT_BUFSIZE];
+    GUID guid;
+    WCHAR guidText[40];
+    if (!WinHttpTimeFromSystemTime(&utc, httpTime) || FAILED(CoCreateGuid(&guid)) ||
+        !StringFromGUID2(guid, guidText, dimof(guidText))) {
+        connection.Reset();
+        return false;
+    }
+    StrBuilder requestId;
+    for (const WCHAR* p = guidText; *p; p++) {
+        if (*p != L'{' && *p != L'}' && *p != L'-') requestId.AppendChar((char)*p);
+    }
+    const char* timestamp = ToUtf8Temp(httpTime);
+    StrBuilder config;
+    config.AppendFmt(
+        "X-Timestamp:%s\r\nContent-Type:application/json; charset=utf-8\r\n"
+        "Path:speech.config\r\n\r\n",
+        timestamp);
+    config.Append(R"({"context":{"synthesis":{"audio":{"metadataoptions":{"wordBoundaryEnabled":"false",)"
+                  R"("sentenceBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}})");
+    StrBuilder ssml;
+    ssml.AppendFmt("X-Timestamp:%s\r\nX-RequestId:%s\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n",
+                   timestamp, requestId.Get());
+    const char* firstDash = strchr(voice, '-');
+    const char* secondDash = firstDash ? strchr(firstDash + 1, '-') : nullptr;
+    const char* locale = secondDash ? str::DupTemp(voice, secondDash - voice) : "en-US";
+    ssml.AppendFmt(
+        "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"%s\">"
+        "<voice name=\"%s\"><prosody rate=\"+0%%\">",
+        locale, voice);
+    if (!AppendEdgeSsmlText(ssml, text)) {
+        connection.Reset();
+        return false;
+    }
+    ssml.Append("</prosody></voice></speak>");
+
+    const auto api = GetEdgeWebSocketApi();
+    EdgeSpeechResponse response(text);
+    ULONGLONG started = GetTickCount64();
+    const char* messages[] = {config.Get(), ssml.Get()};
+    DWORD error = ERROR_SUCCESS;
+    for (const char* message : messages) {
+        error = api.send(connection.socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (void*)message,
+                         (DWORD)strlen(message));
+        if (error != ERROR_SUCCESS) break;
+    }
+    if (error == ERROR_SUCCESS) error = EdgeReadWebSocket(api, connection.socket, nullptr, response);
+    if (error != ERROR_SUCCESS || response.mp3.IsEmpty()) {
+        logf("Edge speech: warmup failed after %llu ms, error %lu\n", GetTickCount64() - started, error);
+        connection.Reset();
+        return false;
+    }
+    logf("Edge speech: warmed %s after %llu ms\n", voice, GetTickCount64() - started);
     return true;
 }
 

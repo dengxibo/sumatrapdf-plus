@@ -86,10 +86,10 @@ static bool ApplyReadAloudVoiceFromSettings() {
     if (FindOfflineVoice(voiceId)) {
         return false;
     }
-    if (FindEdgeReadAloudVoice(voiceId)) {
+    if (const auto* edge = FindEdgeReadAloudVoice(voiceId)) {
         if (HasPermission(Perm::InternetAccess)) {
             TtsPrepareGeneratedPlayback();
-            EdgeSpeechPrepare();
+            EdgeSpeechPrepare(edge->shortName);
         }
         return false;
     }

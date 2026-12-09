@@ -38,6 +38,7 @@ extern "C" {
 #include "SearchAndDDE.h"
 #include "Toolbar.h"
 #include "ToolbarPageText.h"
+#include "Notifications.h"
 #include "FloatingPopupStyle.h"
 #include "HandwrittenSignature.h"
 #include "FindBar.h"
@@ -1215,6 +1216,13 @@ static void HideFullscreenToolbarPopup(MainWindow* win) {
     if (win->hwndReBar && !win->isToolbarVisible) {
         ShowWindow(win->hwndReBar, SW_HIDE);
     }
+    // The bar no longer covers the page. Put banners back at the top.
+    if (win->hwndCanvas) {
+        RelayoutNotifications(win->hwndCanvas);
+    }
+    if (win->hwndFrame) {
+        RelayoutNotifications(win->hwndFrame);
+    }
 }
 
 void FullscreenToolbarHideOverlay(MainWindow* win) {
@@ -1246,6 +1254,13 @@ void SyncFullscreenToolbarOverlay(MainWindow* win) {
     }
     // Child z-order only. Raising the frame flashes the taskbar.
     SetWindowPos(win->hwndReBar, HWND_TOP, rc.x, y, rc.dx, barDy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // Banners sit on the canvas, under this overlay. Drop them below the bar.
+    if (win->hwndCanvas) {
+        RelayoutNotifications(win->hwndCanvas);
+    }
+    if (win->hwndFrame) {
+        RelayoutNotifications(win->hwndFrame);
+    }
 }
 
 static void ShowFullscreenToolbarOverlay(MainWindow* win) {
@@ -1632,13 +1647,16 @@ LRESULT PrepaintFlatToolbarItem(NMTBCUSTOMDRAW* custDraw, COLORREF bgCol) {
         isSelected = false;
     }
 
-    COLORREF fillCol = ToolbarButtonFillColor(bgCol, isChecked, isSelected, isHot);
+    // The theme button already switches sun/moon. A resting moon is not a
+    // checked well, so it gets neither the fill nor the halo.
+    bool themeMoon = (int)custDraw->nmcd.dwItemSpec == CmdToggleLightDarkTheme && isChecked;
+    COLORREF fillCol = ToolbarButtonFillColor(bgCol, isChecked && !themeMoon, isSelected, isHot);
     RECT itemRc = custDraw->nmcd.rc;
     // Well / hover wash sits in the icon slot only for split buttons.
     RECT slotRc = ToolbarButtonIconSlot(hwndToolbar, itemRc, isDropdown && fillCol != bgCol);
     RECT wellRc = ToolbarButtonWellRect(hwndToolbar, slotRc);
 
-    bool withShadow = (isChecked || isSelected) && fillCol != bgCol;
+    bool withShadow = (isChecked || isSelected) && fillCol != bgCol && !themeMoon;
     PaintToolbarButtonWell(custDraw->nmcd.hdc, hwndToolbar, itemRc, wellRc, bgCol, fillCol, withShadow);
 
     return TBCDRF_USECDCOLORS | TBCDRF_NOBACKGROUND | TBCDRF_NOEDGES | TBCDRF_NOOFFSET;
@@ -1686,12 +1704,13 @@ static void PostpaintToolbarButtonIcon(NMTBCUSTOMDRAW* draw) {
     }
 
     COLORREF bgCol = ThemeChromeBackgroundColor();
-    COLORREF fillCol = ToolbarButtonFillColor(bgCol, checked, pressed, hot);
+    bool themeMoon = cmdId == CmdToggleLightDarkTheme && checked;
+    COLORREF fillCol = ToolbarButtonFillColor(bgCol, checked && !themeMoon, pressed, hot);
     bool isDropdown = (info.fsStyle & BTNS_DROPDOWN) != 0;
     if (isDropdown && ToolbarArrowHovered(toolbar, draw->nmcd.rc)) {
         hot = false;
         pressed = false;
-        fillCol = ToolbarButtonFillColor(bgCol, checked, pressed, hot);
+        fillCol = ToolbarButtonFillColor(bgCol, checked && !themeMoon, pressed, hot);
     }
     // Always keep the glyph in the icon half of a split button.
     RECT slotRc = ToolbarButtonIconSlot(toolbar, draw->nmcd.rc, isDropdown);

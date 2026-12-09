@@ -28,8 +28,10 @@ void GetJoySpeechVoices(Vec<const EdgeReadAloudVoice*>& voices);
 constexpr int kCloudSpeechSettingCount = 7;
 char* ProtectCloudSpeechSettings(WCHAR* const (&values)[kCloudSpeechSettingCount]);
 void LoadCloudSpeechSettings(const char* protectedSettings);
-void EdgeSpeechPrepare();
-void EdgeSpeechRefreshPreparation();
+// voiceShortName is optional. When it names an Edge voice, the idle socket is
+// warmed with a short turn so the first real sentence is not a cold start.
+void EdgeSpeechPrepare(const char* voiceShortName = nullptr);
+void EdgeSpeechRefreshPreparation(const char* voiceShortName = nullptr);
 
 struct EdgeSpeechTurn {
     const WCHAR* resource = nullptr; // Request target, including provider-supplied query parameters.

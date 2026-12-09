@@ -661,7 +661,8 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         cmdId == CmdOcrRegion || cmdId == CmdOcrCancel) {
         if (ctx.engineKind != kindEngineMupdf && ctx.engineKind != kindEngineDjVu &&
             ctx.engineKind != kindEngineImage && ctx.engineKind != kindEngineImageDir &&
-            ctx.engineKind != kindEngineComicBooks && ctx.engineKind != kindEnginePostScript) {
+            ctx.engineKind != kindEngineComicBooks && ctx.engineKind != kindEnginePostScript &&
+            ctx.engineKind != kindEngineMobi) {
             return CommandVisibility::Hide;
         }
         if (cmdId == CmdOcrCancel && !OcrHasQueuedJobs()) {

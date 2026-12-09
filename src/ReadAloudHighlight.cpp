@@ -1251,7 +1251,7 @@ static bool ReadAloudCollectAnchorPageRect(WindowTab* tab, int wordStartAbs, int
 
 static bool ReadAloudGetCurrentAnchor(WindowTab* tab, DisplayModel* dm, int* pageNoOut, RectF* pageRectOut,
                                       Rect* screenRectOut) {
-    if (!tab || !dm || !pageNoOut || !pageRectOut || !screenRectOut) {
+    if (!tab || !dm || !pageNoOut || !pageRectOut || !screenRectOut || tab->readAloudLayoutStale) {
         return false;
     }
 
@@ -1344,7 +1344,7 @@ static int ReadAloudSavedAbsPos(WindowTab* tab) {
 }
 
 static bool ReadAloudCurrentOrSavedAnchor(WindowTab* tab, DisplayModel* dm, int* pageNoOut, RectF* rectOut) {
-    if (!tab || !dm || !pageNoOut || !rectOut) {
+    if (!tab || !dm || !pageNoOut || !rectOut || tab->readAloudLayoutStale) {
         return false;
     }
     Rect screen;
@@ -1361,6 +1361,11 @@ bool ReadAloudHighlightFullyVisible(WindowTab* tab) {
     DisplayModel* dm = tab->AsFixed();
     if (!dm) {
         return true;
+    }
+    // The old boxes are not the spoken word. Do not report them as already on
+    // screen, or the follow eye stays disabled while the page is somewhere else.
+    if (tab->readAloudLayoutStale) {
+        return false;
     }
     int pageNo = 0;
     RectF pageRect;
@@ -1384,6 +1389,10 @@ void ReadAloudOnUserViewChanged(MainWindow* win) {
 
     WindowTab* tab = GetReadAloudSourceTab();
     if (!tab || tab->win != win || win->CurrentTab() != tab) {
+        return;
+    }
+    // Font reload scrolls to the new line itself. That is not the reader leaving the highlight.
+    if (tab->readAloudLayoutStale) {
         return;
     }
     // Scrolled away, or not speaking: refresh Follow. It enables only once the highlight leaves the view.
@@ -1430,6 +1439,9 @@ void ReadAloudFollowNow(MainWindow* win) {
     DisplayModel* dm = tab ? tab->AsFixed() : nullptr;
     if (!dm) {
         return;
+    }
+    if (tab->readAloudLayoutStale) {
+        RefreshReadAloudHighlightAfterLayoutChange(tab, win);
     }
     int pageNo = 0;
     RectF pageRect;
@@ -1510,7 +1522,7 @@ void PaintReadAloudHighlight(MainWindow* win, HDC hdc) {
     }
 
     ReadAloudHighlightMap* map = tab->readAloudHighlight;
-    if (!map || !map->locs || map->len <= 0) {
+    if (!map || !map->locs || map->len <= 0 || tab->readAloudLayoutStale) {
         return;
     }
 
@@ -1939,6 +1951,15 @@ bool RefreshReadAloudHighlightAfterLayoutChange(WindowTab* tab, MainWindow* win)
     if (!tab || str::IsEmpty(tab->readAloudText) || !tab->readAloudHighlight) {
         return false;
     }
+    // Layout sync can publish pages and re-enter through the font-reload progress path.
+    static int refreshDepth = 0;
+    if (refreshDepth > 0) {
+        return false;
+    }
+    refreshDepth++;
+    defer {
+        refreshDepth--;
+    };
     DisplayModel* dm = tab->AsFixed();
     if (!dm) {
         return false;
@@ -1980,7 +2001,10 @@ bool RefreshReadAloudHighlightAfterLayoutChange(WindowTab* tab, MainWindow* win)
             int tailChapter = ReadAloudChapterAtAnchor(tab->readAloudHighlight, tab->readAloudHighlight->len - 1);
             int tailStart = 0;
             int tailEnd = 0;
-            if (playing && tailChapter > anchorChapter &&
+            // While the font-size map is stale, stay inside the spoken chapter.
+            // Pulling in every later chapter makes the same phrase match twice
+            // and the highlight is left on the old pagination.
+            if (playing && !tab->readAloudLayoutStale && tailChapter > anchorChapter &&
                 EngineMupdfGetReflowChapterPageRange(engine, tailChapter, &tailStart, &tailEnd)) {
                 chapterEndPage = tailEnd;
             }
@@ -1989,13 +2013,32 @@ bool RefreshReadAloudHighlightAfterLayoutChange(WindowTab* tab, MainWindow* win)
                 rebuiltStartPage = chapterStartPage;
                 rebuiltEndPage = chapterEndPage;
             }
+        } else if (tab->readAloudLayoutStale && EngineIsProgressiveEbookLoading(engine)) {
+            // The spoken chapter is not in the new pagination yet. Keeping the
+            // old page number would follow a different part of the book.
+            // Once counting has finished, fall through and search the new text.
+            ReadAloudHighlightFree(&newMap);
+            return false;
         }
     }
 
     // Legacy MOBI/EPUB engines are recreated for a font-size change and don't
     // expose chapter locations. Find the same surrounding text in the new page
     // stream, then rebuild the normal lazy read-aloud batch around that page.
-    if (!ok && anchorAbs >= 0 && tab->readAloudBuiltEndPage > 0) {
+    // A chapter rebuild that cannot be aligned with the spoken text is not
+    // kept: the page search below is the next place the words can be found.
+    bool chapterBuilt = ok;
+    bool skipStalePageScan = false;
+    if (tab->readAloudLayoutStale) {
+        int pages = dm->PageCount();
+        bool stillCounting = engine && EngineIsProgressiveEbookLoading(engine);
+        if (!stillCounting && pages > 0 && pages == tab->readAloudStaleScanPages) {
+            skipStalePageScan = true;
+        } else if (!stillCounting) {
+            tab->readAloudStaleScanPages = pages;
+        }
+    }
+    if (!ok && !skipStalePageScan && anchorAbs >= 0 && tab->readAloudBuiltEndPage > 0) {
         int oldAnchorPage = ReadAloudPageAtAnchor(tab->readAloudHighlight, anchorInMap);
         int anchorPage = ReadAloudFindAnchorPageAfterReflow(engine, tab->readAloudText, anchorAbs, oldAnchorPage);
         if (anchorPage > 0) {
@@ -2006,6 +2049,13 @@ bool RefreshReadAloudHighlightAfterLayoutChange(WindowTab* tab, MainWindow* win)
                 rebuiltEndPage = endPage;
             }
         }
+    }
+
+    // A font-size reflow must not reuse the previous page interval. Those
+    // numbers now point at different text, so the highlight and follow jump.
+    if (!ok && tab->readAloudLayoutStale) {
+        ReadAloudHighlightFree(&newMap);
+        return false;
     }
 
     if (!ok && tab->readAloudScope == WindowTab::ReadAloudScopeSelection) {
@@ -2043,9 +2093,37 @@ bool RefreshReadAloudHighlightAfterLayoutChange(WindowTab* tab, MainWindow* win)
                           : ReadAloudRelocateTextAndMap(tab, &newMap, cleaned.Get(), anchorAbs);
         ReadAloudHighlightFree(&newMap);
     }
+    // The spoken chapter was rebuilt, but its text did not line up with what
+    // is being read. Search the new pages before leaving the highlight hidden.
+    if (!updated && chapterBuilt && tab->readAloudLayoutStale && !skipStalePageScan && anchorAbs >= 0 &&
+        tab->readAloudBuiltEndPage > 0) {
+        cleaned.Reset();
+        int oldAnchorPage = ReadAloudPageAtAnchor(tab->readAloudHighlight, anchorInMap);
+        int anchorPage = ReadAloudFindAnchorPageAfterReflow(engine, tab->readAloudText, anchorAbs, oldAnchorPage);
+        if (anchorPage > 0) {
+            int endPage = std::min(dm->PageCount(), anchorPage + kReadAloudBuildPagesPerBatch - 1);
+            ReadAloudHighlightMap retry{};
+            StrBuilder retryText;
+            if (ReadAloudHighlightBuildFromDocument(dm, anchorPage, 0, endPage, &retry, retryText)) {
+                sameText = ReadAloudReplaceHighlightMap(tab, &retry, retryText.Get());
+                updated = sameText;
+                if (!sameText) {
+                    updated = playing ? ReadAloudRemapPlayingText(tab, &retry, retryText.Get(), anchorAbs)
+                                      : ReadAloudRelocateTextAndMap(tab, &retry, retryText.Get(), anchorAbs);
+                    ReadAloudHighlightFree(&retry);
+                }
+                if (updated) {
+                    rebuiltStartPage = anchorPage;
+                    rebuiltEndPage = endPage;
+                }
+            }
+        }
+    }
     if (!updated) {
         return false;
     }
+    tab->readAloudLayoutStale = false;
+    tab->readAloudStaleScanPages = -1;
     if (rebuiltStartPage > 0) {
         tab->readAloudStartPage = rebuiltStartPage;
         tab->readAloudStartGlyph = 0;
@@ -2072,6 +2150,7 @@ bool RefreshReadAloudHighlightAfterLayoutChange(WindowTab* tab, MainWindow* win)
 
     if (win && win->CurrentTab() == tab) {
         ScheduleRepaint(win, 0);
+        ReadAloudBarUpdate(win);
     }
     return true;
 }

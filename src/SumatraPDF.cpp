@@ -213,6 +213,8 @@ static void EndFrameRedrawSuppression(MainWindow* win);
 static void ResyncReadAloudAfterLayoutChange(WindowTab* tab, MainWindow* win);
 static void ScheduleReadAloudResyncAfterLayoutChange(MainWindow* win, WindowTab* tab);
 static void ReadAloudFinishSession(WindowTab* tab, MainWindow* win);
+static void ReadAloudResumeIfIdle(WindowTab* tab);
+static void RefreshReadAloudAfterLayout(WindowTab* tab, MainWindow* win);
 static void ReadAloudStartFromViewportTop(WindowTab* tab, const char* errMsg);
 static void ReadAloudStartFromPageGlyph(WindowTab* tab, int startPage, int startGlyph, const char* errMsg);
 
@@ -692,6 +694,7 @@ static void EbookPagesProgressUI(EbookPagesProgressTask* task) {
         UpdateEbookFontReloadProgress(tab, percent);
     }
     // The previous controller can still publish pages while its replacement is loading.
+    bool remappedReadAloud = false;
     if (!tab->asyncLoadPending && (tab->fontReloadAnchor || tab->holdPaintForFontReload)) {
         bool wasWaitingForFontPlacement = tab->holdPaintForFontReload;
         FinishFontReloadPlacement(tab->win, tab, dm);
@@ -701,7 +704,17 @@ static void EbookPagesProgressUI(EbookPagesProgressTask* task) {
         }
         if (wasWaitingForFontPlacement && !tab->holdPaintForFontReload) {
             RemapAnchorsAfterReflow(tab, tab->win);
+            remappedReadAloud = true;
         }
+    }
+    // Placement can finish before the spoken chapter is counted. Keep trying
+    // until the highlight uses the new pagination; do not follow the old boxes.
+    // A remap that ran before the chapter existed has to run again. While pages
+    // are still being counted, the next progress tick is the retry.
+    bool ebookReady = dm->GetEngine() && !EngineIsProgressiveEbookLoading(dm->GetEngine());
+    if (tab->readAloudLayoutStale && !tab->holdPaintForFontReload && !tab->asyncLoadPending &&
+        (!remappedReadAloud || ebookReady)) {
+        RefreshReadAloudAfterLayout(tab, tab->win);
     }
     MainWindow* win = tab->win;
     EngineBase* engine = dm->GetEngine();
@@ -2987,7 +3000,7 @@ static void ApplyThemeChangeToTab(MainWindow* win, WindowTab* tab, bool updateUi
 static void ScheduleReflowThemeRetry(MainWindow* win, WindowTab* tab);
 static void CancelReflowThemeRetry(MainWindow* win);
 static void ApplyFontChangeToTab(MainWindow* win, WindowTab* tab, const FontReloadScrollAnchor& anchor,
-                                 bool showLayoutUi = false);
+                                 bool showLayoutUi = false, bool fontSizeChange = false);
 static void ApplyEbookFontSizeChangeToTab(MainWindow* win, WindowTab* tab,
                                           const FontReloadScrollAnchor* savedAnchor = nullptr);
 
@@ -3183,13 +3196,41 @@ static void FinishEbookFontAsyncReload(MainWindow* win, WindowTab* tab, bool loa
         }
         if (!tab->holdPaintForFontReload) {
             RemapAnchorsAfterReflow(tab, win);
+            // Counting can finish in this same call, before another progress
+            // tick. One more pass uses the completed pagination.
+            if (tab->readAloudLayoutStale && !EngineIsProgressiveEbookLoading(dm ? dm->GetEngine() : nullptr)) {
+                RefreshReadAloudAfterLayout(tab, win);
+            }
         }
     } else {
         tab->holdPaintForFontReload = false;
+        tab->readAloudLayoutStale = false;
+        tab->readAloudStaleScanPages = -1;
         ClearTabFontReloadScroll(tab);
         tab->fontReloadProgressPending = false;
         RemoveNotification(tab->fontReloadProgressNotif);
         tab->fontReloadProgressNotif = nullptr;
+    }
+}
+
+// Font reload replaces page numbers. Keep the utterance, and stop follow from
+// scrolling to the old boxes until they are rebuilt.
+static void HoldReadAloudAcrossFontReload(MainWindow* win, WindowTab* tab) {
+    if (!tab || GetReadAloudSourceTab() != tab || !tab->readAloudHighlight) {
+        return;
+    }
+    tab->readAloudLayoutStale = true;
+    tab->readAloudStaleScanPages = -1;
+    ReadAloudBarUpdate(win);
+    if (!win) {
+        return;
+    }
+    if (DisplayModel* oldDm = tab->AsFixed()) {
+        win->scrollTargetY = oldDm->yOffset();
+    }
+    win->readAloudScrollFromCode = false;
+    if (win->hwndCanvas) {
+        KillTimer(win->hwndCanvas, kSmoothScrollTimerID);
     }
 }
 
@@ -3201,6 +3242,7 @@ static void StartEbookFontAsyncReload(MainWindow* win, WindowTab* tab, const Fon
         gRenderCache->FreeForDisplayModel(dm);
     }
     CaptureFontReloadAnchor(tab);
+    HoldReadAloudAcrossFontReload(win, tab);
     tab->fontReloadAnchorPage = 0;
     tab->fontReloadAnchorRect = RectF();
     // The new document opens at the cover. Hold the current frame until the
@@ -4218,7 +4260,7 @@ static void ApplyThemeChangeToTab(MainWindow* win, WindowTab* tab, bool updateUi
 }
 
 static void ApplyFontChangeToTab(MainWindow* win, WindowTab* tab, const FontReloadScrollAnchor& anchor,
-                                 bool showLayoutUi) {
+                                 bool showLayoutUi, bool fontSizeChange) {
     if (!win || !tab || !tab->IsDocLoaded() || tab->IsAboutTab()) {
         return;
     }
@@ -4227,11 +4269,21 @@ static void ApplyFontChangeToTab(MainWindow* win, WindowTab* tab, const FontRelo
         StartEbookFontAsyncReload(win, tab, anchor, false);
         return;
     }
-    if (TtsIsSpeaking() && GetReadAloudSourceTab() == tab) {
-        TtsStop();
-        TtsProcessEvents();
-        ReadAloudFinishSession(tab, win);
+    // MOBI/AZW recreate the engine for a font-size change. The utterance stays;
+    // the highlight is rebuilt after the new pages exist.
+    HoldReadAloudAcrossFontReload(win, tab);
+    // A selected sentence is stored in the old page coordinates. EPUB drops it
+    // when the document is replaced. Do not leave that shadow on the new layout.
+    if (win->CurrentTab() == tab) {
+        DeleteOldSelectionInfo(win, true);
+        ScheduleRepaint(win, 0);
     }
+    // The recreated book publishes the cover first. Keep the frame the reader
+    // already has until the saved line is in the new pagination.
+    SaveTabFontReloadScroll(tab, anchor, fontSizeChange);
+    tab->holdPaintForFontReload = true;
+    bool wasAsyncLoad = tab->asyncLoadPending;
+    tab->asyncLoadPending = true;
     bool ownsUi = showLayoutUi && tab == win->CurrentTab();
     if (ownsUi) {
         BeginEbookFontLayoutUi(win, _TRA("Applying ebook font, reloading…"), false);
@@ -4253,14 +4305,16 @@ static void ApplyFontChangeToTab(MainWindow* win, WindowTab* tab, const FontRelo
     if (gEbookFontLayoutNotif) {
         OnEbookFontLayoutRelayoutProgress(90, nullptr);
     }
+    tab->asyncLoadPending = wasAsyncLoad;
     dm = tab->AsFixed();
-    ApplyFontReloadScroll(win, dm, anchor);
-    RemapAnchorsAfterReflow(tab, win);
-    if (dm && tab == win->CurrentTab()) {
-        dm->RepaintDisplay();
+    FinishFontReloadPlacement(win, tab, dm);
+    if (tab->holdPaintForFontReload && dm && !EngineIsProgressiveEbookLoading(dm->GetEngine())) {
+        PresentFinishedEbookFontReload(win, tab, dm);
+    }
+    if (!tab->holdPaintForFontReload) {
+        RemapAnchorsAfterReflow(tab, win);
     }
     tab->reloadOnFocus = false;
-    ClearTabFontReloadScroll(tab);
 }
 
 void UpdateAfterEbookFontChange() {
@@ -6338,7 +6392,7 @@ static void ApplyEbookFontSizeChangeToTab(MainWindow* win, WindowTab* tab, const
         return;
     }
     if (IsReflowableEbookEngine(engine)) {
-        ApplyFontChangeToTab(win, tab, anchor, false);
+        ApplyFontChangeToTab(win, tab, anchor, false, true);
     }
 }
 
@@ -17562,9 +17616,10 @@ static void ReadAloudSaveVoicePref(const char* voiceId) {
             TtsPrepareGeneratedPlayback();
             OfflineSpeechPrepare(*offline);
         }
-    } else if (FindEdgeReadAloudVoice(gGlobalPrefs->readAloudVoiceId) && HasPermission(Perm::InternetAccess)) {
+    } else if (const auto* edge = FindEdgeReadAloudVoice(gGlobalPrefs->readAloudVoiceId);
+               edge && HasPermission(Perm::InternetAccess)) {
         TtsPrepareGeneratedPlayback();
-        EdgeSpeechPrepare();
+        EdgeSpeechPrepare(edge->shortName);
     }
     str::ReplaceWithCopy(&ReadAloudRememberedVoice(newSource), ReadAloudVoiceChoice(gGlobalPrefs->readAloudVoiceId));
     SaveSettings();
@@ -17666,6 +17721,10 @@ static bool ReadAloudHasMoreDocumentPages(WindowTab* tab) {
 
 static bool ReadAloudEnsureDocumentTextExtended(WindowTab* tab) {
     if (!tab || tab->readAloudBuiltEndPage <= 0) {
+        return false;
+    }
+    // Old page numbers point at different text until the highlight is rebuilt.
+    if (tab->readAloudLayoutStale) {
         return false;
     }
     DisplayModel* dm = tab->AsFixed();
@@ -17782,6 +17841,8 @@ static void ReadAloudFinishSession(WindowTab* tab, MainWindow* win) {
     tab->readAloudAutoScrollHold = false;
     tab->readAloudAutoScrollHoldPageNo = -1;
     tab->readAloudAutoScrollHoldLineY = -1.f;
+    tab->readAloudLayoutStale = false;
+    tab->readAloudStaleScanPages = -1;
     tab->readAloudScope = 0;
     if (gReadAloudWaitingForOcrTab == tab) {
         gReadAloudWaitingForOcrTab = nullptr;
@@ -17807,14 +17868,14 @@ static void DeferredReadAloudResync(DeferredReadAloudResyncData* d) {
     if (!IsMainWindowValid(d->win) || !d->tab) {
         return;
     }
-    RefreshReadAloudHighlightAfterLayoutChange(d->tab, d->win);
+    RefreshReadAloudAfterLayout(d->tab, d->win);
 }
 
 static void ResyncReadAloudAfterLayoutChange(WindowTab* tab, MainWindow* win) {
     if (!tab || str::IsEmpty(tab->readAloudText) || !tab->readAloudHighlight) {
         return;
     }
-    RefreshReadAloudHighlightAfterLayoutChange(tab, win);
+    RefreshReadAloudAfterLayout(tab, win);
 }
 
 void RemapAnchorsAfterReflow(WindowTab* tab, MainWindow* win) {
@@ -17843,11 +17904,13 @@ static void ReadAloudPrepareRestart(WindowTab* tab, MainWindow* win) {
 
     // Start preparation before document extraction instead of putting it on the
     // first synthesis request's critical path.
-    if (ReadAloudUsesOfflineVoice() || ReadAloudUsesEdge()) TtsPrepareGeneratedPlayback();
-    if (const auto* offline = ReadAloudUsesOfflineVoice())
+    if (const auto* offline = ReadAloudUsesOfflineVoice()) {
+        TtsPrepareGeneratedPlayback();
         OfflineSpeechPrepare(*offline);
-    else if (ReadAloudUsesEdge() && HasPermission(Perm::InternetAccess))
-        EdgeSpeechPrepare();
+    } else if (const auto* edge = ReadAloudUsesEdge()) {
+        TtsPrepareGeneratedPlayback();
+        if (HasPermission(Perm::InternetAccess)) EdgeSpeechPrepare(edge->shortName);
+    }
 
     TtsProcessEvents();
     if (TtsIsSpeaking()) {
@@ -17969,6 +18032,35 @@ static bool ReadAloudSpeakChunk(WindowTab* tab, const char* errMsg) {
     InvalidateRect(tab->win->hwndCanvas, nullptr, FALSE);
     ReadAloudBarUpdate(tab->win);
     return true;
+}
+
+// A chunk can end while page numbers are still the old ones. Continue once the
+// highlight has been rebuilt, without ending the session.
+static void ReadAloudResumeIfIdle(WindowTab* tab) {
+    if (!tab || tab->readAloudLayoutStale || GetReadAloudSourceTab() != tab || TtsIsSpeaking()) {
+        return;
+    }
+    if (str::IsEmpty(tab->readAloudText)) {
+        return;
+    }
+    bool moreInText = tab->readAloudChunkEnd < str::Leni(tab->readAloudText);
+    if (!moreInText && !ReadAloudHasMoreDocumentPages(tab)) {
+        return;
+    }
+    ReadAloudSpeakChunk(tab, _TRA("No text available to read aloud"));
+}
+
+static void RefreshReadAloudAfterLayout(WindowTab* tab, MainWindow* win) {
+    if (!tab) {
+        return;
+    }
+    bool wasStale = tab->readAloudLayoutStale;
+    if (!RefreshReadAloudHighlightAfterLayoutChange(tab, win)) {
+        return;
+    }
+    if (wasStale && !TtsIsSpeaking()) {
+        ReadAloudResumeIfIdle(tab);
+    }
 }
 
 void ReadAloudOnOcrPageReady(EngineBase* engine, int pageNo) {
@@ -18165,7 +18257,8 @@ static void ReadAloudPagePopulateVoices(HWND hDlg) {
         }
     } else if (HasPermission(Perm::InternetAccess)) {
         TtsPrepareGeneratedPlayback();
-        EdgeSpeechPrepare();
+        const auto* edge = ReadAloudUsesEdge();
+        EdgeSpeechPrepare(edge ? edge->shortName : nullptr);
         if (ConfiguredCloudSpeechVoice(1)) {
             Vec<const EdgeReadAloudVoice*> voices;
             GetJoySpeechVoices(voices);
@@ -19043,6 +19136,8 @@ static void ResetReadAloudStateForTab(WindowTab* tab) {
     tab->readAloudAutoScrollHold = false;
     tab->readAloudAutoScrollHoldPageNo = -1;
     tab->readAloudAutoScrollHoldLineY = -1.f;
+    tab->readAloudLayoutStale = false;
+    tab->readAloudStaleScanPages = -1;
     tab->readAloudScope = 0;
     if (gReadAloudSessionTab == tab) {
         gReadAloudSessionTab = nullptr;
@@ -19173,6 +19268,8 @@ static void ReadAloudStartText(WindowTab* tab, const char* cleaned, ReadAloudHig
     tab->readAloudAutoScrollHold = true;
     tab->readAloudAutoScrollHoldPageNo = -1;
     tab->readAloudAutoScrollHoldLineY = -1.f;
+    tab->readAloudLayoutStale = false;
+    tab->readAloudStaleScanPages = -1;
     gReadAloudSessionTab = tab;
     ReadAloudSetSourceTab(tab);
     ReadAloudHighlightTimerStart(tab->win);
@@ -19384,6 +19481,8 @@ void ReadAloudContinueInTab(WindowTab* tab) {
     tab->readAloudAutoScrollHold = true;
     tab->readAloudAutoScrollHoldPageNo = -1;
     tab->readAloudAutoScrollHoldLineY = -1.f;
+    tab->readAloudLayoutStale = false;
+    tab->readAloudStaleScanPages = -1;
     ReadAloudSetSourceTab(tab);
     ReadAloudHighlightTimerStart(tab->win);
 
@@ -20725,8 +20824,9 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             if (LOWORD(wp) != WA_INACTIVE) {
                 gLastActiveFrameHwnd = hwnd;
                 SetTimer(hwnd, kOnlineSpeechPreparationTimerId, 4000, nullptr);
-                if (ReadAloudUsesEdge() && HasPermission(Perm::InternetAccess) && !TtsIsSpeaking()) {
-                    EdgeSpeechRefreshPreparation();
+                if (const auto* edge = ReadAloudUsesEdge();
+                    edge && HasPermission(Perm::InternetAccess) && !TtsIsSpeaking()) {
+                    EdgeSpeechRefreshPreparation(edge->shortName);
                     TtsPrepareGeneratedPlayback();
                 }
                 if (win && (win->isFullScreen || win->presentation)) {
@@ -20947,9 +21047,10 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 
         case WM_TIMER:
             if (wp == kOnlineSpeechPreparationTimerId) {
-                if (GetForegroundWindow() == hwnd && win && win->IsDocLoaded() && ReadAloudUsesEdge() &&
-                    HasPermission(Perm::InternetAccess) && !TtsIsSpeaking()) {
-                    EdgeSpeechRefreshPreparation();
+                if (const auto* edge = ReadAloudUsesEdge(); GetForegroundWindow() == hwnd && win &&
+                                                            win->IsDocLoaded() && edge &&
+                                                            HasPermission(Perm::InternetAccess) && !TtsIsSpeaking()) {
+                    EdgeSpeechRefreshPreparation(edge->shortName);
                     TtsPrepareGeneratedPlayback();
                 }
                 return 0;
@@ -20990,6 +21091,15 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 
             if (TtsConsumeChunkFinished() && gReadAloudSourceTab) {
                 WindowTab* raTab = gReadAloudSourceTab;
+                if (raTab->readAloudLayoutStale) {
+                    // Speak only text already extracted. Pulling new pages, or
+                    // ending the session, belongs to the rebuilt pagination.
+                    if (!str::IsEmpty(raTab->readAloudText) &&
+                        raTab->readAloudChunkEnd < str::Leni(raTab->readAloudText)) {
+                        ReadAloudSpeakChunk(raTab, _TRA("No text available to read aloud"));
+                    }
+                    return 0;
+                }
                 if (ReadAloudHasMoreChunks(raTab)) {
                     if (!ReadAloudSpeakChunk(raTab, _TRA("No text available to read aloud"))) {
                         if (gReadAloudWaitingForOcrTab != raTab) {
