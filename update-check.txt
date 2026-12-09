@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.143
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.143/SumatraPDF-Plus.exe
-Notes: The page box matches the search box. The search field is slightly taller, with space after the magnifier. Ebook strikethrough stays level, and Chinese lookup shows at most ten senses.
-NotesZh: 页码框与搜索框同一画法。搜索框略高，放大镜右边留白。电子书删除线对齐，汉字查词最多十个义项。
+Latest: 3.7.144
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.144/SumatraPDF-Plus.exe
+Notes: In a dark theme, only clear link blue becomes the theme link color. Teal and sky blue keep their hue.
+NotesZh: 暗色主题下，只有明显的链接蓝会换成主题链接色。青蓝、天蓝保持原来的色相。

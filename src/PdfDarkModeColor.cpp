@@ -242,19 +242,24 @@ DarkModePalette PdfDarkModeBuildPalette() {
     return profile.palette;
 }
 
+// Hyperlink blue only. Blue stays well ahead of green, as in #0000FF and
+// Word's #0563C1. Teal and sky blue keep their hue in the normal theme map
+// when green sits near blue (#007095, #007EA7).
 static bool IsLikelyLinkRgb(float r, float g, float b) {
     int ri = (int)(r * 255.f + 0.5f);
     int gi = (int)(g * 255.f + 0.5f);
     int bi = (int)(b * 255.f + 0.5f);
-    int maxRG = ri > gi ? ri : gi;
-    if (bi < maxRG + 25) {
+    if (bi < 96 || ri > 96) {
         return false;
     }
-    if (bi < 72) {
+    if (gi * 3 > bi * 2) {
+        return false;
+    }
+    if (bi < gi + 70) {
         return false;
     }
     int lum = (ri + gi + bi) / 3;
-    if (lum > 230) {
+    if (lum > 200) {
         return false;
     }
     return true;
