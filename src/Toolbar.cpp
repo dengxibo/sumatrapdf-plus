@@ -2090,8 +2090,15 @@ static void PaintToolbarRoundField(HWND hwnd, HDC hdc, bool focused) {
 
     COLORREF fill = ToolbarEditFillColor();
     COLORREF border = AccentColor(chrome, focused ? 72 : 36);
-    int arc = ToolbarFieldCornerEllipse(hwnd, rc.bottom - rc.top);
-    Rect box(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+    // Same vertical inset as the search field, so the two outlines share a height.
+    Rect box(rc.left, rc.top + 1, rc.right - rc.left, rc.bottom - rc.top - 2);
+    if (box.dy < 4) {
+        box.dy = 4;
+    }
+    int arc = ToolbarFieldCornerEllipse(hwnd, box.dy);
+    if (arc > box.dy - 2) {
+        arc = box.dy - 2;
+    }
     FillFloatingPopupRoundedRect(hdc, box, arc, fill);
     StrokeFloatingPopupRoundedRect(hdc, box, arc, border);
 }

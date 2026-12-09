@@ -2,6 +2,7 @@
 
 ## 中文
 
+- 页码框与搜索框同一高度。
 - 进入全屏的标题栏图标再小一点，退出全屏略大一点，中心仍与最小化、最大化对齐。
 - 主题切到深色后，月亮按钮不再带静止的阴影和浅色圆底。
 - 朗读时调整字号，EPUB、MOBI 和 AZW 都会接着读。高亮跟着新排版，视口停在正在读的那一行。MOBI 和 AZW 不再闪出封面，选中的句子也不会留下错位的阴影。
@@ -15,6 +16,7 @@
 
 ## English
 
+- The page box is the same height as the search box.
 - The enter-fullscreen caption icon is a little smaller, and the exit-fullscreen icon is a little larger. Both stay centered with minimize and maximize.
 - After switching to the dark theme, the moon button no longer keeps a resting shadow or a light rounded well.
 - Changing font size while reading continues for EPUB, MOBI, and AZW. The highlight follows the new layout, and the view stays on the line being read. MOBI and AZW no longer flash the cover, and a selected sentence no longer leaves a misplaced shadow.

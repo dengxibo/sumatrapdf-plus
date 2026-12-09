@@ -1,5 +1,5 @@
 [SumatraPDF]
 Latest: 3.7.143
 PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.143/SumatraPDF-Plus.exe
-Notes: Read-aloud continues across font-size changes. MOBI and AZW can OCR pictures upright. Online voices, including Emma, start sooner.
-NotesZh: 朗读改字号会接着读。MOBI 和 AZW 可正着识别图片文字。联网语音包括 Emma 开口更快。
+Notes: The page box matches the search box height. Read-aloud continues across font-size changes. MOBI and AZW can OCR pictures upright. Online voices, including Emma, start sooner.
+NotesZh: 页码框与搜索框同高。朗读改字号会接着读。MOBI 和 AZW 可正着识别图片文字。联网语音包括 Emma 开口更快。
