@@ -2237,9 +2237,10 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
         MenuRemove(popup, CmdAnalyzeSelectionWithDoubao);
     }
 
-    // in fullscreen, add "Menu" as first item containing the full menu bar
+    // Presentation has no toolbar, so the right-click menu still carries the
+    // menu bar. Fullscreen already has the toolbar.
     bool isFullScreen = win->isFullScreen || win->presentation;
-    if (isFullScreen) {
+    if (win->presentation) {
         HMENU menuBarCopy = BuildMenuFromDef(menuDefMenubar, CreatePopupMenu(), ctx);
         TempWStr menuLabel = ToWStrTemp(_TRA("Menu"));
         MENUITEMINFOW mii{};

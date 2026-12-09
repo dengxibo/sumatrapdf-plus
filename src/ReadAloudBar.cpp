@@ -99,6 +99,9 @@ static float gRabVolumeRestore = 1.f;
 static constexpr int kRabIconDip = 20;
 static constexpr int kRabButtonDip = 28;
 static constexpr int kRabGapDip = 2;
+// Toolbar glyphs are thin strokes, so full text color reads heavier here.
+// This mix matches that brightness: less black on light themes, less white on dark.
+static constexpr float kRabInkMix = 0.65f;
 
 static const char* kRabSvgPrev =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5V19 M19 5L8 12L19 19Z"/></svg>)";
@@ -109,7 +112,7 @@ static const char* kRabSvgPlay =
 static const char* kRabSvgPause =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5V19 M16 5V19"/></svg>)";
 static const char* kRabSvgSettings =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.9) translate(-12 -12) " stroke-width="1.6667"><path d="M9.5 3H14.5L15 6L17 7L20 6L22 10 L19.5 12L19.5 14L21 16L18.5 20L15.5 19 L14 21H10L8.5 19L5.5 20L3 16 L4.5 14V12L2 10L4 6L7 7L9 6Z"/><circle cx="12" cy="12" r="3.3"/></g></svg>)";
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.9) translate(-12 -12) " stroke-width="1.6667"><path stroke-width="1.22" d="M9.5 3H14.5L15 6L17 7L20 6L22 10 L19.5 12L19.5 14L21 16L18.5 20L15.5 19 L14 21H10L8.5 19L5.5 20L3 16 L4.5 14V12L2 10L4 6L7 7L9 6Z"/><circle cx="12" cy="12" r="3.3"/></g></svg>)";
 static const char* kRabSvgClose =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5L19 19 M19 5L5 19"/></svg>)";
 
@@ -694,6 +697,10 @@ static Rect RabSvgDest(RabBar* bar, Rect host) {
     return Rect(host.x + (host.dx - px) / 2, host.y + (host.dy - px) / 2, px, px);
 }
 
+static COLORREF RabIconInk(COLORREF bg, COLORREF fg) {
+    return BlendFloatingPopupColors(bg, fg, kRabInkMix);
+}
+
 static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
     Rect slot = bar->btn[kRabBtnVolume];
     Rect iconRc = RabVolumeIconRect(bar);
@@ -702,7 +709,7 @@ static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
         FillFloatingPopupRoundedRect(hdc, iconRc, DpiScale(bar->hwnd, 4), FloatingPopupHoverBg(bg));
     }
     float v = RabVolume();
-    DrawSvgIconData(hdc, RabSvgDest(bar, iconRc), RabButtonSvg(bar, kRabBtnVolume), fg, 255);
+    DrawSvgIconData(hdc, RabSvgDest(bar, iconRc), RabButtonSvg(bar, kRabBtnVolume), RabIconInk(bg, fg), 255);
 
     Rect track = RabVolumeTrackRect(bar);
     float trackH = RabPxF(bar, 2.f);
@@ -769,6 +776,7 @@ static void RabPaint(RabBar* bar) {
 
     COLORREF bg = FloatingPopupBg();
     COLORREF fg = FloatingPopupTextColor();
+    COLORREF ink = RabIconInk(bg, fg);
     COLORREF muted = FloatingPopupMutedTextColor();
     int radius = DpiScale(bar->hwnd, 8);
     RECT fillRc = ToRECT(rc);
@@ -797,10 +805,10 @@ static void RabPaint(RabBar* bar) {
         if (const char* svg = RabButtonSvg(bar, i)) {
             // Disabled follow is the same ink at about 30% opacity. No per-icon colors.
             BYTE opacity = (i == kRabBtnFollow && !followOn) ? 77 : 255;
-            DrawSvgIconData(hdc, RabSvgDest(bar, r), svg, fg, opacity);
+            DrawSvgIconData(hdc, RabSvgDest(bar, r), svg, ink, opacity);
             continue;
         }
-        COLORREF col = i == kRabBtnTime ? muted : fg;
+        COLORREF col = i == kRabBtnTime ? muted : ink;
         SetTextColor(hdc, col);
         HFONT textFont = (i == kRabBtnRate && bar->rateFont) ? bar->rateFont : bar->font;
         HGDIOBJ prev = SelectObject(hdc, textFont);

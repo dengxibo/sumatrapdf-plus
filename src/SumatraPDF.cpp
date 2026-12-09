@@ -10841,6 +10841,9 @@ static void FrameOnSize(MainWindow* win, int, int) {
     // re-anchor the floating find bar over the (possibly moved) search icon
     FindBarReposition(win);
     FindWindowReposition(win);
+    // The read-aloud bar is a canvas child. A frame resize that does not
+    // change the canvas size still leaves it at the fullscreen bottom.
+    ReadAloudBarUpdate(win);
 
     if (win->presentation || win->isFullScreen) {
         Rect fullscreen = GetFullscreenRect(win->hwndFrame);
@@ -11653,6 +11656,23 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
     PersistWindowState(win);
 }
 
+// A normal window saved while it still covered the monitor (fullscreen left
+// WS_MAXIMIZE set, then cleared without moving) is taller than the work area.
+// Pull it inside so the canvas bottom, and the read-aloud bar, sit above the taskbar.
+static Rect FrameRectInsideWorkArea(HWND hwnd, Rect rect) {
+    Rect work = GetWorkAreaRect(rect, hwnd);
+    if (work.dx <= 0 || work.dy <= 0) {
+        return rect;
+    }
+    if (rect.dx > work.dx) {
+        rect.dx = work.dx;
+    }
+    if (rect.dy > work.dy) {
+        rect.dy = work.dy;
+    }
+    return ShiftRectToWorkArea(rect, hwnd, true);
+}
+
 void ExitFullScreen(MainWindow* win, bool toMaximized) {
     if (!win->isFullScreen && !win->presentation) {
         return;
@@ -11704,36 +11724,46 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
     // restore DWM rounded corners and border
     dwm::SetWindowRoundedCorners(win->hwndFrame, true);
 
-    Rect cr = ClientRect(win->hwndFrame);
     // The maximize button always lands on a maximized window. The fullscreen
     // button returns to whichever state was current before entering.
     bool wantMaximized = toMaximized || win->fullscreenRestoreMaximized;
     long style = win->nonFullScreenWindowStyle;
-    if (wantMaximized) {
-        style |= WS_MAXIMIZE;
-    } else {
-        style &= ~WS_MAXIMIZE;
-    }
+    // Fullscreen re-adds WS_MAXIMIZE after sizing the window to the monitor.
+    // ShowWindow(SW_SHOWMAXIMIZED) does not move a window that is already
+    // maximized, so the client would stay monitor-tall: the canvas (and the
+    // read-aloud bar at its bottom) would remain under the taskbar. Clear the
+    // bit first, the same way enter drops a work-area maximize before covering
+    // the monitor. ShowWindow below applies a real maximize onto the work area.
+    style &= ~WS_MAXIMIZE;
     SetWindowLong(win->hwndFrame, GWL_STYLE, style);
-    uint flags = SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
-    SetWindowPos(win->hwndFrame, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
     // A close may already have hidden the frame. Showing it again flashes a
     // window the user just dismissed.
-    if (IsWindowVisible(win->hwndFrame)) {
-        if (wantMaximized) {
-            ShowWindow(win->hwndFrame, SW_SHOWMAXIMIZED);
-        } else {
-            ShowWindow(win->hwndFrame, SW_SHOWNORMAL);
-            MoveWindow(win->hwndFrame, win->nonFullScreenFrameRect);
-        }
+    uint frameFlags = SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+    if (!IsWindowVisible(win->hwndFrame)) {
+        SetWindowPos(win->hwndFrame, HWND_NOTOPMOST, 0, 0, 0, 0, frameFlags);
+    } else if (wantMaximized) {
+        // Commit the cleared WS_MAXIMIZE before ShowWindow. Otherwise the
+        // window is already maximized to the monitor and SW_SHOWMAXIMIZED
+        // does not move it onto the work area.
+        SetWindowPos(win->hwndFrame, HWND_NOTOPMOST, 0, 0, 0, 0, frameFlags);
+        ShowWindow(win->hwndFrame, SW_SHOWMAXIMIZED);
+    } else {
+        // Fullscreen left WS_MAXIMIZE set. A size change is ignored until that
+        // is dropped, and SWP_NOSIZE while dropping it keeps the monitor rect.
+        // Restore first, then commit the pre-fullscreen rect with the caption.
+        ShowWindow(win->hwndFrame, SW_RESTORE);
+        Rect dst = FrameRectInsideWorkArea(win->hwndFrame, win->nonFullScreenFrameRect);
+        SetWindowPos(win->hwndFrame, HWND_NOTOPMOST, dst.x, dst.y, dst.dx, dst.dy, SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     // TODO: this ReportIf() fires in pre-release e.g. 64011
     // ReportIf(WindowRect(win.hwndFrame) != win.nonFullScreenFrameRect);
-    // We have to relayout here, because it isn't done in the SetWindowPos nor MoveWindow,
-    // if the client rectangle hasn't changed.
-    if (ClientRect(win->hwndFrame) == cr) {
-        RelayoutFrame(win);
-    }
+    // WM_SIZE may have laid out the still monitor-sized client from the frame
+    // change above, and it does not run at all when that client rect is unchanged.
+    // Lay out from the final frame (work area, minus the toolbar). The read-aloud
+    // bar is a canvas child and keeps its old bottom coordinate when the canvas shrinks.
+    win->lastLayoutState = {};
+    RelayoutFrame(win);
+    ReadAloudBarUpdate(win);
     // show menu bar rebar after layout positions it correctly
     ShowMenuBarRebar(win);
     EndFrameRedrawSuppression(win);
@@ -11758,6 +11788,11 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
     MarkShellFullscreenWindow(win->hwndFrame, false);
     win->fullscreenRestoreMaximized = false;
     PersistWindowState(win);
+    // Caption theme and the restored placement can change the client after the
+    // layout above. Lay out once more from that client and anchor the bar.
+    win->lastLayoutState = {};
+    RelayoutFrame(win);
+    ReadAloudBarUpdate(win);
 }
 
 void ToggleFullScreen(MainWindow* win, bool presentation) {

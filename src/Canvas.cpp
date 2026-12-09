@@ -6333,6 +6333,10 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
 
                 win->UpdateCanvasSize();
+                // The read-aloud bar is a canvas child anchored to the old
+                // bottom. A shrink (exit fullscreen onto the work area, minus
+                // the toolbar) leaves it past the new client and clipped.
+                ReadAloudBarUpdate(win);
                 if (win->pdfSplitDividerDragging) {
                     // The bar is a child. Keep it on the pane edge before the
                     // scaled frame is painted, or it stays at the old width.
