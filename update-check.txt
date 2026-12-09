@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.142
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.142/SumatraPDF-Plus.exe
-Notes: The fullscreen caption icon is slightly smaller and stays centered with the other window buttons.
-NotesZh: 标题栏全屏图标略小，中心仍与其他窗口按钮对齐。
+Latest: 3.7.143
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.143/SumatraPDF-Plus.exe
+Notes: Read-aloud continues across font-size changes. MOBI and AZW can OCR pictures upright. Online voices, including Emma, start sooner.
+NotesZh: 朗读改字号会接着读。MOBI 和 AZW 可正着识别图片文字。联网语音包括 Emma 开口更快。
