@@ -302,7 +302,9 @@ int LayoutToolbarOverflow(MainWindow* win, int buttonsRightLimit, int compactRig
     bool showPage = SendMessageW(toolbar, TB_GETRECT, PageInfoId, (LPARAM)&page) != 0;
     for (int idx : win->toolbarOverflow)
         if (GetToolbarButtonInfoByIdx(idx).cmdId == PageInfoId) showPage = false;
-    HWND fields[] = {win->hwndPageBg, win->hwndPageEdit, win->hwndPageTotal};
+    // The page edit is a child of the rounded box, so it moves with that box.
+    // Shifting it by the toolbar slot delta would place it outside the box.
+    HWND fields[] = {win->hwndPageBg, win->hwndPageTotal};
     for (HWND field : fields) {
         if (!field) continue;
         if (showPage && win->toolbarPageSlotX >= 0) {
@@ -315,6 +317,9 @@ int LayoutToolbarOverflow(MainWindow* win, int buttonsRightLimit, int compactRig
         if (IsWindowStyleSet(field, WS_VISIBLE) != showPage) {
             ShowWindow(field, showPage ? SW_SHOWNA : SW_HIDE);
         }
+    }
+    if (win->hwndPageEdit && IsWindowStyleSet(win->hwndPageEdit, WS_VISIBLE) != showPage) {
+        ShowWindow(win->hwndPageEdit, showPage ? SW_SHOWNA : SW_HIDE);
     }
     if (showPage) win->toolbarPageSlotX = page.left;
     InvalidateRect(toolbar, nullptr, FALSE);
@@ -2017,16 +2022,27 @@ LRESULT CALLBACK ReBarWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
     return DefSubclassProc(hWnd, uMsg, wParam, lParam);
 }
 
-// Windows text boxes use a 4px corner. The ellipse passed to RoundRect is the diameter.
-static int ToolbarFieldCornerEllipse(HWND hwnd, int height) {
-    int d = DpiScale(hwnd, 8);
-    if (height > 4 && d > height - 2) {
-        d = height - 2;
+// Same border as the search field. The page box only differs in height and width.
+static Rect PageFieldBorderRect(const RECT& rc, int* arc) {
+    Rect box(rc.left + 2, rc.top + 1, rc.right - rc.left - 4, rc.bottom - rc.top - 2);
+    if (box.dx < 4) {
+        box.dx = 4;
     }
-    if (d < 4) {
-        d = 4;
+    if (box.dy < 4) {
+        box.dy = 4;
     }
-    return d;
+    if (arc) {
+        if (*arc > box.dy - 2) {
+            *arc = box.dy - 2;
+        }
+        if (*arc > box.dx - 2) {
+            *arc = box.dx - 2;
+        }
+        if (*arc < 2) {
+            *arc = 2;
+        }
+    }
+    return box;
 }
 
 static COLORREF ToolbarEditFillColor() {
@@ -2047,24 +2063,27 @@ static HBRUSH ToolbarEditFillBrush() {
     return brush;
 }
 
-// The edit is a sibling laid over this static. Clip it to the same round rect
-// so its square fill does not cover the corners.
+// The edit is a child of the rounded field, same as the search box. Clip it to
+// that field's round rect so its square fill does not cover the corners.
 static void ClipEditToRoundField(HWND field, HWND edit) {
     if (!field || !edit) {
         return;
     }
-    RECT fieldRc{};
+    RECT fieldClient{};
     RECT editRc{};
-    if (!GetWindowRect(field, &fieldRc) || !GetWindowRect(edit, &editRc)) {
+    if (!GetClientRect(field, &fieldClient) || !GetWindowRect(edit, &editRc)) {
         return;
     }
-    int height = fieldRc.bottom - fieldRc.top;
-    int ellipse = ToolbarFieldCornerEllipse(field, height);
-    int left = fieldRc.left - editRc.left;
-    int top = fieldRc.top - editRc.top;
-    int right = fieldRc.right - editRc.left;
-    int bottom = fieldRc.bottom - editRc.top;
-    HRGN rgn = CreateRoundRectRgn(left, top, right + 1, bottom + 1, ellipse, ellipse);
+    MapWindowPoints(nullptr, field, (LPPOINT)&editRc, 2);
+    int editX = editRc.left;
+    int editY = editRc.top;
+    int ellipse = DpiScale(field, 8);
+    int fieldH = fieldClient.bottom - fieldClient.top;
+    if (fieldH > 4 && ellipse > fieldH - 2) {
+        ellipse = fieldH - 2;
+    }
+    HRGN rgn = CreateRoundRectRgn(-editX, -editY, fieldClient.right - editX + 1, fieldClient.bottom - editY + 1,
+                                  ellipse, ellipse);
     if (!rgn) {
         return;
     }
@@ -2080,7 +2099,16 @@ static void ClipEditToRoundField(HWND field, HWND edit) {
     }
 }
 
-static void PaintToolbarRoundField(HWND hwnd, HDC hdc, bool focused) {
+static int PageFieldCorner(HWND hwnd, const RECT& rc) {
+    int arc = DpiScale(hwnd, 8);
+    int fieldH = rc.bottom - rc.top;
+    if (fieldH > 4 && arc > fieldH - 2) {
+        arc = fieldH - 2;
+    }
+    return arc;
+}
+
+static void PaintToolbarRoundField(HWND hwnd, HDC hdc) {
     RECT rc{};
     GetClientRect(hwnd, &rc);
     COLORREF chrome = ThemeChromeBackgroundColor();
@@ -2088,18 +2116,21 @@ static void PaintToolbarRoundField(HWND hwnd, HDC hdc, bool focused) {
     FillRect(hdc, &rc, chromeBr);
     DeleteObject(chromeBr);
 
-    COLORREF fill = ToolbarEditFillColor();
+    int arc = PageFieldCorner(hwnd, rc);
+    Rect box = PageFieldBorderRect(rc, &arc);
+    FillFloatingPopupRoundedRect(hdc, box, arc, chrome);
+}
+
+static void StrokePageFieldBorder(HWND hwnd, HDC hdc, bool focused) {
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    if (rc.right <= rc.left || rc.bottom <= rc.top) {
+        return;
+    }
+    COLORREF chrome = ThemeChromeBackgroundColor();
     COLORREF border = AccentColor(chrome, focused ? 72 : 36);
-    // Same vertical inset as the search field, so the two outlines share a height.
-    Rect box(rc.left, rc.top + 1, rc.right - rc.left, rc.bottom - rc.top - 2);
-    if (box.dy < 4) {
-        box.dy = 4;
-    }
-    int arc = ToolbarFieldCornerEllipse(hwnd, box.dy);
-    if (arc > box.dy - 2) {
-        arc = box.dy - 2;
-    }
-    FillFloatingPopupRoundedRect(hdc, box, arc, fill);
+    int arc = PageFieldCorner(hwnd, rc);
+    Rect box = PageFieldBorderRect(rc, &arc);
     StrokeFloatingPopupRoundedRect(hdc, box, arc, border);
 }
 
@@ -2108,21 +2139,41 @@ static LRESULT CALLBACK WndProcEditBg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_ERASEBKGND) {
         return 1;
     }
+    if (msg == WM_CTLCOLOREDIT) {
+        HDC editDc = (HDC)wp;
+        SetTextColor(editDc, ThemeWindowTextColor());
+        SetBkColor(editDc, ToolbarEditFillColor());
+        return (LRESULT)ToolbarEditFillBrush();
+    }
     if (msg == WM_PAINT) {
         MainWindow* win = FindMainWindowByHwnd(hwnd);
         bool focused = win && HwndIsFocused(win->hwndPageEdit);
         PAINTSTRUCT ps{};
         HDC hdc = BeginPaint(hwnd, &ps);
-        // The edit and its rounded background are overlapping siblings.
-        // Never paint the background over the edit's already rendered text.
-        if (win && win->hwndPageEdit && IsWindowVisible(win->hwndPageEdit)) {
-            RECT editRect{};
-            GetWindowRect(win->hwndPageEdit, &editRect);
-            MapWindowPoints(nullptr, hwnd, (LPPOINT)&editRect, 2);
-            ExcludeClipRect(hdc, editRect.left, editRect.top, editRect.right, editRect.bottom);
+        RECT editRc{};
+        RECT overlap{};
+        bool repaintEdit = false;
+        if (win && win->hwndPageEdit && IsWindowVisible(win->hwndPageEdit) &&
+            GetWindowRect(win->hwndPageEdit, &editRc)) {
+            MapWindowPoints(nullptr, hwnd, (LPPOINT)&editRc, 2);
+            repaintEdit = IntersectRect(&overlap, &editRc, &ps.rcPaint) != FALSE;
+            ExcludeClipRect(hdc, editRc.left, editRc.top, editRc.right, editRc.bottom);
         }
-        PaintToolbarRoundField(hwnd, hdc, focused);
+        PaintToolbarRoundField(hwnd, hdc);
         EndPaint(hwnd, &ps);
+        // The edit erases into this window and covers the stroke. Draw the
+        // border after that, the same way the search field does.
+        static bool repairing = false;
+        if (repaintEdit && win && win->hwndPageEdit && !repairing) {
+            repairing = true;
+            RedrawWindow(win->hwndPageEdit, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+            repairing = false;
+        }
+        HDC borderDc = GetDC(hwnd);
+        if (borderDc) {
+            StrokePageFieldBorder(hwnd, borderDc, focused);
+            ReleaseDC(hwnd, borderDc);
+        }
         return 0;
     }
     return CallWindowProc(DefWndProcEditBg, hwnd, msg, wp, lp);
@@ -2619,24 +2670,6 @@ static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             DestroyWindow(tip);
         }
     }
-    if (msg == WM_PAINT && !HwndIsFocused(hwnd)) {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        if (rc.right > 0 && rc.bottom > 0) {
-            DoubleBuffer buffer(hwnd, ToRect(rc));
-            HDC bufferDC = buffer.GetDC();
-            // WM_PRINTCLIENT uses the supplied DC, including its selected font.
-            HFONT font = GetWindowFont(hwnd);
-            HGDIOBJ oldFont = font ? SelectObject(bufferDC, font) : nullptr;
-            CallWindowProc(DefWndProcPageBox, hwnd, WM_PRINTCLIENT, (WPARAM)bufferDC, PRF_CLIENT | PRF_ERASEBKGND);
-            if (oldFont) SelectObject(bufferDC, oldFont);
-            buffer.Flush(dc, &ps.rcPaint);
-        }
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
     MainWindow* win = FindMainWindowByHwnd(hwnd);
     if (!win || !win->IsDocLoaded()) {
         // Keep native edit state (especially WM_SETFONT) valid on the Home tab.
@@ -2673,11 +2706,6 @@ static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (win->hwndPageBg) {
             InvalidateRect(win->hwndPageBg, nullptr, FALSE);
         }
-    } else if (WM_ERASEBKGND == msg) {
-        // BeginPaint may request erasure before WM_PAINT reaches our buffer.
-        // Keep the visible digits until the completed buffer is presented.
-        // A focused edit retains native painting/erasure for caret and selection.
-        if (!HwndIsFocused(hwnd)) return 1;
     } else if (WM_KEYDOWN == msg) {
         // TODO: see WndProcEditSearch for note on enabling accelerators here as well
     }
@@ -2835,14 +2863,17 @@ static bool PlacePageEdit(MainWindow* win, int x, int y, int dx, int dy, int mar
         exStyle |= WS_EX_LAYOUTRTL;
     }
     DWORD style = WS_CHILD | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT;
-    HWND page = CreateWindowExW(exStyle, WC_EDIT, L"", style, x, y, dx, dy, win->hwndToolbar, nullptr,
-                                GetModuleHandle(nullptr), nullptr);
+    HWND parent = win->hwndPageBg ? win->hwndPageBg : win->hwndToolbar;
+    HWND page =
+        CreateWindowExW(exStyle, WC_EDIT, L"", style, x, y, dx, dy, parent, nullptr, GetModuleHandle(nullptr), nullptr);
     if (!page) {
         return true;
     }
     if (font) {
         SetWindowFont(page, font, FALSE);
     }
+    // A themed edit ignores the toolbar color and paints white.
+    SetWindowTheme(page, L"", L"");
     if (!DefWndProcPageBox) {
         DefWndProcPageBox = (WNDPROC)GetWindowLongPtr(page, GWLP_WNDPROC);
     }
@@ -2957,10 +2988,6 @@ void UpdateToolbarPageText(MainWindow* win, int pageCount, bool) {
     if (textDy < 1) {
         textDy = DpiScale(frame, 12);
     }
-    int border = DpiScale(frame, 1);
-    if (border < 1) {
-        border = 1;
-    }
     // Room between the box edge and the digits, plus a little slack so the
     // edit never scrolls a full-length number.
     int sidePad = DpiScale(frame, 6);
@@ -3051,11 +3078,21 @@ void UpdateToolbarPageText(MainWindow* win, int pageCount, bool) {
         bgX += totalDx + gap;
     }
     moved |= MoveToolbarChildIfChanged(win->hwndPageBg, bgX, currY, editDx, bgDy, false);
-    int editWndDx = editDx - 2 * border;
+    // The search field keeps its edit 4px inside the stroke. Same inset here.
+    int editInset = 4;
+    int editWndDx = editDx - 2 * editInset;
     if (editWndDx < 1) {
         editWndDx = editDx;
     }
-    bool editMoved = PlacePageEdit(win, bgX + border, textY, editWndDx, textDy, sidePad - border);
+    int editDy = textDy;
+    if (editDy > bgDy - 2) {
+        editDy = bgDy - 2;
+    }
+    if (editDy < 1) {
+        editDy = 1;
+    }
+    int editY = (bgDy - editDy + 1) / 2;
+    bool editMoved = PlacePageEdit(win, editInset, editY, editWndDx, editDy, sidePad - editInset);
     moved |= editMoved;
     // Rebuild may have replaced the HWND. Put the current page into the live one.
     if (!focused) {
@@ -3119,21 +3156,23 @@ static void CreatePageBox(MainWindow* win, HFONT font, int iconDy) {
     DWORD exStyle = 0;
     if (isRtl) exStyle |= WS_EX_LAYOUTRTL;
 
+    style |= WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     HWND pageBg =
         CreateWindowExW(exStyle, WC_STATICW, L"", style, 0, 1, dx, dy, hwndToolbar, (HMENU) nullptr, h, nullptr);
     if (!DefWndProcEditBg) {
         DefWndProcEditBg = (WNDPROC)GetWindowLongPtr(pageBg, GWLP_WNDPROC);
     }
     SetWindowLongPtr(pageBg, GWLP_WNDPROC, (LONG_PTR)WndProcEditBg);
-    HWND total = CreateWindowExW(0, WC_STATICW, L"", style, 0, 1, 0, 0, hwndToolbar, (HMENU) nullptr, h, nullptr);
+    HWND total = CreateWindowExW(0, WC_STATICW, L"", WS_VISIBLE | WS_CHILD, 0, 1, 0, 0, hwndToolbar, (HMENU) nullptr, h,
+                                 nullptr);
     SetWindowSubclass(total, ToolbarPageTextSubclassProc, 0, 0);
 
     style = WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT;
     exStyle = 0;
     if (isRtl) exStyle |= WS_EX_LAYOUTRTL;
-    HWND page =
-        CreateWindowExW(exStyle, WC_EDIT, L"", style, 0, 1, dx, iconDy, hwndToolbar, (HMENU) nullptr, h, nullptr);
+    HWND page = CreateWindowExW(exStyle, WC_EDIT, L"", style, 0, 1, dx, iconDy, pageBg, (HMENU) nullptr, h, nullptr);
 
+    SetWindowTheme(page, L"", L"");
     SetWindowFont(page, font, FALSE);
     SetWindowFont(total, font, FALSE);
 
@@ -3586,6 +3625,9 @@ void UpdateToolbarAfterThemeChange(MainWindow* win) {
     UpdateAutoOcrToolbarButton(win);
     UpdateFullscreenToolbarButton(win);
     ToolbarFindUpdateTheme(win);
+    if (win->hwndPageEdit) {
+        SetWindowTheme(win->hwndPageEdit, L"", L"");
+    }
     if (win->hwndReBar) {
         InvalidateRect(win->hwndReBar, nullptr, TRUE);
     }

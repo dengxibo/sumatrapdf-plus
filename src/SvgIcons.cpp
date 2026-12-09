@@ -809,12 +809,15 @@ static const char* gIconSelStrikeOut =
   </g>
 </svg>)SEL";
 
+// Cover: text rules above and below a hatched rectangle. The supplied diagonals
+// run to the border; they are shortened by the stroke radius so round caps stay
+// inside the rectangle. Stroke stays 1, matching the other selection glyphs.
 static const char* gIconSelCover =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
-  <path d="M4.5 4.5h15" />
-  <rect x="4" y="8" width="16" height="8" rx="1.6" />
-  <path d="M4.5 19.5h15" />
+  <path d="M3 4h18M3 20h18" />
+  <rect x="3" y="8" width="18" height="8" rx="1" />
+  <path d="M4 15 10 9M10 15 16 9M16 15 20 11" />
 </svg>)";
 
 // Stroke robot. The selection toolbar uses the sidebar's filled face instead.
@@ -829,19 +832,19 @@ static const char* gIconSelAi =
   <path d="M8.6 16.4c1.3 1.1 5.5 1.1 6.8 0" />
 </svg>)";
 
-// Same ink box and 1px stroke as the other selection glyphs. The artwork
-// runs nearly to the viewBox edge, so it is scaled down and the stroke is
-// thickened by the inverse so the line stays the same weight.
+// Look Up. Lucide Book A, https://lucide.dev/icons/book-a
+// ISC License. Copyright (c) Lucide Contributors.
+// Permission to use, copy, modify, and/or distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+// The book runs y=2..22; scale 0.8 lands it on the shared y=4..20 ink box.
+// The group's stroke-width cancels that scale so the line stays 1px.
 static const char* gIconSelLookup =
     R"SEL(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
-  <g transform="translate(12 12) scale(0.76) translate(-12 -13)" stroke-width="1.316">
-    <path d="M6 2.5H19a2 2 0 0 1 2 2V17H6 a3 3 0 0 0 0 6H21" />
-    <path d="M3 20V5.5a3 3 0 0 1 3-3" />
-    <path d="M19 17v6" />
-    <path d="M7 11.5 9.5 6l2.5 5.5M8 9.5h3" />
-    <path d="M14 10h3.5L14 15h3.5" />
-    <path d="M7.5 20h4v3.5l-2-1.5-2 1.5Z" />
+  <g transform="translate(12 12) scale(0.8) translate(-12 -12)" stroke-width="1.25">
+    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20" />
+    <path d="m8 13 4-7 4 7m-6.9-2h5.7" />
   </g>
 </svg>)SEL";
 

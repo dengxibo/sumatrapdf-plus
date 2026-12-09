@@ -1762,6 +1762,12 @@ static bool ContainsCircledSenseNumberLine(const char* value) {
     return false;
 }
 
+// ⑪-⑳ and the negative circled 11-20. A Chinese headword keeps the first ten senses.
+static bool CircledSensePastTen(const char* mark) {
+    WCHAR ch = ToWStrTemp(mark)[0];
+    return (ch >= 0x246A && ch <= 0x2473) || (ch >= 0x24EB && ch <= 0x24F4);
+}
+
 static int LayoutLookupSense(WordLookupWnd* wnd, HDC dc, const DictSense* sense, Rect area,
                              Vec<LookupFlowHit>* hits = nullptr) {
     int y = area.y;
@@ -1790,29 +1796,34 @@ static int LayoutLookupSense(WordLookupWnd* wnd, HDC dc, const DictSense* sense,
             line(value, font, text);
             return;
         }
+        bool hidePastTen = IsChineseLookupWord(wnd->queryWord);
+        bool skipping = false;
         while (*value && y < bottom) {
             const char* end = strchr(value, '\n');
             const char* part = end ? str::FormatTemp("%.*s", (int)(end - value), value) : value;
             if (const char* number = CircledSenseNumberAtLineStart(part)) {
-                int bytes = utf8RuneLen((const u8*)number);
-                TempStr mark = str::FormatTemp("%.*s", bytes, number);
-                HFONT numberFont = wnd->senseNumberFont ? wnd->senseNumberFont : bodyFont;
-                HFONT oldFont = (HFONT)SelectObject(dc, numberFont);
-                SIZE size{};
-                GetTextExtentPoint32W(dc, ToWStrTemp(mark), 1, &size);
-                SelectObject(dc, oldFont);
-                if (hits) {
-                    int markY = y + (CalcFontLineDy(dc, bodyFont) - CalcFontLineDy(dc, numberFont)) / 2;
-                    RECT r{area.x, markY, right, bottom};
-                    DrawLookupText(dc, numberFont, mark, &r, text, DT_SINGLELINE);
+                skipping = hidePastTen && CircledSensePastTen(number);
+                if (!skipping) {
+                    int bytes = utf8RuneLen((const u8*)number);
+                    TempStr mark = str::FormatTemp("%.*s", bytes, number);
+                    HFONT numberFont = wnd->senseNumberFont ? wnd->senseNumberFont : bodyFont;
+                    HFONT oldFont = (HFONT)SelectObject(dc, numberFont);
+                    SIZE size{};
+                    GetTextExtentPoint32W(dc, ToWStrTemp(mark), 1, &size);
+                    SelectObject(dc, oldFont);
+                    if (hits) {
+                        int markY = y + (CalcFontLineDy(dc, bodyFont) - CalcFontLineDy(dc, numberFont)) / 2;
+                        RECT r{area.x, markY, right, bottom};
+                        DrawLookupText(dc, numberFont, mark, &r, text, DT_SINGLELINE);
+                    }
+                    int inset = size.cx + LookupPx(wnd->hwnd, 4);
+                    area.x += inset;
+                    part = number + bytes;
+                    while (*part == ' ' || *part == '\t') part++;
+                    line(part, bodyFont, text);
+                    area.x -= inset;
                 }
-                int inset = size.cx + LookupPx(wnd->hwnd, 4);
-                area.x += inset;
-                part = number + bytes;
-                while (*part == ' ' || *part == '\t') part++;
-                line(part, bodyFont, text);
-                area.x -= inset;
-            } else {
+            } else if (!skipping) {
                 line(part, font, text);
             }
             if (!end) break;

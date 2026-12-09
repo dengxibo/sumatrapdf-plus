@@ -3376,7 +3376,8 @@ static void PaintEbookMarkup(WindowTab* tab, HDC hdc, Vec<Rect>& screenRects, Eb
 // Match MuPDF/Acrobat markup appearance (pdf-appearance.c):
 // highlight: Multiply on light paper, colored band with dark text on dark paper
 // underline: line at 1/7 of height from bottom, thickness h/16
-// strike-out: EPUB glyph center; PDF at 3/7 of height from bottom
+// strike-out: EPUB at the rect center (callers place that on the x-height);
+// PDF at 3/7 of height from bottom
 // squiggly: EPUB below glyphs; PDF peaks h/7 above the baseline
 void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORREF color, Vec<Rect>& screenRects,
                             int opacity, bool underlineBelowText) {
@@ -3525,6 +3526,18 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
             continue;
         }
         NormalizeNearbyHighlightHeights(pageRects);
+        // The line box is the union of glyph ink, so its center rides up on a
+        // line of capitals and x-height, and drops when the line has y/g/p.
+        // Cross the lowercase body instead, the same place as a PDF strikeout.
+        if (annotation->type == AnnotationType::StrikeOut) {
+            for (RectF& rect : pageRects) {
+                float baseline = 0, size = 0, strikeY = 0;
+                if (!EngineMupdfGetTextLineMetrics(engine, pageNo, rect, &baseline, &size, &strikeY)) {
+                    continue;
+                }
+                rect.y = strikeY - rect.dy * 0.5f;
+            }
+        }
         Vec<Rect> screenRects;
         for (RectF rect : pageRects) {
             // Paint with the text quad height (same as PDF QuadPoints). Hit-testing

@@ -14589,7 +14589,8 @@ bool EngineMupdfTextRunsDownward(EngineBase* engine, int pageNo, RectF rect) {
 bool EngineMupdfGetTextLineMetrics(EngineBase* engine, int pageNo, RectF rect, float* baseline, float* size,
                                    float* strikeY) {
     EngineMupdf* e = AsEngineMupdf(engine);
-    if (!e || !e->pdfdoc || rect.IsEmpty() || EngineMupdfPageUsesOcrText(engine, pageNo)) return false;
+    // Reflow EPUB has no pdfdoc, but its stext still carries the baseline and font.
+    if (!e || rect.IsEmpty() || EngineMupdfPageUsesOcrText(engine, pageNo)) return false;
     int enginePage = MapJoinDisplayPageNo(e, pageNo);
     ScopedCritSec lock(&e->docLock);
     FzPageInfo* pi = e->GetFzPageInfo(enginePage, true, nullptr, false);

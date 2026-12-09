@@ -928,7 +928,7 @@ struct ToolbarFindCluster {
     int detail = 0;
     int nav = 0;
     int gapNavToDetail = 0;
-    // No trailing blank. The magnifier is the rightmost mark and sits on the cap.
+    // Blank after the magnifier so it does not sit on the rounded cap.
     int padEnd = 0;
 };
 
@@ -977,7 +977,11 @@ static void ToolbarFindClusterMetrics(HWND hwnd, int slot, ToolbarFindCluster* m
     m->nav = ctrl;
     m->detail = ctrl;
     m->gapNavToDetail = DpiScale(hwnd, 2);
-    m->padEnd = 0;
+    // Keep the magnifier off the rounded right cap.
+    m->padEnd = DpiScale(hwnd, 6);
+    if (m->padEnd < 4) {
+        m->padEnd = 4;
+    }
 }
 
 static int ToolbarFindIconSlot(ToolbarFindState* st, int fieldH) {
@@ -1092,17 +1096,24 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
         editW -= corner - rightOfEdit;
     }
 
-    // A single-line edit pins its text to the top. Size the control to the
-    // line and center that strip, the same way the page box does.
+    // The rounded stroke is inset one pixel at the top and bottom. Center the
+    // text in that box. A single-line edit pins its glyphs to the top of its
+    // own window, so the window is only one line tall.
+    int frameTop = 1;
+    int frameH = h - 2;
+    if (frameH < 1) {
+        frameTop = 0;
+        frameH = h;
+    }
     int textH = font ? ToolbarFindLineHeight(st->edit, font) : 0;
-    int editH = textH > 0 ? textH : h - edge * 2;
-    if (editH > h - 2) {
-        editH = h - 2;
+    int editH = textH > 0 ? textH : frameH;
+    if (editH > frameH) {
+        editH = frameH;
     }
     if (editH < 1) {
         editH = 1;
     }
-    int editY = (h - editH + 1) / 2;
+    int editY = frameTop + (frameH - editH) / 2;
     if (st->edit) {
         RECT cur{};
         GetWindowRect(st->edit, &cur);
@@ -1149,27 +1160,29 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
         placed = true;
         return x;
     };
+    // Same vertical band as the text, so the marks stay centered in the box.
+    auto mark = [&](int left, int width) { return Rect(left, frameTop, width, frameH); };
     {
         int left = take(cluster.search);
-        st->rcSearch = Rect(left, 0, cluster.search, h);
+        st->rcSearch = mark(left, cluster.search);
     }
     if (st->showDetail) {
         int left = take(cluster.detail);
-        st->rcDetail = Rect(left, 0, cluster.detail, h);
+        st->rcDetail = mark(left, cluster.detail);
     }
     if (st->showNav) {
         int left = take(cluster.nav);
-        st->rcNext = Rect(left, 0, cluster.nav, h);
+        st->rcNext = mark(left, cluster.nav);
         left = take(cluster.nav);
-        st->rcPrev = Rect(left, 0, cluster.nav, h);
+        st->rcPrev = mark(left, cluster.nav);
     }
     if (st->hasQuery) {
         int left = take(cluster.clear);
-        st->rcClear = Rect(left, 0, cluster.clear, h);
+        st->rcClear = mark(left, cluster.clear);
     }
     if (st->showStatus) {
         x -= statusW;
-        st->rcStatus = Rect(x, 0, statusW, h);
+        st->rcStatus = mark(x, statusW);
     }
     InvalidateRect(st->hwnd, nullptr, FALSE);
 }
@@ -1742,6 +1755,12 @@ void ToolbarFindLayout(MainWindow* win) {
     if (matchesPageBox) {
         fieldH = pageField.dy;
         y = gotButton ? (sample.bottom - fieldH) / 2 : 0;
+    }
+    // Three pixels taller than the page box. One pixel sits above the old
+    // center and the other two below, so the field stays on the icon row.
+    fieldH += 3;
+    if (y > 0) {
+        y -= 1;
     }
     if (!matchesPageBox) {
         if (y < 0) {
