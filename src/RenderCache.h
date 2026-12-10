@@ -182,6 +182,9 @@ struct RenderCache {
     bool ReduceTileSize();
 
     bool IsRenderQueueFull() const { return requestCount == MAX_PAGE_REQUESTS; }
+    // True while a page tile is queued or a render thread is inside RenderPage.
+    // Auto OCR waits for this so a jump can paint before OCR takes the same lock.
+    bool ViewWorkPending();
     int GetRenderDelay(DisplayModel* dm, int pageNo, TilePosition tile);
     void RequestRendering(DisplayModel* dm, int pageNo, TilePosition tile, bool clearQueueForPage = true);
     bool Render(DisplayModel* dm, int pageNo, int rotation, float zoom, TilePosition* tile, RectF* pageRect,

@@ -47,10 +47,15 @@ class Vec {
         size_t allocSize = newElCount * kElSize;
         size_t newPadding = allocSize - len * kElSize;
         T* newEls;
+        // Arena Realloc copies the requested (new) size out of the old block and
+        // reads past it. Copy only the live elements; padding is cleared below.
         if (buf == els) {
             newEls = (T*)MemDup(allocator, buf, len * kElSize, newPadding);
         } else {
-            newEls = (T*)Realloc(allocator, els, allocSize);
+            newEls = (T*)Alloc(allocator, allocSize);
+            if (newEls && els && len > 0) {
+                memcpy(newEls, els, len * kElSize);
+            }
         }
         if (!newEls) {
             ReportIf(InterlockedExchangeAdd(&gAllowAllocFailure, 0) == 0);

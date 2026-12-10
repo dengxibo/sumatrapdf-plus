@@ -18,15 +18,27 @@ struct PdfDarkModeImageSampleStats {
 };
 
 static void SamplePixmapRgb(fz_context* ctx, fz_pixmap* pix, int x, int y, float* outR, float* outG, float* outB) {
-    if (!pix || !pix->samples || x < 0 || y < 0 || x >= pix->w || y >= pix->h) {
+    if (!pix || !pix->samples || x < 0 || y < 0 || x >= pix->w || y >= pix->h || pix->n < 1) {
         *outR = *outG = *outB = 0.f;
         return;
     }
-    fz_colorspace* cs = pix->colorspace ? pix->colorspace : fz_device_rgb(ctx);
+    unsigned char* px = pix->samples + (size_t)y * (size_t)pix->stride + (size_t)x * (size_t)pix->n;
+    fz_colorspace* cs = pix->colorspace;
+    if (cs && fz_colorspace_is_gray(ctx, cs)) {
+        float v = px[0] / 255.f;
+        *outR = *outG = *outB = v;
+        return;
+    }
+    if (!cs || fz_colorspace_is_rgb(ctx, cs)) {
+        *outR = px[0] / 255.f;
+        *outG = pix->n > 1 ? px[1] / 255.f : *outR;
+        *outB = pix->n > 2 ? px[2] / 255.f : *outR;
+        return;
+    }
+    // One-off colorspace. Callers convert the pixmap once before sampling so
+    // this does not run per pixel: fz_convert_color rebuilds an ICC link each
+    // time, warns, and stalls the render lock.
     fz_colorspace* rgb = fz_device_rgb(ctx);
-    int n = pix->n;
-    int stride = pix->stride;
-    unsigned char* px = pix->samples + y * stride + x * n;
     float conv[FZ_MAX_COLORS] = {};
     float srcRgb[FZ_MAX_COLORS] = {};
     int components = fz_colorspace_n(ctx, cs);
@@ -60,6 +72,15 @@ static PdfDarkModeImageSampleStats PdfDarkModeSampleImageStats(fz_context* ctx, 
         }
         if (!pix || !pix->samples || pix->w <= 0 || pix->h <= 0) {
             fz_throw(ctx, FZ_ERROR_GENERIC, "empty image pixmap");
+        }
+        fz_pixmap* rgbPix = nullptr;
+        if (pix->colorspace && !fz_colorspace_is_rgb(ctx, pix->colorspace) &&
+            !fz_colorspace_is_gray(ctx, pix->colorspace)) {
+            rgbPix = fz_convert_pixmap(ctx, pix, fz_device_rgb(ctx), nullptr, nullptr, fz_default_color_params, 1);
+            if (rgbPix) {
+                fz_drop_pixmap(ctx, pix);
+                pix = rgbPix;
+            }
         }
 
         int buckets[4096] = {};

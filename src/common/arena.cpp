@@ -191,7 +191,8 @@ Arena* ArenaNew(const ArenaParams& srcParams) {
 
     if (!usesExternalBuffer) {
         if (useLargePages) {
-            base = VirtualAlloc(nullptr, (SIZE_T)reserveSize, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
+            base =
+                VirtualAlloc(nullptr, (SIZE_T)reserveSize, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
             if (base) {
                 commitSize = reserveSize;
             } else {
@@ -423,19 +424,13 @@ void* Realloc(Arena* arena, void* mem, size_t size) {
     if (!arena) {
         return realloc(mem, size);
     }
-    // Arena has no realloc: allocate fresh and copy. Old memory is not freed
-    // (arena lifetime handles it).
+    // Arena has no realloc. Callers must copy the old bytes themselves: this
+    // function does not know the old size, and copying `size` reads past a
+    // smaller block (log growth crashed in memcpy while rendering).
     if (size == 0) {
         return nullptr;
     }
-    void* newMem = arena->Push((u64)size, 8, false);
-    if (newMem && mem) {
-        // we don't know the old size; callers that end up here (Vec/StrBuilder)
-        // only ever grow, and we can't overread because the arena block is
-        // contiguous. Callers requiring exact copy must track old size.
-        memcpy(newMem, mem, size);
-    }
-    return newMem;
+    return arena->Push((u64)size, 8, false);
 }
 
 void* MemDup(Arena* arena, const void* mem, size_t size, size_t extraBytes) {
@@ -476,7 +471,7 @@ Str AllocStrTemp(int size) {
         return Str();
     }
     Arena* arena = GetTempArena();
-    char* res = (char*)arena->Push((u64)size+1, 1, false);
+    char* res = (char*)arena->Push((u64)size + 1, 1, false);
     res[size] = 0;
     return Str(res, size);
 }

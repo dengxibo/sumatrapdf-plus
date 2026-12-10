@@ -998,6 +998,19 @@ void RenderCache::CancelRendering(DisplayModel* dm) {
     }
 }
 
+bool RenderCache::ViewWorkPending() {
+    ScopedCritSec scope(&requestAccess);
+    if (requestCount > 0) {
+        return true;
+    }
+    for (int i = 0; i < nRenderThreads; i++) {
+        if (curReqs[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void RenderCache::WaitForRenderingComplete(DisplayModel* dm) {
     if (!dm) {
         return;

@@ -20,25 +20,37 @@ static void SamplePixmapRgb(fz_context* ctx, fz_pixmap* pix, int x, int y, float
                             float* outA) {
     *outR = *outG = *outB = 0.f;
     *outA = 1.f;
-    if (!pix || !pix->samples || x < 0 || y < 0 || x >= pix->w || y >= pix->h) {
+    if (!pix || !pix->samples || x < 0 || y < 0 || x >= pix->w || y >= pix->h || pix->n < 1) {
         return;
     }
-    fz_colorspace* cs = pix->colorspace ? pix->colorspace : fz_device_rgb(ctx);
-    fz_colorspace* rgb = fz_device_rgb(ctx);
-    int n = pix->n;
-    int stride = pix->stride;
-    unsigned char* px = pix->samples + y * stride + x * n;
-    float conv[FZ_MAX_COLORS] = {};
-    float srcRgb[FZ_MAX_COLORS] = {};
-    int components = fz_colorspace_n(ctx, cs);
-    for (int c = 0; c < components && c < FZ_MAX_COLORS; c++) {
-        conv[c] = px[c] / 255.f;
+    unsigned char* px = pix->samples + (size_t)y * (size_t)pix->stride + (size_t)x * (size_t)pix->n;
+    fz_colorspace* cs = pix->colorspace;
+    int components = 1;
+    if (cs && fz_colorspace_is_gray(ctx, cs)) {
+        float v = px[0] / 255.f;
+        *outR = *outG = *outB = v;
+        components = 1;
+    } else if (!cs || fz_colorspace_is_rgb(ctx, cs)) {
+        *outR = px[0] / 255.f;
+        *outG = pix->n > 1 ? px[1] / 255.f : *outR;
+        *outB = pix->n > 2 ? px[2] / 255.f : *outR;
+        components = cs ? fz_colorspace_n(ctx, cs) : 3;
+    } else {
+        // Fallback only. ExtractFeatures converts ICC pixmaps once; per-pixel
+        // fz_convert_color rebuilds the link and floods the log.
+        fz_colorspace* rgb = fz_device_rgb(ctx);
+        float conv[FZ_MAX_COLORS] = {};
+        float srcRgb[FZ_MAX_COLORS] = {};
+        components = fz_colorspace_n(ctx, cs);
+        for (int c = 0; c < components && c < FZ_MAX_COLORS; c++) {
+            conv[c] = px[c] / 255.f;
+        }
+        fz_convert_color(ctx, cs, conv, rgb, srcRgb, cs, fz_default_color_params);
+        *outR = srcRgb[0];
+        *outG = srcRgb[1];
+        *outB = srcRgb[2];
     }
-    fz_convert_color(ctx, cs, conv, rgb, srcRgb, cs, fz_default_color_params);
-    *outR = srcRgb[0];
-    *outG = srcRgb[1];
-    *outB = srcRgb[2];
-    if (pix->alpha && n > components) {
+    if (pix->alpha && pix->n > components) {
         *outA = px[components] / 255.f;
     }
 }
@@ -66,6 +78,15 @@ static bool PdfDarkModeExtractFeatures(fz_context* ctx, fz_image* image, float p
         }
         if (!pix || !pix->samples || pix->w <= 0 || pix->h <= 0) {
             fz_throw(ctx, FZ_ERROR_GENERIC, "empty image pixmap");
+        }
+        if (pix->colorspace && !fz_colorspace_is_rgb(ctx, pix->colorspace) &&
+            !fz_colorspace_is_gray(ctx, pix->colorspace)) {
+            fz_pixmap* rgbPix =
+                fz_convert_pixmap(ctx, pix, fz_device_rgb(ctx), nullptr, nullptr, fz_default_color_params, 1);
+            if (rgbPix) {
+                fz_drop_pixmap(ctx, pix);
+                pix = rgbPix;
+            }
         }
 
         int buckets[kColorBuckets] = {};

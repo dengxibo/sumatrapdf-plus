@@ -52,6 +52,11 @@ static Vec<void*> gQueue; // OcrJob*
 static LONG gWorkersAlive = 0;
 static LONG gOcrCancelSeq = 0;
 static LONG gPrefetchRunning = 0;
+// Page the reader is looking at. A scrollbar drag used to enqueue auto OCR for
+// every page the thumb passed; each of those renders holds the engine lock,
+// so the destination page and mouse clicks wait behind them.
+static EngineBase* gAutoOcrEngine = nullptr;
+static int gAutoOcrPage = 0;
 
 // Scheduling priority (lower wins). The current page must never wait behind
 // prefetch jobs: user turns to page N -> page N is OCR'd next, period. It also
@@ -148,6 +153,8 @@ struct OcrJob {
     // (request queued) for the T0..T8 latency chain
     int prio = kOcrPrioCurrent;
     LARGE_INTEGER tQueued = {};
+    // Times this auto job stepped aside so a visible-page render could paint.
+    int viewDeferCount = 0;
 };
 
 static int CountUsableChars(const WCHAR* s) {
@@ -2544,6 +2551,20 @@ static bool OcrRecognizeMobiImages(EngineBase* engine, int pageNo, OcrProfile pr
     return true;
 }
 
+static bool AutoOcrPageLeftBehind(EngineBase* engine, int pageNo) {
+    gQueueLock.Lock();
+    bool stale = false;
+    if (engine && gAutoOcrEngine == engine && gAutoOcrPage > 0) {
+        int dist = pageNo - gAutoOcrPage;
+        if (dist < 0) {
+            dist = -dist;
+        }
+        stale = dist > 1;
+    }
+    gQueueLock.Unlock();
+    return stale;
+}
+
 bool OcrRecognizeEnginePage(EngineBase* engine, int pageNo, bool forceOcr, OcrOperation op, LARGE_INTEGER tQueued) {
     if (!engine || pageNo < 1 || pageNo > engine->PageCount()) {
         return false;
@@ -2598,6 +2619,11 @@ bool OcrRecognizeEnginePage(EngineBase* engine, int pageNo, bool forceOcr, OcrOp
                 return okImg;
             }
         }
+        if (op == OcrOperation::Auto && AutoOcrPageLeftBehind(engine, pageNo)) {
+            FinishOcrFlight(owned);
+            logfa("OCR[%d] SKIP reader moved on\n", pageNo);
+            return false;
+        }
         bool scanned = OcrPageLooksScanned(engine, pageNo);
         logfa("OCR[%d] scanned=%d forceOcr=%d\n", pageNo, scanned, forceOcr);
         if (!scanned && !forceOcr) {
@@ -2605,6 +2631,11 @@ bool OcrRecognizeEnginePage(EngineBase* engine, int pageNo, bool forceOcr, OcrOp
             logfa("OCR[%d] SKIP not scanned\n", pageNo);
             bool usable = engine->PageHasUsableText(pageNo);
             return usable;
+        }
+        if (op == OcrOperation::Auto && AutoOcrPageLeftBehind(engine, pageNo)) {
+            FinishOcrFlight(owned);
+            logfa("OCR[%d] SKIP reader moved on before raster\n", pageNo);
+            return false;
         }
         engine->MarkOcrTried(pageNo);
         OcrProfile profile = GetOcrProfileForOperation(op);
@@ -3612,6 +3643,35 @@ static void OcrWorker() {
             delete job;
             continue;
         }
+        if (job->autoJob) {
+            gQueueLock.Lock();
+            bool stale = false;
+            if (job->engine && gAutoOcrEngine == job->engine && gAutoOcrPage > 0) {
+                int dist = job->pageNo - gAutoOcrPage;
+                if (dist < 0) {
+                    dist = -dist;
+                }
+                stale = dist > 1;
+            }
+            gQueueLock.Unlock();
+            if (stale) {
+                if (job->engine) {
+                    job->engine->Release();
+                }
+                delete job;
+                continue;
+            }
+            // The visible page and this OCR render share the engine lock.
+            // Let the page paint (and the mouse hit-test it) before rasterizing.
+            if (job->viewDeferCount < 200 && gRenderCache && gRenderCache->ViewWorkPending()) {
+                job->viewDeferCount++;
+                gQueueLock.Lock();
+                gQueue.Append(job);
+                gQueueLock.Unlock();
+                Sleep(40);
+                continue;
+            }
+        }
         // Document jobs already show "Scanning… n / m". Auto OCR stays silent.
         if (job->showStatus && job->hwndCanvas && !job->documentJob) {
             auto* d = new OcrDoneUi();
@@ -3793,36 +3853,44 @@ void OcrScheduleForPage(MainWindow* win, int pageNo, bool ignoreAutoPref) {
         u8 need = OcrQualityForProfile(GetOcrProfileForOperation(OcrOperation::Auto));
         shouldRun = have < need && (have > 0 || !engine->WasOcrTried(pageNo));
         forceOcr = have > 0 && have < need;
-        if (!shouldRun) {
-            return;
-        }
     }
 
     gQueueLock.Lock();
-    if (QueueHas(engine, pageNo)) {
-        gQueueLock.Unlock();
-        if (ignoreAutoPref) {
-            ShowOcrStatus(win->hwndCanvas, _TRA("Scanning…"), kNotifNoTimeout);
-        }
-        return;
+    // Record the page even when this page itself needs no OCR, so a drag
+    // still cancels auto jobs left behind on earlier pages.
+    if (!ignoreAutoPref) {
+        gAutoOcrEngine = engine;
+        gAutoOcrPage = pageNo;
     }
-    // The user has moved: prefetch jobs parked around an older current page
-    // lose value once they fall outside the ±2 window of the new current page.
-    // Drop them so workers never run stale work before the current page.
     for (int i = gQueue.Size() - 1; i >= 0; i--) {
         auto* j = (OcrJob*)gQueue[i];
-        if (j->engine != engine || j->prio < kOcrPrioPrefetch) {
+        if (j->engine != engine || j->documentJob || j->regionJob || j->prio == kOcrPrioExplicit) {
+            continue;
+        }
+        if (!j->autoJob && j->prio < kOcrPrioPrefetch) {
             continue;
         }
         int dist = j->pageNo - pageNo;
         if (dist < 0) {
             dist = -dist;
         }
-        if (dist > 2) {
-            gQueue.RemoveAt(i);
-            j->engine->Release();
-            delete j;
+        if (j->pageNo == pageNo || (j->prio >= kOcrPrioPrefetch && dist <= 1)) {
+            continue;
         }
+        gQueue.RemoveAt(i);
+        j->engine->Release();
+        delete j;
+    }
+    if (!shouldRun) {
+        gQueueLock.Unlock();
+        return;
+    }
+    if (QueueHas(engine, pageNo)) {
+        gQueueLock.Unlock();
+        if (ignoreAutoPref) {
+            ShowOcrStatus(win->hwndCanvas, _TRA("Scanning…"), kNotifNoTimeout);
+        }
+        return;
     }
     auto* job = new OcrJob();
     job->hwndCanvas = win->hwndCanvas;

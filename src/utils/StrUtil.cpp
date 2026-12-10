@@ -1447,13 +1447,12 @@ static char* EnsureCap(StrBuilder* s, size_t needed) {
 
     size_t allocSize = newElCount;
     char* newEls;
-    if (s->buf == s->els) {
-        newEls = (char*)Alloc(s->allocator, allocSize);
-        if (newEls) {
-            memcpy(newEls, s->buf, s->len + 1);
-        }
-    } else {
-        newEls = (char*)Realloc(s->allocator, s->els, allocSize);
+    // Arena Realloc copies the new size out of the old block. The old block is only
+    // len+1 bytes, so that read runs off the end once the log (or any builder) grows
+    // past the arena chunk. Allocate fresh and copy the live bytes.
+    newEls = (char*)Alloc(s->allocator, allocSize);
+    if (newEls && s->els) {
+        memcpy(newEls, s->els, s->len + 1);
     }
     if (!newEls) {
         ReportIf(InterlockedExchangeAdd(&gAllowAllocFailure, 0) == 0);
@@ -1804,13 +1803,9 @@ static WCHAR* EnsureCap(WStrBuilder* s, size_t needed) {
 
     size_t allocSize = newElCount * WStrBuilder::kElSize;
     WCHAR* newEls;
-    if (s->buf == s->els) {
-        newEls = (WCHAR*)Alloc(s->allocator, allocSize);
-        if (newEls) {
-            memcpy(newEls, s->buf, WStrBuilder::kElSize * (s->len + 1));
-        }
-    } else {
-        newEls = (WCHAR*)Realloc(s->allocator, s->els, allocSize);
+    newEls = (WCHAR*)Alloc(s->allocator, allocSize);
+    if (newEls && s->els) {
+        memcpy(newEls, s->els, WStrBuilder::kElSize * (s->len + 1));
     }
 
     if (!newEls) {

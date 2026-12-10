@@ -3608,6 +3608,8 @@ static void fz_unlock_context_cs(void* user, int lock) {
     LeaveCriticalSection(&e->fz_locks[lock]);
 }
 
+static CRITICAL_SECTION gFitzErrorCs;
+
 static void fz_print_cb(void* user, const char* msg) {
     static AtomicBool seenMsg = 0;
     if (str::Contains(msg, "generic error: couldn't find system font")) {
@@ -3628,7 +3630,10 @@ static void fz_print_cb(void* user, const char* msg) {
     log(msg);
     EngineMupdf* engine = (EngineMupdf*)user;
     if (engine) {
+        // Render and OCR both report Fitz warnings. Append is not atomic.
+        EnterCriticalSection(&gFitzErrorCs);
         engine->errors.Append(msg);
+        LeaveCriticalSection(&gFitzErrorCs);
     }
 }
 
@@ -3652,6 +3657,7 @@ static void InitializeEngineMupdf() {
     if (n != 1) return;
     ReportIf(gPerThreadContexts);
     InitializeCriticalSection(&gPerThreadContextsCs);
+    InitializeCriticalSection(&gFitzErrorCs);
     gPerThreadContexts = new Vec<ContextThreadID>();
 }
 
@@ -3660,6 +3666,7 @@ static void DeInitializeEngineMupdf() {
     if (n > 0) return;
     ReportIf(n < 0);
     DeleteCriticalSection(&gPerThreadContextsCs);
+    DeleteCriticalSection(&gFitzErrorCs);
     delete gPerThreadContexts;
     gPerThreadContexts = nullptr;
 }
@@ -12886,8 +12893,14 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
         bool legacyTileRecolor = args.appliedLegacyPdfColors && DarkModeProfileUsesLegacyPostProcess(darkProfile);
         bool followDirect = DarkModeProfileUsesFollowThemeDirect(darkProfile);
         bool followV2 = DarkModeProfileUsesFollowThemeV2(darkProfile);
-        bool paperScanBinarize = GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Original &&
-                                 FollowThemeWholeTileBitmapBlockedForPaperScan(ctx, this, pageInfo, page);
+        // OCR and print pass a null profile. The paper-scan probe decodes each
+        // large image and converts its colors; it only changes follow-theme
+        // recolor, so running it here held the render lock and froze the page
+        // the user had just jumped to.
+        bool paperScanBinarize = false;
+        if ((followDirect || followV2) && GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Original) {
+            paperScanBinarize = FollowThemeWholeTileBitmapBlockedForPaperScan(ctx, this, pageInfo, page);
+        }
         bool followBitmapRecolor = (followDirect || followV2) &&
                                    (FollowThemePageUsesBitmapRecolor(this, ctx, pageInfo, page) || paperScanBinarize);
         bool usedFollowThemeWrap = followDirect && !followBitmapRecolor;
