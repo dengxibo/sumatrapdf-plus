@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.149
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.149/SumatraPDF-Plus.exe
-Notes: When the page background is set to a non-white color (for example #98a2a7), only white paper and black text are substituted. Photos, maps, and colored arrows keep their original colors, so blue and purple are no longer shifted by that background.
-NotesZh: 高级设置里把页面底色改成非白色（例如 #98a2a7）时，只替换白纸和黑色文字。照片、地图和彩色箭头保持原色，蓝紫色不再被这层底色带偏。
+Latest: 3.7.150
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.150/SumatraPDF-Plus.exe
+Notes: In a dark theme with Match theme, pages use the theme paper and text again. A light page background in advanced settings (for example #98a2a7) only replaces white paper and black text while reading in a light theme. Full-page forms and scanned official documents no longer stay publisher white because of that background or the layout fast path.
+NotesZh: 暗黑主题且文档颜色为跟随主题时，页面重新使用主题的纸色和文字色。高级设置里的浅色页面底色（例如 #98a2a7）只在浅色阅读时替换白纸和黑字；整页表格、公文扫描不再因为这层底色或版式快路径留成原稿白底。
