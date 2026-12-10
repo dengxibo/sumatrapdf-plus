@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.145
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.145/SumatraPDF-Plus.exe
-Notes: Resting on a markup tool opens a pointed color bubble. Click the tool for its last color, or a swatch to draw with that color and remember it. Keep Original no longer turns sky blue in a picture into bright cyan.
-NotesZh: 停在划词工具上会弹出尖角色彩气泡。点工具用上次的颜色，点色块则按该色绘制并记住。保持原色时，照片里的天蓝不再变成亮青。
+Latest: 3.7.146
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.146/SumatraPDF-Plus.exe
+Notes: Opening a scan, or dragging straight to a later page, no longer leaves the window blank for many seconds. Auto OCR no longer queues every page the scrollbar passes. A flood of color warnings no longer crashes.
+NotesZh: 打开扫描件或一口气拖到后面，页面不再空白十几秒。自动识别不再把滚动条经过的每一页都排上队。大量色彩警告不再导致闪退。
