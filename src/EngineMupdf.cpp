@@ -10899,6 +10899,7 @@ static u32 DarkLegacySkipHash(FzPageInfo* pageInfo, float zoom, int rotation) {
     h = h * 31 + (u32)GetPreservePdfImagesMinSize();
     h = h * 31 + (u32)GetPreservePdfImagesInDarkMode();
     h = h * 31 + (u32)PdfFollowThemePreservesEmbeddedImageColors();
+    h = h * 31 + (u32)ThemeCustomPaperKeepsArtwork();
     h = h * 31 + (u32)(pageInfo ? pageInfo->images.Size() : 0);
     return h;
 }
@@ -10925,6 +10926,49 @@ static void BuildPageDarkLegacySkipRects(EngineMupdf* engine, FzPageInfo* pageIn
     float pageArea = pageBounds.dx * pageBounds.dy;
     if (pageArea <= 0.f) {
         pageArea = 1.f;
+    }
+
+    // Custom light paper (#98a2a7 and similar) must not recolor color figures.
+    // Scans and flat text images stay in the paper tint. A full-page text scan
+    // is not a figure, so its white still becomes the chosen background.
+    if (ThemeCustomPaperKeepsArtwork()) {
+        fz_matrix ctm = engine->viewctm(page, zoom, rotation);
+        for (int imgIdx = 0; imgIdx < pageInfo->images.Size(); imgIdx++) {
+            FitzPageImageInfo* img = pageInfo->images.at(imgIdx);
+            if (!img) {
+                continue;
+            }
+            RectF imgPage = ToRectF(img->rect);
+            fz_image* image = FzGetKeptPageImage(ctx, pageInfo, imgIdx);
+            if (image && image->w > 0 && image->h > 0) {
+                imgPage = PdfDarkModeClampImagePageRect(imgPage, image->w, image->h);
+            }
+            RectF imgOnPage = imgPage.Intersect(pageBounds);
+            bool keepFigure = false;
+            if (image && !imgOnPage.IsEmpty()) {
+                float coverage = (imgOnPage.dx * imgOnPage.dy) / pageArea;
+                DarkImageAnalysis analysis = PdfDarkModeAnalyzeImage(ctx, image, coverage, false);
+                const DarkImageFeatures& feat = analysis.features;
+                keepFigure = analysis.kind == DarkImageKind::Photo ||
+                             analysis.kind == DarkImageKind::LightBackgroundArtwork || feat.isColorful ||
+                             PdfDarkModeFeaturesLookLikePhoto(feat) || feat.chromaticPixelRatio >= 0.12f ||
+                             feat.saturatedPixelRatio >= 0.10f;
+            }
+            if (image) {
+                fz_drop_image(ctx, image);
+            }
+            if (!keepFigure || imgOnPage.IsEmpty()) {
+                continue;
+            }
+            fz_irect dev = fz_round_rect(fz_transform_rect(ToFzRect(imgOnPage), ctm));
+            int dx = dev.x1 - dev.x0;
+            int dy = dev.y1 - dev.y0;
+            if (dx < 24 || dy < 24) {
+                continue;
+            }
+            pageInfo->darkLegacySkipDevAbs.Append(Rect(dev.x0, dev.y0, dx, dy));
+        }
+        return;
     }
 
     // Whole-tile bitmap recolor: skip only photo interiors on Image Conversion picture books.
@@ -11157,7 +11201,8 @@ void EngineMupdf::GetBitmapRecolorSkipRects(int pageNo, float zoom, int rotation
         return;
     }
     bool preserveAllImageColors = PdfFollowThemePreservesEmbeddedImageColors();
-    if ((PdfShouldCollectContentImages() || preserveAllImageColors ||
+    bool customPaperArtwork = ThemeCustomPaperKeepsArtwork();
+    if ((PdfShouldCollectContentImages() || preserveAllImageColors || customPaperArtwork ||
          (PdfSmartModePreservesEmbeddedImages() && !ThemeUsesDarkChrome())) &&
         !pageInfo->contentImagesCollected) {
         fz_context* ctx = Ctx();

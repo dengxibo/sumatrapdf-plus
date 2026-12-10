@@ -132,7 +132,7 @@ static void RecolorEnhancedOriginalForTheme(RenderedBitmap* bmp) {
         return;
     }
     // Dark chrome → theme paper/ink; Light-Warm → eye-care warm paper.
-    UpdateBitmapColors(bmp->GetBitmap(), text, bg, link, nullptr);
+    UpdateBitmapColors(bmp->GetBitmap(), text, bg, link, nullptr, ThemeCustomPaperKeepsArtwork());
 }
 
 void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
@@ -154,9 +154,14 @@ void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pag
     if (!legacyPost) {
         return;
     }
+    bool customPaper = ThemeCustomPaperKeepsArtwork();
     bool preserve = prof ? ShouldPreserveImagesInSmartMode(prof) : ShouldPreserveImagesLegacy(engine);
+    if (customPaper) {
+        preserve = true;
+    }
     // Light eye-care match theme: uniform gauze over text + photos (no skip rects).
-    bool eyeCareGauze = ThemeUsesEyeCareChrome() && !ThemeUsesDarkChrome();
+    // A custom page color substitutes paper; it is not that gauze.
+    bool eyeCareGauze = ThemeUsesEyeCareChrome() && !ThemeUsesDarkChrome() && !customPaper;
     Vec<Rect> skipRects;
     Vec<Rect>* skipRectsPtr = nullptr;
     if (preserve && !eyeCareGauze) {
@@ -183,7 +188,7 @@ void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pag
         textCol = ThemePageRenderColors(bgCol, true);
     }
     COLORREF linkCol = prof ? prof->linkColor : (ThemeUsesDarkChrome() ? ThemeWindowLinkColor() : 0);
-    UpdateBitmapColors(bmp->GetBitmap(), textCol, bgCol, linkCol, skipRectsPtr);
+    UpdateBitmapColors(bmp->GetBitmap(), textCol, bgCol, linkCol, skipRectsPtr, customPaper);
 }
 
 void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
@@ -213,7 +218,7 @@ static bool ShouldPreserveImagesLegacy(EngineBase* engine) {
 
 // Several preserved regions in one tile → keep the largest artwork, drop layout ornaments.
 static void FinalizeTileSkipRects(Vec<Rect>& skipRects, Size bmpSize) {
-    if (PdfFollowThemePreservesEmbeddedImageColors()) {
+    if (PdfFollowThemePreservesEmbeddedImageColors() || ThemeCustomPaperKeepsArtwork()) {
         return;
     }
     if (skipRects.Size() <= 1 || bmpSize.dx <= 0 || bmpSize.dy <= 0) {
@@ -1185,10 +1190,15 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
                     legacyPost = ShouldUpdateBitmapColorsLegacy(engine);
                 }
                 if (legacyPost) {
+                    bool customPaper = ThemeCustomPaperKeepsArtwork();
                     bool preserve =
                         profile ? ShouldPreserveImagesInSmartMode(profile) : ShouldPreserveImagesLegacy(engine);
+                    if (customPaper) {
+                        preserve = true;
+                    }
                     // Light eye-care match theme: uniform gauze over text + photos (no skip rects).
-                    bool eyeCareGauze = ThemeUsesEyeCareChrome() && !ThemeUsesDarkChrome();
+                    // A custom page color substitutes paper; it is not that gauze.
+                    bool eyeCareGauze = ThemeUsesEyeCareChrome() && !ThemeUsesDarkChrome() && !customPaper;
                     Vec<Rect> skipRects;
                     Vec<Rect>* skipRectsPtr = nullptr;
                     if (preserve && !eyeCareGauze) {
@@ -1207,7 +1217,7 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
                     COLORREF textCol = profile ? profile->foreground : cache->textColor;
                     COLORREF bgCol = profile ? profile->pageBackground : cache->backgroundColor;
                     COLORREF linkCol = profile ? profile->linkColor : cache->linkColor;
-                    UpdateBitmapColors(bmp->GetBitmap(), textCol, bgCol, linkCol, skipRectsPtr);
+                    UpdateBitmapColors(bmp->GetBitmap(), textCol, bgCol, linkCol, skipRectsPtr, customPaper);
                 }
             }
             cache->Add(req, bmp);

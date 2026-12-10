@@ -132,6 +132,51 @@ void WinUtilTest() {
         utassert(GetRValue(ink) == 0xF8 && GetGValue(ink) == 0xF8 && GetBValue(ink) == 0xF2);
     }
 
+    {
+        // Light custom paper #98a2a7 substitutes white, but a blue arrow stays blue.
+        HBITMAP hbmp = CreateMemoryBitmap(Size(4, 1));
+        utassert(hbmp);
+        BitmapPixels* px = GetBitmapPixels(hbmp);
+        utassert(px && px->pixels && px->nBytesPerPixel == 4);
+        u8* p = px->pixels;
+        // white, black, blue, gray
+        p[0] = 255;
+        p[1] = 255;
+        p[2] = 255;
+        p[3] = 255;
+        p[4] = 0;
+        p[5] = 0;
+        p[6] = 0;
+        p[7] = 255;
+        p[8] = 220;
+        p[9] = 0;
+        p[10] = 0;
+        p[11] = 255;
+        p[12] = 128;
+        p[13] = 128;
+        p[14] = 128;
+        p[15] = 255;
+        FinalizeBitmapPixels(px);
+
+        COLORREF text = RGB(0, 0, 0);
+        COLORREF bg = RGB(0x98, 0xA2, 0xA7);
+        UpdateBitmapColors(hbmp, text, bg, 0, nullptr, true);
+
+        px = GetBitmapPixels(hbmp);
+        utassert(px);
+        COLORREF paper = GetPixel(px, 0, 0);
+        COLORREF ink = GetPixel(px, 1, 0);
+        COLORREF blue = GetPixel(px, 2, 0);
+        COLORREF gray = GetPixel(px, 3, 0);
+        FinalizeBitmapPixels(px);
+        DeleteObject(hbmp);
+
+        utassert(GetRValue(paper) == 0x98 && GetGValue(paper) == 0xA2 && GetBValue(paper) == 0xA7);
+        utassert(GetRValue(ink) == 0 && GetGValue(ink) == 0 && GetBValue(ink) == 0);
+        utassert(GetRValue(blue) == 0 && GetGValue(blue) == 0 && GetBValue(blue) == 220);
+        utassert(GetRValue(gray) == 76 && GetGValue(gray) == 81 && GetBValue(gray) == 84);
+    }
+
     // TODO: moved AdjustLigthness() to Colors.[h|cpp] which is outside of utils directory
 #if 0
     {

@@ -3851,7 +3851,8 @@ BitmapPixels* GetBitmapPixels(HBITMAP hbmp) {
     return res;
 }
 
-void UpdateBitmapColors(HBITMAP hbmp, COLORREF textColor, COLORREF bgColor, COLORREF linkColor, Vec<Rect>* skipRects) {
+void UpdateBitmapColors(HBITMAP hbmp, COLORREF textColor, COLORREF bgColor, COLORREF linkColor, Vec<Rect>* skipRects,
+                        bool keepChromatic) {
     if ((textColor & 0xFFFFFF) == WIN_COL_BLACK && (bgColor & 0xFFFFFF) == WIN_COL_WHITE && !linkColor && !skipRects) {
         return;
     }
@@ -3928,6 +3929,17 @@ void UpdateBitmapColors(HBITMAP hbmp, COLORREF textColor, COLORREF bgColor, COLO
     // sharpenAchromaticAfterRemap is for inverted (dark) remaps only; on light eye-care
     // gauze it floods white photo highlights into flat gray/white patches.
     bool invertedRemap = (int(rt) + int(gt) + int(bt)) > (int(rb) + int(gb) + int(bb));
+    // Light custom paper (#98a2a7 and similar) is a per-channel scale. Blue and purple
+    // shift because the background channels are not equal. Leave saturated pixels alone;
+    // ink and paper (low chroma) still map onto the text↔background axis.
+    auto keepChromaPixel = [&](u8 r, u8 g, u8 b) -> bool {
+        if (!keepChromatic || invertedRemap) {
+            return false;
+        }
+        int maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        int minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        return maxC - minC > 28;
+    };
 
     DIBSECTION info{};
     int ret = GetObject(hbmp, sizeof(info), &info);
@@ -3983,6 +3995,9 @@ void UpdateBitmapColors(HBITMAP hbmp, COLORREF textColor, COLORREF bgColor, COLO
             if (skipPixel(x, y)) {
                 continue;
             }
+            if (keepChromaPixel(r, g, b)) {
+                continue;
+            }
             if (recolorLinks && isLikelyLinkPixel(r, g, b)) {
                 setLinkPixel(&bmpData[i]);
                 continue;
@@ -4011,6 +4026,9 @@ void UpdateBitmapColors(HBITMAP hbmp, COLORREF textColor, COLORREF bgColor, COLO
                 u8 g = px[1];
                 u8 r = px[2];
                 if (skipPixel(x, y)) {
+                    continue;
+                }
+                if (keepChromaPixel(r, g, b)) {
                     continue;
                 }
                 if (recolorLinks && isLikelyLinkPixel(r, g, b)) {
@@ -4042,6 +4060,9 @@ void UpdateBitmapColors(HBITMAP hbmp, COLORREF textColor, COLORREF bgColor, COLO
             u8 r = palette[i].rgbRed;
             u8 g = palette[i].rgbGreen;
             u8 b = palette[i].rgbBlue;
+            if (keepChromaPixel(r, g, b)) {
+                continue;
+            }
             if (recolorLinks && isLikelyLinkPixel(r, g, b)) {
                 palette[i].rgbRed = linkR;
                 palette[i].rgbGreen = linkG;
@@ -4087,6 +4108,9 @@ void UpdateBitmapColors(HBITMAP hbmp, COLORREF textColor, COLORREF bgColor, COLO
             u8 g = bmpData[i + 1];
             u8 r = bmpData[i + 2];
             if (skipPixel(x, y)) {
+                continue;
+            }
+            if (keepChromaPixel(r, g, b)) {
                 continue;
             }
             if (recolorLinks && isLikelyLinkPixel(r, g, b)) {

@@ -871,6 +871,23 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
     return text;
 }
 
+bool ThemeCustomPaperKeepsArtwork() {
+    if (!gGlobalPrefs) {
+        return false;
+    }
+    ParsedColor* textCol = GetPrefsColor(gGlobalPrefs->fixedPageUI.textColor);
+    ParsedColor* bgCol = GetPrefsColor(gGlobalPrefs->fixedPageUI.backgroundColor);
+    bool customText = textCol && textCol->parsedOk && (textCol->col & 0xFFFFFF) != (kColBlack & 0xFFFFFF);
+    bool customBg = bgCol && bgCol->parsedOk && (bgCol->col & 0xFFFFFF) != (kColWhite & 0xFFFFFF);
+    if (!customText && !customBg) {
+        return false;
+    }
+    COLORREF bg = 0;
+    COLORREF text = ThemePageRenderColors(bg, true);
+    // Explicit light-on-dark still substitutes every channel, including figures.
+    return GetLightness(text) <= GetLightness(bg);
+}
+
 void ThemeSidebarColors(COLORREF& bg, COLORREF& text) {
     if (ThemeUsesDarkChrome()) {
         bg = ThemeMainWindowBackgroundColor();
