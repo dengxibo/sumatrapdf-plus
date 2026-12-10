@@ -22,3 +22,7 @@ void RefreshSelectionToolbarTheme();
 
 // Destroy the toolbar window and free its state.
 void DeleteSelectionToolbar(MainWindow* win);
+
+// The color the user just picked on the selection toolbar, once.
+// A plain shortcut keeps each markup type's own last color.
+bool SelectionToolbarConsumeMarkupColor(COLORREF* out);

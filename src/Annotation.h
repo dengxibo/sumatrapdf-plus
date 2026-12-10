@@ -241,6 +241,12 @@ bool FindAnnotDrawStyle(AnnotationType type, AnnotDrawStyle* out);
 // false: a text note or caret has no plate. true: *colorOut is the plate color.
 bool TextNotePlateColor(AnnotationType type, COLORREF* colorOut);
 void SaveAnnotDrawStyle(const AnnotDrawStyle& style);
+// Last color used for this markup type. Falls back to FactoryAnnotationColor.
+COLORREF MarkupColorOrDefault(AnnotationType type);
+void RememberMarkupColor(AnnotationType type, COLORREF color);
+// Drops the remembered color so the next mark uses the built-in default.
+void ClearAnnotDrawStyleColor(AnnotationType type);
+void ForceAnnotationColor(Annotation* annot, COLORREF color);
 bool IsPdfRectangleOutline(Annotation* annot);
 void RememberPdfDrawStyle(Annotation* annot);
 void ApplyRememberedPdfDrawStyle(Annotation* annot);

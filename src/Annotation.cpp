@@ -358,6 +358,8 @@ static const char* DrawStyleTypeName(AnnotationType type) {
             return "Squiggly";
         case AnnotationType::StrikeOut:
             return "StrikeOut";
+        case AnnotationType::Cover:
+            return "Cover";
         case AnnotationType::Stamp:
             return "Stamp";
         case AnnotationType::Caret:
@@ -380,12 +382,12 @@ static AnnotationType DrawStyleTypeFromName(const char* name) {
         return AnnotationType::Unknown;
     }
     AnnotationType types[] = {
-        AnnotationType::Text,          AnnotationType::FreeText,       AnnotationType::Line,
-        AnnotationType::Square,        AnnotationType::Circle,         AnnotationType::Highlight,
-        AnnotationType::Underline,     AnnotationType::Squiggly,       AnnotationType::StrikeOut,
-        AnnotationType::Stamp,         AnnotationType::Caret,          AnnotationType::Ink,
-        AnnotationType::PolyLine,      AnnotationType::FileAttachment, AnnotationType::Sound,
-        AnnotationType::SquareOutline,
+        AnnotationType::Text,      AnnotationType::FreeText,       AnnotationType::Line,
+        AnnotationType::Square,    AnnotationType::Circle,         AnnotationType::Highlight,
+        AnnotationType::Underline, AnnotationType::Squiggly,       AnnotationType::StrikeOut,
+        AnnotationType::Stamp,     AnnotationType::Caret,          AnnotationType::Ink,
+        AnnotationType::PolyLine,  AnnotationType::FileAttachment, AnnotationType::Sound,
+        AnnotationType::Cover,     AnnotationType::SquareOutline,
     };
     for (AnnotationType type : types) {
         if (str::Eq(name, DrawStyleTypeName(type))) {
@@ -685,6 +687,56 @@ void SaveAnnotDrawStyle(const AnnotDrawStyle& style) {
     }
     gDrawStyles[idx] = style;
     PersistDrawStyles();
+}
+
+COLORREF GetDefaultAnnotationColor(AnnotationType type);
+
+COLORREF MarkupColorOrDefault(AnnotationType type) {
+    AnnotDrawStyle style;
+    if (FindAnnotDrawStyle(type, &style) && (style.flags & kDrawStyleColor) && !style.colorTransparent) {
+        return style.color;
+    }
+    if (type == AnnotationType::Highlight || type == AnnotationType::Underline || type == AnnotationType::Squiggly ||
+        type == AnnotationType::StrikeOut) {
+        return GetDefaultAnnotationColor(type);
+    }
+    return FactoryAnnotationColor(type);
+}
+
+void RememberMarkupColor(AnnotationType type, COLORREF color) {
+    AnnotDrawStyle style{};
+    if (!FindAnnotDrawStyle(type, &style)) {
+        style = {};
+    }
+    style.type = type;
+    style.color = color;
+    style.colorTransparent = false;
+    style.flags |= kDrawStyleColor;
+    SaveAnnotDrawStyle(style);
+}
+
+void ClearAnnotDrawStyleColor(AnnotationType type) {
+    LoadDrawStyles();
+    int idx = (int)type;
+    if (idx < 0 || idx >= dimof(gDrawStyles)) {
+        return;
+    }
+    AnnotDrawStyle& style = gDrawStyles[idx];
+    style.flags &= ~kDrawStyleColor;
+    style.color = 0;
+    style.colorTransparent = false;
+    style.colorPlateKnown = false;
+    if (!style.flags) {
+        style = {};
+    }
+    PersistDrawStyles();
+}
+
+void ForceAnnotationColor(Annotation* annot, COLORREF color) {
+    if (!annot) {
+        return;
+    }
+    SetColor(annot, DrawPdfFromColorRef(color));
 }
 
 static int EbookBorderFromPoints(float points) {

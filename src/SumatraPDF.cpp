@@ -6860,6 +6860,12 @@ static void OnMenuExit() {
     Vec<MainWindow*> toClose = gWindows;
     for (MainWindow* win : toClose) {
         CloseWindow(win, true, false);
+        // Cancel on the save prompt leaves this window open. Do not exit anyway.
+        if (IsMainWindowValid(win)) {
+            gEngineMupdfFastShutdown = false;
+            gDontSaveSettings = false;
+            return;
+        }
     }
 
     TerminateApplication();
@@ -7987,11 +7993,8 @@ void CloseWindow(MainWindow* win, bool quitIfLast, bool forceClose) {
     }
     win->isBeingClosed = true;
     bool closingAll = quitIfLast && gWindows.size() == 1;
-    if (closingAll) {
-        gEngineMupdfFastShutdown = true;
-        ShowWindow(win->hwndFrame, SW_HIDE);
-    }
-    AbortDocumentBackgroundLoads(closingAll ? nullptr : win);
+    // The save prompt is still ahead. Hiding the frame first makes Cancel leave a
+    // hidden window that keeps the file open, so the next launch cannot open it.
     ReportIf(forceClose && !quitIfLast);
     if (forceClose) {
         quitIfLast = true;
@@ -8045,16 +8048,25 @@ void CloseWindow(MainWindow* win, bool quitIfLast, bool forceClose) {
     // would have to remember a list of tabs to not close above
     // if list not empty, only close the tabs not on the list
     if (!canCloseWindow) {
+        // Cancel stops the close. The frame stays, and so does the open file.
         win->isBeingClosed = false;
-        if (closingAll) {
-            gEngineMupdfFastShutdown = false;
-        }
+        gEngineMupdfFastShutdown = false;
         for (auto& tab : win->Tabs()) {
             if (tab->AsFixed()) {
                 tab->AsFixed()->pauseRendering = false;
             }
         }
+        if (win->hwndFrame && IsWindow(win->hwndFrame) && !IsWindowVisible(win->hwndFrame)) {
+            ShowWindow(win->hwndFrame, SW_SHOW);
+        }
+        win->Focus();
         return;
+    }
+
+    AbortDocumentBackgroundLoads(closingAll ? nullptr : win);
+    if (closingAll && win->hwndFrame) {
+        gEngineMupdfFastShutdown = true;
+        ShowWindow(win->hwndFrame, SW_HIDE);
     }
 
     bool lastWindow = (1 == gWindows.size());
@@ -12143,7 +12155,8 @@ static void AddUniquePageNo(Vec<int>& v, int pageNo) {
 
 // create one or more annotations from current selection
 // returns last created annotations
-static Annotation* MakeAnnotationsFromSelection(WindowTab* tab, AnnotCreateArgs* args, bool useRememberedStyle = true) {
+static Annotation* MakeAnnotationsFromSelection(WindowTab* tab, AnnotCreateArgs* args, bool useRememberedStyle = true,
+                                                const COLORREF* forceColor = nullptr) {
     // converts current selection to annotation (or back to regular text
     // if it's already an annotation)
     DisplayModel* dm = tab->AsFixed();
@@ -12209,6 +12222,10 @@ static Annotation* MakeAnnotationsFromSelection(WindowTab* tab, AnnotCreateArgs*
         SetQuadPointsAsRect(annot, rects, dm->textSelection->result.len > 0);
         if (useRememberedStyle) {
             ApplyRememberedPdfDrawStyle(annot);
+        }
+        // An explicit swatch wins over the type's last color, then becomes that last color.
+        if (forceColor) {
+            ForceAnnotationColor(annot, *forceColor);
         }
         RememberPdfDrawStyle(annot);
         annot->bounds = GetBounds(annot);
@@ -15540,7 +15557,13 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             ClearPdfAnnotationInteraction(tab);
             SetAnnotCreateTool(win, 0);
             auto type = AnnotationType::Cover;
-            EbookAnnotation* cover = EbookAnnotationsCreateFromSelection(tab, type, FactoryAnnotationColor(type));
+            COLORREF toolbarColor = 0;
+            bool toolbarColorSet = SelectionToolbarConsumeMarkupColor(&toolbarColor);
+            COLORREF color = toolbarColorSet ? toolbarColor : MarkupColorOrDefault(type);
+            EbookAnnotation* cover = EbookAnnotationsCreateFromSelection(tab, type, color);
+            if (cover && toolbarColorSet) {
+                RememberMarkupColor(type, color);
+            }
             if (cover) {
                 DeleteOldSelectionInfo(win, true);
                 SetHoveredCover(tab, nullptr);
@@ -15567,6 +15590,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             picker.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
             if (ChooseColorW(&picker) && IsMainWindowValid(win) && win->CurrentTab() == tab &&
                 EbookAnnotationSetColor(tab, cover, picker.rgbResult)) {
+                RememberMarkupColor(AnnotationType::Cover, picker.rgbResult);
                 RefreshPdfCoverAnnotationsList(tab);
                 InvalidateRect(win->hwndCanvas, nullptr, FALSE);
             }
@@ -15595,9 +15619,18 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             SetAnnotCreateTool(win, 0);
             AnnotCreateArgs args{annotType};
             SetAnnotCreateArgs(args, cmd);
+            COLORREF toolbarColor = 0;
+            bool toolbarColorSet = SelectionToolbarConsumeMarkupColor(&toolbarColor);
+            if (toolbarColorSet) {
+                args.col.col = toolbarColor;
+                args.col.parsedOk = true;
+            }
             if (EbookAnnotationsSupported(tab)) {
-                COLORREF color = GetEbookAnnotationColor(annotType, args, cmd);
+                COLORREF color = toolbarColorSet ? toolbarColor : GetEbookAnnotationColor(annotType, args, cmd);
                 EbookAnnotation* annotation = EbookAnnotationsCreateFromSelection(tab, annotType, color);
+                if (annotation && toolbarColorSet && EbookAnnotationSetColor(tab, annotation, toolbarColor)) {
+                    RememberMarkupColor(annotType, toolbarColor);
+                }
                 DeleteOldSelectionInfo(win, true);
                 UpdateEbookAnnotationsList(tab->editEbookAnnotsWindow, annotation);
                 MainWindowRerender(win);
@@ -15608,7 +15641,8 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
                 return 0;
             }
             bool builtinStyle = !cmd || cmd->id == cmd->origId;
-            lastCreatedAnnot = MakeAnnotationsFromSelection(tab, &args, builtinStyle);
+            lastCreatedAnnot =
+                MakeAnnotationsFromSelection(tab, &args, builtinStyle, toolbarColorSet ? &toolbarColor : nullptr);
             if (cmd) {
                 // for custom commands must explicitly provide "openedit" argument
                 openAnnotationEdit = GetCommandBoolArg(cmd, kCmdArgOpenEdit, false);

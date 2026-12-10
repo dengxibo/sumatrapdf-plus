@@ -2702,6 +2702,7 @@ static void ButtonRestoreAnnotationDefaults(EditAnnotationsWindow* ew) {
     if (EbookAnnotation* cover = CoverListItem(ew, ew->listBox->GetCurrentSelection())) {
         COLORREF color = FactoryAnnotationColor(AnnotationType::Cover);
         if (EbookAnnotationSetColor(ew->tab, cover, color)) {
+            ClearAnnotDrawStyleColor(AnnotationType::Cover);
             ew->updatingControls = true;
             FillAnnotationColorDropDown(ew->dropDownColor, color, ew->currCustomColor);
             ew->updatingControls = false;
@@ -3041,6 +3042,7 @@ static void ColorSelectionChanged(EditAnnotationsWindow* ew) {
     }
     if (EbookAnnotation* cover = CoverListItem(ew, ew->listBox->GetCurrentSelection())) {
         if (EbookAnnotationSetColor(ew->tab, cover, ColorRefFromPdfColor(col))) {
+            RememberMarkupColor(AnnotationType::Cover, ColorRefFromPdfColor(col));
             InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
             InvalidateRect(ew->tab->win->hwndCanvas, nullptr, FALSE);
         } else {

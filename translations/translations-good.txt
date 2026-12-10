@@ -49424,3 +49424,18 @@ tw:音量
 :Go to current reading position
 cn:返回当前朗读位置
 tw:返回目前朗讀位置
+:Yellow
+cn:黄色
+tw:黃色
+:Green
+cn:绿色
+tw:綠色
+:Blue
+cn:蓝色
+tw:藍色
+:Red
+cn:红色
+tw:紅色
+:Right-click to restore the default color
+cn:右键恢复默认颜色
+tw:右鍵恢復預設顏色
