@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.147
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.147/SumatraPDF-Plus.exe
-Notes: Underline, squiggly, and strikethrough thickness is set in points. Auto OCR reads a full-page scan that only has a footer stamp. Right-click the page total to choose physical or document page numbers. The home delete dialog follows the theme.
-NotesZh: 下划线、波浪线和删除线可以按磅调粗细。只有页脚水印的整页扫描也会自动识别。在总页数上右键选择物理页码或文档页码。首页删除确认框跟随主题。
+Latest: 3.7.148
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.148/SumatraPDF-Plus.exe
+Notes: In a dark theme, Keep Original Colors draws soft-masked photos as they look on white paper. A translucent watermark over a photo keeps its own color, so the photo is no longer grayed or tinted.
+NotesZh: 深色主题下选择「保持原色」时，带透明蒙版的照片按白纸上的原色绘制。盖在照片上的半透明水印也不再改色，照片不再被染灰、变色。
