@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.148
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.148/SumatraPDF-Plus.exe
-Notes: In a dark theme, Keep Original Colors draws soft-masked photos as they look on white paper. A translucent watermark over a photo keeps its own color, so the photo is no longer grayed or tinted.
-NotesZh: 深色主题下选择「保持原色」时，带透明蒙版的照片按白纸上的原色绘制。盖在照片上的半透明水印也不再改色，照片不再被染灰、变色。
+Latest: 3.7.149
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.149/SumatraPDF-Plus.exe
+Notes: When the page background is set to a non-white color (for example #98a2a7), only white paper and black text are substituted. Photos, maps, and colored arrows keep their original colors, so blue and purple are no longer shifted by that background.
+NotesZh: 高级设置里把页面底色改成非白色（例如 #98a2a7）时，只替换白纸和黑色文字。照片、地图和彩色箭头保持原色，蓝紫色不再被这层底色带偏。
