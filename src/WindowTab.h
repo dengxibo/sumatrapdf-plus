@@ -1,6 +1,7 @@
 /* Copyright 2022 the SumatraPDF project authors (see AUTHORS file).
    License: GPLv3 */
 
+class EngineBase;
 struct SelectionOnPage;
 struct WatchedFile;
 struct EditAnnotationsWindow;
@@ -50,6 +51,11 @@ struct WindowTab {
     // Max digit count of this book's page total. Layout never shrinks it.
     // 0 means the total is not known yet and must not be stored as a width.
     int toolbarPageDigits = 0;
+    // Whether any stored page label differs from its physical number.
+    // -1 unknown, 0 no, 1 yes. Keyed by the engine so a reload rescans.
+    int toolbarDistinctPageLabels = -1;
+    EngineBase* toolbarDistinctPageLabelsEngine = nullptr;
+    int toolbarDistinctPageLabelsCount = -1;
     bool showTocPresentation = false;
     // SidebarView: 0 bookmarks, 1 thumbnails, 2 favorites, 3 AI
     int sidebarView = 0;

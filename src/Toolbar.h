@@ -16,6 +16,8 @@ int LayoutToolbarOverflow(MainWindow*, int buttonsRightLimit, int compactRightLi
 bool TestToolbarOverflowMenu(MainWindow*);
 void UpdateToolbarPageText(MainWindow*, int pageCount, bool updateOnly = false);
 void UpdateToolbarCurrentPageText(MainWindow* win, int pageNo);
+// Page box accepts letters only while it is showing a PDF page label.
+void SyncToolbarPageEditStyle(MainWindow* win);
 void UpdateFindbox(MainWindow*);
 void SetToolbarButtonEnableState(MainWindow*, int cmdId, bool isEnabled);
 void SetToolbarButtonCheckedState(MainWindow*, int cmdId, bool isChecked);

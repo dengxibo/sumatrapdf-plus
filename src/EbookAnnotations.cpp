@@ -55,6 +55,8 @@ struct EbookAnnotation {
     int textAlignment = 0;
     int textSize = 12;
     int borderWidth = 1;
+    // 0: underline, squiggly, and strikeout use text height / 16. Otherwise points.
+    float lineWidthPt = 0;
     int lineStart = 0;
     int lineEnd = 0;
     // true: top-left to bottom-right of bounds. false: top-right to bottom-left.
@@ -346,6 +348,8 @@ struct EbookAnnotationsJsonVisitor : json::ValueVisitor {
                 str::Parse(value, "%d", &annotation->textSize);
             } else if (str::Eq(property, "borderWidth")) {
                 str::Parse(value, "%d", &annotation->borderWidth);
+            } else if (str::Eq(property, "lineWidth")) {
+                str::Parse(value, "%f", &annotation->lineWidthPt);
             } else if (str::Eq(property, "lineStart")) {
                 str::Parse(value, "%d", &annotation->lineStart);
             } else if (str::Eq(property, "lineEnd")) {
@@ -714,6 +718,9 @@ static void AppendEbookAnnotationsJson(StrBuilder& out, EbookAnnotations* annota
         }
         if (annotation->type == AnnotationType::Highlight || annotation->type == AnnotationType::Square) {
             out.AppendFmt(",\n      \"opacity\": %d", annotation->opacity);
+        }
+        if (IsMarkupLineAnnotation(annotation->type) && annotation->lineWidthPt + 0.001f >= kMarkupLinePtMin) {
+            out.AppendFmt(",\n      \"lineWidth\": %.2f", (double)ClampMarkupLinePt(annotation->lineWidthPt));
         }
         if (IsEbookRectangleOutline(annotation)) {
             out.Append(",\n      \"rectangleOutline\": 1");
@@ -1090,7 +1097,13 @@ void AdoptEbookDrawStyle(EbookAnnotation* annotation) {
         }
     }
     if (style.flags & kDrawStyleBorder) {
-        annotation->borderWidth = EbookAnnotationCreationBorderWidth(style.type);
+        if (IsMarkupLineAnnotation(type)) {
+            if (style.border + 0.001f >= kMarkupLinePtMin) {
+                annotation->lineWidthPt = ClampMarkupLinePt(style.border);
+            }
+        } else {
+            annotation->borderWidth = EbookAnnotationCreationBorderWidth(style.type);
+        }
     }
     if (style.flags & kDrawStyleOpacity) {
         annotation->opacity = std::clamp(style.opacityPercent, 0, 100);
@@ -1155,6 +1168,18 @@ void RememberEbookDrawStyle(EbookAnnotation* annotation) {
         annotation->type == AnnotationType::Ink || annotation->type == AnnotationType::PolyLine) {
         style.border = (float)annotation->borderWidth;
         style.flags |= kDrawStyleBorder;
+    }
+    if (IsMarkupLineAnnotation(annotation->type)) {
+        if (annotation->lineWidthPt + 0.001f >= kMarkupLinePtMin) {
+            style.border = ClampMarkupLinePt(annotation->lineWidthPt);
+            style.flags |= kDrawStyleBorder;
+        } else {
+            AnnotDrawStyle prev;
+            if (FindAnnotDrawStyle(annotation->type, &prev) && (prev.flags & kDrawStyleBorder)) {
+                style.border = prev.border;
+                style.flags |= kDrawStyleBorder;
+            }
+        }
     }
     if (annotation->type == AnnotationType::Highlight || annotation->type == AnnotationType::FreeText ||
         annotation->type == AnnotationType::Square) {
@@ -1984,6 +2009,11 @@ static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasP
                 // The EPUB underline is painted just below the text box.
                 hitRect.dy += std::max(2, hitRect.dy / 8);
             }
+            if (IsMarkupLineAnnotation(annotation->type) && annotation->lineWidthPt + 0.001f >= kMarkupLinePtMin &&
+                rect.dy > 0.5f) {
+                int stroke = (int)(annotation->lineWidthPt * (float)hitRect.dy / rect.dy + 0.5f);
+                hitRect.Inflate(0, std::max(0, stroke / 2));
+            }
             if (hitRect.Contains(canvasPoint)) {
                 return i;
             }
@@ -2504,6 +2534,24 @@ int EbookAnnotationGetBorderWidth(EbookAnnotation* annotation) {
     return annotation ? std::clamp(annotation->borderWidth, 0, 12) : 1;
 }
 
+float EbookAnnotationGetLineWidthPt(EbookAnnotation* annotation) {
+    if (!annotation || !IsMarkupLineAnnotation(annotation->type)) {
+        return 0;
+    }
+    if (annotation->lineWidthPt + 0.001f < kMarkupLinePtMin) {
+        return 0;
+    }
+    return ClampMarkupLinePt(annotation->lineWidthPt);
+}
+
+bool EbookAnnotationSetLineWidthPt(WindowTab* tab, EbookAnnotation* annotation, float pt) {
+    if (!annotation || !IsMarkupLineAnnotation(annotation->type)) {
+        return false;
+    }
+    annotation->lineWidthPt = pt + 0.001f < kMarkupLinePtMin ? 0 : ClampMarkupLinePt(pt);
+    return SaveEbookPointProperties(tab, annotation);
+}
+
 int EbookAnnotationGetLineStart(EbookAnnotation* annotation) {
     return annotation ? std::clamp(annotation->lineStart, 0, 9) : 0;
 }
@@ -2574,6 +2622,33 @@ int EbookAnnotationGetPageNo(WindowTab* tab, EbookAnnotation* annotation) {
         }
     }
     return 0;
+}
+
+float EbookAnnotationMarkupAutoPt(WindowTab* tab, EbookAnnotation* annotation) {
+    constexpr float fallback = 0.75f;
+    if (!tab || !annotation || !IsMarkupLineAnnotation(annotation->type)) {
+        return fallback;
+    }
+    EbookAnnotations* annotations = EnsureEbookAnnotations(tab);
+    EngineBase* engine = tab->GetEngine();
+    int pageNo = EbookAnnotationGetPageNo(tab, annotation);
+    if (!annotations || !engine || pageNo <= 0) {
+        return fallback;
+    }
+    Vec<RectF> rects;
+    if (!GetAnnotationPageRects(annotations, engine, annotation, pageNo, rects)) {
+        return fallback;
+    }
+    float h = 0;
+    for (RectF r : rects) {
+        if (r.dy > h) {
+            h = r.dy;
+        }
+    }
+    if (h < 1.f) {
+        return fallback;
+    }
+    return h / 16.f;
 }
 
 struct EbookAnnotationSortItem {
@@ -3333,7 +3408,23 @@ static void PaintEbookPointAnnotationSelection(HDC hdc, Rect marker, AnnotationT
     }
 }
 
-static void PaintEbookMarkup(WindowTab* tab, HDC hdc, Vec<Rect>& screenRects, EbookAnnotation* annotation) {
+static float EbookMarkupStrokePx(EbookAnnotation* annotation, const Vec<RectF>& pageRects,
+                                 const Vec<Rect>& screenRects) {
+    if (!annotation || annotation->lineWidthPt + 0.001f < kMarkupLinePtMin || pageRects.empty() ||
+        screenRects.empty()) {
+        return 0;
+    }
+    float pageH = pageRects.at(0).dy;
+    float screenH = (float)screenRects.at(0).dy;
+    if (pageH < 0.5f || screenH < 0.5f) {
+        return 0;
+    }
+    float px = ClampMarkupLinePt(annotation->lineWidthPt) * (screenH / pageH);
+    return px < 1.f ? 1.f : px;
+}
+
+static void PaintEbookMarkup(WindowTab* tab, HDC hdc, Vec<Rect>& screenRects, EbookAnnotation* annotation,
+                             float lineWidthPx) {
     if (screenRects.empty()) {
         return;
     }
@@ -3342,7 +3433,7 @@ static void PaintEbookMarkup(WindowTab* tab, HDC hdc, Vec<Rect>& screenRects, Eb
         return;
     }
     PaintTextMarkupOverlay(hdc, tab->win->canvasRc, annotation->type, EbookAnnotationGetColor(annotation), screenRects,
-                           EbookAnnotationGetOpacity(annotation), true);
+                           EbookAnnotationGetOpacity(annotation), true, lineWidthPx);
     if (!str::IsEmptyOrWhiteSpace(EbookAnnotationGetNote(annotation))) {
         HWND hwndDpi = tab->win ? tab->win->hwndFrame : nullptr;
         int size = DpiScale(hwndDpi, 11);
@@ -3375,12 +3466,12 @@ static void PaintEbookMarkup(WindowTab* tab, HDC hdc, Vec<Rect>& screenRects, Eb
 
 // Match MuPDF/Acrobat markup appearance (pdf-appearance.c):
 // highlight: Multiply on light paper, colored band with dark text on dark paper
-// underline: line at 1/7 of height from bottom, thickness h/16
+// underline: line at 1/7 of height from bottom, thickness h/16 unless a point width is set
 // strike-out: EPUB at the rect center (callers place that on the x-height);
 // PDF at 3/7 of height from bottom
 // squiggly: EPUB below glyphs; PDF peaks h/7 above the baseline
 void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORREF color, Vec<Rect>& screenRects,
-                            int opacity, bool underlineBelowText) {
+                            int opacity, bool underlineBelowText, float lineWidthPx) {
     if (screenRects.empty()) {
         return;
     }
@@ -3401,7 +3492,7 @@ void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORRE
             continue;
         }
         float h = (float)rect.dy;
-        float lineWidth = std::max(1.f, h / 16.f);
+        float lineWidth = lineWidthPx > 0.f ? lineWidthPx : std::max(1.f, h / 16.f);
         Gdiplus::Pen pen(Gdiplus::Color(255, r, g, b), lineWidth);
         pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
 
@@ -3512,7 +3603,7 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
                         FreeTextInPlaceEditMatches(nullptr, annotation)) {
                         continue;
                     }
-                    PaintEbookMarkup(tab, hdc, screenRects, annotation);
+                    PaintEbookMarkup(tab, hdc, screenRects, annotation, 0);
                     if (tab->editEbookAnnotsWindow && tab->selectedEbookAnnotation == annotation &&
                         !FreeTextInPlaceEditMatches(nullptr, annotation)) {
                         PaintEbookPointAnnotationSelection(hdc, screenRect, annotation->type);
@@ -3549,7 +3640,7 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
                 screenRects.Append(screenRect);
             }
         }
-        PaintEbookMarkup(tab, hdc, screenRects, annotation);
+        PaintEbookMarkup(tab, hdc, screenRects, annotation, EbookMarkupStrokePx(annotation, pageRects, screenRects));
     }
     ULONGLONG now = GetTickCount64();
     float allOpacity = CoverOpacity(now, tab->allCoversFadeStarted, tab->allCoversFadeFrom, tab->revealAllCovers);

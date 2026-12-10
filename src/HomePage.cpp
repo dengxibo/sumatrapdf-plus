@@ -3077,29 +3077,10 @@ bool HomePageConfirmDeleteFiles(HWND hwnd, int count) {
     const char* msg =
         count == 1 ? _TRA("Delete this file? It will be moved to the Recycle Bin.")
                    : str::FormatTemp(_TRA("Delete these %d files? They will be moved to the Recycle Bin."), count);
-    // System Yes/No follows the Windows language. These buttons follow the app language.
-    TASKDIALOG_BUTTON buttons[2]{};
-    buttons[0].nButtonID = IDYES;
-    buttons[0].pszButtonText = ToWStrTemp(_TRA("Yes"));
-    buttons[1].nButtonID = IDNO;
-    buttons[1].pszButtonText = ToWStrTemp(_TRA("No"));
-    DWORD flags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT | TDF_POSITION_RELATIVE_TO_WINDOW;
-    if (trans::IsCurrLangRtl()) {
-        flags |= TDF_RTL_LAYOUT;
-    }
-    TASKDIALOGCONFIG config{};
-    config.cbSize = sizeof(config);
-    config.hwndParent = hwnd;
-    config.dwFlags = flags;
-    config.pszWindowTitle = ToWStrTemp(_TRA("Delete File"));
-    config.pszContent = ToWStrTemp(msg);
-    config.pszMainIcon = TD_WARNING_ICON;
-    config.nDefaultButton = IDNO;
-    config.cButtons = dimof(buttons);
-    config.pButtons = buttons;
-    int pressed = 0;
-    HRESULT hr = AppTaskDialogIndirect(&config, &pressed, nullptr, nullptr);
-    return hr == S_OK && pressed == IDYES;
+    // Task Dialog text is DirectUI and stays paper-white on Warm. The shared
+    // message box follows Warm, White, and dark chrome, and keeps No as the default.
+    UINT flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MbRtlReadingMaybe();
+    return AppMessageBoxW(hwnd, ToWStrTemp(msg), ToWStrTemp(_TRA("Delete File")), flags) == IDYES;
 }
 
 bool HomePageDeletePathToTrash(MainWindow* win, const char* path) {

@@ -83,6 +83,11 @@ bool EbookAnnotationSetFreeTextBorderWidth(WindowTab* tab, EbookAnnotation* anno
 bool EbookAnnotationSetFreeTextBackground(WindowTab* tab, EbookAnnotation* annotation, bool transparent,
                                           COLORREF color);
 int EbookAnnotationGetBorderWidth(EbookAnnotation* annotation);
+// 0 keeps the text-height/16 stroke. Otherwise a width in points.
+float EbookAnnotationGetLineWidthPt(EbookAnnotation* annotation);
+bool EbookAnnotationSetLineWidthPt(WindowTab* tab, EbookAnnotation* annotation, float pt);
+// Text height / 16, for placing the slider when no point width is stored.
+float EbookAnnotationMarkupAutoPt(WindowTab* tab, EbookAnnotation* annotation);
 int EbookAnnotationCreationBorderWidth(AnnotationType type);
 int EbookAnnotationGetLineStart(EbookAnnotation* annotation);
 int EbookAnnotationGetLineEnd(EbookAnnotation* annotation);
@@ -102,7 +107,7 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
 // Text-note or rubber-stamp art in screen pixels, for the click-to-place cursor.
 void PaintEbookPlaceIcon(WindowTab* tab, HDC hdc, Rect screen, AnnotationType type, COLORREF color, const char* icon);
 void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORREF color, Vec<Rect>& screenRects,
-                            int opacity = 100, bool underlineBelowText = false);
+                            int opacity = 100, bool underlineBelowText = false, float lineWidthPx = 0);
 // Drop cached page/anchor maps after reflow or theme changes.
 void EbookAnnotationsInvalidateLayoutCaches(WindowTab* tab);
 void EbookAnnotationsFree(EbookAnnotations* annotations);

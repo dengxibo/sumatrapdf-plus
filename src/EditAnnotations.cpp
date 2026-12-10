@@ -504,7 +504,16 @@ void PaintPdfMarkupOverlayPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
         }
         COLORREF color = ColorRefFromPdfColor(GetColor(entry.annot));
         int opacity = entry.annot->type == AnnotationType::Highlight ? (Opacity(entry.annot) * 100 + 127) / 255 : 100;
-        PaintTextMarkupOverlay(hdc, tab->win->canvasRc, entry.annot->type, color, screenRects, opacity);
+        float lineWidthPx = 0;
+        float linePt = MarkupLineWidthPt(entry.annot);
+        if (linePt > 0 && !pageRects.empty() && !screenRects.empty() && pageRects.at(0).dy > 0.5f) {
+            lineWidthPx = linePt * (float)screenRects.at(0).dy / pageRects.at(0).dy;
+            if (lineWidthPx < 1.f) {
+                lineWidthPx = 1.f;
+            }
+        }
+        PaintTextMarkupOverlay(hdc, tab->win->canvasRc, entry.annot->type, color, screenRects, opacity, false,
+                               lineWidthPx);
     }
 }
 
@@ -2725,6 +2734,10 @@ static void ButtonRestoreAnnotationDefaults(EditAnnotationsWindow* ew) {
     } else if (AnnotationSupportsColor(type)) {
         SetColor(annot, PdfAnnotationColorFromColorRef(FactoryAnnotationColor(type)));
     }
+    if (IsMarkupLineAnnotation(type)) {
+        SetMarkupLineWidthPt(annot, 0);
+        RememberMarkupLineWidth(type, 0);
+    }
     if (AnnotationSupportsBorder(type)) {
         float width = 1.f;
         if (type == AnnotationType::Ink || type == AnnotationType::PolyLine || type == AnnotationType::Line ||
@@ -2860,11 +2873,26 @@ static void DoBorder(EditAnnotationsWindow* ew, Annotation* annot, bool normaliz
     if (fractional && width <= 0.15f) width = 0; // existing PDF hairline representation
     int steps = fractional ? 4 : 1;
     int borderWidth = std::clamp((int)(width * steps + 0.5f), borderWidthMin, borderWidthMax * steps);
-    SendMessageW(ew->trackbarBorder->hwnd, TBM_SETRANGEMAX, TRUE, borderWidthMax * steps);
+    ew->trackbarBorder->SetRange(borderWidthMin, borderWidthMax * steps);
     TempStr s = fractional ? str::FormatTemp(_TRA("Border: %.2f pt"), width)
                            : str::FormatTemp(_TRA("Border: %d"), BorderWidth(annot));
     ew->staticBorder->SetText(s);
     ew->trackbarBorder->SetValue(borderWidth);
+    ew->staticBorder->SetIsVisible(true);
+    ew->trackbarBorder->SetIsVisible(true);
+}
+
+static void DoMarkupLineWidth(EditAnnotationsWindow* ew, Annotation* annot) {
+    if (!annot || !IsMarkupLineAnnotation(annot->type)) {
+        return;
+    }
+    float stored = MarkupLineWidthPt(annot);
+    float shown = stored > 0 ? stored : MarkupLineAutoPt(annot);
+    int pos = MarkupLinePtPos(shown);
+    float pt = MarkupLinePtFromPos(pos);
+    ew->trackbarBorder->SetRange(1, MarkupLinePtPosMax());
+    ew->staticBorder->SetText(str::FormatTemp(_TRA("Thickness: %.2f pt"), pt));
+    ew->trackbarBorder->SetValue(pos);
     ew->staticBorder->SetIsVisible(true);
     ew->trackbarBorder->SetIsVisible(true);
 }
@@ -2876,6 +2904,21 @@ static void BorderWidthChanging(EditAnnotationsWindow* ew, Trackbar::PositionCha
         return;
     }
     if (ew->listBox->SelectionCount() > 1) {
+        int rangeMin = (int)SendMessageW(ew->trackbarBorder->hwnd, TBM_GETRANGEMIN, 0, 0);
+        int rangeMax = (int)SendMessageW(ew->trackbarBorder->hwnd, TBM_GETRANGEMAX, 0, 0);
+        if (rangeMin == 1 && rangeMax == MarkupLinePtPosMax()) {
+            float pt = MarkupLinePtFromPos(ev->pos);
+            for (Annotation* annot : SelectedPdfAnnotations(ew)) {
+                if (!IsMarkupLineAnnotation(annot->type)) {
+                    continue;
+                }
+                SetMarkupLineWidthPt(annot, pt);
+                RememberMarkupLineWidth(annot->type, pt);
+            }
+            ew->staticBorder->SetText(str::FormatTemp(_TRA("Thickness: %.2f pt"), pt));
+            RefreshPdfBatchAppearance(ew);
+            return;
+        }
         bool fractional = SendMessageW(ew->trackbarBorder->hwnd, TBM_GETRANGEMAX, 0, 0) > borderWidthMax;
         float width = (float)ev->pos / (fractional ? 4.f : 1.f);
         for (Annotation* annot : SelectedPdfAnnotations(ew)) {
@@ -2888,6 +2931,15 @@ static void BorderWidthChanging(EditAnnotationsWindow* ew, Trackbar::PositionCha
     }
     auto annot = ew->tab->selectedAnnotation;
     if (!annot || !annot->engine) {
+        return;
+    }
+    if (IsMarkupLineAnnotation(annot->type)) {
+        float pt = MarkupLinePtFromPos(ev->pos);
+        SetMarkupLineWidthPt(annot, pt);
+        RememberMarkupLineWidth(annot->type, pt);
+        ew->staticBorder->SetText(str::FormatTemp(_TRA("Thickness: %.2f pt"), pt));
+        EnableSaveIfAnnotationsChanged(ew);
+        RerenderPdfAnnotationChange(ew->tab, nullptr);
         return;
     }
     bool fractional = AnnotationSupportsFractionalBorder(annot->type);
@@ -3175,6 +3227,7 @@ static void UpdateUIForSelectedAnnotation(EditAnnotationsWindow* ew, Annotation*
         DoIcon(ew, annot);
 
         DoBorder(ew, annot);
+        DoMarkupLineWidth(ew, annot);
         DoColor(ew, annot);
         DoInteriorColor(ew, annot);
 
@@ -3496,6 +3549,9 @@ void EditAnnotationsWindow::ListBoxSelectionChanged() {
         staticMeta->SetIsVisible(true);
         for (Annotation* annot : SelectedPdfAnnotations(this)) {
             if (!staticBorder->IsVisible() && AnnotationSupportsBorder(annot->type)) DoBorder(this, annot, false);
+            if (!staticBorder->IsVisible() && IsMarkupLineAnnotation(annot->type)) {
+                DoMarkupLineWidth(this, annot);
+            }
             if (!staticColor->IsVisible() && PdfBatchSupportsColor(annot)) DoColor(this, annot);
             if (!staticOpacity->IsVisible() && AnnotationSupportsOpacity(annot->type)) DoOpacity(this, annot);
         }

@@ -2662,6 +2662,214 @@ static void CreateFindBox(MainWindow* win, HFONT hfont, int iconDy) {
 }
 #endif
 
+constexpr UINT kPageTotalMenuPhysical = 1;
+constexpr UINT kPageTotalMenuDocument = 2;
+
+static EngineBase* PageBoxEngine(MainWindow* win) {
+    DocController* ctrl = win ? GetActivePdfPageController(win) : nullptr;
+    DisplayModel* dm = ctrl ? ctrl->AsFixed() : nullptr;
+    return dm ? dm->GetEngine() : nullptr;
+}
+
+// True when some page's label is not its physical number. One scan per
+// document: per-page prefix noise and ".pdg" names already collapse to the
+// physical number inside GetPageLabeTemp, so those books stay on the plain menu.
+static bool DocumentHasDistinctPageLabels(MainWindow* win) {
+    EngineBase* engine = PageBoxEngine(win);
+    if (!engine || !engine->HasPageLabels()) {
+        return false;
+    }
+    int count = engine->PageCount();
+    WindowTab* tab = win->CurrentTab();
+    if (tab && tab->toolbarDistinctPageLabels >= 0 && tab->toolbarDistinctPageLabelsEngine == engine &&
+        tab->toolbarDistinctPageLabelsCount == count) {
+        return tab->toolbarDistinctPageLabels == 1;
+    }
+    bool distinct = false;
+    for (int pageNo = 1; pageNo <= count; pageNo++) {
+        const char* label = engine->GetPageLabeTemp(pageNo);
+        if (label && label[0] && !str::Eq(label, str::FormatTemp("%d", pageNo))) {
+            distinct = true;
+            break;
+        }
+    }
+    if (tab) {
+        tab->toolbarDistinctPageLabels = distinct ? 1 : 0;
+        tab->toolbarDistinctPageLabelsEngine = engine;
+        tab->toolbarDistinctPageLabelsCount = count;
+    }
+    return distinct;
+}
+
+// Saved preference applies only when this document actually has labels.
+// An unlabeled file does not clear the preference.
+static bool PageBoxShowsDocumentLabel(MainWindow* win) {
+    return gGlobalPrefs && gGlobalPrefs->useDocumentPageLabels && DocumentHasDistinctPageLabels(win);
+}
+
+static const char* PageBoxTextForPage(MainWindow* win, int pageNo) {
+    if (PageBoxShowsDocumentLabel(win)) {
+        EngineBase* engine = PageBoxEngine(win);
+        const char* label = engine ? engine->GetPageLabeTemp(pageNo) : nullptr;
+        if (label && label[0]) {
+            return label;
+        }
+    }
+    return str::FormatTemp("%d", pageNo);
+}
+
+static HWND EnsurePageEditTip(HWND edit) {
+    HWND tip = (HWND)GetPropW(edit, kPageEditTipProp);
+    if (tip) {
+        return tip;
+    }
+    tip =
+        CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT,
+                        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, edit, nullptr, GetModuleHandle(nullptr), nullptr);
+    if (!tip) {
+        return nullptr;
+    }
+    ThemeTooltip(tip);
+    SetPropW(edit, kPageEditTipProp, tip);
+    TOOLINFOW info{};
+    info.cbSize = sizeof(info);
+    info.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+    info.hwnd = edit;
+    info.uId = (UINT_PTR)edit;
+    info.lpszText = (WCHAR*)L"";
+    SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&info);
+    SendMessageW(tip, TTM_ACTIVATE, FALSE, 0);
+    return tip;
+}
+
+// The other page number, and only when it adds something. No tip at all when
+// the label and the physical number are the same, or the document has neither.
+static void RefreshPageEditTip(MainWindow* win, int pageNo) {
+    if (!win || !win->hwndPageEdit) {
+        return;
+    }
+    HWND edit = win->hwndPageEdit;
+    HWND tip = EnsurePageEditTip(edit);
+    if (!tip) {
+        return;
+    }
+    const WCHAR* text = nullptr;
+    if (pageNo >= 1 && DocumentHasDistinctPageLabels(win)) {
+        EngineBase* engine = PageBoxEngine(win);
+        const char* label = engine ? engine->GetPageLabeTemp(pageNo) : nullptr;
+        const char* physical = str::FormatTemp("%d", pageNo);
+        if (label && label[0] && !str::Eq(label, physical)) {
+            if (PageBoxShowsDocumentLabel(win)) {
+                text = ToWStrTemp(str::FormatTemp(_TRA("Physical page: %d"), pageNo));
+            } else {
+                char* owned = str::Dup(label);
+                text = ToWStrTemp(str::FormatTemp(_TRA("Document page: %s"), owned ? owned : ""));
+                str::Free(owned);
+            }
+        }
+    }
+    if (!text) {
+        // Drop a tip that is already open before the text becomes empty.
+        SendMessageW(tip, TTM_POP, 0, 0);
+    }
+    TOOLINFOW info{};
+    info.cbSize = sizeof(info);
+    info.hwnd = edit;
+    info.uId = (UINT_PTR)edit;
+    info.lpszText = (WCHAR*)(text ? text : L"");
+    SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+    SendMessageW(tip, TTM_ACTIVATE, text ? TRUE : FALSE, 0);
+}
+
+void SyncToolbarPageEditStyle(MainWindow* win) {
+    if (!win || !win->hwndPageEdit) {
+        return;
+    }
+    bool digitsOnly = !PageBoxShowsDocumentLabel(win);
+    if (IsWindowStyleSet(win->hwndPageEdit, ES_NUMBER) != digitsOnly) {
+        SetWindowStyle(win->hwndPageEdit, ES_NUMBER, digitsOnly);
+    }
+}
+
+static void ApplyPageLabelMode(MainWindow* win, bool documentLabels) {
+    if (!gGlobalPrefs || !win) {
+        return;
+    }
+    bool changed = gGlobalPrefs->useDocumentPageLabels != documentLabels;
+    if (changed) {
+        gGlobalPrefs->useDocumentPageLabels = documentLabels;
+        SaveSettings();
+    }
+    SyncToolbarPageEditStyle(win);
+    DocController* ctrl = GetActivePdfPageController(win);
+    int pageNo = ctrl ? ctrl->CurrentPageNo() : 0;
+    if (changed && win->hwndPageEdit && ctrl && ctrl->ValidPageNo(pageNo)) {
+        const char* text = PageBoxTextForPage(win, pageNo);
+        if (!str::Eq(HwndGetTextTemp(win->hwndPageEdit), text)) {
+            HwndSetText(win->hwndPageEdit, text);
+        }
+    }
+    RefreshPageEditTip(win, pageNo);
+}
+
+// Right-click the "/ N" total. Every format gets the choice. A book with no
+// labels still shows physical numbers; the choice is remembered for the next one.
+static bool ShowPageTotalLabelMenu(MainWindow* win, HWND total, LPARAM lp) {
+    if (!win || !win->IsDocLoaded()) {
+        return false;
+    }
+    HMENU menu = CreatePopupMenu();
+    if (!menu) {
+        return false;
+    }
+    bool documentMode = gGlobalPrefs && gGlobalPrefs->useDocumentPageLabels;
+    AppendMenuW(menu, MF_STRING | (documentMode ? 0 : MF_CHECKED), kPageTotalMenuPhysical,
+                ToWStrTemp(_TRA("Physical Page Number")));
+    AppendMenuW(menu, MF_STRING | (documentMode ? MF_CHECKED : 0), kPageTotalMenuDocument,
+                ToWStrTemp(_TRA("Document Page Label")));
+    MarkMenuOwnerDraw(menu);
+
+    POINT pt{};
+    if ((LPARAM)-1 == lp) {
+        RECT rc{};
+        GetWindowRect(total, &rc);
+        pt.x = rc.left;
+        pt.y = rc.bottom;
+    } else {
+        pt.x = GET_X_LPARAM(lp);
+        pt.y = GET_Y_LPARAM(lp);
+    }
+    UINT track = TPM_RETURNCMD | TPM_RIGHTBUTTON | (IsUIRtl() ? TPM_RIGHTALIGN | TPM_LAYOUTRTL : TPM_LEFTALIGN);
+    int cmd = TrackPopupMenu(menu, track, pt.x, pt.y, 0, win->hwndFrame, nullptr);
+    FreeMenuOwnerDrawInfoData(menu);
+    DestroyMenu(menu);
+    if (cmd == kPageTotalMenuPhysical) {
+        ApplyPageLabelMode(win, false);
+    } else if (cmd == kPageTotalMenuDocument) {
+        ApplyPageLabelMode(win, true);
+    }
+    return true;
+}
+
+static LRESULT CALLBACK PageTotalMenuSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_RBUTTONUP || msg == WM_CONTEXTMENU) {
+        MainWindow* win = FindMainWindowByHwnd(hwnd);
+        LPARAM menuLp = lp;
+        if (msg == WM_RBUTTONUP) {
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd, &pt);
+            menuLp = MAKELPARAM(pt.x, pt.y);
+        }
+        if (ShowPageTotalLabelMenu(win, hwnd, menuLp)) {
+            return 0;
+        }
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, PageTotalMenuSubclassProc, id);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 static WNDPROC DefWndProcPageBox = nullptr;
 static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCDESTROY) {
@@ -2682,9 +2890,19 @@ static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         switch (wp) {
             case VK_RETURN: {
                 char* s = HwndGetTextTemp(win->hwndPageEdit);
-                int newPageNo = atoi(s);
+                str::TrimWSInPlace(s, str::TrimOpt::Both);
                 DocController* ctrl = GetActivePdfPageController(win);
-                if (ctrl->ValidPageNo(newPageNo)) {
+                int newPageNo = 0;
+                if (PageBoxShowsDocumentLabel(win)) {
+                    // Exact label. GetPageByLabel falls back to a physical page, so a
+                    // printed "1" would land on the wrong sheet. The first stored copy
+                    // wins when the same label is used more than once.
+                    EngineBase* engine = PageBoxEngine(win);
+                    newPageNo = engine ? EngineMupdfPageForExactLabel(engine, s) : 0;
+                } else {
+                    newPageNo = atoi(s);
+                }
+                if (ctrl && ctrl->ValidPageNo(newPageNo)) {
                     ctrl->GoToPage(newPageNo, true);
                     HwndSetFocus(win->hwndFrame);
                 }
@@ -2701,7 +2919,7 @@ static LRESULT CALLBACK WndProcPageBox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
         DocController* ctrl = GetActivePdfPageController(win);
         if (msg == WM_KILLFOCUS && ctrl && ctrl->ValidPageNo(ctrl->CurrentPageNo())) {
-            HwndSetText(hwnd, str::FormatTemp("%d", ctrl->CurrentPageNo()));
+            HwndSetText(hwnd, PageBoxTextForPage(win, ctrl->CurrentPageNo()));
         }
         if (win->hwndPageBg) {
             InvalidateRect(win->hwndPageBg, nullptr, FALSE);
@@ -2852,8 +3070,8 @@ static bool PlacePageEdit(MainWindow* win, int x, int y, int dx, int dy, int mar
     DWORD selStart = 0;
     DWORD selEnd = 0;
     SendMessageW(edit, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
-    char text[64];
-    str::BufSet(text, dimof(text), HwndGetTextTemp(edit));
+    // Labels can be longer than the digit run the slot is sized for.
+    char* text = str::Dup(HwndGetTextTemp(edit));
     HFONT font = GetWindowFont(edit);
 
     HwndDestroyWindowSafe(&win->hwndPageEdit);
@@ -2862,11 +3080,15 @@ static bool PlacePageEdit(MainWindow* win, int x, int y, int dx, int dy, int mar
     if (IsUIRtl()) {
         exStyle |= WS_EX_LAYOUTRTL;
     }
-    DWORD style = WS_CHILD | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT;
+    DWORD style = WS_CHILD | ES_AUTOHSCROLL | ES_RIGHT;
+    if (!PageBoxShowsDocumentLabel(win)) {
+        style |= ES_NUMBER;
+    }
     HWND parent = win->hwndPageBg ? win->hwndPageBg : win->hwndToolbar;
     HWND page =
         CreateWindowExW(exStyle, WC_EDIT, L"", style, x, y, dx, dy, parent, nullptr, GetModuleHandle(nullptr), nullptr);
     if (!page) {
+        str::Free(text);
         return true;
     }
     if (font) {
@@ -2883,6 +3105,7 @@ static bool PlacePageEdit(MainWindow* win, int x, int y, int dx, int dy, int mar
     if (!str::IsEmpty(text)) {
         HwndSetText(page, text);
     }
+    str::Free(text);
     SendMessageW(page, EM_SETSEL, selStart, selEnd);
     RefreshPageEditAffordance(win);
     ShowWindow(page, SW_SHOWNA);
@@ -2936,46 +3159,34 @@ static void RefreshPageEditAffordance(MainWindow* win) {
     if (!win || !win->hwndPageEdit) {
         return;
     }
-    HWND edit = win->hwndPageEdit;
-    SetPageEditAccessibleName(edit);
-    const WCHAR* text = ToWStrTemp(_TRA("Enter a page number and press Enter"));
-    HWND tip = (HWND)GetPropW(edit, kPageEditTipProp);
-    if (!tip) {
-        tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
-                              CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, edit, nullptr,
-                              GetModuleHandle(nullptr), nullptr);
-        if (!tip) {
-            return;
-        }
-        ThemeTooltip(tip);
-        SetPropW(edit, kPageEditTipProp, tip);
-        TOOLINFOW info{};
-        info.cbSize = sizeof(info);
-        info.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
-        info.hwnd = edit;
-        info.uId = (UINT_PTR)edit;
-        info.lpszText = (WCHAR*)text;
-        SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&info);
-        return;
-    }
-    TOOLINFOW info{};
-    info.cbSize = sizeof(info);
-    info.hwnd = edit;
-    info.uId = (UINT_PTR)edit;
-    info.lpszText = (WCHAR*)text;
-    SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&info);
+    SetPageEditAccessibleName(win->hwndPageEdit);
+    EnsurePageEditTip(win->hwndPageEdit);
+    DocController* ctrl = GetActivePdfPageController(win);
+    RefreshPageEditTip(win, ctrl ? ctrl->CurrentPageNo() : 0);
 }
 
 void UpdateToolbarCurrentPageText(MainWindow* win, int pageNo) {
-    if (!win->hwndPageEdit || HwndIsFocused(win->hwndPageEdit)) return;
-    const char* text = str::FormatTemp("%d", pageNo);
-    if (!str::Eq(HwndGetTextTemp(win->hwndPageEdit), text)) HwndSetText(win->hwndPageEdit, text);
+    if (!win || !win->hwndPageEdit) {
+        return;
+    }
+    SyncToolbarPageEditStyle(win);
+    RefreshPageEditTip(win, pageNo);
+    // Leave an in-progress edit alone. Esc and focus loss put the current page back.
+    if (HwndIsFocused(win->hwndPageEdit) || pageNo < 1) {
+        return;
+    }
+    const char* text = PageBoxTextForPage(win, pageNo);
+    if (!str::Eq(HwndGetTextTemp(win->hwndPageEdit), text)) {
+        HwndSetText(win->hwndPageEdit, text);
+    }
 }
 
 void UpdateToolbarPageText(MainWindow* win, int pageCount, bool) {
     if (!win->hwndToolbar || !win->hwndPageBg || !win->hwndPageEdit || !win->hwndPageTotal) {
         return;
     }
+    // Letters have to be allowed before a label is written into the box.
+    SyncToolbarPageEditStyle(win);
     if (pageCount < 0 && win->ctrl) {
         pageCount = win->ctrl->PageCount();
     }
@@ -3059,6 +3270,7 @@ void UpdateToolbarPageText(MainWindow* win, int pageCount, bool) {
             if (!str::IsEmpty(HwndGetTextTemp(win->hwndPageEdit))) {
                 HwndSetText(win->hwndPageEdit, "");
             }
+            RefreshPageEditTip(win, 0);
         }
     }
 
@@ -3100,6 +3312,12 @@ void UpdateToolbarPageText(MainWindow* win, int pageCount, bool) {
         if (ctrl && pageCount > 0 && ctrl->ValidPageNo(ctrl->CurrentPageNo())) {
             UpdateToolbarCurrentPageText(win, ctrl->CurrentPageNo());
         }
+    } else {
+        // The edit keeps whatever the user typed. The tip still follows the page on screen.
+        DocController* shown = GetActivePdfPageController(win);
+        int shownPage =
+            (shown && pageCount > 0 && shown->ValidPageNo(shown->CurrentPageNo())) ? shown->CurrentPageNo() : 0;
+        RefreshPageEditTip(win, shownPage);
     }
     ClipEditToRoundField(win->hwndPageBg, win->hwndPageEdit);
     if (!IsUIRtl()) {
@@ -3163,9 +3381,10 @@ static void CreatePageBox(MainWindow* win, HFONT font, int iconDy) {
         DefWndProcEditBg = (WNDPROC)GetWindowLongPtr(pageBg, GWLP_WNDPROC);
     }
     SetWindowLongPtr(pageBg, GWLP_WNDPROC, (LONG_PTR)WndProcEditBg);
-    HWND total = CreateWindowExW(0, WC_STATICW, L"", WS_VISIBLE | WS_CHILD, 0, 1, 0, 0, hwndToolbar, (HMENU) nullptr, h,
-                                 nullptr);
+    HWND total = CreateWindowExW(0, WC_STATICW, L"", WS_VISIBLE | WS_CHILD | SS_NOTIFY, 0, 1, 0, 0, hwndToolbar,
+                                 (HMENU) nullptr, h, nullptr);
     SetWindowSubclass(total, ToolbarPageTextSubclassProc, 0, 0);
+    SetWindowSubclass(total, PageTotalMenuSubclassProc, 1, 0);
 
     style = WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL | ES_NUMBER | ES_RIGHT;
     exStyle = 0;
@@ -3627,6 +3846,10 @@ void UpdateToolbarAfterThemeChange(MainWindow* win) {
     ToolbarFindUpdateTheme(win);
     if (win->hwndPageEdit) {
         SetWindowTheme(win->hwndPageEdit, L"", L"");
+        HWND tip = (HWND)GetPropW(win->hwndPageEdit, kPageEditTipProp);
+        if (tip) {
+            ThemeTooltip(tip);
+        }
     }
     if (win->hwndReBar) {
         InvalidateRect(win->hwndReBar, nullptr, TRUE);

@@ -177,6 +177,8 @@ bool AnnotationSupportsOpacity(AnnotationType);
 bool AnnotationSupportsFractionalBorder(AnnotationType);
 bool IsPdfTextMarkupAnnotation(AnnotationType);
 bool IsPdfTextMarkupAnnotation(Annotation* annot);
+// Underline, squiggly, and strikeout. Highlight is a filled band.
+bool IsMarkupLineAnnotation(AnnotationType);
 TempStr MarkupTextTemp(Annotation* annot);
 Vec<RectF> GetQuadPointsAsRect(Annotation*);
 bool AnnotationSupportsBorder(AnnotationType);
@@ -250,6 +252,49 @@ void ForceAnnotationColor(Annotation* annot, COLORREF color);
 bool IsPdfRectangleOutline(Annotation* annot);
 void RememberPdfDrawStyle(Annotation* annot);
 void ApplyRememberedPdfDrawStyle(Annotation* annot);
+// Underline, squiggly, and strikeout share this range. 0 keeps Acrobat's
+// text-height/16 stroke. A positive value is the stroke width in points.
+constexpr float kMarkupLinePtMin = 0.25f;
+constexpr float kMarkupLinePtMax = 6.f;
+constexpr int kMarkupLinePtSteps = 4;
+
+inline float ClampMarkupLinePt(float pt) {
+    if (pt < kMarkupLinePtMin) {
+        return kMarkupLinePtMin;
+    }
+    if (pt > kMarkupLinePtMax) {
+        return kMarkupLinePtMax;
+    }
+    return pt;
+}
+
+inline int MarkupLinePtPos(float pt) {
+    return (int)(ClampMarkupLinePt(pt) * (float)kMarkupLinePtSteps + 0.5f);
+}
+
+inline float MarkupLinePtFromPos(int pos) {
+    int maxPos = (int)(kMarkupLinePtMax * (float)kMarkupLinePtSteps + 0.5f);
+    if (pos < 1) {
+        pos = 1;
+    }
+    if (pos > maxPos) {
+        pos = maxPos;
+    }
+    return (float)pos / (float)kMarkupLinePtSteps;
+}
+
+inline int MarkupLinePtPosMax() {
+    return (int)(kMarkupLinePtMax * (float)kMarkupLinePtSteps + 0.5f);
+}
+
+// 0 when this mark still uses the text-height/16 stroke.
+float MarkupLineWidthPt(Annotation* annot);
+// Text height / 16, for placing the slider when no point width is stored.
+float MarkupLineAutoPt(Annotation* annot);
+// pt below the minimum removes the custom width.
+void SetMarkupLineWidthPt(Annotation* annot, float pt);
+// pt below the minimum clears the remembered width for this line type.
+void RememberMarkupLineWidth(AnnotationType type, float pt);
 // font is Helv/Cour/TiRo; size 0 leaves size; width and height below 8 leave the box size
 const char* FreeTextPresetFont();
 const char* FreeTextFontLabel(const char* font);

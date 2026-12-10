@@ -170,6 +170,43 @@ static int CountUsableChars(const WCHAR* s) {
     return n;
 }
 
+// A full-page scan often still has a footer stamp or watermark. Those glyphs
+// are real Unicode, so a character count alone looks like a text page and
+// Auto OCR never reads the picture. Body text sits inside the page; a stamp
+// stays in the outer margin.
+static bool ScanTextIsOnlyMarginStamp(EngineBase* engine, int pageNo, const WCHAR* text, Rect* coords, int len) {
+    if (!engine || !text || !coords || len <= 0 || !EngineMupdfIsScannedTextPage(engine, pageNo)) {
+        return false;
+    }
+    RectF page = engine->PageMediabox(pageNo);
+    if (page.dx < 20.f || page.dy < 20.f) {
+        return false;
+    }
+    float insetX = page.dx * 0.10f;
+    float insetY = page.dy * 0.10f;
+    RectF body(page.x + insetX, page.y + insetY, page.dx - insetX * 2.f, page.dy - insetY * 2.f);
+    int bodyGlyphs = 0;
+    for (int i = 0; i < len; i++) {
+        if (str::IsWs(text[i]) || text[i] == 0xFFFD) {
+            continue;
+        }
+        Rect& r = coords[i];
+        if (r.dx <= 0 || r.dy <= 0) {
+            continue;
+        }
+        float cx = (float)r.x + (float)r.dx * 0.5f;
+        float cy = (float)r.y + (float)r.dy * 0.5f;
+        if (!body.Contains(PointF(cx, cy))) {
+            continue;
+        }
+        bodyGlyphs++;
+        if (bodyGlyphs >= 8) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool OcrDocumentHasFileTextLayer(EngineBase* engine) {
     if (!engine) {
         return false;
@@ -258,12 +295,16 @@ bool OcrPageLooksScanned(EngineBase* engine, int pageNo) {
         return false;
     }
     int len = 0;
-    const WCHAR* text = engine->GetTextForPage(pageNo, &len);
+    Rect* coords = nullptr;
+    const WCHAR* text = engine->GetTextForPage(pageNo, &len, &coords);
     if (CountUsableChars(text) < 20) {
         return true;
     }
     // Born-digital but undecodable: glyphs only, no usable Unicode.
-    return EngineMupdfPageTextIsUnreliable(engine, pageNo);
+    if (EngineMupdfPageTextIsUnreliable(engine, pageNo)) {
+        return true;
+    }
+    return ScanTextIsOnlyMarginStamp(engine, pageNo, text, coords, len);
 }
 
 // 1 = Fast/Hybrid, 2 = Balanced. Balanced satisfies Fast.

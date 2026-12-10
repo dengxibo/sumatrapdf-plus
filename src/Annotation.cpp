@@ -844,6 +844,14 @@ void RememberPdfDrawStyle(Annotation* annot) {
                 style.flags |= kDrawStyleIcon;
             }
         }
+        // Color edits must not drop a thickness set earlier for this line type.
+        if (IsMarkupLineAnnotation(annot->type)) {
+            AnnotDrawStyle prev;
+            if (FindAnnotDrawStyle(annot->type, &prev) && (prev.flags & kDrawStyleBorder)) {
+                style.border = prev.border;
+                style.flags |= kDrawStyleBorder;
+            }
+        }
     }
     if (style.flags) {
         SaveAnnotDrawStyle(style);
@@ -892,6 +900,10 @@ void ApplyRememberedPdfDrawStyle(Annotation* annot) {
     } else if ((style.flags & kDrawStyleColor) && AnnotationSupportsColor(annot->type)) {
         SetColor(annot, DrawPdfFromColorRef(style.color));
     }
+    if (IsMarkupLineAnnotation(annot->type) && (style.flags & kDrawStyleBorder) &&
+        style.border + 0.001f >= kMarkupLinePtMin) {
+        SetMarkupLineWidthPt(annot, style.border);
+    }
     if ((style.flags & kDrawStyleBorder) && AnnotationSupportsBorder(annot->type)) {
         SetBorderWidthFloat(annot, style.border);
     }
@@ -912,6 +924,108 @@ void ApplyRememberedPdfDrawStyle(Annotation* annot) {
             RememberStampIconName(style.icon);
         }
     }
+}
+
+static const char* kMarkupLineWidthKey = "SumatraLineW";
+
+float MarkupLineWidthPt(Annotation* annot) {
+    if (!annot || !annot->engine || !annot->pdfannot || !IsMarkupLineAnnotation(annot->type)) {
+        return 0;
+    }
+    EngineMupdf* e = annot->engine;
+    auto ctx = e->Ctx();
+    ScopedCritSec cs(&e->docLock);
+    float pt = 0;
+    fz_try(ctx) {
+        pdf_obj* w = pdf_dict_gets(ctx, pdf_annot_obj(ctx, annot->pdfannot), kMarkupLineWidthKey);
+        if (pdf_is_number(ctx, w)) {
+            pt = pdf_to_real(ctx, w);
+        }
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+    }
+    if (pt + 0.001f < kMarkupLinePtMin) {
+        return 0;
+    }
+    return ClampMarkupLinePt(pt);
+}
+
+float MarkupLineAutoPt(Annotation* annot) {
+    float h = 0;
+    if (annot) {
+        Vec<RectF> quads = GetQuadPointsAsRect(annot);
+        for (RectF r : quads) {
+            if (r.dy > h) {
+                h = r.dy;
+            }
+        }
+        if (h < 1.f) {
+            h = GetRect(annot).dy;
+        }
+    }
+    if (h < 1.f) {
+        return 0.75f;
+    }
+    return h / 16.f;
+}
+
+void SetMarkupLineWidthPt(Annotation* annot, float pt) {
+    if (!annot || !annot->engine || !annot->pdfannot || !IsMarkupLineAnnotation(annot->type)) {
+        return;
+    }
+    bool clear = pt + 0.001f < kMarkupLinePtMin;
+    if (!clear) {
+        pt = ClampMarkupLinePt(pt);
+    }
+    EngineMupdf* e = annot->engine;
+    auto a = annot->pdfannot;
+    auto ctx = e->Ctx();
+    {
+        ScopedCritSec cs(&e->docLock);
+        fz_try(ctx) {
+            pdf_obj* obj = pdf_annot_obj(ctx, a);
+            if (clear) {
+                pdf_dict_dels(ctx, obj, kMarkupLineWidthKey);
+            } else {
+                pdf_dict_puts_drop(ctx, obj, kMarkupLineWidthKey, pdf_new_real(ctx, pt));
+            }
+            // A custom key does not invalidate MuPDF's cached appearance.
+            pdf_dirty_annot(ctx, a);
+            pdf_update_annot(ctx, a);
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            logf("SetMarkupLineWidthPt: failed\n");
+        }
+    }
+    MarkNotificationAsModified(e, annot);
+}
+
+void RememberMarkupLineWidth(AnnotationType type, float pt) {
+    if (!IsMarkupLineAnnotation(type)) {
+        return;
+    }
+    LoadDrawStyles();
+    int idx = (int)type;
+    if (idx < 0 || idx >= dimof(gDrawStyles)) {
+        return;
+    }
+    AnnotDrawStyle style = gDrawStyles[idx];
+    style.type = type;
+    if (pt + 0.001f < kMarkupLinePtMin) {
+        style.flags &= ~kDrawStyleBorder;
+        style.border = 0;
+    } else {
+        style.border = ClampMarkupLinePt(pt);
+        style.flags |= kDrawStyleBorder;
+    }
+    if (style.flags) {
+        SaveAnnotDrawStyle(style);
+        return;
+    }
+    gDrawStyles[idx] = {};
+    PersistDrawStyles();
 }
 
 // clang format-off
@@ -2826,6 +2940,17 @@ bool IsPdfTextMarkupAnnotation(AnnotationType tp) {
 
 bool IsPdfTextMarkupAnnotation(Annotation* annot) {
     return annot && IsPdfTextMarkupAnnotation(annot->type);
+}
+
+bool IsMarkupLineAnnotation(AnnotationType tp) {
+    switch (tp) {
+        case AnnotationType::Underline:
+        case AnnotationType::StrikeOut:
+        case AnnotationType::Squiggly:
+            return true;
+        default:
+            return false;
+    }
 }
 
 TempStr MarkupTextTemp(Annotation* annot) {

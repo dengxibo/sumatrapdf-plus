@@ -789,6 +789,11 @@ NarrationUseBookHighlightColor = true
 ; version 3.7)
 NarrationSpeed = 1
 
+; if true, the toolbar page box shows the PDF page label. Documents whose labels
+; do not differ from physical page numbers still show the physical page. The
+; page box right-click menu switches this (introduced in version 3.7)
+UseDocumentPageLabels = false
+
 ; a whitespace separated list of passwords to try when opening a password
 ; protected document (passwords containing spaces must be quoted) (introduced in
 ; version 2.4)

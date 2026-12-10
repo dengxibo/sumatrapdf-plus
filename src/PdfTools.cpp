@@ -2525,8 +2525,10 @@ static Size PdfRotatePagesLayout(PdfRotatePagesDialog* dlg, int dpi, bool fitCli
     move(dlg->hwndPagesEdit, x + specifiedW + gap, y, std::max(1, w - specifiedW - gap), rowH);
     int applyW = std::max(PdfRotatePx(82, dpi), ButtonGetIdealSize(dlg->hwndRotateBtn).dx);
     int cancelW = std::max(PdfRotatePx(82, dpi), ButtonGetIdealSize(dlg->hwndCancelBtn).dx);
-    PdfRotatePagesMoveChild(dlg->hwndRotateBtn, x + sideW - applyW, footer, applyW, rowH);
-    PdfRotatePagesMoveChild(dlg->hwndCancelBtn, x + sideW - applyW - gap - cancelW, footer, cancelW, rowH);
+    // Windows commit row, left to right: Apply, then Cancel at the right edge.
+    int right = x + sideW;
+    PdfRotatePagesMoveChild(dlg->hwndCancelBtn, right - cancelW, footer, cancelW, rowH);
+    PdfRotatePagesMoveChild(dlg->hwndRotateBtn, right - cancelW - gap - applyW, footer, applyW, rowH);
     PdfRotatePagesMoveChild(dlg->hwndSidebarScroll, clientW - pad - barW, top, barW, viewportH);
     SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
     si.nMax = contentH - 1;

@@ -1500,6 +1500,17 @@ const globalPrefs: Field[] = [
     mkField("NarrationSpeed", Float, 1.0, "playback speed of EPUB 3 narration audio; 1.0 is normal speed"),
     "3.7",
   ),
+  setVersion(
+    setExpert(
+      mkField(
+        "UseDocumentPageLabels",
+        Bool,
+        false,
+        "if true, the toolbar page box shows the PDF page label. Documents whose labels do not differ from physical page numbers still show the physical page. The page box right-click menu switches this",
+      ),
+    ),
+    "3.7",
+  ),
   mkEmptyLine(),
 
   mkComment("You're not expected to change those manually"),

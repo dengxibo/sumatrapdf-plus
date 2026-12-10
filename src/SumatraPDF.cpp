@@ -1889,7 +1889,7 @@ static void UpdateUiForCurrentTab(MainWindow* win) {
     const char* title = (tab && tab->frameTitle) ? tab->frameTitle : kSumatraWindowTitle;
     HwndSetText(win->hwndFrame, title);
 
-    SetWindowStyle(win->hwndPageEdit, ES_NUMBER, true);
+    SyncToolbarPageEditStyle(win);
 }
 
 static bool showTocByDefault(const char* path) {

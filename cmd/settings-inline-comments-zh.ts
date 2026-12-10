@@ -179,6 +179,7 @@ export const settingsInlineCommentsZh: Record<string, string> = {
   NarrationUseBookAudio: "有声书使用书内录音",
   NarrationUseBookHighlightColor: "有声书使用书内高亮色",
   NarrationSpeed: "有声书播放倍速",
+  UseDocumentPageLabels: "工具栏页码框显示文档页码；没有差异标签的文档仍显示物理页码",
   UiLanguage: "界面语言",
   WindowState: "窗口状态 1正常 2最大化 3全屏 4最小化",
   WindowPos: "窗口位置与尺寸",

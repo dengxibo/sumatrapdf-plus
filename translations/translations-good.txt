@@ -49439,3 +49439,30 @@ tw:紅色
 :Right-click to restore the default color
 cn:右键恢复默认颜色
 tw:右鍵恢復預設顏色
+:Thickness: %dx
+cn:粗细: %d 倍
+tw:粗細: %d 倍
+:Undo
+cn:撤销
+tw:復原
+:Cut
+cn:剪切
+tw:剪下
+:Paste
+cn:粘贴
+tw:貼上
+:Physical Page Number
+cn:物理页码
+tw:物理頁碼
+:Document Page Label
+cn:文档页码
+tw:文件頁碼
+:Document page: %s
+cn:文档页码：%s
+tw:文件頁碼：%s
+:Physical page: %d
+cn:物理页码：%d
+tw:物理頁碼：%d
+:Thickness: %.2f pt
+cn:粗细: %.2f 磅
+tw:粗細: %.2f 磅

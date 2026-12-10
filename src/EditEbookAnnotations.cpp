@@ -525,6 +525,8 @@ static void DoIcon(EbookAnnotationsWindow* window, EbookAnnotation* annotation) 
     window->dropDownIcon->SetIsVisible(true);
 }
 
+static void ShowEbookMarkupLineWidth(EbookAnnotationsWindow* window, EbookAnnotation* annotation);
+
 static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnotation* annotation,
                                      EditAnnotFocus focus = EditAnnotFocus::Default, bool navigate = true) {
     InspectorUpdateLock hold(window->hwnd, window->inspectorPane ? window->inspectorPane->hwnd : nullptr);
@@ -674,6 +676,9 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
         bool showFill = !isInk && !IsEbookRectangleOutline(annotation);
         window->staticInteriorColor->SetIsVisible(showFill);
         window->dropDownInteriorColor->SetIsVisible(showFill);
+    } else if (IsMarkupLineAnnotation(EbookAnnotationGetType(annotation))) {
+        ShowEbookMarkupLineWidth(window, annotation);
+        window->staticColor->SetText(_TRA("Color"));
     } else {
         window->staticColor->SetText(_TRA("Color"));
     }
@@ -969,6 +974,9 @@ static void ListSelectionChanged(EbookAnnotationsWindow* window) {
         window->staticMeta->SetIsVisible(true);
         for (EbookAnnotation* annotation : SelectedEbookAnnotations(window)) {
             AnnotationType type = EbookAnnotationGetType(annotation);
+            if (!window->staticBorder->IsVisible() && IsMarkupLineAnnotation(type)) {
+                ShowEbookMarkupLineWidth(window, annotation);
+            }
             if (!window->staticBorder->IsVisible() && EbookBatchSupportsBorder(type)) {
                 int width = type == AnnotationType::FreeText ? EbookAnnotationGetFreeTextBorderWidth(annotation)
                                                              : EbookAnnotationGetBorderWidth(annotation);
@@ -1182,6 +1190,10 @@ static void RestoreEbookAppearance(EbookAnnotationsWindow* window) {
         RecordEbookMutation(window,
                             EbookAnnotationSetColor(window->tab, annotation, DefaultEbookAppearanceColor(type)));
     }
+    if (IsMarkupLineAnnotation(type)) {
+        RecordEbookMutation(window, EbookAnnotationSetLineWidthPt(window->tab, annotation, 0));
+        RememberMarkupLineWidth(type, 0);
+    }
     if (type == AnnotationType::Line || type == AnnotationType::Square || type == AnnotationType::Circle ||
         type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
         RecordEbookMutation(window, EbookAnnotationSetBorderWidth(window->tab, annotation, 1));
@@ -1274,9 +1286,36 @@ static void FreeTextColorChanged(EbookAnnotationsWindow* window) {
 
 static void PointBorderChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event);
 
+static void ShowEbookMarkupLineWidth(EbookAnnotationsWindow* window, EbookAnnotation* annotation) {
+    float stored = EbookAnnotationGetLineWidthPt(annotation);
+    float shown = stored > 0 ? stored : EbookAnnotationMarkupAutoPt(window->tab, annotation);
+    int pos = MarkupLinePtPos(shown);
+    float pt = MarkupLinePtFromPos(pos);
+    window->staticBorder->SetText(str::FormatTemp(_TRA("Thickness: %.2f pt"), pt));
+    window->trackbarBorder->SetRange(1, MarkupLinePtPosMax());
+    window->trackbarBorder->SetValue(pos);
+    window->staticBorder->SetIsVisible(true);
+    window->trackbarBorder->SetIsVisible(true);
+}
+
 static void FreeTextBorderChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event) {
     if (window->updatingControls) return;
     if (window->listBox->SelectionCount() > 1) {
+        int rangeMin = (int)SendMessageW(window->trackbarBorder->hwnd, TBM_GETRANGEMIN, 0, 0);
+        int rangeMax = (int)SendMessageW(window->trackbarBorder->hwnd, TBM_GETRANGEMAX, 0, 0);
+        if (rangeMin == 1 && rangeMax == MarkupLinePtPosMax()) {
+            float pt = MarkupLinePtFromPos(event->pos);
+            for (EbookAnnotation* annotation : SelectedEbookAnnotations(window)) {
+                if (!IsMarkupLineAnnotation(EbookAnnotationGetType(annotation))) {
+                    continue;
+                }
+                EbookAnnotationSetLineWidthPt(window->tab, annotation, pt);
+                RememberMarkupLineWidth(EbookAnnotationGetType(annotation), pt);
+            }
+            window->staticBorder->SetText(str::FormatTemp(_TRA("Thickness: %.2f pt"), pt));
+            RefreshEbookBatchAppearance(window);
+            return;
+        }
         for (EbookAnnotation* annotation : SelectedEbookAnnotations(window)) {
             AnnotationType type = EbookAnnotationGetType(annotation);
             if (type == AnnotationType::FreeText) {
@@ -1291,6 +1330,16 @@ static void FreeTextBorderChanging(EbookAnnotationsWindow* window, Trackbar::Pos
     }
     if (!window->selected) return;
     AnnotationType type = EbookAnnotationGetType(window->selected);
+    if (IsMarkupLineAnnotation(type)) {
+        float pt = MarkupLinePtFromPos(event->pos);
+        if (RecordEbookMutation(window, EbookAnnotationSetLineWidthPt(window->tab, window->selected, pt))) {
+            RememberMarkupLineWidth(type, pt);
+            window->staticBorder->SetText(str::FormatTemp(_TRA("Thickness: %.2f pt"), pt));
+            RememberEbookDrawStyle(window->selected);
+            RefreshAnnotationOverlay(window->tab->win);
+        }
+        return;
+    }
     if (type == AnnotationType::Line || type == AnnotationType::Square || type == AnnotationType::Circle ||
         type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
         PointBorderChanging(window, event);

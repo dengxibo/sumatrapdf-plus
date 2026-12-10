@@ -1194,11 +1194,33 @@ pdf_write_highlight_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf
 	}
 }
 
+/* SumatraPDF: no SumatraLineW, or a non-positive value, keeps Acrobat's h/16.
+ * A positive value is the stroke width in points (underline, strikeout, squiggly). */
+static float
+markup_line_width(fz_context *ctx, pdf_annot *annot, float h)
+{
+	float lw = h / 16;
+	pdf_obj *w = pdf_dict_gets(ctx, annot->obj, "SumatraLineW");
+	if (pdf_is_number(ctx, w))
+	{
+		float pt = pdf_to_real(ctx, w);
+		if (pt > 0)
+		{
+			if (pt < 0.25f)
+				pt = 0.25f;
+			if (pt > 6)
+				pt = 6;
+			lw = pt;
+		}
+	}
+	return lw;
+}
+
 static void
 pdf_write_underline_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res)
 {
 	fz_point quad[4], a, b;
-	float h;
+	float h, lw;
 	pdf_obj *qp;
 	int i, n;
 
@@ -1219,13 +1241,14 @@ pdf_write_underline_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf
 			h = extract_quad(ctx, quad, qp, i);
 			a = lerp_point(quad[LL], quad[UL], 1/7.0f);
 			b = lerp_point(quad[LR], quad[UR], 1/7.0f);
+			lw = markup_line_width(ctx, annot, h);
 
-			fz_append_printf(ctx, buf, "%g w\n", h/16);
+			fz_append_printf(ctx, buf, "%g w\n", lw);
 			fz_append_printf(ctx, buf, "%g %g m\n", a.x, a.y);
 			fz_append_printf(ctx, buf, "%g %g l\n", b.x, b.y);
 			fz_append_printf(ctx, buf, "S\n");
 
-			union_quad(rect, quad, h/16);
+			union_quad(rect, quad, lw);
 		}
 	}
 }
@@ -1234,7 +1257,7 @@ static void
 pdf_write_strike_out_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res)
 {
 	fz_point quad[4], a, b;
-	float h;
+	float h, lw;
 	pdf_obj *qp;
 	int i, n;
 
@@ -1254,13 +1277,14 @@ pdf_write_strike_out_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *bu
 			h = extract_quad(ctx, quad, qp, i);
 			a = lerp_point(quad[LL], quad[UL], 3/7.0f);
 			b = lerp_point(quad[LR], quad[UR], 3/7.0f);
+			lw = markup_line_width(ctx, annot, h);
 
-			fz_append_printf(ctx, buf, "%g w\n", h/16);
+			fz_append_printf(ctx, buf, "%g w\n", lw);
 			fz_append_printf(ctx, buf, "%g %g m\n", a.x, a.y);
 			fz_append_printf(ctx, buf, "%g %g l\n", b.x, b.y);
 			fz_append_printf(ctx, buf, "S\n");
 
-			union_quad(rect, quad, h/16);
+			union_quad(rect, quad, lw);
 		}
 	}
 }
@@ -1269,7 +1293,7 @@ static void
 pdf_write_squiggly_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res)
 {
 	fz_point quad[4], a, b, c, v;
-	float h, x, w;
+	float h, x, w, lw;
 	pdf_obj *qp;
 	int i, n;
 
@@ -1289,8 +1313,9 @@ pdf_write_squiggly_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf,
 			v = fz_make_point(quad[LR].x - quad[LL].x, quad[LR].y - quad[LL].y);
 			w = sqrtf(v.x * v.x + v.y * v.y);
 			x = 0;
+			lw = markup_line_width(ctx, annot, h);
 
-			fz_append_printf(ctx, buf, "%g w\n", h/16);
+			fz_append_printf(ctx, buf, "%g w\n", lw);
 			fz_append_printf(ctx, buf, "%g %g m\n", quad[LL].x, quad[LL].y);
 			while (x < w)
 			{
@@ -1308,7 +1333,7 @@ pdf_write_squiggly_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf,
 			}
 			fz_append_printf(ctx, buf, "S\n");
 
-			union_quad(rect, quad, h/16);
+			union_quad(rect, quad, lw);
 		}
 	}
 }

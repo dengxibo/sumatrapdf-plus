@@ -857,6 +857,10 @@ struct GlobalPrefs {
     bool narrationUseBookHighlightColor;
     // playback speed of EPUB 3 narration audio; 1.0 is normal speed
     float narrationSpeed;
+    // if true, the toolbar page box shows the PDF page label. Documents
+    // whose labels do not differ from physical page numbers still show the
+    // physical page. The page box right-click menu switches this
+    bool useDocumentPageLabels;
     // passwords to try when opening a password protected document
     Vec<char*>* defaultPasswords;
     // ISO code of the current UI language
@@ -1240,8 +1244,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-139.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-139.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-146.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-146.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},
@@ -1399,6 +1403,8 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, narrationUseBookAudio), SettingType::Bool, true, "有声书使用书内录音"},
     {offsetof(GlobalPrefs, narrationUseBookHighlightColor), SettingType::Bool, true, "有声书使用书内高亮色"},
     {offsetof(GlobalPrefs, narrationSpeed), SettingType::Float, (intptr_t)"1", "有声书播放倍速"},
+    {offsetof(GlobalPrefs, useDocumentPageLabels), SettingType::Bool, false,
+     "工具栏页码框显示文档页码；没有差异标签的文档仍显示物理页码"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {(size_t)-1, SettingType::Comment, (intptr_t)"You're not expected to change those manually",
      "You're not expected to change those manually"},
@@ -1421,7 +1427,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 156, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 157, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0HomePage"
     "ViewMode\0HomePageThumbnailDx\0ReloadModifiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSess"
@@ -1441,9 +1447,9 @@ static const StructInfo gGlobalPrefsInfo = {
     "oudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0ReadAloudSpeakingRate\0Rea"
     "dAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn\0ReadAloudSmartOnlineV"
     "oiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoFollow\0Rea"
-    "dAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0\0\0DefaultPasswords\0UiLangu"
-    "age\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpda"
-    "teCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
+    "dAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0UseDocumentPageLabels\0\0\0De"
+    "faultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0Reo"
+    "penOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)"", "主题名称"},
     {offsetof(Theme, textColor), SettingType::Color, (intptr_t)"", "文字颜色"},
