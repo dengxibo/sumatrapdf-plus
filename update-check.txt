@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.146
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.146/SumatraPDF-Plus.exe
-Notes: Opening a scan, or dragging straight to a later page, no longer leaves the window blank for many seconds. Auto OCR no longer queues every page the scrollbar passes. A flood of color warnings no longer crashes.
-NotesZh: 打开扫描件或一口气拖到后面，页面不再空白十几秒。自动识别不再把滚动条经过的每一页都排上队。大量色彩警告不再导致闪退。
+Latest: 3.7.147
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.147/SumatraPDF-Plus.exe
+Notes: Underline, squiggly, and strikethrough thickness is set in points. Auto OCR reads a full-page scan that only has a footer stamp. Right-click the page total to choose physical or document page numbers. The home delete dialog follows the theme.
+NotesZh: 下划线、波浪线和删除线可以按磅调粗细。只有页脚水印的整页扫描也会自动识别。在总页数上右键选择物理页码或文档页码。首页删除确认框跟随主题。
