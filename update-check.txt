@@ -1,5 +1,5 @@
 [SumatraPDF]
 Latest: 3.7.145
 PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.145/SumatraPDF-Plus.exe
-Notes: Resting on a markup tool opens a pointed color bubble. Click the tool for its last color, or a swatch to draw with that color and remember it. Canceling a close with unsaved annotations keeps the window open.
-NotesZh: 停在划词工具上会弹出尖角色彩气泡。点工具用上次的颜色，点色块则按该色绘制并记住。未保存标注时取消关闭，窗口仍留着。
+Notes: Resting on a markup tool opens a pointed color bubble. Click the tool for its last color, or a swatch to draw with that color and remember it. Keep Original no longer turns sky blue in a picture into bright cyan.
+NotesZh: 停在划词工具上会弹出尖角色彩气泡。点工具用上次的颜色，点色块则按该色绘制并记住。保持原色时，照片里的天蓝不再变成亮青。

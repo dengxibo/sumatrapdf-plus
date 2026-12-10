@@ -1091,12 +1091,15 @@ static void v2_fill_shade(fz_context* ctx, fz_device* dev, fz_shade* shd, fz_mat
 static bool v2_fill_image_with_strategy(fz_context* ctx, pdf_dark_mode_v2_device* d, fz_image* image, fz_matrix ctm,
                                         float alpha, fz_color_params color_params) {
     PdfImageDarkStrategy strategy = GetPdfImageDarkStrategy();
-    if (strategy == PdfImageDarkStrategy::Auto || v2_image_is_paint_chip(image) || v2_mask_is_mrc_stencil(image)) {
-        return false;
-    }
+    // Keep Original is the picture's own pixels. Soft-mask chips used to fall
+    // through to the lightness invert, so a band of sky blue (#007095) became
+    // bright cyan while the rest of the photo stayed put.
     if (strategy == PdfImageDarkStrategy::Original) {
         fz_fill_image(ctx, d->inner, image, ctm, alpha, color_params);
         return true;
+    }
+    if (strategy == PdfImageDarkStrategy::Auto || v2_image_is_paint_chip(image) || v2_mask_is_mrc_stencil(image)) {
+        return false;
     }
     if (strategy != PdfImageDarkStrategy::Tone) {
         return false;
