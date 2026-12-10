@@ -30,6 +30,10 @@ fz_image* PdfDarkModeEngineCacheLookupProcessed(fz_context* ctx, DarkModeEngineC
                                                 u32 profileHash, DarkImagePolicy policy, DarkImageKind kind);
 void PdfDarkModeEngineCacheStoreProcessed(fz_context* ctx, DarkModeEngineCache* cache, fz_image* src, u32 profileHash,
                                           DarkImagePolicy policy, DarkImageKind kind, fz_image* processed);
+// Keep Original: flatten an 8-bit soft mask onto white so a black matte does not
+// shift the picture on a dark page. Null means draw the source.
+fz_image* PdfDarkModeFlattenSoftMaskOverWhite(fz_context* ctx, fz_image* image, fz_color_params colorParams,
+                                              DarkModeEngineCache* cache, u32 profileHash);
 
 DarkModePageAnalysis* PdfDarkModeGetOrBuildAnalysis(fz_context* ctx, FzPageInfo* pageInfo, fz_display_list* list,
                                                     u32 optionsHash, DarkModeEngineCache* engineCache = nullptr);

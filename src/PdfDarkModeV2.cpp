@@ -260,6 +260,14 @@ static void v2_map_paint(fz_context* ctx, pdf_dark_mode_v2_device* d, fz_colorsp
     if (perf) {
         gV2Perf.mapMs += TimeSinceInMs(mapStart);
     }
+    // Keep Original: a translucent watermark or veil is part of the picture.
+    // Remapping that paint and laying it back at the same alpha tints the photo.
+    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original && alpha < 0.999f) {
+        mapped[0] = rgb[0];
+        mapped[1] = rgb[1];
+        mapped[2] = rgb[2];
+        return;
+    }
     if (PdfDarkModeV2IsSoftShadowPaint(rgb[0], rgb[1], rgb[2], alpha)) {
         mapped[0] = d->palette->bgR;
         mapped[1] = d->palette->bgG;
@@ -1088,14 +1096,110 @@ static void v2_fill_shade(fz_context* ctx, fz_device* dev, fz_shade* shd, fz_mat
     }
 }
 
+// Draw an 8-bit soft-masked image onto white and return that opaque picture.
+// A 1-bit text stencil is left alone: it is ink, not a photograph.
+fz_image* PdfDarkModeFlattenSoftMaskOverWhite(fz_context* ctx, fz_image* image, fz_color_params colorParams,
+                                              DarkModeEngineCache* cache, u32 profileHash) {
+    if (!ctx || !image || !image->mask) {
+        return nullptr;
+    }
+    if (PdfDarkModeV2MaskIsMrcStencil(image->mask->imagemask != 0, image->mask->bpc)) {
+        return nullptr;
+    }
+    // A 2×2 color chip plus a glyph mask must keep its holes. Flattening it on
+    // white would paint a white plate behind the 红头.
+    if (PdfDarkModeV2LooksLikeSoftMaskPaintChip(image->w, image->h, image->mask->w, image->mask->h)) {
+        return nullptr;
+    }
+    if (cache) {
+        fz_image* hit = PdfDarkModeEngineCacheLookupProcessed(ctx, cache, image, profileHash, DarkImagePolicy::Preserve,
+                                                              DarkImageKind::Photo);
+        if (hit) {
+            return hit;
+        }
+    }
+
+    int w = image->w > image->mask->w ? image->w : image->mask->w;
+    int h = image->h > image->mask->h ? image->h : image->mask->h;
+    if (w < 1 || h < 1) {
+        return nullptr;
+    }
+    if (w > kV2MaxDecodeDim || h > kV2MaxDecodeDim) {
+        float s = (float)kV2MaxDecodeDim / (float)(w > h ? w : h);
+        w = (int)(w * s + 0.5f);
+        h = (int)(h * s + 0.5f);
+        if (w < 1) {
+            w = 1;
+        }
+        if (h < 1) {
+            h = 1;
+        }
+    }
+
+    fz_pixmap* pix = nullptr;
+    fz_device* dev = nullptr;
+    fz_image* result = nullptr;
+    fz_var(pix);
+    fz_var(dev);
+    fz_var(result);
+    fz_try(ctx) {
+        // Opaque white, then let MuPDF apply the soft-mask matte. PowerPoint
+        // exports premultiply on black (/Matte [0 0 0]); compositing that onto
+        // the dark page turns the photo gray. Flattening on white matches the
+        // picture's colors on paper. Alpha stays opaque so the page cannot
+        // show through and shift them again.
+        pix = fz_new_pixmap(ctx, fz_device_rgb(ctx), w, h, nullptr, 1);
+        fz_clear_pixmap_with_value(ctx, pix, 0xff);
+        dev = fz_new_draw_device(ctx, fz_identity, pix);
+        fz_fill_image(ctx, dev, image, fz_scale((float)w, (float)h), 1.f, colorParams);
+        fz_close_device(ctx, dev);
+        fz_drop_device(ctx, dev);
+        dev = nullptr;
+        result = fz_new_image_from_pixmap(ctx, pix, nullptr);
+        fz_drop_pixmap(ctx, pix);
+        pix = nullptr;
+        if (cache && result) {
+            PdfDarkModeEngineCacheStoreProcessed(ctx, cache, image, profileHash, DarkImagePolicy::Preserve,
+                                                 DarkImageKind::Photo, result);
+        }
+    }
+    fz_always(ctx) {
+        if (dev) {
+            fz_drop_device(ctx, dev);
+        }
+        if (pix) {
+            fz_drop_pixmap(ctx, pix);
+        }
+    }
+    fz_catch(ctx) {
+        fz_drop_image(ctx, result);
+        return nullptr;
+    }
+    return result;
+}
+
 static bool v2_fill_image_with_strategy(fz_context* ctx, pdf_dark_mode_v2_device* d, fz_image* image, fz_matrix ctm,
                                         float alpha, fz_color_params color_params) {
     PdfImageDarkStrategy strategy = GetPdfImageDarkStrategy();
     // Keep Original is the picture's own pixels. Soft-mask chips used to fall
     // through to the lightness invert, so a band of sky blue (#007095) became
     // bright cyan while the rest of the photo stayed put.
+    // An 8-bit soft mask still has to be resolved against white. Otherwise a
+    // photo grid composites onto the dark page and the colors shift.
     if (strategy == PdfImageDarkStrategy::Original) {
-        fz_fill_image(ctx, d->inner, image, ctm, alpha, color_params);
+        fz_image* flat = PdfDarkModeFlattenSoftMaskOverWhite(ctx, image, color_params, d->engineCache, d->profileHash);
+        fz_image* draw = flat ? flat : image;
+        fz_try(ctx) {
+            fz_fill_image(ctx, d->inner, draw, ctm, alpha, color_params);
+        }
+        fz_always(ctx) {
+            if (flat) {
+                fz_drop_image(ctx, flat);
+            }
+        }
+        fz_catch(ctx) {
+            fz_fill_image(ctx, d->inner, image, ctm, alpha, color_params);
+        }
         return true;
     }
     if (strategy == PdfImageDarkStrategy::Auto || v2_image_is_paint_chip(image) || v2_mask_is_mrc_stencil(image)) {

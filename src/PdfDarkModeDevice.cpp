@@ -53,7 +53,19 @@ static DarkImagePolicy dm_follow_image_policy(fz_context* ctx, pdf_dark_mode_dev
 static void dm_follow_fill_image(fz_context* ctx, pdf_dark_mode_device* d, fz_image* image, fz_matrix ctm, float alpha,
                                  fz_color_params color_params) {
     if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original) {
-        fz_fill_image(ctx, d->inner, image, ctm, alpha, color_params);
+        fz_image* flat = PdfDarkModeFlattenSoftMaskOverWhite(ctx, image, color_params, d->engineCache, d->profileHash);
+        fz_image* draw = flat ? flat : image;
+        fz_try(ctx) {
+            fz_fill_image(ctx, d->inner, draw, ctm, alpha, color_params);
+        }
+        fz_always(ctx) {
+            if (flat) {
+                fz_drop_image(ctx, flat);
+            }
+        }
+        fz_catch(ctx) {
+            fz_fill_image(ctx, d->inner, image, ctm, alpha, color_params);
+        }
         return;
     }
     DarkImagePolicy policy = dm_follow_image_policy(ctx, d, image, ctm, false);
@@ -247,8 +259,23 @@ static void dm_fill_image(fz_context* ctx, fz_device* dev, fz_image* image, fz_m
     DarkImagePolicy policy = dm_current_image_policy(d);
     dm_next_image_occurrence(d);
 
-    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original ||
-        (policy == DarkImagePolicy::Preserve && PdfFollowThemePreservesEmbeddedImageColors())) {
+    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original) {
+        fz_image* flat = PdfDarkModeFlattenSoftMaskOverWhite(ctx, image, color_params, d->engineCache, d->profileHash);
+        fz_image* draw = flat ? flat : image;
+        fz_try(ctx) {
+            fz_fill_image(ctx, d->inner, draw, ctm, alpha, color_params);
+        }
+        fz_always(ctx) {
+            if (flat) {
+                fz_drop_image(ctx, flat);
+            }
+        }
+        fz_catch(ctx) {
+            fz_fill_image(ctx, d->inner, image, ctm, alpha, color_params);
+        }
+        return;
+    }
+    if (policy == DarkImagePolicy::Preserve && PdfFollowThemePreservesEmbeddedImageColors()) {
         fz_fill_image(ctx, d->inner, image, ctm, alpha, color_params);
         return;
     }
