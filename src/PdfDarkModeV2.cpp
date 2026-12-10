@@ -316,7 +316,11 @@ static bool v2_large_office_scan_image(fz_context* ctx, fz_image* image, float c
     if (coverage < 0.35f || coverage >= kV2FullPageCoverage) {
         return false;
     }
-    if (image->w < 1000 || image->h < 1200) {
+    // Portrait used to require height >= 1200, so a landscape 公文 (short side
+    // under 1200, vertical text in the cells) never counted and stayed white.
+    int longSide = image->w > image->h ? image->w : image->h;
+    int shortSide = image->w < image->h ? image->w : image->h;
+    if (longSide < 800 || shortSide < 500) {
         return false;
     }
     DarkImageAnalysis analysis = PdfDarkModeAnalyzeImage(ctx, image, coverage, true);
@@ -644,6 +648,25 @@ static bool v2_office_scan_may_decode_at_view(const DarkImageAnalysis& analysis)
     return analysis.kind == DarkImageKind::FullPageScan || PdfDarkModeFeaturesLookLikeFullPageTextScanForBinarize(f) ||
            PdfDarkModeFeaturesLookLikeOfficePaperForDarkBinarize(f) ||
            PdfDarkModeFeaturesLookLikeGovernmentPaperScan(f);
+}
+
+// Layout-textbook fast remap draws photo tiles unchanged. A page-sized form or
+// text scan is paper: leaving it original keeps a white card on Match-theme.
+static bool v2_page_paper_follows_theme(fz_context* ctx, fz_image* image, float coverage) {
+    if (!ctx || !image || coverage < 0.40f) {
+        return false;
+    }
+    DarkImageAnalysis analysis = PdfDarkModeAnalyzeImage(ctx, image, coverage, true);
+    if (v2_office_scan_may_decode_at_view(analysis)) {
+        return true;
+    }
+    if (analysis.kind == DarkImageKind::Photo || PdfDarkModeFeaturesLookLikePhoto(analysis.features) ||
+        PdfDarkModeFeaturesLookLikeGrayscalePhoto(analysis.features) ||
+        PdfDarkModeFeaturesLookLikeNotebookIllustrationPage(analysis.features)) {
+        return false;
+    }
+    const DarkImageFeatures& f = analysis.features;
+    return f.highLuminanceRatio >= 0.45f && f.saturatedPixelRatio < 0.25f;
 }
 
 static fz_image* v2_build_page_image(fz_context* ctx, fz_image* srcImage, const DarkModePalette& palette, int destW,
@@ -1279,6 +1302,12 @@ static void v2_fill_image(fz_context* ctx, fz_device* dev, fz_image* image, fz_m
         return;
     }
     bool largeOffice = v2_large_office_scan_image(ctx, image, coverage);
+    // Below the full-page threshold, layout fast-remap used to draw the image
+    // unchanged. A landscape form or 公文 scan then stayed publisher white.
+    if (!largeOffice && coverage >= 0.40f && coverage < kV2FullPageCoverage &&
+        v2_page_paper_follows_theme(ctx, image, coverage)) {
+        largeOffice = true;
+    }
 
     // Word 红头/标题: 2×2 color + glyph SMask. Must not take the "small photo" path.
     if (v2_image_is_paint_chip(image)) {

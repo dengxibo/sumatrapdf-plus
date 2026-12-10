@@ -10953,6 +10953,19 @@ static void BuildPageDarkLegacySkipRects(EngineMupdf* engine, FzPageInfo* pageIn
                              analysis.kind == DarkImageKind::LightBackgroundArtwork || feat.isColorful ||
                              PdfDarkModeFeaturesLookLikePhoto(feat) || feat.chromaticPixelRatio >= 0.12f ||
                              feat.saturatedPixelRatio >= 0.10f;
+                // A page-sized form or text scan is the paper, not a figure. A red
+                // header or stamp used to mark the whole image colorful and leave
+                // the page publisher-white.
+                bool pagePaper = coverage >= 0.55f && analysis.kind != DarkImageKind::Photo &&
+                                 !PdfDarkModeFeaturesLookLikePhoto(feat) &&
+                                 (analysis.kind == DarkImageKind::FullPageScan ||
+                                  PdfDarkModeFeaturesLookLikeGovernmentPaperScan(feat) ||
+                                  PdfDarkModeFeaturesLookLikeOfficePaperForDarkBinarize(feat) ||
+                                  PdfDarkModeFeaturesLookLikeFullPageTextScanForBinarize(feat) ||
+                                  (feat.highLuminanceRatio >= 0.50f && feat.saturatedPixelRatio < 0.22f));
+                if (pagePaper) {
+                    keepFigure = false;
+                }
             }
             if (image) {
                 fz_drop_image(ctx, image);

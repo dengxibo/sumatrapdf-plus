@@ -845,13 +845,12 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
         return text;
     }
 
-    // if user did change those colors in advanced settings, respect them
+    // Advanced settings can name an explicit light-on-dark palette. A light paper
+    // tint (black text on #98a2a7 and similar) is for light reading only. Dark
+    // match-theme still uses the theme paper and ink; swapping that tint used to
+    // leave the page publisher-white or solid black instead of the theme.
     bool userDidChange = text != kColBlack || bg != kColWhite;
-    if (userDidChange) {
-        // Accept an explicitly configured light-on-dark palette as written.
-        if (GetLightness(text) < GetLightness(bg)) {
-            std::swap(text, bg);
-        }
+    if (userDidChange && GetLightness(text) > GetLightness(bg)) {
         return text;
     }
 
@@ -865,7 +864,7 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
     // Default dark document colors follow the theme exactly. In particular,
     // Dracula pages must use #282A36 instead of a lightened variant; otherwise
     // scanned-page backgrounds form a visibly different rectangle inside the
-    // reading area. Explicit FixedPageUI colors still take precedence above.
+    // reading area. An explicit light-on-dark FixedPageUI palette still wins above.
     text = ThemeReadingTextColor();
     bg = ThemeMainWindowBackgroundColor();
     return text;
