@@ -85,6 +85,7 @@ LRESULT Trackbar::OnMessageReflect(UINT msg, WPARAM wp, LPARAM) {
             }
             Trackbar::PositionChangingEvent a{};
             a.trackbar = this;
+            a.scrollCode = code;
             a.pos = pos;
             onPositionChanging.Call(&a);
             // per https://docs.microsoft.com/en-us/windows/win32/controls/wm-vscroll--trackbar-

@@ -494,6 +494,12 @@ static void LoadDrawStyles() {
                 style.colorTransparent = transparent != 0;
                 style.colorPlateKnown = true;
                 style.flags |= kDrawStyleColor;
+            } else if (str::Eq(key, "hh") && str::Parse(val, "%d", &style.highlightHeight)) {
+                style.highlightHeight = ValidHighlightHeight(style.highlightHeight);
+                style.flags |= kDrawStyleHighlightHeight;
+            } else if (str::Eq(key, "wave") && str::Parse(val, "%f", &style.waveHeight)) {
+                style.waveHeight = ValidWaveHeight(style.waveHeight);
+                style.flags |= kDrawStyleWave;
             } else if (str::Eq(key, "b")) {
                 float w = 0;
                 if (str::Parse(val, "%f", &w)) {
@@ -574,6 +580,8 @@ static void PersistDrawStyles() {
                 AppendHexColor(out, "c", style.color);
             }
         }
+        if (style.flags & kDrawStyleHighlightHeight) out.AppendFmt(",hh=%d", style.highlightHeight);
+        if (style.flags & kDrawStyleWave) out.AppendFmt(",wave=%.2f", (double)style.waveHeight);
         if (style.flags & kDrawStyleBorder) {
             out.AppendFmt(",b=%.3f", (double)style.border);
         }
@@ -685,7 +693,22 @@ void SaveAnnotDrawStyle(const AnnotDrawStyle& style) {
     if (idx < 0 || idx >= dimof(gDrawStyles) || !style.flags) {
         return;
     }
-    gDrawStyles[idx] = style;
+    auto& saved = gDrawStyles[idx];
+    int previousHeight = saved.highlightHeight;
+    bool keepHeight = style.type == AnnotationType::Highlight && !(style.flags & kDrawStyleHighlightHeight) &&
+                      (saved.flags & kDrawStyleHighlightHeight);
+    float previousWave = saved.waveHeight;
+    bool keepWave =
+        style.type == AnnotationType::Squiggly && !(style.flags & kDrawStyleWave) && (saved.flags & kDrawStyleWave);
+    saved = style;
+    if (keepHeight) {
+        saved.highlightHeight = previousHeight;
+        saved.flags |= kDrawStyleHighlightHeight;
+    }
+    if (keepWave) {
+        saved.waveHeight = previousWave;
+        saved.flags |= kDrawStyleWave;
+    }
     PersistDrawStyles();
 }
 
@@ -900,6 +923,11 @@ void ApplyRememberedPdfDrawStyle(Annotation* annot) {
     } else if ((style.flags & kDrawStyleColor) && AnnotationSupportsColor(annot->type)) {
         SetColor(annot, DrawPdfFromColorRef(style.color));
     }
+    if (annot->type == AnnotationType::Highlight && (style.flags & kDrawStyleHighlightHeight) &&
+        style.highlightHeight != 100)
+        SetPdfHighlightHeight(annot, style.highlightHeight);
+    if (annot->type == AnnotationType::Squiggly && (style.flags & kDrawStyleWave))
+        SetPdfWaveHeight(annot, style.waveHeight);
     if (IsMarkupLineAnnotation(annot->type) && (style.flags & kDrawStyleBorder) &&
         style.border + 0.001f >= kMarkupLinePtMin) {
         SetMarkupLineWidthPt(annot, style.border);
@@ -928,8 +956,9 @@ void ApplyRememberedPdfDrawStyle(Annotation* annot) {
 
 static const char* kMarkupLineWidthKey = "SumatraLineW";
 
-float MarkupLineWidthPt(Annotation* annot) {
-    if (!annot || !annot->engine || !annot->pdfannot || !IsMarkupLineAnnotation(annot->type)) {
+static float ReadMarkupNumber(Annotation* annot, const char* key) {
+    if (!annot || !annot->engine || !annot->pdfannot ||
+        (!IsMarkupLineAnnotation(annot->type) && annot->type != AnnotationType::Highlight)) {
         return 0;
     }
     EngineMupdf* e = annot->engine;
@@ -937,7 +966,7 @@ float MarkupLineWidthPt(Annotation* annot) {
     ScopedCritSec cs(&e->docLock);
     float pt = 0;
     fz_try(ctx) {
-        pdf_obj* w = pdf_dict_gets(ctx, pdf_annot_obj(ctx, annot->pdfannot), kMarkupLineWidthKey);
+        pdf_obj* w = pdf_dict_gets(ctx, pdf_annot_obj(ctx, annot->pdfannot), key);
         if (pdf_is_number(ctx, w)) {
             pt = pdf_to_real(ctx, w);
         }
@@ -945,6 +974,16 @@ float MarkupLineWidthPt(Annotation* annot) {
     fz_catch(ctx) {
         fz_report_error(ctx);
     }
+    return pt;
+}
+
+float PdfWaveHeight(Annotation* annot) {
+    return ValidWaveHeight(ReadMarkupNumber(annot, "SumatraWaveHeight"));
+}
+
+float MarkupLineWidthPt(Annotation* annot) {
+    if (!annot || !IsMarkupLineAnnotation(annot->type)) return 0;
+    float pt = ReadMarkupNumber(annot, kMarkupLineWidthKey);
     if (pt + 0.001f < kMarkupLinePtMin) {
         return 0;
     }
@@ -970,13 +1009,10 @@ float MarkupLineAutoPt(Annotation* annot) {
     return h / 16.f;
 }
 
-void SetMarkupLineWidthPt(Annotation* annot, float pt) {
-    if (!annot || !annot->engine || !annot->pdfannot || !IsMarkupLineAnnotation(annot->type)) {
+static void WriteMarkupNumber(Annotation* annot, const char* key, float pt) {
+    if (!annot || !annot->engine || !annot->pdfannot ||
+        (!IsMarkupLineAnnotation(annot->type) && annot->type != AnnotationType::Highlight)) {
         return;
-    }
-    bool clear = pt + 0.001f < kMarkupLinePtMin;
-    if (!clear) {
-        pt = ClampMarkupLinePt(pt);
     }
     EngineMupdf* e = annot->engine;
     auto a = annot->pdfannot;
@@ -985,10 +1021,10 @@ void SetMarkupLineWidthPt(Annotation* annot, float pt) {
         ScopedCritSec cs(&e->docLock);
         fz_try(ctx) {
             pdf_obj* obj = pdf_annot_obj(ctx, a);
-            if (clear) {
-                pdf_dict_dels(ctx, obj, kMarkupLineWidthKey);
+            if (pt == 0) {
+                pdf_dict_dels(ctx, obj, key);
             } else {
-                pdf_dict_puts_drop(ctx, obj, kMarkupLineWidthKey, pdf_new_real(ctx, pt));
+                pdf_dict_puts_drop(ctx, obj, key, pdf_new_real(ctx, pt));
             }
             // A custom key does not invalidate MuPDF's cached appearance.
             pdf_dirty_annot(ctx, a);
@@ -996,10 +1032,51 @@ void SetMarkupLineWidthPt(Annotation* annot, float pt) {
         }
         fz_catch(ctx) {
             fz_report_error(ctx);
-            logf("SetMarkupLineWidthPt: failed\n");
+            logf("WriteMarkupNumber: failed\n");
         }
     }
     MarkNotificationAsModified(e, annot);
+}
+
+void SetMarkupLineWidthPt(Annotation* annot, float pt) {
+    if (!annot || !IsMarkupLineAnnotation(annot->type)) return;
+    WriteMarkupNumber(annot, kMarkupLineWidthKey, pt + 0.001f < kMarkupLinePtMin ? 0 : ClampMarkupLinePt(pt));
+}
+
+int PdfHighlightHeight(Annotation* annot) {
+    float pct = ReadMarkupNumber(annot, "SumatraHighlightHeight");
+    return pct >= 50 && pct <= 150 ? (int)pct : 100;
+}
+
+void SetPdfHighlightHeight(Annotation* annot, int percent) {
+    if (!annot || !annot->engine || !annot->pdfannot || annot->type != AnnotationType::Highlight) return;
+    percent = ValidHighlightHeight(percent);
+    WriteMarkupNumber(annot, "SumatraHighlightHeight", percent == 100 ? 0.f : (float)percent);
+    annot->bounds = GetBounds(annot);
+}
+
+void RememberHighlightHeight(int percent) {
+    AnnotDrawStyle style{};
+    FindAnnotDrawStyle(AnnotationType::Highlight, &style);
+    style.type = AnnotationType::Highlight;
+    style.flags |= kDrawStyleHighlightHeight;
+    style.highlightHeight = ValidHighlightHeight(percent);
+    SaveAnnotDrawStyle(style);
+}
+
+void SetPdfWaveHeight(Annotation* annot, float pt) {
+    if (!annot || !annot->engine || !annot->pdfannot || annot->type != AnnotationType::Squiggly) return;
+    WriteMarkupNumber(annot, "SumatraWaveHeight", ValidWaveHeight(pt));
+    annot->bounds = GetBounds(annot);
+}
+
+void RememberWaveHeight(float pt) {
+    AnnotDrawStyle style{};
+    FindAnnotDrawStyle(AnnotationType::Squiggly, &style);
+    style.type = AnnotationType::Squiggly;
+    style.flags |= kDrawStyleWave;
+    style.waveHeight = ValidWaveHeight(pt);
+    SaveAnnotDrawStyle(style);
 }
 
 void RememberMarkupLineWidth(AnnotationType type, float pt) {

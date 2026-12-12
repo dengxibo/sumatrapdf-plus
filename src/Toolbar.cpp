@@ -451,6 +451,11 @@ bool TestToolbarOverflowMenu(MainWindow* win) {
         SendMessageW(win->hwndToolbar, TB_GETBUTTON, idx, (LPARAM)&b);
         int command = GetToolbarButtonInfoByIdx(idx).cmdId;
         MENUITEMINFOW item{};
+        // Region capture is intentionally shortcut-only when its button overflows.
+        if (command == CmdCapturePageRegion) {
+            if (FindOverflowMenuItem(menu, command, &item)) return false;
+            continue;
+        }
         if (!FindOverflowMenuItem(menu, command == PageInfoId ? CmdGoToPage : command, &item)) return false;
         if (command == PageInfoId) continue;
         bool enabled = (b.fsState & TBSTATE_ENABLED) != 0;
@@ -3727,7 +3732,10 @@ static HBITMAP BuildIconsBitmap(int dx, int dy, COLORREF fgCol, COLORREF bgCol, 
             }
         }
         const char* svgData = GetSvgIcon((TbIcon)i);
-        TempStr strokeCol = SerializeColorTemp(fgCol);
+        // The area tool has two nested outlines. Balance their combined contrast
+        // against the single outline on dark backgrounds, including disabled icons.
+        bool area = i == (int)TbIcon::AnnotSquareArea;
+        TempStr strokeCol = SerializeColorTemp(darkChrome && area ? blendInk(86) : fgCol);
         TempStr fillCol = SerializeColorTemp(bgCol);
         TempStr fillColRepl = str::JoinTemp("fill=\"", fillCol, "\""); // fill="${col}"
         svgData = str::ReplaceTemp(svgData, "currentColor", strokeCol);

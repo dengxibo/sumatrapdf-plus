@@ -4,6 +4,12 @@
 // TODO: not quite happy how those functions are split among
 // Annotation.cpp, EngineMupdf.cpp and EditAnnotations.cpp
 
+// Keep in sync with pdf_write_squiggly_appearance.
+constexpr float kSquigglyStepPt = 3.f;
+inline float ValidWaveHeight(float pt) {
+    return pt >= 1.f && pt <= 6.f ? pt : kSquigglyStepPt;
+}
+
 // for fast conversions, must match the order of pdf_annot_type enum in annot.h
 enum class AnnotationType {
     Text,
@@ -217,7 +223,23 @@ constexpr u32 kDrawStyleAlign = 1u << 8;
 constexpr u32 kDrawStyleBorderColor = 1u << 9;
 constexpr u32 kDrawStyleBackground = 1u << 10;
 
+constexpr u32 kDrawStyleWave = 1u << 11;
+constexpr u32 kDrawStyleHighlightHeight = 1u << 12;
+
+inline int ValidHighlightHeight(int percent) {
+    return percent >= 50 && percent <= 150 ? percent : 100;
+}
+
+inline RectF HighlightVisualRect(RectF r, int percent) {
+    float height = r.dy * (ValidHighlightHeight(percent) / 100.f);
+    r.y += (r.dy - height) * 0.5f;
+    r.dy = height;
+    return r;
+}
+
 struct AnnotDrawStyle {
+    int highlightHeight = 100;
+    float waveHeight = kSquigglyStepPt;
     AnnotationType type = AnnotationType::Unknown;
     u32 flags = 0;
     COLORREF color = 0;
@@ -294,6 +316,12 @@ float MarkupLineAutoPt(Annotation* annot);
 // pt below the minimum removes the custom width.
 void SetMarkupLineWidthPt(Annotation* annot, float pt);
 // pt below the minimum clears the remembered width for this line type.
+int PdfHighlightHeight(Annotation* annot);
+void SetPdfHighlightHeight(Annotation* annot, int percent);
+void RememberHighlightHeight(int percent);
+float PdfWaveHeight(Annotation* annot);
+void SetPdfWaveHeight(Annotation* annot, float pt);
+void RememberWaveHeight(float pt);
 void RememberMarkupLineWidth(AnnotationType type, float pt);
 // font is Helv/Cour/TiRo; size 0 leaves size; width and height below 8 leave the box size
 const char* FreeTextPresetFont();

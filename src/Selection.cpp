@@ -235,10 +235,8 @@ void PreparePdfNativeLineRects(Vec<RectF>& rects, AnnotationType type, EngineBas
             // Anchor to the baseline, so descenders elsewhere in the line do
             // not push the underline (or the entire wave) toward the next row.
             float top = baseline + size * .06f;
-            rect.y = top + h / 32.f - h * 6.f / 7.f;
-            // The wave spans h/7 below its crest. Align the straight
-            // underline with its center rather than its upper crest.
-            if (type == AnnotationType::Underline) rect.y += h / 14.f;
+            float offset = type == AnnotationType::Squiggly ? kSquigglyStepPt : h * 3.f / 14.f;
+            rect.y = top + h / 32.f - h + offset;
         }
     }
 }
@@ -349,14 +347,10 @@ void PreparePdfOcrUnderlineRects(Vec<RectF>& rects, EngineBase* engine, int page
             float available = nextTop - inkBottom;
             gap = std::min(gap, available * .2f);
             float space = available - gap * 2;
-            float extent = squiggly ? 1.f / 7.f + 1.f / 16.f : 1.f / 16.f;
-            // Wave height also controls MuPDF's stroke width and wavelength.
-            // Keep it tied to the text size instead of varying it per row.
-            if (space > 0 && !squiggly) height = std::min(height, space / extent);
+            if (space > 0 && !squiggly) height = std::min(height, space * 16.f);
         }
-        // MuPDF draws the underline (or the wave's upper crest) 1/7 of
-        // the quad height above its bottom. Account for half the stroke too.
-        band.y = inkBottom + gap + height / 32.f - height * 6.f / 7.f;
+        float offset = squiggly ? kSquigglyStepPt * zoom : height / 7.f;
+        band.y = inkBottom + gap + height / 32.f - height + offset;
         band.dy = height;
         rect = engine->Transform(band, pageNo, zoom, 0, true);
     }

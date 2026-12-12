@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <math.h>
 #include "PdfDarkMode.h"
 
 struct fz_context;
@@ -41,6 +42,32 @@ inline void MapRgbDarkModeV2(float r, float g, float b, const DarkModePalette& p
     outRgb[0] = palette.bgR + R * (palette.textR - palette.bgR);
     outRgb[1] = palette.bgG + G * (palette.textG - palette.bgG);
     outRgb[2] = palette.bgB + B * (palette.textB - palette.bgB);
+}
+
+// Relative luminance of opaque sRGB paint, after theme mapping.
+inline float V2PaintLuminance(const float* rgb) {
+    auto linear = [](float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); };
+    return 0.2126f * linear(rgb[0]) + 0.7152f * linear(rgb[1]) + 0.0722f * linear(rgb[2]);
+}
+
+// Only lift colored ink on a dark backdrop. Mixing toward white by the same
+// fraction in each channel preserves the mapped hue, including saturated primaries.
+inline void V2EnsureTextContrast(float* ink, const float* background) {
+    float bg = V2PaintLuminance(background);
+    if (bg > 0.12f) return;
+    float target = 4.5f * (bg + 0.05f) - 0.05f;
+    if (V2PaintLuminance(ink) >= target) return;
+    float lo = 0.f, hi = 1.f;
+    for (int i = 0; i < 8; i++) {
+        float t = (lo + hi) * 0.5f;
+        float trial[3];
+        for (int k = 0; k < 3; k++) trial[k] = ink[k] + t * (1.f - ink[k]);
+        if (V2PaintLuminance(trial) < target)
+            lo = t;
+        else
+            hi = t;
+    }
+    for (int k = 0; k < 3; k++) ink[k] += hi * (1.f - ink[k]);
 }
 
 // Fallback when photo-rect processing is unavailable: whole-image Okular→theme.

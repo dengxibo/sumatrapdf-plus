@@ -1146,6 +1146,7 @@ pdf_write_highlight_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf
 {
 	pdf_obj *qp;
 	fz_point quad[4], mquad[4], v;
+	int percent = pdf_to_int(ctx, pdf_dict_gets(ctx, annot->obj, "SumatraHighlightHeight"));
 	float h, m, dx, dy, vn;
 	int i, n;
 
@@ -1161,6 +1162,17 @@ pdf_write_highlight_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf
 		for (i = 0; i < n; i += 8)
 		{
 			h = extract_quad(ctx, quad, qp, i);
+			/* Scale only the appearance, keeping QuadPoints intact for text extraction. */
+			if (percent >= 50 && percent <= 150 && percent != 100)
+			{
+				float inset = (100 - percent) / 200.0f;
+				fz_point left = quad[UL], right = quad[UR];
+				quad[UL] = lerp_point(left, quad[LL], inset);
+				quad[UR] = lerp_point(right, quad[LR], inset);
+				quad[LL] = lerp_point(quad[LL], left, inset);
+				quad[LR] = lerp_point(quad[LR], right, inset);
+				h *= percent / 100.0f;
+			}
 			m = h / 4.2425f; /* magic number that matches adobe's appearance */
 			dx = quad[LR].x - quad[LL].x;
 			dy = quad[LR].y - quad[LL].y;
@@ -1294,9 +1306,13 @@ pdf_write_squiggly_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf,
 {
 	fz_point quad[4], a, b, c, v;
 	float h, x, w, lw;
+	float step = pdf_to_real(ctx, pdf_dict_gets(ctx, annot->obj, "SumatraWaveHeight"));
 	pdf_obj *qp;
 	int i, n;
 
+	/* Keep the crest anchored three points above the quad bottom. */
+	if (!(step >= 1 && step <= 6))
+		step = 3;
 	*rect = fz_empty_rect;
 
 	pdf_write_opacity(ctx, annot, buf, res);
@@ -1316,24 +1332,25 @@ pdf_write_squiggly_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf,
 			lw = markup_line_width(ctx, annot, h);
 
 			fz_append_printf(ctx, buf, "%g w\n", lw);
-			fz_append_printf(ctx, buf, "%g %g m\n", quad[LL].x, quad[LL].y);
+			if (!(h > 0))
+				continue;
+			c = lerp_point(quad[LL], quad[UL], (3 - step) / h);
+			fz_append_printf(ctx, buf, "%g %g m\n", c.x, c.y);
+			union_quad(rect, quad, lw + fz_max(step - 3, 0) + fz_max(3 - h, 0));
 			while (x < w)
 			{
-				x += h/7;
-				a = lerp_point(quad[LL], quad[LR], x/w);
-				if (up)
-				{
-					b = lerp_point(quad[UL], quad[UR], x/w);
-					c = lerp_point(a, b, 1/7.0f);
-					fz_append_printf(ctx, buf, "%g %g l\n", c.x, c.y);
-				}
-				else
-					fz_append_printf(ctx, buf, "%g %g l\n", a.x, a.y);
+				float dx = fz_min(step, w - x);
+				float rise = 3 - step + (up ? dx : step - dx);
+				if (x + dx <= x)
+					break;
+				x += dx;
+				a = lerp_point(quad[LL], quad[LR], x / w);
+				b = lerp_point(quad[UL], quad[UR], x / w);
+				c = lerp_point(a, b, rise / h);
+				fz_append_printf(ctx, buf, "%g %g l\n", c.x, c.y);
 				up = !up;
 			}
 			fz_append_printf(ctx, buf, "S\n");
-
-			union_quad(rect, quad, lw);
 		}
 	}
 }

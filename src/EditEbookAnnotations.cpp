@@ -117,6 +117,9 @@ struct EbookAnnotationsWindow : Wnd {
     DropDown* dropDownBorderColor = nullptr;
     Static* staticBorder = nullptr;
     Trackbar* trackbarBorder = nullptr;
+    bool heightIsHighlight = false;
+    Static* staticMarkupHeight = nullptr;
+    Trackbar* trackbarMarkupHeight = nullptr;
     Static* staticLineStart = nullptr;
     AnnotIconDropDown* dropDownLineStart = nullptr;
     Static* staticLineEnd = nullptr;
@@ -424,6 +427,8 @@ static void HideAnnotationControls(EbookAnnotationsWindow* window) {
     }
     window->staticBorder->SetIsVisible(false);
     window->trackbarBorder->SetIsVisible(false);
+    window->staticMarkupHeight->SetIsVisible(false);
+    window->trackbarMarkupHeight->SetIsVisible(false);
     window->staticLineStart->SetIsVisible(false);
     window->dropDownLineStart->SetIsVisible(false);
     window->staticLineEnd->SetIsVisible(false);
@@ -523,6 +528,25 @@ static void DoIcon(EbookAnnotationsWindow* window, EbookAnnotation* annotation) 
     PrepareEbookIconPreviews(window, window->dropDownIcon);
     window->staticIcon->SetIsVisible(true);
     window->dropDownIcon->SetIsVisible(true);
+}
+
+static void ShowMarkupHeight(EbookAnnotationsWindow* window, EbookAnnotation* annotation) {
+    AnnotationType type = EbookAnnotationGetType(annotation);
+    if (type != AnnotationType::Highlight && type != AnnotationType::Squiggly) return;
+    window->heightIsHighlight = type == AnnotationType::Highlight;
+    if (window->heightIsHighlight) {
+        int percent = EbookHighlightHeight(annotation);
+        window->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Highlight height: %d%%"), percent));
+        window->trackbarMarkupHeight->SetRange(10, 30);
+        window->trackbarMarkupHeight->SetValue(percent / 5);
+    } else {
+        float height = EbookWaveHeight(annotation);
+        window->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Wave height: %.2f pt"), height));
+        window->trackbarMarkupHeight->SetRange(4, 24);
+        window->trackbarMarkupHeight->SetValue((int)(height * 4 + 0.5f));
+    }
+    window->staticMarkupHeight->SetIsVisible(true);
+    window->trackbarMarkupHeight->SetIsVisible(true);
 }
 
 static void ShowEbookMarkupLineWidth(EbookAnnotationsWindow* window, EbookAnnotation* annotation);
@@ -683,6 +707,7 @@ static void UpdateSelectedAnnotation(EbookAnnotationsWindow* window, EbookAnnota
         window->staticColor->SetText(_TRA("Color"));
     }
     DoIcon(window, annotation);
+    ShowMarkupHeight(window, annotation);
     if (AnnotationSupportsColor(EbookAnnotationGetType(annotation))) {
         window->staticColor->SetIsVisible(true);
         window->dropDownColor->SetIsVisible(true);
@@ -974,6 +999,7 @@ static void ListSelectionChanged(EbookAnnotationsWindow* window) {
         window->staticMeta->SetIsVisible(true);
         for (EbookAnnotation* annotation : SelectedEbookAnnotations(window)) {
             AnnotationType type = EbookAnnotationGetType(annotation);
+            if (!window->staticMarkupHeight->IsVisible()) ShowMarkupHeight(window, annotation);
             if (!window->staticBorder->IsVisible() && IsMarkupLineAnnotation(type)) {
                 ShowEbookMarkupLineWidth(window, annotation);
             }
@@ -1190,9 +1216,17 @@ static void RestoreEbookAppearance(EbookAnnotationsWindow* window) {
         RecordEbookMutation(window,
                             EbookAnnotationSetColor(window->tab, annotation, DefaultEbookAppearanceColor(type)));
     }
+    if (type == AnnotationType::Highlight) {
+        RecordEbookMutation(window, SetEbookHighlightHeight(window->tab, annotation, 100));
+        RememberHighlightHeight(100);
+    }
     if (IsMarkupLineAnnotation(type)) {
         RecordEbookMutation(window, EbookAnnotationSetLineWidthPt(window->tab, annotation, 0));
         RememberMarkupLineWidth(type, 0);
+        if (type == AnnotationType::Squiggly) {
+            RecordEbookMutation(window, SetEbookWaveHeight(window->tab, annotation, kSquigglyStepPt));
+            RememberWaveHeight(kSquigglyStepPt);
+        }
     }
     if (type == AnnotationType::Line || type == AnnotationType::Square || type == AnnotationType::Circle ||
         type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
@@ -1296,6 +1330,41 @@ static void ShowEbookMarkupLineWidth(EbookAnnotationsWindow* window, EbookAnnota
     window->trackbarBorder->SetValue(pos);
     window->staticBorder->SetIsVisible(true);
     window->trackbarBorder->SetIsVisible(true);
+}
+
+static void MarkupHeightChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event) {
+    if (window->updatingControls || event->scrollCode == TB_ENDTRACK) return;
+    bool preview = event->scrollCode == TB_THUMBTRACK;
+    bool highlight = window->heightIsHighlight;
+    int percent = event->pos * 5;
+    float pt = event->pos * 0.25f;
+    auto apply = [&](auto* annot) {
+        if (!annot) return;
+        if (highlight)
+            SetEbookHighlightHeight(window->tab, annot, percent, preview);
+        else
+            SetEbookWaveHeight(window->tab, annot, pt, preview);
+    };
+    if (window->listBox->SelectionCount() > 1) {
+        for (auto annot : SelectedEbookAnnotations(window)) apply(annot);
+    } else {
+        auto annot = window->selected;
+        if (!annot ||
+            (EbookAnnotationGetType(annot)) != (highlight ? AnnotationType::Highlight : AnnotationType::Squiggly))
+            return;
+        apply(annot);
+    }
+    if (highlight) {
+        if (!preview) RememberHighlightHeight(percent);
+        window->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Highlight height: %d%%"), percent));
+    } else {
+        if (!preview) RememberWaveHeight(pt);
+        window->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Wave height: %.2f pt"), pt));
+    }
+    if (preview)
+        RefreshAnnotationOverlay(window->tab->win);
+    else
+        RefreshEbookBatchAppearance(window);
 }
 
 static void FreeTextBorderChanging(EbookAnnotationsWindow* window, Trackbar::PositionChangingEvent* event) {
@@ -1823,6 +1892,20 @@ static void CreateMainLayout(EbookAnnotationsWindow* window) {
         trackbar->onPositionChanging = MkFunc1(FreeTextBorderChanging, window);
         window->trackbarBorder = trackbar;
         vbox->AddChild(trackbar);
+    }
+    {
+        addFreeTextLabel(window->staticMarkupHeight, "");
+        Trackbar::CreateArgs args;
+        args.parent = parent;
+        args.rangeMin = 4;
+        args.rangeMax = 24;
+        args.font = font;
+        args.isRtl = IsUIRtl();
+        auto wave = new Trackbar();
+        wave->Create(args);
+        wave->onPositionChanging = MkFunc1(MarkupHeightChanging, window);
+        window->trackbarMarkupHeight = wave;
+        vbox->AddChild(wave);
     }
     auto colorProperty =
         AddAnnotationColorProperty(vbox, parent, font, IsUIRtl(), _TRA("Color"), GetPdfAnnotationColorNames(),

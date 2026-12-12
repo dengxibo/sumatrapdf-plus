@@ -15923,7 +15923,7 @@ static HMENU GetUpdatedSystemMenu(HWND hwnd, bool changeDefaultItem) {
 static void TrackCaptionPopupMenu(MainWindow* win, HMENU menu, Rect btnRect);
 
 void OpenSystemMenu(MainWindow* win) {
-    Rect r = win->captionBtn[CB_SYSTEM_MENU].rect;
+    Rect r = win->captionBtn[CB_MENU].rect;
     HMENU systemMenu = GetUpdatedSystemMenu(win->hwndFrame, false);
     TrackCaptionPopupMenu(win, systemMenu, r);
 }
@@ -16089,9 +16089,6 @@ static void HandleCaptionClick(MainWindow* win, int btnIdx) {
             HwndSetFocus(win->hwndFrame);
             break;
         }
-        case CB_SYSTEM_MENU:
-            OpenSystemMenu(win);
-            break;
     }
 }
 
@@ -16251,7 +16248,6 @@ void LayoutFullscreenToolbarWindowButtons(MainWindow* win) {
         placed = true;
     };
     win->captionBtn[CB_MENU].visible = false;
-    win->captionBtn[CB_SYSTEM_MENU].visible = false;
     win->captionBtn[CB_RESTORE].visible = false;
     place(CB_CLOSE);
     place(CB_FULLSCREEN);
@@ -16352,7 +16348,7 @@ void RelayoutCaption(MainWindow* win) {
 
     if (showingMenuBar) {
         // Two-row layout:
-        //   Row 1 (top): CB_SYSTEM_MENU, menu bar rebar, [drag area], min/max/close
+        //   Row 1 (top): menu bar rebar, [drag area], min/max/close
         //   Row 2: tabs, [drag area]
         // Menu bar goes all the way to the top for compactness.
 
@@ -16365,25 +16361,19 @@ void RelayoutCaption(MainWindow* win) {
         int btnDy = menuBarDy;
         LayoutCaptionSysButtons(win, rc, row1Y, btnDy, maximized);
 
-        // Row 1 left: system menu (square, matches menu bar row height)
-        win->captionBtn[CB_SYSTEM_MENU].rect = {rc.x, row1Y, menuBarDy, menuBarDy};
-        win->captionBtn[CB_SYSTEM_MENU].visible = true;
-        int row1X = rc.x + menuBarDy;
-        int row1Dx = rc.dx - menuBarDy;
-
         // CB_MENU hidden when menu bar rebar is showing
-        win->captionBtn[CB_MENU].rect = {row1X, row1Y, menuBarDy, menuBarDy};
+        win->captionBtn[CB_MENU].rect = {rc.x, row1Y, menuBarDy, menuBarDy};
         win->captionBtn[CB_MENU].visible = false;
 
-        // Menu bar rebar in row 1 after system menu, natural width
-        int menuBarWidth = row1Dx; // default: fill available
+        // Menu bar rebar in row 1, natural width
+        int menuBarWidth = rc.dx; // default: fill available
         if (win->hwndMenuToolbar) {
             int btnCount = (int)SendMessageW(win->hwndMenuToolbar, TB_BUTTONCOUNT, 0, 0);
             if (btnCount > 0) {
                 RECT lastBtn;
                 SendMessageW(win->hwndMenuToolbar, TB_GETITEMRECT, btnCount - 1, (LPARAM)&lastBtn);
                 int naturalWidth = lastBtn.right + GetSystemMetrics(SM_CXBORDER) * 2;
-                if (naturalWidth < row1Dx) {
+                if (naturalWidth < rc.dx) {
                     menuBarWidth = naturalWidth;
                 }
             }
@@ -16399,7 +16389,7 @@ void RelayoutCaption(MainWindow* win) {
         }
 
         DeferWinPosHelper dh;
-        dh.SetWindowPos(win->hwndMenuReBar, nullptr, row1X, row1Y, menuBarWidth, menuBarDy, SWP_NOZORDER);
+        dh.SetWindowPos(win->hwndMenuReBar, nullptr, rc.x, row1Y, menuBarWidth, menuBarDy, SWP_NOZORDER);
 
         if (hasFileTabs) {
             // Row 2: tabs
@@ -16418,11 +16408,6 @@ void RelayoutCaption(MainWindow* win) {
         // tabs fill the full caption height (rc.dy)
         int tabDy = rc.dy;
         rc.y += rc.dy - tabDy;
-
-        win->captionBtn[CB_SYSTEM_MENU].rect = {rc.x, rc.y, tabDy, tabDy};
-        win->captionBtn[CB_SYSTEM_MENU].visible = true;
-        rc.x += tabDy;
-        rc.dx -= tabDy;
 
         win->captionBtn[CB_MENU].rect = {rc.x, rc.y, tabDy, tabDy};
         win->captionBtn[CB_MENU].visible = true;
@@ -16446,25 +16431,6 @@ void RelayoutCaption(MainWindow* win) {
             InvalidateRect(win->hwndFrame, &r, FALSE);
         }
     }
-}
-
-static void DrawCaptionMenuSeparator(MainWindow* win, HDC hdc) {
-    ButtonInfo& sysBtn = win->captionBtn[CB_SYSTEM_MENU];
-    ButtonInfo& menuBtn = win->captionBtn[CB_MENU];
-    if (!sysBtn.visible || !menuBtn.visible) {
-        return;
-    }
-    COLORREF sepCol = AccentColor(ThemeChromeBackgroundColor(), 40);
-    int x = sysBtn.rect.x + sysBtn.rect.dx;
-    int pad = sysBtn.rect.dy / 4;
-    int y1 = sysBtn.rect.y + pad;
-    int y2 = sysBtn.rect.y + sysBtn.rect.dy - pad;
-    HPEN pen = CreatePen(PS_SOLID, 1, sepCol);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    MoveToEx(hdc, x, y1, nullptr);
-    LineTo(hdc, x, y2);
-    SelectObject(hdc, oldPen);
-    DeleteObject(pen);
 }
 
 static CaptionSysButtonKind CaptionSysButtonKindFromId(MainWindow* win, int button) {
@@ -16530,7 +16496,6 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
             gfx.FillRectangle(&hotBr, rButton.x, rButton.y, rButton.dx, rButton.dy);
         }
 
-        // Tabler menu-2 proportions (24x24 viewBox), 1px stroke to match toolbar icons
         COLORREF tc = ThemeWindowTextColor();
         Color menuIconCol;
         if (isInactive) {
@@ -16538,27 +16503,16 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
         } else {
             menuIconCol = Color(GetRValue(tc), GetGValue(tc), GetBValue(tc));
         }
-        Pen p(menuIconCol, 1.0f);
-        p.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
-        float iconScale = (float)rc.dy * 0.55f / 24.0f;
-        float cx = (float)rc.x + (float)rc.dx / 2.0f;
-        float cy = (float)rc.y + (float)rc.dy / 2.0f;
-        float x1 = cx - 8.0f * iconScale;
-        float x2 = cx + 8.0f * iconScale;
-        float y0 = cy - 6.0f * iconScale;
-        float gap = 6.0f * iconScale;
-        gfx.DrawLine(&p, x1, y0, x2, y0);
-        gfx.DrawLine(&p, x1, y0 + gap, x2, y0 + gap);
-        gfx.DrawLine(&p, x1, y0 + 2.0f * gap, x2, y0 + 2.0f * gap);
-    } else if (button == CB_SYSTEM_MENU) {
-        SolidBrush bgBrSys(GdiRgbFromCOLORREF(ThemeChromeBackgroundColor()));
-        gfx.FillRectangle(&bgBrSys, rButton.x, rButton.y, rButton.dx, rButton.dy);
-        int xIcon = GetSystemMetrics(SM_CXSMICON);
-        int yIcon = GetSystemMetrics(SM_CYSMICON);
-        HICON hIcon = (HICON)GetClassLongPtr(win->hwndFrame, GCLP_HICONSM);
-        int x = rButton.x + (rButton.dx - xIcon) / 2;
-        int y = rButton.y + (rButton.dy - yIcon) / 2;
-        DrawIconEx(hdc, x, y, hIcon, xIcon, yIcon, 0, nullptr, DI_NORMAL);
+        // Snap the bars to whole pixels so all three have identical edges at fractional DPI.
+        int stroke = std::max(1, MulDiv(rc.dy, 1, 32));
+        int width = std::max(3, MulDiv(rc.dx, 2, 5));
+        int gap = std::max(stroke + 1, MulDiv(rc.dy, 1, 7));
+        int x = rc.x + (rc.dx - width) / 2;
+        int y = rc.y + (rc.dy - stroke) / 2;
+        SolidBrush bars(menuIconCol);
+        for (int row = -1; row <= 1; row++) {
+            gfx.FillRectangle(&bars, x, y + row * gap, width, stroke);
+        }
     }
 }
 
@@ -16625,7 +16579,7 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             if (!win->isFullScreen && !win->presentation) {
                 // WM_PAINT draws the caption background and buttons together
                 // from a buffer, and fills the remaining exposed frame gaps.
-                // Erasing first makes the app icon and menu glyph disappear
+                // Erasing first makes the menu glyph disappear
                 // between resize paints.
                 *callDef = false;
                 return TRUE;
@@ -16654,7 +16608,6 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
                 DrawCaptionButton(win, memDC, &win->captionBtn[i]);
             }
-            DrawCaptionMenuSeparator(win, memDC);
             buffer.Flush(hdc);
 
             // paint the 3px border outside the caption area
@@ -16927,19 +16880,6 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             return 0;
         }
 
-        case WM_LBUTTONDBLCLK: {
-            if (!CaptionButtonsOnFrame(win)) {
-                break;
-            }
-            Point ptdc{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            int btnIdx = CaptionButtonAt(win, hwnd, ptdc);
-            if (btnIdx == CB_SYSTEM_MENU) {
-                PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
-                *callDef = false;
-                return 0;
-            }
-        } break;
-
         case WM_NCRBUTTONUP:
             if (wp == HTCAPTION) {
                 HMENU menu = GetUpdatedSystemMenu(hwnd, true);
@@ -16958,6 +16898,11 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 
         case WM_SYSCOMMAND:
             if (wp == SC_KEYMENU) {
+                if (lp == ' ') {
+                    OpenSystemMenu(win);
+                    *callDef = false;
+                    return 0;
+                }
                 if (IsShowingMenuBarRebar(win)) {
                     // activate the rebar menu bar directly
                     ActivateMenuBarByAccel(win, (WCHAR)lp);
@@ -16965,13 +16910,6 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                     return 0;
                 }
                 gMenuAccelPressed = (WCHAR)lp;
-                if (' ' == gMenuAccelPressed) {
-                    auto pos = str::FindChar(_TRA("&Window"), '&');
-                    if (pos) {
-                        char c = pos[1];
-                        gMenuAccelPressed = (WCHAR)c;
-                    }
-                }
                 HandleCaptionClick(win, CB_MENU);
                 *callDef = false;
                 return 0;

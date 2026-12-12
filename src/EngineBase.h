@@ -391,6 +391,8 @@ struct RenderPageArgs {
     // (OCR can straighten a recognition bitmap without changing display state).
     bool useDeskewOverride = false;
     // Opt in for PDF reading tiles. Shared previews and print keep the default coverage.
+    // Render a clean backdrop without changing the visibility of concurrent view tiles.
+    bool omitAnnotations = false;
     bool sharpenText;
     float deskewDegOverride = 0.f;
 

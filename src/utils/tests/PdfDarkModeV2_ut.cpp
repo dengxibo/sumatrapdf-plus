@@ -35,6 +35,19 @@ void PdfDarkModeV2_UnitTests() {
     DarkModePalette palette = TestPalette();
     float out[3] = {};
 
+    float dark[] = {0.04f, 0.04f, 0.04f};
+    float blue[] = {0.18f, 0.28f, 0.45f};
+    V2EnsureTextContrast(blue, dark);
+    utassert((V2PaintLuminance(blue) + 0.05f) / (V2PaintLuminance(dark) + 0.05f) >= 4.5f);
+    ExpectNear((blue[1] - blue[0]) / (blue[2] - blue[0]), 0.10f / 0.27f);
+    float green[] = {0.44f, 0.67f, 0.29f};
+    V2EnsureTextContrast(green, dark);
+    utassert(green[0] == 0.44f && green[1] == 0.67f && green[2] == 0.29f);
+    float light[] = {0.9f, 0.9f, 0.8f};
+    float red[] = {0.5f, 0.1f, 0.1f};
+    V2EnsureTextContrast(red, light);
+    utassert(red[0] == 0.5f && red[1] == 0.1f && red[2] == 0.1f);
+
     // Paper ↔ ink endpoints map to theme bg / text.
     MapRgbDarkModeV2(0.f, 0.f, 0.f, palette, out);
     ExpectNear(out[0], palette.textR);

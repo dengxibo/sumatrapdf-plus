@@ -9781,6 +9781,26 @@ RectF EngineMupdf::PageMediabox(int pageNo) {
 
 static bool PdfAnnotKeptInOriginalColor(fz_context* ctx, pdf_annot* annot);
 
+// Match pdf_write_highlight_appearance for rounded clipping and dark mode replay.
+static fz_quad VisualMarkupQuad(fz_context* ctx, pdf_annot* annot, int index) {
+    fz_quad q = pdf_annot_quad_point(ctx, annot, index);
+    if (pdf_annot_type(ctx, annot) != PDF_ANNOT_HIGHLIGHT) return q;
+    int percent = pdf_to_int(ctx, pdf_dict_gets(ctx, pdf_annot_obj(ctx, annot), "SumatraHighlightHeight"));
+    if (ValidHighlightHeight(percent) == 100) return q;
+    float inset = (100 - percent) / 200.f;
+    auto adjust = [inset](fz_point& top, fz_point& bottom) {
+        float dx = (bottom.x - top.x) * inset;
+        float dy = (bottom.y - top.y) * inset;
+        top.x += dx;
+        top.y += dy;
+        bottom.x -= dx;
+        bottom.y -= dy;
+    };
+    adjust(q.ul, q.ll);
+    adjust(q.ur, q.lr);
+    return q;
+}
+
 // Clip the native highlight appearance to a subtle rounded text quad. This
 // also updates the display of existing capsule-shaped AP streams without
 // changing the saved PDF or discarding their colors and transparency.
@@ -9799,7 +9819,7 @@ static void RunPdfAnnotWithHighlightShape(fz_context* ctx, pdf_annot* annot, fz_
         int count = pdf_annot_quad_point_count(ctx, annot);
         auto distance = [](fz_point a, fz_point b) { return hypotf(a.x - b.x, a.y - b.y); };
         for (int i = 0; i < count; i++) {
-            fz_quad q = pdf_annot_quad_point(ctx, annot, i);
+            fz_quad q = VisualMarkupQuad(ctx, annot, i);
             fz_point corners[] = {q.ul, q.ur, q.lr, q.ll};
             float height = distance(q.ul, q.ll);
             float radius = height * 0.1f;
@@ -10102,7 +10122,7 @@ static void AppendOnePdfAnnotDeviceRect(fz_context* ctx, pdf_annot* annot, fz_ma
     if (pdf_annot_has_quad_points(ctx, annot)) {
         int nq = pdf_annot_quad_point_count(ctx, annot);
         for (int i = 0; i < nq; i++) {
-            fz_rect r = fz_rect_from_quad(pdf_annot_quad_point(ctx, annot, i));
+            fz_rect r = fz_rect_from_quad(VisualMarkupQuad(ctx, annot, i));
             if (fz_is_empty_rect(r)) {
                 continue;
             }
@@ -12653,6 +12673,7 @@ int EngineMupdfDeskewAllScannedPages(EngineBase* engine, DeskewProgressCb progre
 }
 
 RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
+    bool omitAnnotations = args.omitAnnotations || hideAnnotations;
     auto ctx = Ctx();
     auto pageNo = MapJoinDisplayPageNo(this, args.pageNo);
     if (pageNo < 1) {
@@ -12803,13 +12824,13 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                 darkProfile = nullptr;
             }
         }
-        useSmartDarkList = args.target == RenderTarget::View && !hideAnnotations && darkProfile &&
+        useSmartDarkList = args.target == RenderTarget::View && !omitAnnotations && darkProfile &&
                            darkProfile->mode == PageColorMode::SmartDark;
         if (useSmartDarkList) {
             pageRenderPerf.path = "smart-list";
             keptList = GetOrBuildPageDisplayList(pageInfo, ctx);
             usePageDisplayList = true;
-        } else if (!hideAnnotations && (DarkModeProfileUsesFollowThemeDirect(darkProfile) ||
+        } else if (!omitAnnotations && (DarkModeProfileUsesFollowThemeDirect(darkProfile) ||
                                         DarkModeProfileUsesFollowThemeV2(darkProfile))) {
             pageRenderPerf.path = "follow-direct";
             bool bitmapRecolor = FollowThemePageShouldRasterizeThenRecolor(this, ctx, pageInfo, page);
@@ -12869,11 +12890,11 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                         }
                     }
                     JoinSplitBlitOntoPixmap(ctx, this, pageNo, pix, ctm);
-                    if (textScanBinarize && !hideAnnotations) {
+                    if (textScanBinarize && !omitAnnotations) {
                         RestorePdfAnnotOriginalColorsFromPage(ctx, page, pdf_page_from_fz_page(ctx, page), ctm, ibounds,
                                                               pix, "View", fzcookie);
                     }
-                    bool allowPalette = hideAnnotations || !pdf_first_annot(ctx, pdf_page_from_fz_page(ctx, page));
+                    bool allowPalette = omitAnnotations || !pdf_first_annot(ctx, pdf_page_from_fz_page(ctx, page));
                     bitmap = NewRenderedFzPixmap(ctx, pix, allowPalette);
                     if (bitmap && darkProfile && !textScanBinarize) {
                         Vec<Rect> skipRects;
@@ -12888,7 +12909,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                         }
                         UpdateBitmapColors(bitmap->GetBitmap(), darkProfile->foreground, darkProfile->pageBackground,
                                            darkProfile->linkColor, skipPtr);
-                        if (!hideAnnotations) {
+                        if (!omitAnnotations) {
                             RestorePdfAnnotOriginalColorsOnBitmap(ctx, page, ctm, pix, bitmap->GetBitmap());
                         }
                     }
@@ -12909,7 +12930,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                     PdfCadEnhancePixmap(ctx, pix, zoom, true);
                 }
                 JoinSplitBlitOntoPixmap(ctx, this, pageNo, pix, ctm);
-                if (!hideAnnotations) {
+                if (!omitAnnotations) {
                     RestorePdfAnnotOriginalColorsFromList(ctx, page, keptList, ctm, ibounds, pix, fzcookie);
                 }
                 bitmap = NewRenderedFzPixmap(ctx, pix);
@@ -12932,7 +12953,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
         return bitmap;
     }
 
-    // Fallback: Print or hideAnnotations
+    // Fallback: Print or omitAnnotations
     // not what the cached display list captured), or display-list construction
     // failed. Run the page directly under per-page lock.
     ReflowUiDocLock docGuard(this, reflowLoading);
@@ -12996,7 +13017,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                                                        darkModeEngineCache, darkProfile->hash, &followArtworkBounds);
             }
             LARGE_INTEGER runStart = TimeGet();
-            if (hideAnnotations) {
+            if (omitAnnotations) {
                 pdf_run_page_contents_with_usage(ctx, pdfpage, dev, fz_identity, usage, fzcookie);
                 pdf_run_page_widgets_with_usage(ctx, pdfpage, dev, fz_identity, usage, fzcookie);
             } else if (darkProfile) {
@@ -13028,15 +13049,15 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                     pix = bin;
                 }
             }
-            if (!hideAnnotations && darkProfile && !legacyTileRecolor && (!followBitmapRecolor || paperScanBinarize)) {
+            if (!omitAnnotations && darkProfile && !legacyTileRecolor && (!followBitmapRecolor || paperScanBinarize)) {
                 RestorePdfAnnotOriginalColorsFromPage(ctx, page, pdfpage, ctm, ibounds, pix, usage, fzcookie);
             }
-            bool allowPalette = hideAnnotations || !darkProfile || !pdf_first_annot(ctx, pdfpage);
+            bool allowPalette = omitAnnotations || !darkProfile || !pdf_first_annot(ctx, pdfpage);
             bitmap = NewRenderedFzPixmap(ctx, pix, allowPalette);
             if (bitmap && legacyTileRecolor) {
                 RectF renderRect = ToRectF(pRect);
                 ApplyRenderThemePostColors(this, bitmap, args.pageNo, zoom, &renderRect, darkProfile, rotation);
-                if (!hideAnnotations && pdf_first_annot(ctx, pdfpage)) {
+                if (!omitAnnotations && pdf_first_annot(ctx, pdfpage)) {
                     RestorePdfAnnotOriginalColorsOnBitmap(ctx, page, ctm, pix, bitmap->GetBitmap());
                 }
                 *args.appliedLegacyPdfColors = true;
@@ -13052,7 +13073,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                 }
                 UpdateBitmapColors(bitmap->GetBitmap(), darkProfile->foreground, darkProfile->pageBackground,
                                    darkProfile->linkColor, skipPtr);
-                if (!hideAnnotations && !paperScanBinarize) {
+                if (!omitAnnotations && !paperScanBinarize) {
                     RestorePdfAnnotOriginalColorsOnBitmap(ctx, page, ctm, pix, bitmap->GetBitmap());
                 }
             }
@@ -13079,7 +13100,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                 pix = fz_new_pixmap_with_bbox(ctx, csRgb, ibounds, nullptr, 1);
                 fz_clear_pixmap_with_value(ctx, pix, 0xff);
                 dev = NewPageDrawDevice(ctx, ctm, pix, sharpenText);
-                if (hideAnnotations) {
+                if (omitAnnotations) {
                     pdf_run_page_contents_with_usage(ctx, pdfpage, dev, fz_identity, usage, fzcookie);
                     pdf_run_page_widgets_with_usage(ctx, pdfpage, dev, fz_identity, usage, fzcookie);
                 } else {
@@ -13091,7 +13112,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                     PdfCadEnhancePixmap(ctx, pix, zoom, true);
                 }
                 JoinSplitBlitOntoPixmap(ctx, this, pageNo, pix, ctm);
-                bool allowPalette = hideAnnotations || !pdf_first_annot(ctx, pdfpage);
+                bool allowPalette = omitAnnotations || !pdf_first_annot(ctx, pdfpage);
                 bitmap = NewRenderedFzPixmap(ctx, pix, allowPalette);
                 if (bitmap) {
                     Vec<Rect> skipRects;
@@ -13105,7 +13126,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
                     }
                     UpdateBitmapColors(bitmap->GetBitmap(), darkProfile->foreground, darkProfile->pageBackground,
                                        darkProfile->linkColor, skipPtr);
-                    if (!hideAnnotations) {
+                    if (!omitAnnotations) {
                         RestorePdfAnnotOriginalColorsOnBitmap(ctx, page, ctm, pix, bitmap->GetBitmap());
                     }
                 }

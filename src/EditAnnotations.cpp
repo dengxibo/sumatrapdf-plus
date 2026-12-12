@@ -97,7 +97,7 @@ PdfColor PdfAnnotationColorFromColorRef(COLORREF c) {
 // Page pixels under a free-text box with annotations hidden. The stand-in
 // blits this before drawing text, so the stale tile's glyphs are covered
 // instead of showing through as a second copy.
-static HBITMAP CaptureFreeTextBackdrop(DisplayModel* dm, int pageNo, Rect screen);
+static HBITMAP CaptureAnnotationBackdrop(DisplayModel* dm, int pageNo, Rect screen);
 
 struct FreeTextOverlayCover {
     Annotation* annot = nullptr;
@@ -131,6 +131,7 @@ void RemovePdfMarkupOverlayAnnot(WindowTab* tab, Annotation* annot) {
     for (int i = tab->pdfMarkupOverlays.size() - 1; i >= 0; i--) {
         if (tab->pdfMarkupOverlays.at(i).annot == annot) {
             DeleteObject(tab->pdfMarkupOverlays.at(i).appearanceBitmap);
+            DeleteObject(tab->pdfMarkupOverlays.at(i).markupBackdrop);
             tab->pdfMarkupOverlays.RemoveAt(i);
         }
     }
@@ -146,6 +147,7 @@ void ClearPdfMarkupOverlayForPage(WindowTab* tab, int pageNo) {
     for (int i = tab->pdfMarkupOverlays.size() - 1; i >= 0; i--) {
         if (tab->pdfMarkupOverlays.at(i).pageNo == pageNo) {
             DeleteObject(tab->pdfMarkupOverlays.at(i).appearanceBitmap);
+            DeleteObject(tab->pdfMarkupOverlays.at(i).markupBackdrop);
             tab->pdfMarkupOverlays.RemoveAt(i);
         }
     }
@@ -157,6 +159,7 @@ void ClearPdfMarkupOverlays(WindowTab* tab) {
     }
     for (auto& entry : tab->pdfMarkupOverlays) {
         DeleteObject(entry.appearanceBitmap);
+        DeleteObject(entry.markupBackdrop);
     }
     tab->pdfMarkupOverlays.Reset();
     DiscardFreeTextOverlayCover();
@@ -357,7 +360,7 @@ static void PaintPdfFreeTextOverlay(HDC hdc, DisplayModel* dm, int pageNo, Annot
         if (!gFreeTextOverlayCover.bmp || gFreeTextOverlayCover.annot != annot ||
             !SameFreeTextCoverBounds(gFreeTextOverlayCover.bounds, bounds)) {
             DiscardFreeTextOverlayCover();
-            HBITMAP bmp = CaptureFreeTextBackdrop(dm, pageNo, screen);
+            HBITMAP bmp = CaptureAnnotationBackdrop(dm, pageNo, screen);
             if (bmp) {
                 gFreeTextOverlayCover.bmp = bmp;
                 gFreeTextOverlayCover.annot = annot;
@@ -449,6 +452,18 @@ void PaintPdfMarkupOverlayPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
         if (entry.pageNo != pageNo || !entry.annot) {
             continue;
         }
+        if (entry.markupBackdrop && entry.appearanceZoom == dm->GetZoomSafe(pageNo) &&
+            entry.appearanceRotation == dm->GetRotation()) {
+            Rect page = dm->GetPageInfo(pageNo)->pageOnScreen;
+            HDC mem = CreateCompatibleDC(hdc);
+            if (mem) {
+                Rect r = entry.markupBackdropRect;
+                HGDIOBJ prev = SelectObject(mem, entry.markupBackdrop);
+                BitBlt(hdc, page.x + r.x, page.y + r.y, r.dx, r.dy, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, prev);
+                DeleteDC(mem);
+            }
+        }
         // Use the actual appearance for line markup too. The rectangular
         // stand-in loses quad direction and briefly draws vertical text's
         // underlines/waves horizontally until the rendered page tile arrives.
@@ -459,6 +474,8 @@ void PaintPdfMarkupOverlayPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
             float zoom = dm->GetZoomSafe(pageNo);
             int rotation = dm->GetRotation();
             if (!entry.appearanceBitmap || entry.appearanceZoom != zoom || entry.appearanceRotation != rotation) {
+                DeleteObject(entry.markupBackdrop);
+                entry.markupBackdrop = nullptr;
                 DeleteObject(entry.appearanceBitmap);
                 entry.appearanceBitmap =
                     RenderAnnotationPreviewBitmap(entry.annot, zoom, rotation, &entry.appearanceOrigin);
@@ -496,8 +513,9 @@ void PaintPdfMarkupOverlayPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
             }
         }
         Vec<Rect> screenRects;
+        int height = entry.annot->type == AnnotationType::Highlight ? PdfHighlightHeight(entry.annot) : 100;
         for (RectF rect : pageRects) {
-            Rect screenRect = dm->CvtToScreen(pageNo, rect);
+            Rect screenRect = dm->CvtToScreen(pageNo, HighlightVisualRect(rect, height));
             if (!screenRect.IsEmpty()) {
                 screenRects.Append(screenRect);
             }
@@ -512,8 +530,10 @@ void PaintPdfMarkupOverlayPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
                 lineWidthPx = 1.f;
             }
         }
-        PaintTextMarkupOverlay(hdc, tab->win->canvasRc, entry.annot->type, color, screenRects, opacity, false,
-                               lineWidthPx);
+        PaintTextMarkupOverlay(
+            hdc, tab->win->canvasRc, entry.annot->type, color, screenRects, opacity, false, lineWidthPx,
+            dm->GetZoomReal(pageNo),
+            entry.annot->type == AnnotationType::Squiggly ? PdfWaveHeight(entry.annot) : kSquigglyStepPt);
     }
 }
 
@@ -1047,6 +1067,9 @@ struct EditAnnotationsWindow : Wnd {
 
     Static* staticBorder = nullptr;
     Trackbar* trackbarBorder = nullptr;
+    bool heightIsHighlight = false;
+    Static* staticMarkupHeight = nullptr;
+    Trackbar* trackbarMarkupHeight = nullptr;
 
     Static* staticColor = nullptr;
     DropDown* dropDownColor = nullptr;
@@ -1403,6 +1426,8 @@ static void HidePerAnnotControls(EditAnnotationsWindow* ew) {
 
     ew->staticBorder->SetIsVisible(false);
     ew->trackbarBorder->SetIsVisible(false);
+    ew->staticMarkupHeight->SetIsVisible(false);
+    ew->trackbarMarkupHeight->SetIsVisible(false);
     ew->staticColor->SetIsVisible(false);
     ew->dropDownColor->SetIsVisible(false);
     ew->staticInteriorColor->SetIsVisible(false);
@@ -2195,6 +2220,8 @@ static void AdvanceFocus(EditAnnotationsWindow* ew, bool forward) {
     addIfVisible(ew->dropDownLineStart->hwnd);
     addIfVisible(ew->dropDownLineEnd->hwnd);
     addIfVisible(ew->dropDownIcon->hwnd);
+    addIfVisible(ew->trackbarMarkupHeight->hwnd);
+    addIfVisible(ew->staticMarkupHeight->hwnd);
     addIfVisible(ew->trackbarBorder->hwnd);
     addIfVisible(ew->dropDownColor->hwnd);
     addIfVisible(ew->dropDownInteriorColor->hwnd);
@@ -2734,9 +2761,17 @@ static void ButtonRestoreAnnotationDefaults(EditAnnotationsWindow* ew) {
     } else if (AnnotationSupportsColor(type)) {
         SetColor(annot, PdfAnnotationColorFromColorRef(FactoryAnnotationColor(type)));
     }
+    if (type == AnnotationType::Highlight) {
+        SetPdfHighlightHeight(annot, 100);
+        RememberHighlightHeight(100);
+    }
     if (IsMarkupLineAnnotation(type)) {
         SetMarkupLineWidthPt(annot, 0);
         RememberMarkupLineWidth(type, 0);
+        if (type == AnnotationType::Squiggly) {
+            SetPdfWaveHeight(annot, kSquigglyStepPt);
+            RememberWaveHeight(kSquigglyStepPt);
+        }
     }
     if (AnnotationSupportsBorder(type)) {
         float width = 1.f;
@@ -2882,6 +2917,25 @@ static void DoBorder(EditAnnotationsWindow* ew, Annotation* annot, bool normaliz
     ew->trackbarBorder->SetIsVisible(true);
 }
 
+static void ShowMarkupHeight(EditAnnotationsWindow* ew, Annotation* annot) {
+    AnnotationType type = annot->type;
+    if (type != AnnotationType::Highlight && type != AnnotationType::Squiggly) return;
+    ew->heightIsHighlight = type == AnnotationType::Highlight;
+    if (ew->heightIsHighlight) {
+        int percent = PdfHighlightHeight(annot);
+        ew->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Highlight height: %d%%"), percent));
+        ew->trackbarMarkupHeight->SetRange(10, 30);
+        ew->trackbarMarkupHeight->SetValue(percent / 5);
+    } else {
+        float height = PdfWaveHeight(annot);
+        ew->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Wave height: %.2f pt"), height));
+        ew->trackbarMarkupHeight->SetRange(4, 24);
+        ew->trackbarMarkupHeight->SetValue((int)(height * 4 + 0.5f));
+    }
+    ew->staticMarkupHeight->SetIsVisible(true);
+    ew->trackbarMarkupHeight->SetIsVisible(true);
+}
+
 static void DoMarkupLineWidth(EditAnnotationsWindow* ew, Annotation* annot) {
     if (!annot || !IsMarkupLineAnnotation(annot->type)) {
         return;
@@ -2898,6 +2952,87 @@ static void DoMarkupLineWidth(EditAnnotationsWindow* ew, Annotation* annot) {
 }
 
 static void SyncInPlaceFreeTextBorder(Annotation* annot, float borderWidth);
+
+// Old tiles contain the previous markup. Restore the clean strip before compositing
+// the preview, and keep it until the final render replaces those tiles.
+static bool PreviewMarkupHeight(WindowTab* tab, Annotation* annot, bool tracking) {
+    DisplayModel* dm = tab->AsFixed();
+    int pageNo = annot->pageNo;
+    if (!dm || !dm->PageVisible(pageNo)) return false;
+    MarkPdfAnnotationStandIn(tab, annot);
+    for (auto& entry : tab->pdfMarkupOverlays) {
+        if (entry.annot != annot) continue;
+        entry.trackingMarkupHeight = false;
+        bool highlight = annot->type == AnnotationType::Highlight;
+        if (!highlight && !entry.appearanceBitmap) return false;
+        if (highlight) {
+            entry.appearanceZoom = dm->GetZoomSafe(pageNo);
+            entry.appearanceRotation = dm->GetRotation();
+        }
+        if (!entry.markupBackdrop) {
+            Rect page = dm->GetPageInfo(pageNo)->pageOnScreen;
+            Rect strip = dm->CvtToScreen(pageNo, GetBounds(annot));
+            if (highlight) {
+                for (RectF quad : GetQuadPointsAsRect(annot)) {
+                    strip = strip.Union(dm->CvtToScreen(pageNo, HighlightVisualRect(quad, 150)));
+                }
+            }
+            int margin = (int)ceilf(3.f * dm->GetZoomSafe(pageNo)) + 2;
+            strip.Inflate(margin, margin);
+            strip = strip.Intersect(page).Intersect(ClientRect(tab->win->hwndCanvas));
+            if (strip.IsEmpty()) return false;
+            entry.markupBackdrop = CaptureAnnotationBackdrop(dm, pageNo, strip);
+            if (!entry.markupBackdrop) return false;
+            strip.x -= page.x;
+            strip.y -= page.y;
+            entry.markupBackdropRect = strip;
+        }
+        entry.trackingMarkupHeight = tracking;
+        return true;
+    }
+    return false;
+}
+
+static void MarkupHeightChanging(EditAnnotationsWindow* ew, Trackbar::PositionChangingEvent* event) {
+    if (ew->updatingControls || event->scrollCode == TB_ENDTRACK) return;
+    bool tracking = event->scrollCode == TB_THUMBTRACK;
+    bool highlight = ew->heightIsHighlight;
+    int percent = event->pos * 5;
+    float pt = event->pos * 0.25f;
+    auto apply = [&](auto* annot) {
+        if (!annot) return;
+        if (highlight)
+            SetPdfHighlightHeight(annot, percent);
+        else
+            SetPdfWaveHeight(annot, pt);
+    };
+    if (ew->listBox->SelectionCount() > 1) {
+        for (auto annot : SelectedPdfAnnotations(ew)) apply(annot);
+    } else {
+        auto annot = ew->tab->selectedAnnotation;
+        if (!annot || (annot->type) != (highlight ? AnnotationType::Highlight : AnnotationType::Squiggly)) return;
+        apply(annot);
+    }
+    if (highlight) {
+        if (!tracking) RememberHighlightHeight(percent);
+        ew->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Highlight height: %d%%"), percent));
+    } else {
+        if (!tracking) RememberWaveHeight(pt);
+        ew->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Wave height: %.2f pt"), pt));
+    }
+    if (ew->listBox->SelectionCount() > 1) {
+        RefreshPdfBatchAppearance(ew);
+    } else {
+        auto annot = ew->tab->selectedAnnotation;
+        bool ready = PreviewMarkupHeight(ew->tab, annot, tracking);
+        if (!tracking || !ready) {
+            EnableSaveIfAnnotationsChanged(ew);
+            // Invalidate the whole page on release, including tiles touched by a taller previous markup.
+            MainWindowRerenderAnnotationChange(ew->tab->win, annot->pageNo, nullptr);
+        }
+        RefreshAnnotationOverlay(ew->tab->win);
+    }
+}
 
 static void BorderWidthChanging(EditAnnotationsWindow* ew, Trackbar::PositionChangingEvent* ev) {
     if (ew->updatingControls) {
@@ -3228,6 +3363,7 @@ static void UpdateUIForSelectedAnnotation(EditAnnotationsWindow* ew, Annotation*
 
         DoBorder(ew, annot);
         DoMarkupLineWidth(ew, annot);
+        ShowMarkupHeight(ew, annot);
         DoColor(ew, annot);
         DoInteriorColor(ew, annot);
 
@@ -3552,6 +3688,7 @@ void EditAnnotationsWindow::ListBoxSelectionChanged() {
             if (!staticBorder->IsVisible() && IsMarkupLineAnnotation(annot->type)) {
                 DoMarkupLineWidth(this, annot);
             }
+            if (!staticMarkupHeight->IsVisible()) ShowMarkupHeight(this, annot);
             if (!staticColor->IsVisible() && PdfBatchSupportsColor(annot)) DoColor(this, annot);
             if (!staticOpacity->IsVisible() && AnnotationSupportsOpacity(annot->type)) DoOpacity(this, annot);
         }
@@ -4085,6 +4222,21 @@ static void CreateMainLayout(EditAnnotationsWindow* ew) {
         ew->trackbarBorder = w;
         box->AddChild(w);
     }
+    {
+        ew->staticMarkupHeight = CreateStatic(parent, fnt, "");
+        box->AddChild(ew->staticMarkupHeight);
+        Trackbar::CreateArgs args;
+        args.parent = parent;
+        args.rangeMin = 4;
+        args.rangeMax = 24;
+        args.font = fnt;
+        args.isRtl = IsUIRtl();
+        auto wave = new Trackbar();
+        wave->Create(args);
+        wave->onPositionChanging = MkFunc1(MarkupHeightChanging, ew);
+        ew->trackbarMarkupHeight = wave;
+        box->AddChild(wave);
+    }
 
     {
         auto property = AddAnnotationColorProperty(box, parent, fnt, IsUIRtl(), _TRA("Color"), gColors,
@@ -4358,6 +4510,61 @@ bool TestPdfAnnotationAppearance(MainWindow* win, const char* outputDir) {
             quads.Append(RectF(20, 20, 80, 12));
             SetQuadPointsAsRect(markup, quads);
             valid = BorderWidthF(markup) == 1.f;
+            if (type == AnnotationType::Highlight) {
+                RememberHighlightHeight(75);
+                ApplyRememberedPdfDrawStyle(markup);
+                valid = valid && PdfHighlightHeight(markup) == 75;
+                for (int percent : {50, 150, 100}) {
+                    SetPdfHighlightHeight(markup, percent);
+                    auto original = GetQuadPointsAsRect(markup);
+                    RectF visual = HighlightVisualRect(quads.at(0), percent);
+                    HBITMAP image = RenderAnnotationPreviewBitmap(markup, 2.f, 0);
+                    BITMAP bm{};
+                    int rows = 0;
+                    if (image && GetObject(image, sizeof(bm), &bm) && bm.bmBits) {
+                        for (int y = 0; y < bm.bmHeight; y++) {
+                            u8* row = (u8*)bm.bmBits + y * bm.bmWidthBytes;
+                            if (row[4 * (bm.bmWidth / 2) + 3]) rows++;
+                        }
+                    }
+                    DeleteObject(image);
+                    bool ok = original.Size() == 1 && original.at(0) == quads.at(0) &&
+                              PdfHighlightHeight(markup) == percent && rows == (int)(visual.dy * 2) &&
+                              visual.y + visual.dy / 2 == 26 && PreviewMarkupHeight(tab, markup, percent != 100);
+                    fprintf(report, "Highlight %d%%: %d pixel rows, unchanged quad, preview: %s\n", percent, rows,
+                            ok ? "PASS" : "FAIL");
+                    valid = valid && ok;
+                }
+                RememberHighlightHeight(100);
+                RemovePdfMarkupOverlayAnnot(tab, markup);
+            }
+            if (type == AnnotationType::Squiggly) {
+                RememberWaveHeight(4.25f);
+                RememberMarkupLineWidth(type, 0.75f);
+                ApplyRememberedPdfDrawStyle(markup);
+                valid = valid && PdfWaveHeight(markup) == 4.25f && MarkupLineWidthPt(markup) == 0.75f;
+                SetPdfWaveHeight(markup, 1.5f);
+                valid = valid && PdfWaveHeight(markup) == 1.5f && MarkupLineWidthPt(markup) == 0.75f;
+                fprintf(report, "Independent wave height and thickness: %s\n", valid ? "PASS" : "FAIL");
+                bool previewOk = PreviewMarkupHeight(tab, markup, true);
+                HBITMAP backdrop = nullptr;
+                for (auto& entry : tab->pdfMarkupOverlays) {
+                    if (entry.annot == markup) backdrop = entry.markupBackdrop;
+                }
+                for (float height : {5.f, 2.f, 6.f, 3.f}) {
+                    SetPdfWaveHeight(markup, height);
+                    bool dragging = height != 3.f;
+                    previewOk = PreviewMarkupHeight(tab, markup, dragging) && previewOk;
+                    for (auto& entry : tab->pdfMarkupOverlays) {
+                        if (entry.annot != markup) continue;
+                        previewOk = previewOk && backdrop && entry.markupBackdrop == backdrop &&
+                                    entry.trackingMarkupHeight == dragging;
+                    }
+                }
+                fprintf(report, "Wave drag reuses backdrop through release: %s\n", previewOk ? "PASS" : "FAIL");
+                valid = valid && previewOk;
+                RemovePdfMarkupOverlayAnnot(tab, markup);
+            }
             if (type != AnnotationType::Highlight) {
                 // Force a vertical quad independently of the fixture's font or
                 // OCR layout, then exercise the real pending-overlay cache.
@@ -4797,7 +5004,7 @@ static void DiscardInPlaceBackdrop() {
 
 // Page pixels under a transparent free-text box, without annotation paint,
 // so the editor is not a white card and does not double the glyphs.
-static HBITMAP CaptureFreeTextBackdrop(DisplayModel* dm, int pageNo, Rect screen) {
+static HBITMAP CaptureAnnotationBackdrop(DisplayModel* dm, int pageNo, Rect screen) {
     if (!dm || screen.IsEmpty()) {
         return nullptr;
     }
@@ -4810,8 +5017,6 @@ static HBITMAP CaptureFreeTextBackdrop(DisplayModel* dm, int pageNo, Rect screen
     if (pageRect.dx < 0.5f || pageRect.dy < 0.5f) {
         return nullptr;
     }
-    bool savedHide = engine->hideAnnotations;
-    engine->hideAnnotations = true;
     float zoom = dm->GetZoomReal(pageNo);
     RenderPageArgs args(pageNo, zoom, dm->GetRotation(), &pageRect);
     DarkModeProfile profile{};
@@ -4819,8 +5024,8 @@ static HBITMAP CaptureFreeTextBackdrop(DisplayModel* dm, int pageNo, Rect screen
     if (profile.mode != PageColorMode::Normal) {
         args.darkProfile = &profile;
     }
+    args.omitAnnotations = true;
     RenderedBitmap* bmp = mupdf->RenderPage(args);
-    engine->hideAnnotations = savedHide;
     if (!bmp || !bmp->GetBitmap()) {
         delete bmp;
         return nullptr;
@@ -4874,7 +5079,7 @@ static void ApplyInPlaceColors(Annotation* annot) {
     RectF bounds;
     if (dm && InPlacePageBounds(&pageNo, &bounds)) {
         Rect screen = dm->CvtToScreen(pageNo, bounds);
-        gInPlace.bgBitmap = CaptureFreeTextBackdrop(dm, pageNo, screen);
+        gInPlace.bgBitmap = CaptureAnnotationBackdrop(dm, pageNo, screen);
     }
 }
 

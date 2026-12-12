@@ -4355,6 +4355,9 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
             overlayTab && (!overlayTab->pdfMarkupOverlays.empty() || !overlayTab->pdfDeletedAnnotCovers.empty());
         if (haveStandIn) {
             pageStale = gRenderCache->PageNeedsMarkupOverlay(dm, pageNo);
+            for (auto& entry : overlayTab->pdfMarkupOverlays) {
+                if (entry.pageNo == pageNo && entry.trackingMarkupHeight) pageStale = true;
+            }
             if (!pageStale) {
                 ClearPdfMarkupOverlayForPage(overlayTab, pageNo);
                 ClearPdfDeletedAnnotCoversForPage(overlayTab, pageNo);

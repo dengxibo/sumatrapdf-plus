@@ -516,6 +516,20 @@ static const char* FollowThemePageProbeLabel(int probe) {
 // both dark palettes, original document colors, opacity, and every AA level.
 static void TestTextMarkupOverlay() {
     int failures = 0;
+    const char* savedLang = trans::GetCurrentLangCode();
+    for (int i = 1; i < trans::GetLangsCount(); i++) {
+        const char* lang = trans::GetLangCodeByIdx(i);
+        trans::SetCurrentLangByCode(lang);
+        for (const char* label : {"Wave height: %.2f pt", "Thickness: %.2f pt", "Highlight height: %d%%"}) {
+            const char* translated = trans::GetTranslation(label);
+            if (str::Eq(translated, label) || !str::Find(translated, str::Find(label, "%d%%") ? "%d%%" : "%.2f")) {
+                printf("Missing slider label for %s: %s\n", lang, label);
+                failures++;
+            }
+        }
+    }
+    trans::SetCurrentLangByCode(savedLang);
+
     const char* themes[] = {"Dark-Black", "Dark-Dracula", "Light-White", "Light-Warm"};
     const COLORREF markers[] = {RGB(255, 255, 0), RGB(0, 255, 0), RGB(255, 128, 64)};
     for (const char* theme : themes) {
@@ -627,6 +641,25 @@ static void TestTextMarkupOverlay() {
                 failures++;
             if (type == AnnotationType::Squiggly && first <= 10 + height) failures++;
         }
+        // Adjacent valleys must be one wavelength apart, regardless of selection height.
+        for (int wave : {1, 3, 6})
+            for (int scale : {1, 2}) {
+                int step = wave * scale;
+                PatBlt(dc, 0, 0, 220, 100, WHITENESS);
+                PaintTextMarkupOverlay(dc, Rect(0, 0, 220, 100), AnnotationType::Squiggly, RGB(255, 0, 0), rects, 100,
+                                       true, 1.f, (float)scale, (float)wave);
+                int bottom = -1;
+                for (int y = 99; y >= 0; y--) {
+                    if (GetGValue(GetPixel(dc, 10 + 2 * step, y)) < 200) {
+                        bottom = y;
+                        break;
+                    }
+                }
+                if (bottom < 0 || GetGValue(GetPixel(dc, 10 + 4 * step, bottom)) >= 200 ||
+                    GetGValue(GetPixel(dc, 10 + 3 * step, bottom)) < 200 ||
+                    GetGValue(GetPixel(dc, 10 + 3 * step, bottom - step)) >= 200)
+                    failures++;
+            }
         SelectObject(dc, old);
         DeleteObject(bitmap);
         DeleteDC(dc);
@@ -674,7 +707,7 @@ static bool TestRegionExport(const Flags& flags) {
     return ok;
 }
 
-static bool TestRectangleToolbarIcons(HWND toolbar) {
+static bool TestRectangleToolbarIcons(HWND toolbar, FILE* report) {
     int outline = (int)SendMessageW(toolbar, TB_COMMANDTOINDEX, CmdCreateAnnotSquareOutline, 0);
     int area = (int)SendMessageW(toolbar, TB_COMMANDTOINDEX, CmdCreateAnnotSquare, 0);
     TBBUTTON outlineButton{}, areaButton{};
@@ -724,6 +757,8 @@ static bool TestRectangleToolbarIcons(HWND toolbar) {
     int disabledArea = contrast(disabled, areaButton.iBitmap);
     bool distinct = contrast(normal, areaButton.iBitmap, true) > contrast(normal, outlineButton.iBitmap, true) &&
                     contrast(disabled, areaButton.iBitmap, true) > contrast(disabled, outlineButton.iBitmap, true);
+    fprintf(report, "Rectangle contrast outline/area: normal %d/%d, disabled %d/%d, distinct=%d\n", normalOutline,
+            normalArea, disabledOutline, disabledArea, distinct);
     bool balanced =
         !ThemeUsesDarkChrome() || (normalArea * 10 <= normalOutline * 11 && disabledArea * 10 <= disabledOutline * 11);
     return distinct && balanced && disabledOutline > 0 && disabledArea > 0 && normalOutline > disabledOutline &&
@@ -830,7 +865,7 @@ static bool TestResponsiveToolbar(const Flags& flags) {
             gGlobalPrefs->toolbarSize = iconSize;
             ReCreateToolbar(win);
             ToolbarUpdateStateForWindow(win, true);
-            bool iconsOk = TestRectangleToolbarIcons(win->hwndToolbar);
+            bool iconsOk = TestRectangleToolbarIcons(win->hwndToolbar, report);
             fprintf(report, "theme=%s icon=%d rectangle order and enabled/disabled glyphs: %s\n", theme, iconSize,
                     iconsOk ? "PASS" : "FAIL");
             ok = ok && iconsOk;
@@ -850,7 +885,10 @@ static bool TestResponsiveToolbar(const Flags& flags) {
                 SendMessageW(edit, EM_SETSEL, 2, 6);
                 bool valid = edit != nullptr;
                 for (int width : widths) {
-                    SetWindowPos(win->hwndFrame, nullptr, 0, 0, width, 850, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    // Exercise the requested widths even on a smaller monitor. The
+                    // default WM_WINDOWPOSCHANGING clamps to the desktop tracking limits.
+                    SetWindowPos(win->hwndFrame, nullptr, 0, 0, width, 850,
+                                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
                     RelayoutWindow(win);
                     ToolbarFindLayout(win);
                     DWORD start = 0, end = 0;
@@ -1234,14 +1272,29 @@ static bool TestEbookRectangleTools(MainWindow* win, const char* dir) {
          areaStyle.border == 2 && areaStyle.opacityPercent == 25 && outlineStyle.color == RGB(0, 128, 0) &&
          outlineStyle.border == 3 && outlineStyle.opacityPercent == 80 && ok;
 
+    dm->textSelection->SelectGlyphRange(1, first, std::min(len, first + 8));
+    tab->selectionOnPage = SelectionOnPage::FromTextSelect(&dm->textSelection->result);
+    win->showSelection = true;
+    RememberHighlightHeight(75);
+    auto mark = EbookAnnotationsCreateFromSelection(tab, AnnotationType::Highlight, RGB(255, 255, 0));
+    DeleteOldSelectionInfo(win, true);
+    if (!mark || EbookHighlightHeight(mark) != 75) return false;
+    AutoFreeStr originalText = str::Dup(EbookAnnotationGetText(mark));
+    ok = SetEbookHighlightHeight(tab, mark, 50, true) && EbookHighlightHeight(mark) == 50 &&
+         SetEbookHighlightHeight(tab, mark, 145) && ok;
+    RememberHighlightHeight(100);
     ok = EbookAnnotationsRetrySave(tab) && ok;
     EbookAnnotationsFree(tab->ebookAnnotations);
     tab->ebookAnnotations = nullptr;
     Vec<EbookAnnotation*> items;
     EbookAnnotationsGetAll(tab, items);
     bool foundArea = false;
+    bool foundHeight = false;
     bool foundOutline = false;
     for (EbookAnnotation* annotation : items) {
+        if (EbookAnnotationGetType(annotation) == AnnotationType::Highlight &&
+            EbookHighlightHeight(annotation) == 145 && str::Eq(EbookAnnotationGetText(annotation), originalText.Get()))
+            foundHeight = true;
         if (EbookAnnotationGetType(annotation) != AnnotationType::Square) continue;
         COLORREF fill = 0;
         if (IsEbookRectangleOutline(annotation)) {
@@ -1256,9 +1309,10 @@ static bool TestEbookRectangleTools(MainWindow* win, const char* dir) {
                          EbookAnnotationGetInteriorColor(annotation, &fill) && fill == RGB(255, 255, 0);
         }
     }
-    ok = ok && foundArea && foundOutline;
+    ok = ok && foundArea && foundOutline && foundHeight;
     file::WriteFile(path::JoinTemp(dir, "results.txt"),
-                    ok ? "EPUB rectangle styles and sidecar: PASS\n" : "EPUB rectangle styles and sidecar: FAIL\n");
+                    ok ? "EPUB rectangles, highlight height and text after reload: PASS\n"
+                       : "EPUB rectangles, highlight height and text after reload: FAIL\n");
     return ok;
 }
 

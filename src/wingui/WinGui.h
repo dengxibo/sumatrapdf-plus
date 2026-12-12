@@ -507,6 +507,7 @@ struct Trackbar : Wnd {
     struct PositionChangingEvent {
         Trackbar* trackbar = nullptr;
         int pos = -1;
+        int scrollCode = -1;
         NMTRBTHUMBPOSCHANGING* info = nullptr;
     };
 

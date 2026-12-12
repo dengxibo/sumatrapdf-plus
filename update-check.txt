@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.150
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.150/SumatraPDF-Plus.exe
-Notes: In a dark theme with Match theme, pages use the theme paper and text again. A light page background in advanced settings (for example #98a2a7) only replaces white paper and black text while reading in a light theme. Full-page forms and scanned official documents no longer stay publisher white because of that background or the layout fast path.
-NotesZh: 暗黑主题且文档颜色为跟随主题时，页面重新使用主题的纸色和文字色。高级设置里的浅色页面底色（例如 #98a2a7）只在浅色阅读时替换白纸和黑字；整页表格、公文扫描不再因为这层底色或版式快路径留成原稿白底。
+Latest: 3.7.151
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.151/SumatraPDF-Plus.exe
+Notes: Adjust squiggly underline and highlight heights in PDF and EPUB. Improve colored PDF text contrast in dark themes, free up tab bar space and refine toolbar icons.
+NotesZh: PDF 和 EPUB 可调波浪线波高和文本高亮高度。改善暗色主题下彩色 PDF 文字的对比度，移除标签栏应用图标，优化菜单和工具栏图标。

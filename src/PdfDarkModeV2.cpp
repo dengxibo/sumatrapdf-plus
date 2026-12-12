@@ -30,6 +30,14 @@ typedef struct {
     // Text and shapes on them keep their original colors.
     fz_rect keptPhotos[16];
     int nKeptPhotos;
+    // Recent solid fills, in paint order. A negative first channel marks an
+    // uncertain backdrop (transparency, image or non-rectangular artwork).
+    struct Backdrop {
+        fz_rect rect;
+        float rgb[3];
+    } backdrops[32];
+    int nextBackdrop;
+    int backdropCount;
     // Full-page backgrounds darkened on this page. Their paper color is estimated only
     // when a slice lands on one (state: 0 = not yet, 1 = cream / pastel, -1 = none).
     fz_image* paperImages[4];
@@ -247,8 +255,33 @@ static bool v2_is_atlas_pastel_plate(float r, float g, float b) {
 // Map paint for paths/text; neutralize soft drop shadows that would become white fringes.
 // marker: fills and strokes. Light highlight colors are parked darker. Text stays
 // on the ordinary invert so black glyphs become light.
+static void v2_record_backdrop(pdf_dark_mode_v2_device* d, fz_rect rect, const float* rgb) {
+    rect = fz_intersect_rect(rect, d->clipStack[d->clipTop]);
+    if (fz_is_empty_rect(rect)) return;
+    auto& entry = d->backdrops[d->nextBackdrop];
+    entry.rect = rect;
+    for (int k = 0; k < 3; k++) entry.rgb[k] = rgb ? rgb[k] : -1.f;
+    int capacity = dimof(d->backdrops);
+    d->nextBackdrop = (d->nextBackdrop + 1) % capacity;
+    if (d->backdropCount < capacity) d->backdropCount++;
+}
+
+static void v2_protect_text(pdf_dark_mode_v2_device* d, fz_rect bounds, float* mapped) {
+    if (fz_is_empty_rect(bounds)) return;
+    int capacity = dimof(d->backdrops);
+    for (int i = 1; i <= d->backdropCount; i++) {
+        const auto& entry = d->backdrops[(d->nextBackdrop + capacity - i) % capacity];
+        if (fz_is_empty_rect(fz_intersect_rect(entry.rect, bounds))) continue;
+        if (entry.rgb[0] >= 0 && fz_contains_rect(entry.rect, bounds)) V2EnsureTextContrast(mapped, entry.rgb);
+        return;
+    }
+    float bg[] = {d->palette->bgR, d->palette->bgG, d->palette->bgB};
+    V2EnsureTextContrast(mapped, bg);
+}
+
 static void v2_map_paint(fz_context* ctx, pdf_dark_mode_v2_device* d, fz_colorspace* cs, const float* color,
-                         float alpha, fz_color_params colorParams, float* mapped, bool marker) {
+                         float alpha, fz_color_params colorParams, float* mapped, bool marker,
+                         const fz_rect* textBounds = nullptr) {
     bool perf = PdfDarkModePagePerfOn();
     LARGE_INTEGER mapStart = {};
     if (perf) {
@@ -279,6 +312,10 @@ static void v2_map_paint(fz_context* ctx, pdf_dark_mode_v2_device* d, fz_colorsp
         return;
     }
     MapRgbDarkModeV2(rgb[0], rgb[1], rgb[2], *d->palette, mapped);
+    if (textBounds && alpha >= 0.999f) {
+        float chroma = fz_max(rgb[0], fz_max(rgb[1], rgb[2])) - fz_min(rgb[0], fz_min(rgb[1], rgb[2]));
+        if (chroma >= 0.08f) v2_protect_text(d, *textBounds, mapped);
+    }
 }
 
 static float v2_image_coverage(fz_matrix ctm, const RectF& pageBounds) {
@@ -904,6 +941,8 @@ static void v2_fill_path(fz_context* ctx, fz_device* dev, const fz_path* path, i
     v2_map_paint(ctx, d, colorspace, color, alpha, color_params, mapped, true);
     fz_fill_path(ctx, d->inner, path, even_odd, ctm, fz_device_rgb(ctx), mapped, alpha, color_params);
     fz_rect bound = fz_bound_path(ctx, path, nullptr, ctm);
+    bool solidRect = alpha >= 0.999f && fz_path_is_rect(ctx, path, ctm);
+    v2_record_backdrop(d, bound, solidRect ? mapped : nullptr);
     float pathCov = v2_path_coverage(ctx, path, ctm, d->pageBounds);
     // Full-page cream/white wash (Visual Summary): the fill remaps to theme, but
     // title pills and card frames still carry that paper and must knock it out.
@@ -941,7 +980,8 @@ static void v2_fill_text(fz_context* ctx, fz_device* dev, const fz_text* text, f
         gV2Perf.textCalls++;
         opStart = TimeGet();
     }
-    if (v2_over_kept_photo(d, fz_bound_text(ctx, text, nullptr, ctm))) {
+    fz_rect bounds = fz_bound_text(ctx, text, nullptr, ctm);
+    if (v2_over_kept_photo(d, bounds)) {
         fz_fill_text(ctx, d->inner, text, ctm, colorspace, color, alpha, color_params);
         if (perf) {
             gV2Perf.textMs += TimeSinceInMs(opStart);
@@ -949,7 +989,7 @@ static void v2_fill_text(fz_context* ctx, fz_device* dev, const fz_text* text, f
         return;
     }
     float mapped[FZ_MAX_COLORS] = {};
-    v2_map_paint(ctx, d, colorspace, color, alpha, color_params, mapped, false);
+    v2_map_paint(ctx, d, colorspace, color, alpha, color_params, mapped, false, &bounds);
     fz_fill_text(ctx, d->inner, text, ctm, fz_device_rgb(ctx), mapped, alpha, color_params);
     if (perf) {
         gV2Perf.textMs += TimeSinceInMs(opStart);
@@ -960,12 +1000,13 @@ static void v2_stroke_text(fz_context* ctx, fz_device* dev, const fz_text* text,
                            fz_matrix ctm, fz_colorspace* colorspace, const float* color, float alpha,
                            fz_color_params color_params) {
     pdf_dark_mode_v2_device* d = (pdf_dark_mode_v2_device*)dev;
-    if (v2_over_kept_photo(d, fz_bound_text(ctx, text, stroke, ctm))) {
+    fz_rect bounds = fz_bound_text(ctx, text, stroke, ctm);
+    if (v2_over_kept_photo(d, bounds)) {
         fz_stroke_text(ctx, d->inner, text, stroke, ctm, colorspace, color, alpha, color_params);
         return;
     }
     float mapped[FZ_MAX_COLORS] = {};
-    v2_map_paint(ctx, d, colorspace, color, alpha, color_params, mapped, false);
+    v2_map_paint(ctx, d, colorspace, color, alpha, color_params, mapped, false, &bounds);
     fz_stroke_text(ctx, d->inner, text, stroke, ctm, fz_device_rgb(ctx), mapped, alpha, color_params);
 }
 
@@ -1039,6 +1080,7 @@ static void v2_fill_shade(fz_context* ctx, fz_device* dev, fz_shade* shd, fz_mat
         return;
     }
     fz_rect bounds = fz_bound_shade(ctx, shd, ctm);
+    v2_record_backdrop(d, bounds, nullptr);
     fz_rect page = fz_make_rect(d->pageBounds.x, d->pageBounds.y, d->pageBounds.x + d->pageBounds.dx,
                                 d->pageBounds.y + d->pageBounds.dy);
     bounds = fz_intersect_rect(bounds, page);
@@ -1271,6 +1313,7 @@ static bool v2_fill_image_with_strategy(fz_context* ctx, pdf_dark_mode_v2_device
 static void v2_fill_image(fz_context* ctx, fz_device* dev, fz_image* image, fz_matrix ctm, float alpha,
                           fz_color_params color_params) {
     pdf_dark_mode_v2_device* d = (pdf_dark_mode_v2_device*)dev;
+    if (image && alpha > 0.f) v2_record_backdrop(d, fz_transform_rect(fz_unit_rect, ctm), nullptr);
     if (!image) {
         fz_fill_image(ctx, d->inner, image, ctm, alpha, color_params);
         return;

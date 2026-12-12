@@ -45378,6 +45378,222 @@ tw:文件頁碼：%s
 :Physical page: %d
 cn:物理页码：%d
 tw:物理頁碼：%d
+:Highlight height: %d%%
+af:Merkhoogte: %d%%
+am:Ընդգծման բարձրություն: %d%%
+ar:ارتفاع التظليل: %d%%
+az:Vurğulama hündürlüyü: %d%%
+bg:Височина на маркирането: %d%%
+bn:হাইলাইটের উচ্চতা: %d%%
+br:Altura do realce: %d%%
+bs:Visina isticanja: %d%%
+by:Вышыня вылучэння: %d%%
+ca:Alçada del ressaltat: %d%%
+ca-xv:Altura del ressaltat: %d%%
+cn:高亮高度: %d%%
+co:Altezza di l’evidenziazione: %d%%
+cy:Uchder yr amlygiad: %d%%
+cz:Výška zvýraznění: %d%%
+de:Markierungshöhe: %d%%
+dk:Markeringshøjde: %d%%
+el:Ύψος επισήμανσης: %d%%
+es:Altura del resaltado: %d%%
+et:Esiletõstu kõrgus: %d%%
+eu:Nabarmentzearen altuera: %d%%
+fa:ارتفاع برجسته‌سازی: %d%%
+fi:Korostuksen korkeus: %d%%
+fo:Hædd á merking: %d%%
+fr:Hauteur du surlignage: %d%%
+fy-nl:Markearhichte: %d%%
+ga:Airde an aibhsithe: %d%%
+gl:Altura do resaltado: %d%%
+he:גובה ההדגשה: %d%%
+hi:हाइलाइट की ऊँचाई: %d%%
+hr:Visina isticanja: %d%%
+hu:Kiemelés magassága: %d%%
+id:Tinggi sorotan: %d%%
+it:Altezza evidenziazione: %d%%
+ja:ハイライトの高さ: %d%%
+jv:Dhuwuré sorotan: %d%%
+ka:მონიშვნის სიმაღლე: %d%%
+kr:강조 표시 높이: %d%%
+ku:بەرزیی دیاریکردن: %d%%
+kw:Uhelder: %d%%
+lt:Paryškinimo aukštis: %d%%
+lv:Izcēluma augstums: %d%%
+mk:Висина на означувањето: %d%%
+ml:ഹൈലൈറ്റിന്റെ ഉയരം: %d%%
+mm:အရောင်ခြယ်မှုအမြင့်: %d%%
+my:Tinggi sorotan: %d%%
+ne:हाइलाइटको उचाइ: %d%%
+nl:Markeringshoogte: %d%%
+nn:Markeringshøgd: %d%%
+no:Markeringshøyde: %d%%
+pa:ਹਾਈਲਾਈਟ ਦੀ ਉਚਾਈ: %d%%
+pl:Wysokość wyróżnienia: %d%%
+pt:Altura do realce: %d%%
+ro:Înălțimea evidențierii: %d%%
+ru:Высота выделения: %d%%
+sat:ᱦᱟᱭᱞᱟᱭᱤᱴ ᱩᱥᱩᱞ: %d%%
+si:උද්දීපනයේ උස: %d%%
+sk:Výška zvýraznenia: %d%%
+sl:Višina označitve: %d%%
+sn:Kukwirira kwechiratidzo: %d%%
+sp-rs:Visina isticanja: %d%%
+sq:Lartësia e theksimit: %d%%
+sr-rs:Висина истицања: %d%%
+sv:Markeringshöjd: %d%%
+ta:சிறப்பித்தலின் உயரம்: %d%%
+th:ความสูงของไฮไลต์: %d%%
+tl:Taas ng highlight: %d%%
+tr:Vurgu yüksekliği: %d%%
+tw:螢光標記高度: %d%%
+uk:Висота виділення: %d%%
+uz:Ajratish balandligi: %d%%
+vn:Chiều cao tô sáng: %d%%
+:Wave height: %.2f pt
+af:Golfhoogte: %.2f pt
+am:Ալիքի բարձրություն: %.2f pt
+ar:ارتفاع الموجة: %.2f pt
+az:Dalğa hündürlüyü: %.2f pt
+bg:Височина на вълната: %.2f pt
+bn:তরঙ্গের উচ্চতা: %.2f pt
+br:Altura da onda: %.2f pt
+bs:Visina vala: %.2f pt
+by:Вышыня хвалі: %.2f pt
+ca:Alçada de l’ona: %.2f pt
+ca-xv:Altura de l’ona: %.2f pt
+cn:波高: %.2f 磅
+co:Altezza di l’onda: %.2f pt
+cy:Uchder y don: %.2f pt
+cz:Výška vlny: %.2f pt
+de:Wellenhöhe: %.2f pt
+dk:Bølgehøjde: %.2f pt
+el:Ύψος κύματος: %.2f pt
+es:Altura de onda: %.2f pt
+et:Laine kõrgus: %.2f pt
+eu:Uhinaren altuera: %.2f pt
+fa:ارتفاع موج: %.2f pt
+fi:Aallonkorkeus: %.2f pt
+fo:Alduhædd: %.2f pt
+fr:Hauteur de l’onde: %.2f pt
+fy-nl:Weachhichte: %.2f pt
+ga:Airde na toinne: %.2f pt
+gl:Altura da onda: %.2f pt
+he:גובה הגל: %.2f pt
+hi:तरंग की ऊँचाई: %.2f pt
+hr:Visina vala: %.2f pt
+hu:Hullámmagasság: %.2f pt
+id:Tinggi gelombang: %.2f pt
+it:Altezza dell’onda: %.2f pt
+ja:波の高さ: %.2f pt
+jv:Dhuwuré gelombang: %.2f pt
+ka:ტალღის სიმაღლე: %.2f pt
+kr:물결 높이: %.2f pt
+ku:بەرزیی شەپۆل: %.2f pt
+kw:Uhelder an don: %.2f pt
+lt:Bangos aukštis: %.2f pt
+lv:Viļņa augstums: %.2f pt
+mk:Висина на бранот: %.2f pt
+ml:തരംഗത്തിന്റെ ഉയരം: %.2f pt
+mm:လှိုင်းအမြင့်: %.2f pt
+my:Tinggi gelombang: %.2f pt
+ne:तरङ्गको उचाइ: %.2f pt
+nl:Golfhoogte: %.2f pt
+nn:Bølgjehøgd: %.2f pt
+no:Bølgehøyde: %.2f pt
+pa:ਲਹਿਰ ਦੀ ਉਚਾਈ: %.2f pt
+pl:Wysokość fali: %.2f pt
+pt:Altura da onda: %.2f pt
+ro:Înălțimea undei: %.2f pt
+ru:Высота волны: %.2f пт
+sat:ᱞᱟᱦᱨᱤ ᱩᱥᱩᱞ: %.2f pt
+si:තරංග උස: %.2f pt
+sk:Výška vlny: %.2f pt
+sl:Višina vala: %.2f pt
+sn:Kukwirira kwemafungu: %.2f pt
+sp-rs:Visina talasa: %.2f pt
+sq:Lartësia e valës: %.2f pt
+sr-rs:Висина таласа: %.2f pt
+sv:Våghöjd: %.2f pt
+ta:அலை உயரம்: %.2f pt
+th:ความสูงของคลื่น: %.2f pt
+tl:Taas ng alon: %.2f pt
+tr:Dalga yüksekliği: %.2f pt
+tw:波高: %.2f 磅
+uk:Висота хвилі: %.2f пт
+uz:To‘lqin balandligi: %.2f pt
+vn:Chiều cao sóng: %.2f pt
 :Thickness: %.2f pt
+af:Dikte: %.2f pt
+am:Հաստություն: %.2f pt
+ar:السماكة: %.2f pt
+az:Qalınlıq: %.2f pt
+bg:Дебелина: %.2f pt
+bn:পুরুত্ব: %.2f pt
+br:Espessura: %.2f pt
+bs:Debljina: %.2f pt
+by:Таўшчыня: %.2f pt
+ca:Gruix: %.2f pt
+ca-xv:Gruix: %.2f pt
 cn:粗细: %.2f 磅
+co:Spessore: %.2f pt
+cy:Trwch: %.2f pt
+cz:Tloušťka: %.2f pt
+de:Strichstärke: %.2f pt
+dk:Tykkelse: %.2f pt
+el:Πάχος: %.2f pt
+es:Grosor: %.2f pt
+et:Paksus: %.2f pt
+eu:Lodiera: %.2f pt
+fa:ضخامت: %.2f pt
+fi:Paksuus: %.2f pt
+fo:Tjúkd: %.2f pt
+fr:Épaisseur: %.2f pt
+fy-nl:Dikte: %.2f pt
+ga:Tiús: %.2f pt
+gl:Grosor: %.2f pt
+he:עובי: %.2f pt
+hi:मोटाई: %.2f pt
+hr:Debljina: %.2f pt
+hu:Vastagság: %.2f pt
+id:Ketebalan: %.2f pt
+it:Spessore: %.2f pt
+ja:太さ: %.2f pt
+jv:Kandelé: %.2f pt
+ka:სისქე: %.2f pt
+kr:두께: %.2f pt
+ku:ئەستووری: %.2f pt
+kw:Tewder: %.2f pt
+lt:Storis: %.2f pt
+lv:Biezums: %.2f pt
+mk:Дебелина: %.2f pt
+ml:കനം: %.2f pt
+mm:အထူ: %.2f pt
+my:Ketebalan: %.2f pt
+ne:मोटाइ: %.2f pt
+nl:Dikte: %.2f pt
+nn:Tjukn: %.2f pt
+no:Tykkelse: %.2f pt
+pa:ਮੋਟਾਈ: %.2f pt
+pl:Grubość: %.2f pt
+pt:Espessura: %.2f pt
+ro:Grosime: %.2f pt
+ru:Толщина: %.2f пт
+sat:ᱢᱚᱴᱟ: %.2f pt
+si:ඝනකම: %.2f pt
+sk:Hrúbka: %.2f pt
+sl:Debelina: %.2f pt
+sn:Ukobvu: %.2f pt
+sp-rs:Debljina: %.2f pt
+sq:Trashësia: %.2f pt
+sr-rs:Дебљина: %.2f pt
+sv:Tjocklek: %.2f pt
+ta:தடிமன்: %.2f pt
+th:ความหนา: %.2f pt
+tl:Kapal: %.2f pt
+tr:Kalınlık: %.2f pt
 tw:粗細: %.2f 磅
+uk:Товщина: %.2f пт
+uz:Qalinlik: %.2f pt
+vn:Độ dày: %.2f pt

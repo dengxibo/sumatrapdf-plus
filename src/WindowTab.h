@@ -156,6 +156,9 @@ struct WindowTab {
         int pageNo = 0;
         Annotation* annot = nullptr;
         HBITMAP appearanceBitmap = nullptr;
+        HBITMAP markupBackdrop = nullptr;
+        Rect markupBackdropRect;
+        bool trackingMarkupHeight = false;
         Point appearanceOrigin;
         float appearanceZoom = 0.f;
         int appearanceRotation = 0;
