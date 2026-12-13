@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.152
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.152/SumatraPDF-Plus.exe
-Notes: Full-document OCR preserves the table of contents. Redesigned toolbar and dialog icons, refined spacing and improved warm theme support.
-NotesZh: 全文 OCR 不再自动导入本地目录。重新设计工具栏和提示框图标，优化布局与护眼主题配色。
+Latest: 3.7.153
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.153/SumatraPDF-Plus.exe
+Notes: Windows 10 x64 offline voices require the runtime ZIP from release 3.7.153. Fixed Xiaoxiao HD skipping English words in mixed Chinese and English text.
+NotesZh: Windows 10 x64 支持离线自然语音，首次使用请从 3.7.153 发布页下载运行库补丁。修复晓晓 HD 中英混读漏词。

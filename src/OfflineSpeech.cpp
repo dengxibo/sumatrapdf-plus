@@ -262,20 +262,28 @@ static HRESULT StartOfflineSpeechSession(const OfflineVoice& voice, OfflineSpeec
     HRESULT* cached = OfflineInitError(voice);
     if (cached && FAILED(*cached)) return *cached;
 
-    WCHAR windows[MAX_PATH];
-    UINT length = GetSystemWindowsDirectoryW(windows, dimof(windows));
-    const char* version = nullptr;
     HRESULT error = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     ULONGLONG started = GetTickCount64();
+    // Keep the system extension and its SDK together. Windows 10 lacks this component.
+    WCHAR windows[MAX_PATH];
+    UINT length = GetSystemWindowsDirectoryW(windows, dimof(windows));
     const char* runtime = nullptr;
     if (length && length < dimof(windows)) {
         runtime = path::JoinTemp(ToUtf8Temp(windows), "SystemApps", "MicrosoftWindows.Client.Core_cw5n1h2txyewy");
+    }
+    if (!runtime || !file::Exists(path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll"))) {
+        runtime = path::JoinTemp(GetSelfExeDirTemp(), "tts", "runtime");
+        logf("Offline speech: system extension unavailable, checking %s\n", runtime);
+    }
+    const char* extension = path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll");
+    if (file::Exists(extension)) {
         session.engine = HdInProcessCreate(ToWStrTemp(runtime), ToWStrTemp(model), ToWStrTemp(voice.runtimeName),
                                            ToWStrTemp(voice.locale), &error);
     }
     if (!session.engine) {
-        if (cached) *cached = error;
-        version = runtime ? OfflineRuntimeVersion(path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll")) : nullptr;
+        // Allow a missing runtime to be installed without restarting the reader.
+        if (cached && error != HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)) *cached = error;
+        const char* version = OfflineRuntimeVersion(extension);
         if (!version) version = "unknown";
         logf("Offline speech: in-process initialization failed for %s, extension version %s, HRESULT 0x%08lx\n",
              voice.id, version, (DWORD)error);
