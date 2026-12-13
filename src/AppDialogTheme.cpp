@@ -1434,7 +1434,7 @@ Size AppDialogButtonSize(HWND button, int dpi) {
 }
 
 constexpr int kMessageIconCtrlId = 0x4A30;
-constexpr int kMessageIconGapDip = 12;
+constexpr int kMessageIconGapDip = 14;
 
 int AppDialogMessageIconPx(int dpi) {
     return std::max(16, MulDiv(32, dpi, 96));
@@ -1442,6 +1442,111 @@ int AppDialogMessageIconPx(int dpi) {
 
 int AppDialogMessageIconGap(int dpi) {
     return std::max(8, MulDiv(kMessageIconGapDip, dpi, 96));
+}
+
+// Draw in a 32-unit square. The transparent wash lets the dialog surface
+// show through without baking a particular background into the icon.
+static HICON CreateMessageGlyph(const WCHAR* kind, int px, bool dark) {
+    if (px <= 0) return nullptr;
+    using namespace Gdiplus;
+    Color ink;
+    GraphicsPath outline;
+    GraphicsPath mark;
+    bool dot = false;
+    if (kind == IDI_WARNING) {
+        ink = dark ? Color(255, 196, 92) : Color(164, 85, 6);
+        outline.AddLine(13.6f, 5.4f, 2.9f, 24.1f);
+        outline.AddBezier(2.9f, 24.1f, 1.8f, 26.0f, 3.1f, 28.2f, 5.3f, 28.2f);
+        outline.AddLine(5.3f, 28.2f, 26.7f, 28.2f);
+        outline.AddBezier(26.7f, 28.2f, 28.9f, 28.2f, 30.2f, 26.0f, 29.1f, 24.1f);
+        outline.AddLine(29.1f, 24.1f, 18.4f, 5.4f);
+        outline.AddBezier(18.4f, 5.4f, 17.3f, 3.5f, 14.7f, 3.5f, 13.6f, 5.4f);
+        mark.AddLine(16.0f, 12.2f, 16.0f, 18.7f);
+        dot = true;
+    } else if (kind == IDI_ERROR) {
+        ink = dark ? Color(255, 139, 133) : Color(183, 52, 54);
+        Gdiplus::PointF corners[] = {{10.6f, 3},  {21.4f, 3},  {29, 10.6f}, {29, 21.4f},
+                                     {21.4f, 29}, {10.6f, 29}, {3, 21.4f},  {3, 10.6f}};
+        outline.AddPolygon(corners, dimof(corners));
+        mark.AddLine(11.8f, 11.8f, 20.2f, 20.2f);
+        mark.StartFigure();
+        mark.AddLine(20.2f, 11.8f, 11.8f, 20.2f);
+    } else if (kind == IDI_QUESTION) {
+        ink = dark ? Color(99, 213, 202) : Color(0, 106, 105);
+        outline.AddArc(3, 3, 12, 12, 180, 90);
+        outline.AddArc(17, 3, 12, 12, 270, 90);
+        outline.AddArc(17, 14, 12, 12, 0, 90);
+        outline.AddLine(13, 26, 7, 30);
+        outline.AddLine(7.0f, 30.0f, 7.0f, 25.7f);
+        outline.AddBezier(7.0f, 25.7f, 4.5f, 24.9f, 3.0f, 22.8f, 3.0f, 20.0f);
+        mark.AddBezier(12.5f, 11.6f, 13.4f, 7.6f, 19.6f, 7.9f, 19.6f, 11.9f);
+        mark.AddBezier(19.6f, 11.9f, 19.6f, 14.6f, 16.0f, 14.5f, 16.0f, 17.1f);
+        dot = true;
+    } else if (kind == IDI_INFORMATION) {
+        ink = dark ? Color(133, 187, 255) : Color(36, 94, 170);
+        outline.AddEllipse(3, 3, 26, 26);
+        mark.AddLine(16, 15, 16, 22);
+        dot = true;
+    } else {
+        return nullptr;
+    }
+    outline.CloseFigure();
+    Gdiplus::Bitmap bitmap(px, px, PixelFormat32bppARGB);
+    if (bitmap.GetLastStatus() != Ok) return nullptr;
+    {
+        Graphics g(&bitmap);
+        g.Clear(Color(0, 0, 0, 0));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
+        g.ScaleTransform(px / 32.f, px / 32.f);
+        SolidBrush wash(Color(dark ? 36 : 24, ink.GetR(), ink.GetG(), ink.GetB()));
+        Pen edge(ink, 1.8f);
+        edge.SetLineJoin(LineJoinRound);
+        Pen symbol(ink, 2.25f);
+        symbol.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        g.FillPath(&wash, &outline);
+        g.DrawPath(&edge, &outline);
+        g.DrawPath(&symbol, &mark);
+        if (dot) {
+            SolidBrush solid(ink);
+            float y = kind == IDI_INFORMATION ? 10.3f : (kind == IDI_WARNING ? 23.1f : 21.1f);
+            g.FillEllipse(&solid, 14.6f, y - 1.4f, 2.8f, 2.8f);
+        }
+    }
+    HICON icon = nullptr;
+    return bitmap.GetHICON(&icon) == Ok ? icon : nullptr;
+}
+
+static HICON MessageGlyph(const WCHAR* kind, int px, bool themeReady = true) {
+    HIGHCONTRASTW hc{sizeof(hc)};
+    if (!kind || (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)))
+        return nullptr;
+    return CreateMessageGlyph(kind, px, themeReady && ThemeUsesDarkChrome());
+}
+
+// Static controls borrow the HICON. Release only our own images, including
+// the previous size when the host lays out the dialog again after a DPI change.
+static LRESULT CALLBACK MessageGlyphProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    if (msg != WM_NCDESTROY) return DefSubclassProc(hwnd, msg, wp, lp);
+    RemoveWindowSubclass(hwnd, MessageGlyphProc, id);
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    DestroyIcon((HICON)data);
+    return result;
+}
+
+static void SetMessageGlyph(HWND control, const WCHAR* kind, int px) {
+    HICON image = MessageGlyph(kind, px);
+    constexpr UINT_PTR id = 0xA133;
+    DWORD_PTR old = 0;
+    GetWindowSubclass(control, MessageGlyphProc, id, &old);
+    if (image && SetWindowSubclass(control, MessageGlyphProc, id, (DWORD_PTR)image)) {
+        SendMessageW(control, STM_SETICON, (WPARAM)image, 0);
+        if (old) DestroyIcon((HICON)old);
+    } else {
+        if (image) DestroyIcon(image);
+        HICON stock = (HICON)LoadImageW(nullptr, kind, IMAGE_ICON, px, px, LR_SHARED);
+        if (stock) SendMessageW(control, STM_SETICON, (WPARAM)stock, 0);
+    }
 }
 
 void AppDialogPlaceMessageIcon(HWND hwnd, const WCHAR* stockIcon, int x, int y, int px) {
@@ -1456,13 +1561,7 @@ void AppDialogPlaceMessageIcon(HWND hwnd, const WCHAR* stockIcon, int x, int y, 
     if (!icon) {
         return;
     }
-    HICON image = (HICON)LoadImageW(nullptr, stockIcon, IMAGE_ICON, px, px, LR_SHARED | LR_DEFAULTCOLOR);
-    if (!image) {
-        image = (HICON)LoadImageW(nullptr, stockIcon, IMAGE_ICON, 0, 0, LR_SHARED | LR_DEFAULTSIZE);
-    }
-    if (image) {
-        SendMessageW(icon, STM_SETICON, (WPARAM)image, 0);
-    }
+    SetMessageGlyph(icon, stockIcon, px);
     SetWindowPos(icon, nullptr, x, y, px, px, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -1479,54 +1578,60 @@ static bool StyleIsVisible(HWND hwnd) {
     return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
 }
 
+// Anchor the icon to the first two lines, even when the message scrolls.
+static int MessageLineHeight(HWND text) {
+    HDC dc = GetDC(text);
+    HGDIOBJ old = SelectObject(dc, GetWindowFont(text));
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    SelectObject(dc, old);
+    ReleaseDC(text, dc);
+    return (int)tm.tmHeight;
+}
+
 void AppDialogInsertMessageIcon(HWND hwnd, const WCHAR* stockIcon) {
-    if (!hwnd || !stockIcon || GetDlgItem(hwnd, kMessageIconCtrlId)) {
-        return;
-    }
+    if (!hwnd || !stockIcon || GetDlgItem(hwnd, kMessageIconCtrlId)) return;
+    AppDialogUseStandardControls(hwnd);
     int dpi = DpiGet(hwnd);
     int px = AppDialogMessageIconPx(dpi);
-    int extra = px + AppDialogMessageIconGap(dpi);
-    int left = 0;
-    int top = 0;
-    int textBottom = 0;
-    bool found = false;
+    int pad = DpiScale(hwnd, 20);
+    HWND first = nullptr, last = nullptr;
+    int buttonY = ClientRect(hwnd).dy;
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
-        if (!StyleIsVisible(child) || !IsMessageTextStatic(child)) {
-            continue;
-        }
+        if (!StyleIsVisible(child)) continue;
         Rect rc = ChildPosWithinParent(child);
-        if (rc.dx <= 0 || rc.dy <= 0) {
-            continue;
-        }
-        if (!found || rc.x < left) {
-            left = rc.x;
-        }
-        if (!found || rc.y < top) {
-            top = rc.y;
-        }
-        textBottom = std::max(textBottom, rc.Bottom());
-        found = true;
+        if (IsPushButton(child)) buttonY = std::min(buttonY, rc.y);
+        if (!IsMessageTextStatic(child) || rc.dx <= 0 || rc.dy <= 0) continue;
+        if (!first || rc.y < ChildPosWithinParent(first).y) first = child;
+        if (!last || rc.y > ChildPosWithinParent(last).y) last = child;
     }
-    if (!found) {
-        return;
-    }
+    if (!first) return;
 
+    Rect top = ChildPosWithinParent(first), bottom = ChildPosWithinParent(last);
+    RECT needed{0, 0, bottom.dx, 0};
+    HDC dc = GetDC(last);
+    HGDIOBJ old = SelectObject(dc, GetWindowFont(last));
+    DrawTextW(dc, HwndGetTextWTemp(last), -1, &needed, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+    ReleaseDC(last, dc);
+    int lines = first == last ? 2 : 1;
+    int anchor = bottom.y - top.y + std::min((int)needed.bottom, lines * MessageLineHeight(last));
+    int iconY = pad + std::max(0, (anchor - px) / 2);
+    int dy = pad - top.y + std::max(0, (px - anchor) / 2);
+    int dx = pad + px + AppDialogMessageIconGap(dpi) - top.x;
+    int rowShift = std::max(iconY + px, bottom.y + dy + (int)needed.bottom) + pad - buttonY;
     Rect window = WindowRect(hwnd);
-    int overflow = std::max(0, top + px - textBottom);
-    SetWindowPos(hwnd, nullptr, 0, 0, window.dx + extra, window.dy + overflow,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(hwnd, nullptr, 0, 0, window.dx + dx, window.dy + rowShift, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
-        if (!StyleIsVisible(child)) {
-            continue;
-        }
+        if (!StyleIsVisible(child)) continue;
         Rect rc = ChildPosWithinParent(child);
         if (IsMessageTextStatic(child)) {
-            MoveWindow(child, rc.x + extra, rc.y, rc.dx, rc.dy, FALSE);
+            MoveWindow(child, rc.x + dx, rc.y + dy, rc.dx, child == last ? (int)needed.bottom : rc.dy, FALSE);
         } else if (IsPushButton(child)) {
-            MoveWindow(child, rc.x + extra, rc.y + overflow, rc.dx, rc.dy, FALSE);
+            MoveWindow(child, rc.x + dx, rc.y + rowShift, rc.dx, rc.dy, FALSE);
         }
     }
-    AppDialogPlaceMessageIcon(hwnd, stockIcon, left, top, px);
+    AppDialogPlaceMessageIcon(hwnd, stockIcon, pad, iconY, px);
 }
 
 // ids run left to right. A commit row ends with Cancel, so the affirmative button is not the rightmost.
@@ -1903,43 +2008,33 @@ static int LayoutMessageBoxContent(HWND hwnd) {
     MONITORINFO monitor{sizeof(monitor)};
     if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
         maxWidth = std::min(maxWidth, (int)(monitor.rcWork.right - monitor.rcWork.left) * 3 / 4);
-    clientWidth = std::min(clientWidth, maxWidth);
-    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
-        WCHAR cls[32]{};
-        GetClassNameW(child, cls, dimof(cls));
-        if (!str::EqI(cls, L"Static") || (GetWindowLongPtrW(child, GWL_STYLE) & SS_TYPEMASK) == SS_ICON) continue;
-        TempWStr text = ToWStrTemp(HwndGetTextTemp(child));
-        if (!text || !*text) continue;
-        HDC dc = GetDC(child);
-        HGDIOBJ oldFont = SelectObject(dc, GetWindowFont(child));
-        RECT natural{};
-        DrawTextW(dc, text, -1, &natural, DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS);
-        SelectObject(dc, oldFont);
-        ReleaseDC(child, dc);
-        clientWidth =
-            std::max(clientWidth, std::min(maxWidth, ChildPosWithinParent(child).x + (int)natural.right + padding));
+    HWND icon = nullptr, label = nullptr;
+    for (HWND child = FindWindowExW(hwnd, nullptr, L"Static", nullptr); child;
+         child = FindWindowExW(hwnd, child, L"Static", nullptr)) {
+        if (!IsMessageTextStatic(child))
+            icon = child;
+        else if (GetWindowTextLengthW(child))
+            label = child;
     }
-    int contentBottom = padding;
-    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
-        WCHAR cls[32]{};
-        GetClassNameW(child, cls, dimof(cls));
-        if (!str::EqI(cls, L"Static")) continue;
-        Rect rc = ChildPosWithinParent(child);
-        if ((GetWindowLongPtrW(child, GWL_STYLE) & SS_TYPEMASK) != SS_ICON) {
-            TempWStr text = ToWStrTemp(HwndGetTextTemp(child));
-            if (!text || !*text) continue;
-            RECT needed{0, 0, std::max(1, clientWidth - rc.x - padding), 0};
-            HDC dc = GetDC(child);
-            HGDIOBJ oldFont = SelectObject(dc, GetWindowFont(child));
-            DrawTextW(dc, text, -1, &needed, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS);
-            SelectObject(dc, oldFont);
-            ReleaseDC(child, dc);
-            rc.dx = clientWidth - rc.x - padding;
-            rc.dy = needed.bottom;
-            SetWindowPos(child, nullptr, rc.x, rc.y, rc.dx, rc.dy, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        contentBottom = std::max(contentBottom, rc.Bottom());
-    }
+    if (!label) return oldClient.dx;
+    int px = icon ? ChildPosWithinParent(icon).dx : 0;
+    int left = padding + (icon ? px + AppDialogMessageIconGap(DpiGet(hwnd)) : 0);
+    const WCHAR* text = HwndGetTextWTemp(label);
+    HDC dc = GetDC(label);
+    HGDIOBJ oldFont = SelectObject(dc, GetWindowFont(label));
+    RECT natural{};
+    DrawTextW(dc, text, -1, &natural, DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS);
+    clientWidth = std::min(maxWidth, std::max(clientWidth, left + (int)natural.right + padding));
+    RECT needed{0, 0, std::max(1, clientWidth - left - padding), 0};
+    DrawTextW(dc, text, -1, &needed, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EXPANDTABS);
+    SelectObject(dc, oldFont);
+    ReleaseDC(label, dc);
+    int anchor = std::min((int)needed.bottom, 2 * MessageLineHeight(label));
+    int textY = padding + std::max(0, (px - anchor) / 2);
+    int iconY = padding + std::max(0, (anchor - px) / 2);
+    MoveWindow(label, left, textY, clientWidth - left - padding, needed.bottom, FALSE);
+    if (icon) MoveWindow(icon, padding, iconY, px, px, FALSE);
+    int contentBottom = std::max(iconY + px, textY + (int)needed.bottom);
     int buttonY = contentBottom + padding;
     int buttonHeight = 0;
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
@@ -1964,6 +2059,9 @@ static LRESULT CALLBACK MessageBoxLayoutProc(HWND hwnd, UINT msg, WPARAM wp, LPA
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, MessageBoxLayoutProc, id);
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
+// The CBT hook runs synchronously on the thread displaying MessageBoxW.
+static thread_local const WCHAR* gMessageBoxKind = nullptr;
+
 static LRESULT CALLBACK AppMessageBoxCbtProc(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_ACTIVATE) {
         HWND hwnd = (HWND)wp;
@@ -1971,6 +2069,14 @@ static LRESULT CALLBACK AppMessageBoxCbtProc(int code, WPARAM wp, LPARAM lp) {
         GetClassNameW(hwnd, cls, dimof(cls));
         if (wcscmp(cls, L"#32770") == 0 && !GetPropW(hwnd, L"SumatraStandardDialogControls")) {
             AppThemeNativeMessageWindow(hwnd);
+            if (gMessageBoxKind) {
+                for (HWND child = FindWindowExW(hwnd, nullptr, L"Static", nullptr); child;
+                     child = FindWindowExW(hwnd, child, L"Static", nullptr)) {
+                    if ((GetWindowLongPtrW(child, GWL_STYLE) & SS_TYPEMASK) != SS_ICON) continue;
+                    SetMessageGlyph(child, gMessageBoxKind, AppDialogMessageIconPx(DpiGet(hwnd)));
+                    break;
+                }
+            }
             TranslateMessageBoxButtons(hwnd);
             // MessageBox finishes arranging its buttons after CBT activation.
             // Apply our layout once its native initialization has completed.
@@ -1990,6 +2096,27 @@ static int AppMessageBoxFallbackW(HWND owner, const WCHAR* text, const WCHAR* ca
             }
         }
     } hook;
+    auto previous = gMessageBoxKind;
+    defer {
+        gMessageBoxKind = previous;
+    };
+    switch (flags & MB_ICONMASK) {
+        case MB_ICONWARNING:
+            gMessageBoxKind = IDI_WARNING;
+            break;
+        case MB_ICONERROR:
+            gMessageBoxKind = IDI_ERROR;
+            break;
+        case MB_ICONINFORMATION:
+            gMessageBoxKind = IDI_INFORMATION;
+            break;
+        case MB_ICONQUESTION:
+            gMessageBoxKind = IDI_QUESTION;
+            break;
+        default:
+            gMessageBoxKind = nullptr;
+            break;
+    }
     return MessageBoxW(owner, text, caption, flags);
 }
 
@@ -2173,13 +2300,162 @@ static HRESULT CALLBACK AppTaskDialogCallback(HWND hwnd, UINT notification, WPAR
 }
 
 HRESULT AppTaskDialogIndirect(const TASKDIALOGCONFIG* config, int* button, int* radio, BOOL* verification) {
-    if (!config || !InterlockedCompareExchange(&gNativeDialogThemeReady, 0, 0))
-        return TaskDialogIndirect(config, button, radio, verification);
+    if (!config) return E_INVALIDARG;
+    bool themeReady = InterlockedCompareExchange(&gNativeDialogThemeReady, 0, 0) != 0;
     TASKDIALOGCONFIG themed = *config;
+    const WCHAR* kind = nullptr;
+    if (!(config->dwFlags & TDF_USE_HICON_MAIN)) {
+        if (config->pszMainIcon == TD_WARNING_ICON) kind = IDI_WARNING;
+        if (config->pszMainIcon == TD_ERROR_ICON) kind = IDI_ERROR;
+        if (config->pszMainIcon == TD_INFORMATION_ICON) kind = IDI_INFORMATION;
+    } else if (config->pfCallback == AppMessageBoxTaskDialogExtra &&
+               (config->lpCallbackData & MB_ICONMASK) == MB_ICONQUESTION) {
+        kind = IDI_QUESTION;
+    }
+    HICON glyph = MessageGlyph(kind, AppDialogMessageIconPx(DpiGet(config->hwndParent)), themeReady);
+    defer {
+        if (glyph) DestroyIcon(glyph);
+    };
+    if (glyph) {
+        themed.dwFlags |= TDF_USE_HICON_MAIN;
+        themed.hMainIcon = glyph;
+    }
+    // Startup and installer prompts precede the application palette.
+    if (!themeReady) return TaskDialogIndirect(&themed, button, radio, verification);
     AppTaskDialogCallbackContext ctx{config->pfCallback, config->lpCallbackData};
     themed.pfCallback = AppTaskDialogCallback;
     themed.lpCallbackData = (LONG_PTR)&ctx;
     if (UseDarkModeLib() && ThemeUsesDarkChrome())
         return DarkMode::darkTaskDialogIndirect(&themed, button, radio, verification);
     return TaskDialogIndirect(&themed, button, radio, verification);
+}
+
+static bool LayoutWarmWarning(HWND hwnd, const TASKDIALOGCONFIG& cfg) {
+    SetWindowTextW(hwnd, cfg.pszWindowTitle);
+    int dpi = DpiGet(hwnd);
+    int pad = DpiScale(hwnd, 20), gap = DpiScale(hwnd, 10);
+    int icon = AppDialogMessageIconPx(dpi);
+    int left = pad + icon + AppDialogMessageIconGap(dpi);
+    int ids[4]{};
+    int count = (int)cfg.cButtons;
+    auto instance = GetModuleHandleW(nullptr);
+    DWORD child = WS_CHILD | WS_VISIBLE;
+    bool links = (cfg.dwFlags & TDF_ENABLE_HYPERLINKS) != 0;
+    HWND body = CreateWindowExW(0, links ? L"SysLink" : L"Static", cfg.pszContent,
+                                child | (links ? WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX : SS_NOPREFIX), 0, 0, 0, 0,
+                                hwnd, nullptr, instance, nullptr);
+    if (!body) return false;
+    if (cfg.dwCommonButtons) count++;
+    for (int i = 0; i < count; i++) {
+        bool close = i == (int)cfg.cButtons;
+        ids[i] = close ? IDCLOSE : cfg.pButtons[i].nButtonID;
+        auto label = close ? _TRW("Close") : cfg.pButtons[i].pszButtonText;
+        DWORD style = child | WS_TABSTOP | (ids[i] == cfg.nDefaultButton ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
+        if (!CreateWindowExW(0, L"Button", label, style, 0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ids[i], instance, nullptr))
+            return false;
+    }
+    HWND focus = GetDlgItem(hwnd, cfg.nDefaultButton);
+    if (!focus) return false;
+    AppDialogUseStandardControls(hwnd, false);
+    int buttonsWidth = (count - 1) * gap, buttonsHeight = 0;
+    for (int i = 0; i < count; i++) {
+        Size size = AppDialogButtonSize(GetDlgItem(hwnd, ids[i]), dpi);
+        buttonsWidth += size.dx;
+        buttonsHeight = std::max(buttonsHeight, size.dy);
+    }
+    Rect work = GetWorkAreaRect(WindowRect(hwnd), cfg.hwndParent);
+    int width = std::max(DpiScale(hwnd, 440), buttonsWidth + 2 * pad);
+    if (width > work.dx - 2 * pad) return false;
+    int textWidth = width - left - pad;
+    HFONT font = GetWindowFont(body);
+    auto measure = [&](const WCHAR* str, HFONT f) {
+        RECT r{0, 0, textWidth, 0};
+        HDC dc = GetDC(hwnd);
+        HGDIOBJ old = SelectObject(dc, f);
+        DrawTextW(dc, str, -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+        return (int)r.bottom;
+    };
+    int y = pad;
+    if (cfg.pszMainInstruction) {
+        auto data = (StandardDialogControls*)GetPropW(hwnd, L"SumatraStandardDialogControls");
+        HFONT bold = data->fonts.semibold ? data->fonts.semibold : font;
+        int h = measure(cfg.pszMainInstruction, bold);
+        HWND heading = CreateWindowExW(0, L"Static", cfg.pszMainInstruction, child | SS_NOPREFIX, left, y, textWidth, h,
+                                       hwnd, nullptr, instance, nullptr);
+        if (!heading) return false;
+        SendMessageW(heading, WM_SETFONT, (WPARAM)bold, FALSE);
+        y += h + gap;
+    }
+    int h = links ? (int)SendMessageW(body, LM_GETIDEALHEIGHT, textWidth, 0) : measure(cfg.pszContent, font);
+    if (h <= 0) return false;
+    int maxH = work.dy - y - buttonsHeight - 8 * pad;
+    if (maxH < icon) return false;
+    if (h > maxH) {
+        if (links) return false;
+        DestroyWindow(body);
+        body = CreateWindowExW(0, L"Edit", cfg.pszContent, child | ES_READONLY | ES_MULTILINE | WS_VSCROLL | WS_TABSTOP,
+                               0, 0, 0, 0, hwnd, nullptr, instance, nullptr);
+        if (!body) return false;
+        SendMessageW(body, WM_SETFONT, (WPARAM)font, FALSE);
+        h = maxH;
+    }
+    int lines = cfg.pszMainInstruction ? 1 : 2;
+    int anchor = y - pad + std::min(h, lines * MessageLineHeight(body));
+    int iconY = pad + std::max(0, (anchor - icon) / 2);
+    if (!cfg.pszMainInstruction) y += std::max(0, (icon - anchor) / 2);
+    MoveWindow(body, left, y, textWidth, h, FALSE);
+    AppDialogPlaceMessageIcon(hwnd, IDI_WARNING, pad, iconY, icon);
+    int row = std::max(y + h, iconY + icon) + pad;
+    Rect window = WindowRect(hwnd), client = ClientRect(hwnd);
+    SetWindowPos(hwnd, nullptr, 0, 0, width + window.dx - client.dx, row + buttonsHeight + pad + window.dy - client.dy,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    MoveWindow(GetDlgItem(hwnd, ids[count - 1]), pad, row, width - 2 * pad, buttonsHeight, FALSE);
+    AppDialogLayoutRightButtons(hwnd, ids, count);
+    AppDialogUseRoundedButtons(hwnd);
+    CenterDialog(hwnd, cfg.hwndParent);
+    SendMessageW(hwnd, DM_SETDEFID, cfg.nDefaultButton, 0);
+    SetFocus(focus);
+    return true;
+}
+
+static INT_PTR CALLBACK WarmWarningProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_INITDIALOG) {
+        SetWindowLongPtrW(hwnd, DWLP_USER, lp);
+        if (!LayoutWarmWarning(hwnd, *(const TASKDIALOGCONFIG*)lp)) EndDialog(hwnd, -1);
+        return FALSE;
+    }
+    auto cfg = (const TASKDIALOGCONFIG*)GetWindowLongPtrW(hwnd, DWLP_USER);
+    if (!cfg) return FALSE;
+    if (msg == WM_COMMAND && HIWORD(wp) == BN_CLICKED) {
+        int id = LOWORD(wp);
+        bool valid = id == IDCANCEL || (id == IDCLOSE && cfg->dwCommonButtons);
+        for (UINT i = 0; i < cfg->cButtons; i++) valid |= cfg->pButtons[i].nButtonID == id;
+        if (valid) {
+            EndDialog(hwnd, id);
+            return TRUE;
+        }
+    }
+    if (msg == WM_NOTIFY && cfg->pfCallback) {
+        auto link = (NMLINK*)lp;
+        if (link->hdr.code == NM_CLICK || link->hdr.code == NM_RETURN) {
+            cfg->pfCallback(hwnd, TDN_HYPERLINK_CLICKED, 0, (LPARAM)link->item.szUrl, cfg->lpCallbackData);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+HRESULT AppWarningDialog(const TASKDIALOGCONFIG* config, int* button) {
+    if (ThemeUsesEyeCareChrome() && config->cButtons > 0 && config->cButtons <= 3 &&
+        (!config->dwCommonButtons || config->dwCommonButtons == TDCBF_CLOSE_BUTTON)) {
+        INT_PTR result =
+            CreateAppDialogBox(IDD_DIALOG_APP_WARNING, config->hwndParent, WarmWarningProc, (LPARAM)config);
+        if (result > 0) {
+            *button = (int)result;
+            return S_OK;
+        }
+    }
+    return AppTaskDialogIndirect(config, button, nullptr, nullptr);
 }

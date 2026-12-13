@@ -38,44 +38,42 @@ static const char* gIconPageNext =
   <line x1="13" y1="6" x2="19" y2="12" />
 </svg>)";
 
-// https://github.com/tabler/tabler-icons/blob/master/icons/layout-rows.svg
+// Rotate the same pair of outward chevrons for fit width and fit page.
 static const char* gIconLayoutContinuous =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <rect x="3" y="3" width="18" height="18" rx="2" />
-  <line x1="3" y1="12" x2="21" y2="12" />
+  <path stroke-width="0.8" d="M9.5 9.75L7.25 12L9.5 14.25 M14.5 9.75L16.75 12L14.5 14.25"/>
 </svg>)";
 
-// Portrait rounded rect: Fit Single Page vs AnnotSquare (square).
 static const char* gIconLayoutSinglePage =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
-  <rect x="5" y="3" width="14" height="18" rx="2" />
+  <rect x="3" y="3" width="18" height="18" rx="2" />
+  <path stroke-width="0.8" d="M9.75 9.5L12 7.25L14.25 9.5 M9.75 14.5L12 16.75L14.25 14.5"/>
 </svg>)";
 
-// Rounded split-page outline, scaled and thinned to match the toolbar icons.
-// The full-canvas rect gets the theme background during toolbar rasterization,
-// keeping antialiased edges from blending against white in dark themes.
 static const char* gIconLayoutFacing =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <rect x="3" y="3" width="18" height="18" rx="2" />
-  <line x1="12" y1="3" x2="12" y2="21" />
+  <path d="M12 3V21"/>
+  <path stroke-width="0.8" d="M5.75 9H9.25 M5.75 13H8 M14.75 9H18.25 M14.75 13H17"/>
 </svg>)";
 
-// Frame matches LayoutFacing. One centered dashed rule.
+// Split views share the frame and stroke weight of LayoutFacing.
 static const char* gIconPdfSplitView =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <rect x="3" y="3" width="18" height="18" rx="2" />
-  <path stroke-width="1.35" stroke-linecap="butt" d="M12 3V5.4M12 6.9V9.3M12 10.8V13.2M12 14.7V17.1M12 18.6V21"/>
+  <path d="M12 3V21"/>
 </svg>)";
 
 static const char* gIconStackedSplitView =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <rect x="3" y="3" width="18" height="18" rx="2" />
-  <path stroke-width="1.35" stroke-linecap="butt" d="M3 12H5.4M6.9 12H9.3M10.8 12H13.2M14.7 12H17.1M18.6 12H21"/>
+  <path d="M3 12H21"/>
 </svg>)";
 
 // https://github.com/tabler/tabler-icons/blob/master/icons/chevron-left.svg
@@ -156,9 +154,10 @@ static const char* gIconSave =
 // sidebar toggle icon - custom
 static const char* gIconBookmark =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
-  <rect x="3" y="4" width="18" height="16" rx="2" />
-  <path d="M8 4v16" />
+  <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
+  <rect x="3" y="3" width="18" height="18" rx="2" />
+  <path fill="currentColor" fill-opacity="0.32" stroke="none" d="M5 3H8V21H5Q3 21 3 19V5Q3 3 5 3Z"/>
+  <path d="M8 3V21"/>
 </svg>)";
 
 // https://github.com/tabler/tabler-icons/blob/master/icons/rotate-2.svg - modified

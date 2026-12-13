@@ -430,7 +430,7 @@ static bool OcrExplainVcRuntimeProblem(HWND hwnd, bool always) {
     config.cButtons = dimof(buttons);
     config.pButtons = buttons;
     int pressed = 0;
-    if (AppTaskDialogIndirect(&config, &pressed, nullptr, nullptr) == S_OK && pressed == IDYES) {
+    if (AppWarningDialog(&config, &pressed) == S_OK && pressed == IDYES) {
         SumatraLaunchBrowser(kVcRedistUrl);
     }
     return true;
@@ -4122,10 +4122,9 @@ void OcrRerunAllPages(MainWindow* win, bool accurate) {
     }
     DisplayModel* dm = win ? win->AsFixed() : nullptr;
     EngineBase* engine = dm ? dm->GetEngine() : nullptr;
-    bool extractToc = true;
     bool autoSave = gGlobalPrefs && gGlobalPrefs->ocrAutoSave && engine && engine->kind == kindEngineMupdf &&
                     engine->FilePath() && CanAccessDisk() && !gPluginMode;
-    if (autoSave && !ConfirmOcrAutoSave(win, &extractToc)) {
+    if (autoSave && !ConfirmOcrAutoSave(win)) {
         return;
     }
     OcrCancelQueued(win, true);
@@ -4136,9 +4135,10 @@ void OcrRerunAllPages(MainWindow* win, bool accurate) {
     if (win && win->hwndCanvas && IsWindow(win->hwndCanvas)) {
         InvalidateRect(win->hwndCanvas, nullptr, FALSE);
     }
-    OcrScheduleDocument(win, !autoSave, true);
+    // Both recognition modes leave the outline alone, including after auto-save.
+    OcrScheduleDocument(win, false, true);
     if (autoSave && engine && engine->FilePath()) {
-        OcrSaveSearchablePdfAfterOcr(win, engine->FilePath(), extractToc);
+        OcrSaveSearchablePdfAfterOcr(win, engine->FilePath(), false);
     }
     if (!OcrDocumentWorkPending()) {
         gOcrKeepPageGeometry = false;
@@ -4148,9 +4148,7 @@ void OcrRerunAllPages(MainWindow* win, bool accurate) {
 void OcrScheduleDocument(MainWindow* win, bool extractTocIfMissing, bool forceOcrAll) {
     DisplayModel* dm = win ? win->AsFixed() : nullptr;
     EngineBase* engine = dm ? dm->GetEngine() : nullptr;
-    // After full-document OCR (scan-only or force-all), always extract bookmarks
-    // when this PDF can store an outline. Existing bookmarks are replaced in
-    // memory (persistToDisk=false); the file is not overwritten.
+    // Only an explicit extraction request may replace the in-memory outline.
     bool needToc = extractTocIfMissing && engine && EngineMupdfCanEditPdfToc(engine);
     int queued = OcrQueueUnscannedPages(win, forceOcrAll, OcrOperation::AllPages);
     if (queued < 0) {

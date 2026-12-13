@@ -7426,7 +7426,8 @@ static void LayoutSaveAnnotationsDialog(HWND hwnd, SaveAnnotationsDialogData* da
     ReleaseDC(question, dc);
     int questionHeight = std::max(lineHeight, RectDy(questionRect));
     int questionY = messageY + messageHeight + gap;
-    int contentBottom = std::max(questionY + questionHeight, messageY + iconPx);
+    int iconY = messageY + std::max(0, (messageHeight + gap + lineHeight - iconPx) / 2);
+    int contentBottom = std::max(questionY + questionHeight, iconY + iconPx);
     int buttonY = contentBottom + pad;
     RECT client{}, window{};
     GetClientRect(hwnd, &client);
@@ -7435,7 +7436,7 @@ static void LayoutSaveAnnotationsDialog(HWND hwnd, SaveAnnotationsDialogData* da
     SetWindowPos(hwnd, nullptr, 0, 0, clientW + RectDx(window) - RectDx(client),
                  buttonY + buttonHeight + pad + RectDy(window) - RectDy(client),
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    AppDialogPlaceMessageIcon(hwnd, IDI_WARNING, pad, messageY, iconPx);
+    AppDialogPlaceMessageIcon(hwnd, IDI_WARNING, pad, iconY, iconPx);
     MoveWindow(message, textX, messageY, textW, messageHeight, TRUE);
     MoveWindow(question, textX, questionY, textW, questionHeight, TRUE);
     data->filenameTip.SetSingle(path::GetBaseNameTemp(data->filePath), Rect(0, 0, textW, messageHeight), true);
@@ -8369,7 +8370,7 @@ static bool ConfirmReplaceExistingPdfText(MainWindow* win) {
     config.cButtons = dimof(buttons);
     config.pButtons = buttons;
     int pressed = 0;
-    HRESULT hr = AppTaskDialogIndirect(&config, &pressed, nullptr, nullptr);
+    HRESULT hr = AppWarningDialog(&config, &pressed);
     return hr == S_OK && pressed == IDYES;
 }
 
@@ -8390,10 +8391,7 @@ static bool ConfirmSearchablePdfSignatureSave(MainWindow* win, EngineBase* engin
     return true;
 }
 
-bool ConfirmOcrAutoSave(MainWindow* win, bool* extractTocOut) {
-    if (extractTocOut) {
-        *extractTocOut = true;
-    }
+bool ConfirmOcrAutoSave(MainWindow* win) {
     if (!CanAccessDisk() || gPluginMode) {
         return false;
     }
@@ -8416,9 +8414,6 @@ bool ConfirmOcrAutoSave(MainWindow* win, bool* extractTocOut) {
     }
     if (!ConfirmSearchablePdfSignatureSave(win, engine)) {
         return false;
-    }
-    if (extractTocOut) {
-        *extractTocOut = true;
     }
     return true;
 }
@@ -8533,7 +8528,7 @@ static LockedSaveAction AskLockedSaveAction(HWND parent, const char* destPath) {
     config.pButtons = buttons;
 
     int pressed = 0;
-    HRESULT hr = AppTaskDialogIndirect(&config, &pressed, nullptr, nullptr);
+    HRESULT hr = AppWarningDialog(&config, &pressed);
     if (hr != S_OK || pressed == IDCANCEL || pressed == 0) {
         return LockedSaveAction::Cancel;
     }

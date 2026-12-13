@@ -19483,7 +19483,7 @@ vn:Vừa &Chiều Ngang
 :Fit a Single Page
 am:Ձգել մեկ էջի չափով
 br:Ajustar numa Página Única
-cn:单页视图
+cn:适合高度
 co:Pagina unica
 de:An eine einzelne Seite anpassen
 el:Προσαρμογή μιας σελίδας

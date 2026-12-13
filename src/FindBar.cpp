@@ -1824,6 +1824,9 @@ void ToolbarFindLayout(MainWindow* win) {
     int reserve = std::max(fieldShow, std::min(preferred, DpiScale(box, 240)));
     buttonsRight = LayoutToolbarOverflow(win, contentRight - gap - reserve, contentRight - gap - fieldShow);
     int x = buttonsRight + gap;
+    // Use spare room to separate search from the reading controls without
+    // shrinking the field or moving buttons into overflow on narrow windows.
+    x += std::min(DpiScale(box, 4), std::max(0, contentRight - x - preferred));
     int avail = contentRight - x;
     if (tbW <= 0 || tbH <= 0 || fieldH < 1 || avail < minShow) {
         ShowWindow(box, SW_HIDE);

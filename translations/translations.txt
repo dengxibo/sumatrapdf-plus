@@ -19363,7 +19363,7 @@ bs:Uklopi jednu stranicu
 by:Размясціць на адной старонцы
 ca:Ajusta a una sola pàgina
 ca-xv:Ajusta a una única pàgina
-cn:单页视图
+cn:适合高度
 co:Pagina unica
 cy:Ffitio Un Tudalen
 cz:Přizpůsobit pro jednu celou stránku v okně

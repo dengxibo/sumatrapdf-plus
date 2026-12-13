@@ -1818,30 +1818,8 @@ static bool ConfirmPdfTocDelete(MainWindow* win, int count, bool hasChildren, bo
         content = hasChildren ? _TRA("Delete this TOC item and all of its child items?")
                               : _TRA("Delete this TOC item?");
     }
-    TASKDIALOG_BUTTON buttons[2]{};
-    buttons[0].nButtonID = IDYES;
-    buttons[0].pszButtonText = ToWStrTemp(_TRA("Yes"));
-    buttons[1].nButtonID = IDNO;
-    buttons[1].pszButtonText = ToWStrTemp(_TRA("No"));
-
-    DWORD flags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT | TDF_POSITION_RELATIVE_TO_WINDOW;
-    if (trans::IsCurrLangRtl()) {
-        flags |= TDF_RTL_LAYOUT;
-    }
-    TASKDIALOGCONFIG config{};
-    config.cbSize = sizeof(config);
-    config.hwndParent = win->hwndFrame;
-    config.dwFlags = flags;
-    config.pszWindowTitle = ToWStrTemp(_TRA("Delete PDF TOC Item"));
-    config.pszContent = ToWStrTemp(content);
-    config.pszMainIcon = TD_WARNING_ICON;
-    config.nDefaultButton = IDNO;
-    config.cButtons = dimof(buttons);
-    config.pButtons = buttons;
-
-    int pressed = 0;
-    HRESULT hr = AppTaskDialogIndirect(&config, &pressed, nullptr, nullptr);
-    return hr == S_OK && pressed == IDYES;
+    UINT flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MbRtlReadingMaybe();
+    return AppMessageBoxW(win->hwndFrame, ToWStrTemp(content), ToWStrTemp(_TRA("Delete PDF TOC Item")), flags) == IDYES;
 }
 
 static void ExecutePdfTocEdit(MainWindow* win, TocItem* selected, PdfTocEditAction action) {

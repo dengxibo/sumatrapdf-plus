@@ -4727,7 +4727,8 @@ static INT_PTR CALLBACK Dialog_ChangeBgColor_Proc(HWND hDlg, UINT msg, WPARAM wp
             if (ctlId == IDC_BGCOL_PREVIEW) {
                 RECT rc = dis->rcItem;
                 if (data->previewSelected) {
-                    FillRect(dis->hDC, &rc, (HBRUSH)(COLOR_HIGHLIGHT + 1));
+                    ScopedGdiObj<HBRUSH> highlight(CreateSolidBrush(ThemeWindowLinkColor()));
+                    FillRect(dis->hDC, &rc, highlight);
                     InflateRect(&rc, -3, -3);
                 }
                 if (data->isCheckered) {
@@ -4764,7 +4765,8 @@ static INT_PTR CALLBACK Dialog_ChangeBgColor_Proc(HWND hDlg, UINT msg, WPARAM wp
                 bool isSelected = (idx == data->selectedCustomIdx);
                 if (isSelected) {
                     // draw selection outline: fill background, then inset for 2px gap
-                    FillRect(dis->hDC, &rc, (HBRUSH)(COLOR_HIGHLIGHT + 1));
+                    ScopedGdiObj<HBRUSH> highlight(CreateSolidBrush(ThemeWindowLinkColor()));
+                    FillRect(dis->hDC, &rc, highlight);
                     InflateRect(&rc, -3, -3);
                 }
                 if (data->customColorSet[idx]) {
@@ -4773,8 +4775,9 @@ static INT_PTR CALLBACK Dialog_ChangeBgColor_Proc(HWND hDlg, UINT msg, WPARAM wp
                     DeleteObject(br);
                 } else {
                     // empty slot: window background with accent border and diagonal X
-                    FillRect(dis->hDC, &rc, (HBRUSH)(COLOR_WINDOW + 1));
-                    HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_BTNSHADOW));
+                    ScopedGdiObj<HBRUSH> empty(CreateSolidBrush(ThemeWindowControlBackgroundColor()));
+                    FillRect(dis->hDC, &rc, empty);
+                    HPEN pen = CreatePen(PS_SOLID, 1, ThemeWindowTextDisabledColor());
                     HPEN oldPen = (HPEN)SelectObject(dis->hDC, pen);
                     // border
                     MoveToEx(dis->hDC, rc.left, rc.top, nullptr);

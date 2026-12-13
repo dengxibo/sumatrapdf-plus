@@ -33,7 +33,7 @@
 #include "SumatraConfig.h"
 #include "Print.h"
 #include "Theme.h"
-#include "DarkModeSubclass.h"
+#include "AppDialogTheme.h"
 
 void ShowProperties(HWND parent, DocController* ctrl);
 
@@ -911,11 +911,10 @@ void ShowProperties(HWND parent, DocController* ctrl) {
         Rect rc = WindowRect(hwnd);
         layoutData->initialPos = {rc.x, rc.y};
     }
-    if (UseDarkModeLib()) {
-        DarkMode::setDarkWndSafe(hwnd);
-        DarkMode::setWindowEraseBgSubclass(hwnd);
-    }
-    UpdateWindowCaptionTheme(hwnd);
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
+    // Keep the monospaced font used to measure the properties text.
+    if (layoutData->font) SendMessageW(hwndEdit, WM_SETFONT, (WPARAM)layoutData->font, FALSE);
     ShowWindow(hwnd, SW_SHOW);
 
     // start background font loading

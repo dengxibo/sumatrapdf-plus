@@ -3944,7 +3944,7 @@ static void AiTocBodyApiFailed(AiTocDialog* dlg, const char* error) {
     config.pButtons = buttons;
     config.nDefaultButton = IDRETRY;
     int button = 0;
-    if (SUCCEEDED(AppTaskDialogIndirect(&config, &button, nullptr, nullptr))) {
+    if (SUCCEEDED(AppWarningDialog(&config, &button))) {
         if (button == 100) AiTocRememberBodyMethod(dlg, false);
         if (button == IDRETRY || button == 100) AiTocStartBodySend(dlg);
     }

@@ -154,6 +154,132 @@ static LRESULT CALLBACK CustomScrollbarControlTestHost(HWND hwnd, UINT msg, WPAR
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+static bool TestWarmWarnings() {
+    trans::SetCurrentLangByCode("cn");
+    if (!str::Eq(_TRA("Fit a Single Page"), "适合高度")) return false;
+    SetTheme("Light-Warm");
+    if (!ThemeUsesEyeCareChrome()) return false;
+    TASKDIALOG_BUTTON buttons[] = {{IDRETRY, L"Retry"}, {100, L"Save As..."}, {IDCANCEL, L"Cancel"}};
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.pszWindowTitle = L"Warning layout test";
+    cfg.pszMainIcon = TD_WARNING_ICON;
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+    cfg.pButtons = buttons;
+    cfg.cButtons = dimof(buttons);
+    cfg.nDefaultButton = IDRETRY;
+    cfg.pszMainInstruction = L"Cannot save";
+    cfg.pszContent = L"Close the file or save a copy.";
+    static int action, ticks;
+    static bool checked;
+    static bool clicked;
+    StrBuilder longText;
+    for (int i = 0; i < 500; i++) longText.Append("Long error message.\r\n");
+    TASKDIALOG_BUTTON yesNo[] = {{IDYES, L"Yes"}, {IDNO, L"No"}};
+    for (int id : {100, IDCANCEL, IDCLOSE, IDNO}) {
+        action = id;
+        ticks = 0;
+        checked = clicked = false;
+        if (id == IDCANCEL) cfg.pszContent = ToWStrTemp(longText.Get());
+        if (id == IDCLOSE) {
+            cfg.pszMainInstruction = nullptr;
+            cfg.pszContent = L"Visit <a href=\"https://example.org/\">website</a>";
+            cfg.dwFlags |= TDF_ENABLE_HYPERLINKS;
+            cfg.cButtons = 1;
+            cfg.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+            cfg.pfCallback = [](HWND, UINT msg, WPARAM, LPARAM, LONG_PTR) -> HRESULT {
+                if (msg == TDN_HYPERLINK_CLICKED) clicked = true;
+                return S_OK;
+            };
+        }
+        if (id == IDNO) {
+            SetTheme("Light-Custom");
+            cfg.pszContent = L"Replace searchable text?";
+            cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+            cfg.dwCommonButtons = 0;
+            cfg.pButtons = yesNo;
+            cfg.cButtons = dimof(yesNo);
+            cfg.nDefaultButton = IDNO;
+            cfg.pfCallback = nullptr;
+        }
+        UINT_PTR timer = SetTimer(nullptr, 0, 80, [](HWND, UINT, UINT_PTR, DWORD) {
+            if (++ticks > 50) ExitProcess(10);
+            HWND dlg = GetActiveWindow();
+            if (!dlg || !str::Eq(HwndGetTextTemp(dlg), "Warning layout test")) return;
+            HWND button = GetDlgItem(dlg, action);
+            int expectedFocus = action == IDNO ? IDNO : IDRETRY;
+            HWND icon = nullptr, heading = nullptr, body = nullptr;
+            for (HWND child = GetWindow(dlg, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                WCHAR cls[32]{};
+                GetClassNameW(child, cls, dimof(cls));
+                if (str::EqI(cls, L"Static")) {
+                    if ((GetWindowLongPtrW(child, GWL_STYLE) & SS_TYPEMASK) == SS_ICON)
+                        icon = child;
+                    else if (str::Eq(HwndGetTextTemp(child), "Cannot save"))
+                        heading = child;
+                    else
+                        body = child;
+                } else if (str::EqI(cls, L"Edit") || str::EqI(cls, L"SysLink")) {
+                    body = child;
+                }
+            }
+            checked = button && GetFocus() == GetDlgItem(dlg, expectedFocus) &&
+                      GetPropW(dlg, L"SumatraStandardDialogControls");
+            if (button) {
+                Rect r = ChildPosWithinParent(button);
+                checked &= r.x >= 0 && r.Right() <= ClientRect(dlg).dx && r.Bottom() <= ClientRect(dlg).dy;
+                if (body && icon) {
+                    Rect text = ChildPosWithinParent(body), glyph = ChildPosWithinParent(icon);
+                    int top = heading ? ChildPosWithinParent(heading).y : text.y;
+                    HDC bodyDC = GetDC(body);
+                    HGDIOBJ prev = SelectObject(bodyDC, GetWindowFont(body));
+                    TEXTMETRICW tm{};
+                    GetTextMetricsW(bodyDC, &tm);
+                    SelectObject(bodyDC, prev);
+                    ReleaseDC(body, bodyDC);
+                    int bottom = text.y + std::min(text.dy, (int)tm.tmHeight * (heading ? 1 : 2));
+                    checked &= abs(glyph.y + glyph.Bottom() - top - bottom) <= 1;
+                    checked &= text.x - glyph.Right() == DpiScale(dlg, 14);
+                    checked &= r.y - std::max(text.Bottom(), glyph.Bottom()) == DpiScale(dlg, 20);
+                } else {
+                    checked = false;
+                }
+            }
+            HDC dc = GetDC(dlg);
+            HDC memory = CreateCompatibleDC(dc);
+            HBITMAP bitmap = CreateCompatibleBitmap(dc, 8, 8);
+            HGDIOBJ old = SelectObject(memory, bitmap);
+            SendMessageW(dlg, WM_ERASEBKGND, (WPARAM)memory, 0);
+            logf("warning test action=%d focus=%d controls=%d layout=%d color=%x expected=%x\n", action,
+                 GetDlgCtrlID(GetFocus()), !!GetPropW(dlg, L"SumatraStandardDialogControls"), checked,
+                 GetPixel(memory, 4, 4), AppDialogPanelBackgroundColor());
+            checked &= GetPixel(memory, 4, 4) == AppDialogPanelBackgroundColor();
+            SelectObject(memory, old);
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+            ReleaseDC(dlg, dc);
+            if (action == IDCANCEL) checked &= FindWindowExW(dlg, nullptr, L"Edit", nullptr) != nullptr;
+            if (action == IDCLOSE) {
+                NMLINK link{};
+                link.hdr.hwndFrom = FindWindowExW(dlg, nullptr, L"SysLink", nullptr);
+                link.hdr.code = NM_RETURN;
+                checked &= link.hdr.hwndFrom != nullptr;
+                SendMessageW(dlg, WM_NOTIFY, 0, (LPARAM)&link);
+            }
+            if (button && action != IDCANCEL)
+                SendMessageW(button, BM_CLICK, 0, 0);
+            else
+                SendMessageW(dlg, WM_CLOSE, 0, 0);
+        });
+        if (!timer) return false;
+        int pressed = 0;
+        HRESULT hr = AppWarningDialog(&cfg, &pressed);
+        KillTimer(nullptr, timer);
+        if (hr != S_OK || !checked || pressed != id || (id == IDCLOSE && !clicked)) ExitProcess(100 + id);
+    }
+    return true;
+}
+
 static bool TestCustomLists() {
     Wnd parent;
     CreateCustomArgs windowArgs;
@@ -2364,6 +2490,7 @@ void TestRenderPage(const Flags& i) {
     if (getenv("SUMATRA_TEST_SHORTCUT_OPTIONS")) {
         ExitProcess(TestShortcutOptions() ? 0 : 1);
     }
+    if (getenv("SUMATRA_TEST_WARM_WARNINGS")) ExitProcess(TestWarmWarnings() ? 0 : 1);
     if (getenv("SUMATRA_TEST_MESSAGE_BOX")) {
         InitAppMessageBoxTheme();
         ExitProcess(
