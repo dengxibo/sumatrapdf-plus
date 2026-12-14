@@ -198,8 +198,8 @@ const ebookUI: Field[] = [
     ),
     "3.7.154",
   ),
-  mkField("LayoutDx", Float, 0, "page width in pt for flowed ebooks. 0 means automatic reader-style width"),
-  mkField("LayoutDy", Float, 0, "page height in pt for flowed ebooks. 0 means automatic reader-style height"),
+  mkField("LayoutDx", Float, 0, "page width for flowed ebooks. 0 uses the built-in book page"),
+  mkField("LayoutDy", Float, 0, "page height for flowed ebooks. 0 uses the built-in book page"),
   mkField("IgnoreDocumentCSS", Bool, false, "if true, we ignore ebook's CSS"),
   mkField("CustomCSS", Str, null, "custom CSS. Might need to set IgnoreDocumentCSS = true"),
   setExpert(

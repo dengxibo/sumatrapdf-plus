@@ -124,11 +124,9 @@ struct EBookUI {
     // separately styled notes keep the book's font. false uses the reader
     // fonts only as a fallback
     bool overrideBookFont;
-    // page width in pt for flowed ebooks. 0 means automatic reader-style
-    // width
+    // page width for flowed ebooks. 0 uses the built-in book page
     float layoutDx;
-    // page height in pt for flowed ebooks. 0 means automatic reader-style
-    // height
+    // page height for flowed ebooks. 0 uses the built-in book page
     float layoutDy;
     // if true, we ignore ebook's CSS
     bool ignoreDocumentCSS;
@@ -961,8 +959,8 @@ static const FieldInfo gEBookUIFields[] = {
     {offsetof(EBookUI, cjkFontFile), SettingType::String, 0, nullptr},
     {offsetof(EBookUI, overrideBookFont), SettingType::Bool, false,
      "覆盖正文字体。关闭时阅读字体只作后备；打开后段落、列表和单元格改用阅读字体，标题和注释仍用书中字体"},
-    {offsetof(EBookUI, layoutDx), SettingType::Float, (intptr_t)"0", "页面宽度 pt"},
-    {offsetof(EBookUI, layoutDy), SettingType::Float, (intptr_t)"0", "页面高度 pt"},
+    {offsetof(EBookUI, layoutDx), SettingType::Float, (intptr_t)"0", "0=内置书页宽度"},
+    {offsetof(EBookUI, layoutDy), SettingType::Float, (intptr_t)"0", "0=内置书页高度"},
     {offsetof(EBookUI, ignoreDocumentCSS), SettingType::Bool, false, "忽略文档 CSS"},
     {offsetof(EBookUI, customCSS), SettingType::String, 0, "自定义 CSS"},
     {offsetof(EBookUI, epubProgressiveLoad), SettingType::Bool, true, "EPUB 渐进加载"},
@@ -1252,8 +1250,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-153.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-153.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-155.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-155.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},

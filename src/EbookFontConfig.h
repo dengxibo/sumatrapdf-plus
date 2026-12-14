@@ -108,7 +108,7 @@ TempStr BuildEbookForceFontCss(EbookTypographyKind typographyKind);
 // displayDpi: same DPI used for fz_layout_document page size (EngineMupdf::displayDPI).
 TempStr BuildEbookForceFontSizeCss(int displayDpi, const char* filePath = nullptr, bool preserveRelativeSizes = false);
 
-// Readest window page. width/height are one column slot in CSS px, including margins.
+// One ebook sheet in CSS px, including margins. Fit Width scales this sheet.
 // A custom EBookUI layoutDx/Dy above 100 (other than the old 560×680 default) wins.
 struct EbookReadestPageCss {
     bool active = false;

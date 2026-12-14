@@ -453,10 +453,10 @@ EBookUI [
     ; only as a fallback (introduced in version 3.7.154)
     OverrideBookFont = false
 
-    ; page width in pt for flowed ebooks. 0 means automatic reader-style width
+    ; page width for flowed ebooks. 0 uses the built-in book page
     LayoutDx = 0
 
-    ; page height in pt for flowed ebooks. 0 means automatic reader-style height
+    ; page height for flowed ebooks. 0 uses the built-in book page
     LayoutDy = 0
 
     ; if true, we ignore ebook's CSS

@@ -42,6 +42,7 @@ extern "C" {
 #include "Annotation.h"
 #include "EditAnnotations.h"
 #include "EbookAnnotations.h"
+#include "EbookTypography.h"
 #include "InlineTranslate.h"
 #include "ReadAloudBar.h"
 #include "ReadAloudHighlight.h"
@@ -1913,15 +1914,19 @@ static bool TestEbookFontModes(const Flags& flags, const char* reportPath) {
     EbookReadestPageCss readestPage;
     check(EbookReadestColumnCount(720, 96) == 1 && EbookReadestColumnCount(721, 96) == 2,
           "readest columns split just past 720 css px");
-    check(EbookReadestPageFromViewport(800, 1000, 1, 0, 96, &readestPage) && readestPage.width == 800.f &&
-              readestPage.marginLeft == 40.f && readestPage.marginRight == 40.f && readestPage.marginTop == 44.f,
-          "one column caps the measure at 720 css px");
-    check(EbookReadestPageFromViewport(1440, 900, 2, 0, 96, &readestPage) && readestPage.width == 720.f &&
-              readestPage.marginLeft == 16.f && readestPage.height == 900.f,
-          "two columns use the slot when it is already within 720");
-    check(EbookReadestPageFromViewport(1440, 900, 1, 0, 144, &readestPage) && readestPage.width == 960.f &&
-              readestPage.height == 600.f && readestPage.marginLeft == 120.f,
-          "css px follows the display dpi");
+    EbookTypographyKind savedKind = GetEbookTypographyKind();
+    SetEbookTypographyKind(EbookTypographyKind::Cjk);
+    check(EbookReadestPageFromViewport(800, 1000, 1, 0, 96, &readestPage) && readestPage.width == 600.f &&
+              readestPage.height == 820.f && readestPage.marginLeft == 16.f && readestPage.marginTop == 44.f,
+          "chinese ebook page is a 600 by 820 sheet");
+    check(EbookReadestPageFromViewport(1440, 900, 2, 0, 96, &readestPage) && readestPage.width == 600.f &&
+              readestPage.height == 820.f && readestPage.marginLeft == 16.f,
+          "a wide window does not lengthen the sheet");
+    SetEbookTypographyKind(EbookTypographyKind::Latin);
+    check(EbookReadestPageFromViewport(1440, 900, 1, 0, 144, &readestPage) && readestPage.width == 540.f &&
+              readestPage.height == 760.f && readestPage.marginLeft == 16.f,
+          "latin ebook page stays 540 by 760 css px");
+    SetEbookTypographyKind(savedKind);
     float configuredSize = gGlobalPrefs->eBookUI.defaultFontSize;
     gGlobalPrefs->eBookUI.defaultFontSize = 0;
     for (const char* path : {"default.epub", "default.azw", "default.azw3", "default.mobi"}) {

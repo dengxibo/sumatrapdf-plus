@@ -6607,12 +6607,13 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, const char* nameHint, PasswordU
         EbookReadestPageCss noted = EbookReadestPageCurrent();
         if (noted.active) {
             readestPageActive = true;
-            readestPageW = noted.width;
-            readestPageH = noted.height;
-            readestMarginT = noted.marginTop;
-            readestMarginR = noted.marginRight;
-            readestMarginB = noted.marginBottom;
-            readestMarginL = noted.marginLeft;
+            // Keep the sheet chosen above. A viewport-sized note would stretch the line.
+            readestPageW = ldx;
+            readestPageH = ldy;
+            readestMarginT = 44.f;
+            readestMarginR = 16.f;
+            readestMarginB = 44.f;
+            readestMarginL = 16.f;
         }
     }
     EbookReadestPageCss readestPage = ReadestPageOf(this);
@@ -6981,11 +6982,10 @@ static void GetMupdfReflowLayoutPt(const char* nameHint, float* ldxPtOut, float*
     float ldx = layoutA5DxPt;
     float ldy = layoutA5DyPt;
     float lfontDy = layoutFontEm;
-    if (isEpub && readest && readest->active && !EbookLayoutSizeIsUserOverride()) {
-        // CSS px. LayoutMupdfReflowDocument scales by displayDPI/96, same as the font.
-        ldx = readest->width;
-        ldy = readest->height;
-    } else if (isEpub) {
+    (void)readest;
+    if (isEpub) {
+        // A book sheet, not the window. Fit Width enlarges it, so a line stays
+        // this wide in characters and the type gets larger in a wide window.
         if (typographyKind == EbookTypographyKind::Cjk || typographyKind == EbookTypographyKind::Bilingual) {
             ldx = layoutCjkEpubDxPt;
             ldy = layoutCjkEpubDyPt;

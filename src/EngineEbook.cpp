@@ -417,14 +417,20 @@ void EngineEbook::ConfigureMobiReaderStyle(const char* filePath, const ByteSlice
         SetEbookTypographyKind(typographyKind);
     }
 
-    EbookReadestPageCss noted = EbookReadestPageCurrent();
-    if (noted.active && !EbookLayoutSizeIsUserOverride()) {
+    if (readerStyleMobi && !EbookLayoutSizeIsUserOverride()) {
         windowPage = true;
-        padLeft = noted.marginLeft;
-        padRight = noted.marginRight;
-        padTop = noted.marginTop;
-        padBottom = noted.marginBottom;
-        pageRect = RectF(0, 0, noted.width, noted.height);
+        padLeft = 16.f;
+        padRight = 16.f;
+        padTop = 44.f;
+        padBottom = 44.f;
+        float w = layoutLatinMobiDxPt;
+        float h = layoutLatinMobiDyPt;
+        if (typographyKind == EbookTypographyKind::Cjk || typographyKind == EbookTypographyKind::Bilingual) {
+            w = layoutCjkMobiDxPt;
+            h = layoutCjkMobiDyPt;
+        }
+        // CSS px. Fit Width enlarges this sheet instead of stretching the line.
+        pageRect = RectF(0, 0, w, h);
         return;
     }
     windowPage = false;

@@ -9,6 +9,7 @@
 #include "SumatraPDF.h"
 #include "EbookFontConfig.h"
 #include "EbookInstalledFonts.h"
+#include "EbookTypography.h"
 #include "utils/GdiPlusUtil.h"
 #include "mui/Mui.h"
 
@@ -965,61 +966,28 @@ bool EbookReadestPageFromViewport(int viewportDx, int viewportDy, int columns, i
         return false;
     }
     *out = {};
+    // The window only has to exist. Its size must not become the page: Fit Width
+    // enlarges this sheet, the way a PDF page gets larger in a wide window.
     if (viewportDx < 40 || viewportDy < 40 || dpi < 36) {
         return false;
     }
-    if (columns < 1) {
-        columns = 1;
-    }
-    if (columns > 2) {
-        columns = 2;
-    }
-    float cssW = (float)viewportDx * 96.f / (float)dpi;
-    float cssH = (float)viewportDy * 96.f / (float)dpi;
-    float gap = (float)(gapPx > 0 ? gapPx : 0) * 96.f / (float)dpi;
-    float gaps = gap * (float)(columns - 1);
-    if (gaps > cssW * 0.5f) {
-        gaps = 0;
-    }
-    float slotW = (cssW - gaps) / (float)columns;
-    if (slotW < 80.f || cssH < 80.f) {
-        return false;
-    }
-    constexpr float kTop = 44.f;
-    constexpr float kSide = 16.f;
-    constexpr float kMaxMeasure = 720.f;
-    float ml = kSide;
-    float mr = kSide;
-    float mt = kTop;
-    float mb = kTop;
-    float content = slotW - ml - mr;
-    // Fit Width expands the text itself, retaining only the normal side padding.
-    if (!fitWidth && content > kMaxMeasure) {
-        float extra = content - kMaxMeasure;
-        ml += extra * 0.5f;
-        mr += extra * 0.5f;
-    }
-    auto fitAxis = [](float& a, float& b, float span, float minContent) {
-        float room = span - minContent;
-        if (room < 1.f) {
-            return false;
-        }
-        if (a + b > room) {
-            float scale = room / (a + b);
-            a *= scale;
-            b *= scale;
-        }
-        return true;
-    };
-    if (!fitAxis(ml, mr, slotW, 80.f) || !fitAxis(mt, mb, cssH, 80.f)) {
-        return false;
+    (void)columns;
+    (void)gapPx;
+    (void)fitWidth;
+    // Same sheet as the pre-window layout. Chinese is a little wider.
+    float pageW = 540.f;
+    float pageH = 760.f;
+    EbookTypographyKind kind = GetEbookTypographyKind();
+    if (kind == EbookTypographyKind::Cjk || kind == EbookTypographyKind::Bilingual) {
+        pageW = 600.f;
+        pageH = 820.f;
     }
     out->active = true;
-    out->width = slotW;
-    out->height = cssH;
-    out->marginLeft = ml;
-    out->marginRight = mr;
-    out->marginTop = mt;
-    out->marginBottom = mb;
+    out->width = pageW;
+    out->height = pageH;
+    out->marginTop = 44.f;
+    out->marginBottom = 44.f;
+    out->marginLeft = 16.f;
+    out->marginRight = 16.f;
     return true;
 }
