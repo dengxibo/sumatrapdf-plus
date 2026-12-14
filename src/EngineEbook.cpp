@@ -2313,6 +2313,7 @@ class EngineMobi : public EngineEbook {
     static EngineBase* CreateFromStream(IStream* stream);
     static void FinishFormatAsync(EngineMobi* e);
     bool ApplyReadestPage(const EbookReadestPageCss& page);
+    bool HasReadestPage(const EbookReadestPageCss& page) const;
 
   protected:
     Vec<mui::DocumentFont*> documentFonts;
@@ -2378,17 +2379,23 @@ static bool ReadestMobiNear(float a, float b) {
     return d < 0.75f;
 }
 
+bool EngineMobi::HasReadestPage(const EbookReadestPageCss& page) const {
+    return windowPage && ReadestMobiNear((float)pageRect.dx, page.width) &&
+           ReadestMobiNear((float)pageRect.dy, page.height) && ReadestMobiNear(padLeft, page.marginLeft) &&
+           ReadestMobiNear(padRight, page.marginRight) && ReadestMobiNear(padTop, page.marginTop) &&
+           ReadestMobiNear(padBottom, page.marginBottom);
+}
+
+bool EngineEbookHasReadestPage(EngineBase* engine, const EbookReadestPageCss& page) {
+    return engine && engine->kind == kindEngineMobi && static_cast<EngineMobi*>(engine)->HasReadestPage(page);
+}
+
 bool EngineMobi::ApplyReadestPage(const EbookReadestPageCss& page) {
-    if (!doc || !page.active || EbookLayoutSizeIsUserOverride()) {
-        return false;
-    }
-    if (windowPage && ReadestMobiNear((float)pageRect.dx, page.width) &&
-        ReadestMobiNear((float)pageRect.dy, page.height) && ReadestMobiNear(padLeft, page.marginLeft) &&
-        ReadestMobiNear(padRight, page.marginRight) && ReadestMobiNear(padTop, page.marginTop) &&
-        ReadestMobiNear(padBottom, page.marginBottom)) {
+    if (!doc || !page.active || EbookLayoutSizeIsUserOverride() || HasReadestPage(page)) {
         return false;
     }
     AbortEbookLoading();
+    ClearTextCache();
     windowPage = true;
     padLeft = page.marginLeft;
     padRight = page.marginRight;

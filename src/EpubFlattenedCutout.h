@@ -1,10 +1,9 @@
 /* Copyright 2026 the SumatraPDF project authors (see AUTHORS file).
    License: GPLv3 */
 
-// Dark-theme EPUB only. The html image callback is installed once and does
-// nothing unless this thread has pushed. The substitute image is an RGBA
-// cutout cached by the source image digest, not by the theme color.
+// The caller checks the EPUB layout engine, including converted Kindle files.
+// The HTML callback only processes images while this thread has pushed.
 
-bool EpubFlattenedCutoutWanted(const char* defaultExt);
+bool EpubFlattenedCutoutWanted();
 void EpubFlattenedCutoutPush();
 void EpubFlattenedCutoutPop();

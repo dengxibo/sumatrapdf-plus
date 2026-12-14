@@ -83,6 +83,9 @@ struct WindowTab {
     // First visible line (whitespace removed) and its spine chapter, so a font
     // reflow can return to that text instead of the old page number.
     char* fontReloadAnchor = nullptr;
+    // Explicit column selection belongs to the book, even when its engine is recreated.
+    bool readestColumnsUserLocked = false;
+    int fontReloadLineInset = 0;
     int fontReloadChapter = -1;
     int fontReloadAnchorPage = 0;
     RectF fontReloadAnchorRect;

@@ -44,6 +44,7 @@ extern "C" {
 #include "EbookAnnotations.h"
 #include "InlineTranslate.h"
 #include "ReadAloudBar.h"
+#include "ReadAloudHighlight.h"
 #include "ImageSaveCropResize.h"
 #include "MainWindow.h"
 #include "SumatraPDF.h"
@@ -2221,16 +2222,85 @@ static bool TestEpubFit(const Flags& flags, const char* reportPath) {
         while (GetTickCount64() < end && quiet < 20) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
-            quiet = EngineIsProgressiveEbookLoading(dm->GetEngine()) ? 0 : quiet + 1;
+            dm = win->AsFixed();
+            WindowTab* current = win->CurrentTab();
+            quiet = !dm || !current || current->asyncLoadPending || current->holdPaintForFontReload ||
+                            EngineIsProgressiveEbookLoading(dm->GetEngine())
+                        ? 0
+                        : quiet + 1;
             Sleep(10);
         }
+        if (!dm) return false;
         fprintf(report, "sidebar=%d mode=%d zoom=%g viewport=%dx%d canvas=%dx%d pages=%d\n", win->tocVisible,
                 (int)dm->GetDisplayMode(), dm->GetZoomVirtual(), dm->viewPort.dx, dm->viewPort.dy, dm->canvasSize.dx,
                 dm->canvasSize.dy, dm->PageCount());
         fflush(report);
+        fprintf(report, "page=%d viewY=%d ready=%d anchor=%s\n", dm->CurrentPageNo(), dm->viewPort.y,
+                dm->pagesInfoCount,
+                win->CurrentTab()->lastFontReloadAnchor ? win->CurrentTab()->lastFontReloadAnchor : "-");
         return quiet == 20 && dm->viewPort.dx > 0 && dm->ValidPageNo(dm->CurrentPageNo());
     };
     SetWindowPos(win->hwndFrame, nullptr, 0, 0, 1350, 850, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (getenv("SUMATRA_TEST_REFLOW_POSITION")) {
+        if (!settle() || dm->PageCount() < 16) return false;
+        WindowTab* tab = win->CurrentTab();
+        int page = std::min(41, dm->PageCount() / 2);
+        dm->GoToPage(page, false);
+        if (!settle()) return false;
+        StrBuilder spoken;
+        tab->readAloudHighlight = new ReadAloudHighlightMap{};
+        if (!ReadAloudHighlightBuildFromDocument(dm, page, 0, page + 1, tab->readAloudHighlight, spoken) ||
+            spoken.size() < 200)
+            return false;
+        tab->readAloudText = str::Dup(spoken.Get());
+        tab->readAloudStartPage = page;
+        tab->readAloudBuiltEndPage = page + 1;
+        int at = 100;
+        while ((spoken.Get()[at] & 0xc0) == 0x80) at++;
+        tab->readAloudResumePos = at;
+        AutoFreeStr firstLine;
+        int cmds[] = {CmdSinglePageView, CmdEbookFontSizeIncrease, 0, CmdFacingView, CmdEbookFontSizeReset};
+        for (int cmd : cmds) {
+            if (cmd) {
+                SendMessageW(win->hwndFrame, WM_COMMAND, cmd, 0);
+            } else {
+                extern void UpdateAfterEbookFontChange();
+                str::ReplaceWithCopy(&gGlobalPrefs->eBookUI.cjkFontFamily, "KaiTi");
+                gGlobalPrefs->eBookUI.overrideBookFont = true;
+                ApplyEbookFontSettingsFromPrefs();
+                UpdateAfterEbookFontChange();
+            }
+            if (cmd == CmdEbookFontSizeIncrease || cmd == CmdEbookFontSizeReset) Sleep(400);
+            if (!settle()) return false;
+            int pos = tab->readAloudResumePos;
+            auto map = tab->readAloudHighlight;
+            if (!map || pos < 0 || pos >= map->len || tab->readAloudLayoutStale) return false;
+            auto loc = map->locs[pos];
+            if (!tab->lastFontReloadAnchor) return false;
+            if (!firstLine) firstLine.SetCopy(tab->lastFontReloadAnchor);
+            if (!str::Eq(firstLine, tab->lastFontReloadAnchor)) return false;
+            fprintf(report, "command=%d current=%d speech=%d at=%d,%d expected=%.15s actual=%.15s\n", cmd,
+                    dm->CurrentPageNo(), loc.pageNo, loc.x, loc.y, spoken.Get() + at, tab->readAloudText + pos);
+            if (!dm->ValidPageNo(loc.pageNo) || abs(dm->CurrentPageNo() - loc.pageNo) > 3 ||
+                strncmp(spoken.Get() + at, tab->readAloudText + pos, 3) != 0)
+                return false;
+            PageTextUtf8 pageText = dm->GetEngine()->ExtractPageTextUtf8(loc.pageNo);
+            bool matched = false;
+            for (int j = 0; pageText.coords && j + 3 <= pageText.len; j++) {
+                Rect r = pageText.coords[j];
+                if (r.x == loc.x && r.y == loc.y && r.dx == loc.dx && r.dy == loc.dy &&
+                    memcmp(pageText.text + j, spoken.Get() + at, 3) == 0) {
+                    matched = true;
+                    break;
+                }
+            }
+            FreePageTextUtf8(&pageText);
+            if (!matched) return false;
+            extern bool TestReadAloudPlayingAnchor(WindowTab*, const char*, int);
+            if (!TestReadAloudPlayingAnchor(tab, spoken.Get(), at)) return false;
+        }
+        return true;
+    }
     SetSidebarVisibility(win, true, false);
     if (!settle() || !win->tocVisible) return false;
     int narrow = dm->totalViewPortSize.dx;
@@ -2769,6 +2839,11 @@ void TestRenderPage(const Flags& i) {
     for (auto fileName : files) {
         diag(str::FormatTemp("rendering page %d for '%s', zoom: %.2f\n", i.pageNumber, fileName, zoom));
         bool testKf8 = getenv("SUMATRA_TEST_KF8_EPUB") != nullptr;
+        if (auto strategy = getenv("SUMATRA_TEST_EBOOK_IMAGES")) {
+            SetTheme("Dark-Black");
+            SetPdfDocumentColorMode(PdfDocumentColorMode::Auto);
+            str::ReplaceWithCopy(&gGlobalPrefs->documentImageDarkStrategy, strategy);
+        }
         if (testKf8) {
             if (auto theme = getenv("SUMATRA_TEST_KF8_THEME")) SetTheme(theme);
             if (auto size = getenv("SUMATRA_TEST_KF8_SIZE")) {

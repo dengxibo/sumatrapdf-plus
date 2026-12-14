@@ -45,10 +45,7 @@ static void UnlockCutoutCache() {
     LeaveCriticalSection(&gCutoutCs);
 }
 
-bool EpubFlattenedCutoutWanted(const char* defaultExt) {
-    if (!defaultExt || !str::EqI(defaultExt, ".epub")) {
-        return false;
-    }
+bool EpubFlattenedCutoutWanted() {
     if (!IsDarkThemeSelected()) {
         return false;
     }
@@ -133,17 +130,14 @@ static fz_image* HtmlCutout(fz_context* ctx, fz_image* image) {
     DarkModePalette palette = PdfDarkModeThemePalette();
     // Do not share one cache slot across cutout, tone, and theme-baked automatic processing.
     if (haveDig) {
-        if (recolor) {
-            dig[0] = (unsigned char)(dig[0] ^ (unsigned char)strategy);
-        } else {
-            dig[1] ^= (unsigned char)(palette.bgR * 255.f + 0.5f);
-            dig[2] ^= (unsigned char)(palette.bgG * 255.f + 0.5f);
-            dig[3] ^= (unsigned char)(palette.bgB * 255.f + 0.5f);
-            dig[4] ^= (unsigned char)(palette.textR * 255.f + 0.5f);
-            dig[5] ^= (unsigned char)(palette.textG * 255.f + 0.5f);
-            dig[6] ^= (unsigned char)(palette.textB * 255.f + 0.5f);
-            dig[7] ^= 0x5A;
-        }
+        dig[0] ^= (unsigned char)strategy;
+        dig[1] ^= (unsigned char)(palette.bgR * 255.f + 0.5f);
+        dig[2] ^= (unsigned char)(palette.bgG * 255.f + 0.5f);
+        dig[3] ^= (unsigned char)(palette.bgB * 255.f + 0.5f);
+        dig[4] ^= (unsigned char)(palette.textR * 255.f + 0.5f);
+        dig[5] ^= (unsigned char)(palette.textG * 255.f + 0.5f);
+        dig[6] ^= (unsigned char)(palette.textB * 255.f + 0.5f);
+        dig[7] ^= 0x5A;
     }
     if (haveDig) {
         bool rejected = false;

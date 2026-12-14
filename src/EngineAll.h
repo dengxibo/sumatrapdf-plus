@@ -298,6 +298,8 @@ enum class MupdfReflowChangeKind {
 };
 bool EngineMupdfApplyReflowChange(EngineBase* engine, MupdfReflowChangeKind changeKind);
 // Window page for EPUB and KF8. False when the size is already applied or the engine is not reflowable.
+bool EngineMupdfHasReadestPage(EngineBase* engine, const EbookReadestPageCss& page);
+bool EngineEbookHasReadestPage(EngineBase* engine, const EbookReadestPageCss& page);
 bool EngineMupdfApplyReadestPage(EngineBase* engine, const EbookReadestPageCss& page);
 // Window page for classic MOBI. Restarts formatting when the slot changes.
 bool EngineEbookApplyReadestPage(EngineBase* engine, const EbookReadestPageCss& page);

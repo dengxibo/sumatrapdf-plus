@@ -377,9 +377,7 @@ struct MainWindow {
     bool inSizeMove = false;
     // Set when the user picks single or facing for this document. The window
     // page then keeps that column count instead of the 720px rule.
-    bool readestColumnsUserLocked = false;
     bool changingEbookFitPreset = false;
-    const void* readestColumnLockKey = nullptr;
     // Set while the split divider is down. Painting stretches a frozen frame
     // so fit-width zooms live without relayouting on every pixel.
     bool pdfSplitDividerDragging = false;

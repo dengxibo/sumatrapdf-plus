@@ -544,6 +544,8 @@ static bool EngineUsesReadestWindowPage(EngineBase* engine) {
                     str::EndsWithI(path, ".azw") || str::EndsWithI(path, ".azw1") || str::EndsWithI(path, ".azw3"));
 }
 
+static void CaptureFontReloadAnchor(WindowTab* tab);
+
 void SwitchToDisplayMode(MainWindow* win, DisplayMode displayMode, bool keepContinuous) {
     if (!win->IsDocLoaded()) {
         return;
@@ -551,6 +553,10 @@ void SwitchToDisplayMode(MainWindow* win, DisplayMode displayMode, bool keepCont
 
     WindowTab* tab = win->CurrentTab();
     auto previousMode = win->ctrl->GetDisplayMode();
+    // SetDisplayMode scrolls to the start of the row. Save the line first.
+    bool captured = tab && !tab->fontReloadAnchor && !tab->holdPaintForFontReload && !win->changingEbookFitPreset &&
+                    EngineUsesReadestWindowPage(tab->GetEngine()) && !EbookLayoutSizeIsUserOverride();
+    if (captured) CaptureFontReloadAnchor(tab);
     bool follow = tab && tab == GetReadAloudSourceTab() && tab->readAloudAutoScroll && ReadAloudFollowEnabled() &&
                   TtsIsSpeaking();
     if (!SwitchEbookDisplayMode(win, displayMode, keepContinuous)) {
@@ -559,16 +565,19 @@ void SwitchToDisplayMode(MainWindow* win, DisplayMode displayMode, bool keepCont
     if (!gApplyingReadestPage) {
         EngineBase* engine = tab ? tab->GetEngine() : nullptr;
         if (EngineUsesReadestWindowPage(engine) && !EbookLayoutSizeIsUserOverride()) {
-            win->readestColumnsUserLocked = true;
-            win->readestColumnLockKey = engine;
+            tab->readestColumnsUserLocked = true;
             ApplyReadestEbookPage(win);
         }
     }
     if (!IsMainWindowValid(win)) {
         return;
     }
-    if (follow && win->CurrentTab() == tab && GetReadAloudSourceTab() == tab && win->ctrl &&
-        previousMode != win->ctrl->GetDisplayMode()) {
+    if (captured && win->CurrentTab() == tab && !tab->holdPaintForFontReload) {
+        str::FreePtr(&tab->fontReloadAnchor);
+        tab->fontReloadChapter = -1;
+    }
+    if (follow && win->CurrentTab() == tab && !tab->readAloudLayoutStale && GetReadAloudSourceTab() == tab &&
+        win->ctrl && previousMode != win->ctrl->GetDisplayMode()) {
         if (DisplayModel* dm = win->AsFixed()) {
             // The old scroll target belongs to the previous layout.
             win->scrollTargetY = dm->yOffset();
@@ -2428,7 +2437,6 @@ struct FontReloadScrollAnchor {
 };
 
 static FontReloadScrollAnchor FontReloadScrollFromTab(WindowTab* tab);
-static void CaptureFontReloadAnchor(WindowTab* tab);
 
 static float CaptureInPageScrollRatio(DisplayModel* dm, int page) {
     if (!dm || !dm->ValidPageNo(page)) {
@@ -2539,7 +2547,8 @@ static bool FontReloadSkipChar(WCHAR c) {
 
 // Whitespace-stripped text of the first line that meets the viewport, plus
 // enough of the following lines to make the phrase unique after a reflow.
-static char* CaptureViewportFirstLineUtf8(DisplayModel* dm, int* chapterOut) {
+static char* CaptureViewportFirstLineUtf8(DisplayModel* dm, int* chapterOut, int* lineInset) {
+    *lineInset = 0;
     if (chapterOut) {
         *chapterOut = -1;
     }
@@ -2583,6 +2592,9 @@ static char* CaptureViewportFirstLineUtf8(DisplayModel* dm, int* chapterOut) {
                 if (visible.IsEmpty() || visible.dy <= 1) {
                     continue;
                 }
+                if (IsContinuous(dm->GetDisplayMode())) {
+                    *lineInset = std::max(0, visible.y - dm->windowMargin.top);
+                }
                 int chapter = -1;
                 int chapterStart = 0;
                 if (chapterOut && EngineMupdfGetReflowPageChapter(dm->engine, pageNo, &chapter, &chapterStart)) {
@@ -2622,7 +2634,7 @@ static void CaptureFontReloadAnchor(WindowTab* tab) {
         str::FreePtr(&tab->lastFontReloadAnchor);
     }
     int chapter = -1;
-    char* anchor = CaptureViewportFirstLineUtf8(tab->AsFixed(), &chapter);
+    char* anchor = CaptureViewportFirstLineUtf8(dm, &chapter, &tab->fontReloadLineInset);
     if (!anchor) {
         return;
     }
@@ -2718,7 +2730,10 @@ static bool TryPlaceFontReloadAnchor(WindowTab* tab, DisplayModel* dm) {
             }
             dm->hasPendingRestoreScroll = false;
             dm->fontReloadInPageRatio = -1.f;
-            dm->GoToPage(pageNo, std::max(0, scrollY), false, -1);
+            if (IsContinuous(dm->GetDisplayMode())) {
+                scrollY -= std::min(tab->fontReloadLineInset, dm->viewPort.dy / 2);
+            }
+            dm->GoToPage(pageNo, scrollY, false, -1);
             logf("EpubFontAnchor placed page=%d scrollY=%d viewY=%d text=%s\n", pageNo, scrollY, dm->viewPort.y,
                  tab->fontReloadAnchor);
             return true;
@@ -2763,7 +2778,7 @@ static bool TryPlaceFontReloadAnchor(WindowTab* tab, DisplayModel* dm) {
         int textLen = 0;
         Rect* coords = nullptr;
         const WCHAR* text = dm->engine->GetTextForPage(pageNo, &textLen, &coords);
-        if (!text || textLen < needleLen || !coords) {
+        if (!text || textLen <= 0 || !coords) {
             continue;
         }
         WCHAR* norm = AllocArray<WCHAR>((size_t)textLen + 1);
@@ -2780,29 +2795,40 @@ static bool TryPlaceFontReloadAnchor(WindowTab* tab, DisplayModel* dm) {
         norm[m] = 0;
         const WCHAR* hit = m >= needleLen ? wcsstr(norm, needle) : nullptr;
         int glyph = hit ? map[(int)(hit - norm)] : -1;
+        RectF anchorRect = glyph >= 0 ? ToRectF(coords[glyph]) : RectF();
+        // MOBI has no chapter index. A captured line may now straddle pages.
+        // Only fetch the next pages if this one ends in a prefix of the line.
+        if (!hit && pageNo < searchTo) {
+            for (int n = std::min(m, needleLen - 1); n > 0; n--) {
+                if (wcsncmp(norm + m - n, needle, n) != 0) continue;
+                int candidate = pageNo;
+                if (FindFontReloadAnchorGlyph(dm, tab->fontReloadAnchor, &candidate, &anchorRect) &&
+                    candidate != pageNo)
+                    anchorRect = {};
+                break;
+            }
+        }
         free(norm);
         free(map);
-        if (glyph < 0 || glyph >= textLen) {
+        if (anchorRect.IsEmpty()) {
             continue;
         }
         if (dm->reflowLayoutValidUpto > 0 && pageNo > dm->reflowLayoutValidUpto) {
             return false;
         }
-        Point screen = dm->CvtToScreen(pageNo, PointF((float)coords[glyph].x, (float)coords[glyph].y));
+        Point screen = dm->CvtToScreen(pageNo, anchorRect.TL());
         PageInfo* pi = dm->GetPageInfo(pageNo);
         if (!pi) {
             continue;
         }
-        // Page-local y. Continuous mode adds windowMargin itself, so the line
-        // lands at the top of the reading area with the usual inset.
+        // Continuous mode adds the page origin and clamps the final canvas offset.
         int pageLocalY = screen.y - (pi->pos.y - dm->viewPort.y);
         int scrollY = pageLocalY;
         if (!IsContinuous(dm->GetDisplayMode())) {
             scrollY = pageLocalY + pi->pos.y - dm->windowMargin.top;
         }
-        if (scrollY < 0) {
-            scrollY = 0;
-        }
+        scrollY = IsContinuous(dm->GetDisplayMode()) ? scrollY - std::min(tab->fontReloadLineInset, dm->viewPort.dy / 2)
+                                                     : std::max(0, scrollY);
         dm->hasPendingRestoreScroll = false;
         dm->fontReloadInPageRatio = -1.f;
         dm->GoToPage(pageNo, scrollY, false, -1);
@@ -3279,6 +3305,8 @@ static void RememberReadestOpeningPage(MainWindow* win, const char* path) {
     }
 }
 
+static void HoldReadAloudAcrossFontReload(MainWindow* win, WindowTab* tab);
+
 void ApplyReadestEbookPage(MainWindow* win) {
     if (!win || gApplyingReadestPage || win->changingEbookFitPreset) {
         return;
@@ -3302,10 +3330,9 @@ void ApplyReadestEbookPage(MainWindow* win) {
     }
 
     EngineBase* engine = dm->GetEngine();
-    if (win->readestColumnLockKey != engine) {
-        win->readestColumnLockKey = engine;
-        win->readestColumnsUserLocked = false;
-    }
+    WindowTab* tab = win->CurrentTab();
+    if (!tab || tab->asyncLoadPending || !EngineUsesReadestWindowPage(engine) || EbookLayoutSizeIsUserOverride())
+        return;
     // Chapter counting still holds the document lock. A second pagination here
     // waits on that lock without pumping messages, so the window stops responding.
     if (EngineIsProgressiveEbookLoading(engine)) {
@@ -3316,8 +3343,7 @@ void ApplyReadestEbookPage(MainWindow* win) {
     int columns = 1;
     int gap = 0;
     bool prefFacing = gGlobalPrefs && gGlobalPrefs->eBookUI.openEpubInContinuousFacing;
-    bool followWidth = !win->readestColumnsUserLocked && prefFacing && EngineUsesReadestWindowPage(engine) &&
-                       !EbookLayoutSizeIsUserOverride();
+    bool followWidth = !tab->readestColumnsUserLocked && prefFacing;
     DisplayMode mode = dm->GetDisplayMode();
     if (!MeasureReadestEbookPage(win, dm, followWidth, mode, &areaW, &areaH, &columns, &gap)) {
         return;
@@ -3325,9 +3351,6 @@ void ApplyReadestEbookPage(MainWindow* win) {
     int dpi = ReadestDisplayDpi(win, dm);
     EbookReadestPageCss page;
     if (!EbookReadestPageFromViewport(areaW, areaH, columns, gap, dpi, &page, dm->zoomVirtual == kZoomFitWidth)) {
-        return;
-    }
-    if (!EngineUsesReadestWindowPage(engine) || EbookLayoutSizeIsUserOverride()) {
         return;
     }
     EbookReadestPageRemember(page);
@@ -3341,24 +3364,38 @@ void ApplyReadestEbookPage(MainWindow* win) {
             next = continuous ? DisplayMode::ContinuousFacing : DisplayMode::Facing;
         }
     }
-    bool changed = engine->kind == kindEngineMobi ? EngineEbookApplyReadestPage(engine, page)
-                                                  : EngineMupdfApplyReadestPage(engine, page);
+    bool mobi = engine->kind == kindEngineMobi;
+    bool samePage = mobi ? EngineEbookHasReadestPage(engine, page) : EngineMupdfHasReadestPage(engine, page);
     bool modeChanged = next != mode;
-    if (!changed && !modeChanged) {
-        return;
-    }
-
+    if (samePage && !modeChanged) return;
+    // Save the visible text before the engine replaces its page map. A font
+    // reload may already own an anchor from the original document.
     int pageNo = dm->CurrentPageNo();
+    bool pending = tab->holdPaintForFontReload;
+    if (!samePage && !pending && dm->ValidPageNo(pageNo)) {
+        CaptureFontReloadAnchor(tab);
+    }
+    bool changed =
+        !samePage && (mobi ? EngineEbookApplyReadestPage(engine, page) : EngineMupdfApplyReadestPage(engine, page));
+    if (!changed && !pending) {
+        str::FreePtr(&tab->fontReloadAnchor);
+        tab->fontReloadChapter = -1;
+    }
+    if (!changed && !modeChanged) return;
     if (changed) {
+        HoldReadAloudAcrossFontReload(win, tab);
+        tab->fontReloadAnchorPage = 0;
+        tab->fontReloadAnchorRect = {};
+        if (tab->fontReloadAnchor && !pending) {
+            tab->holdPaintForFontReload = true;
+            tab->restorePageAfterFontReload = pageNo;
+        }
         dm->SyncPageCountWithEngine(false);
         dm->InvalidateReflowLayoutAfterEngineReparse();
         gRenderCache->CancelRendering(dm);
         gRenderCache->FreeForDisplayModel(dm);
-        if (WindowTab* tab = win->CurrentTab()) {
-            EbookAnnotationsInvalidateLayoutCaches(tab);
-        }
+        EbookAnnotationsInvalidateLayoutCaches(tab);
         CloseEbookNotePopup();
-        pageNo = dm->CurrentPageNo();
     }
     if (modeChanged) {
         dm->SetDisplayMode(next, false);
@@ -3369,8 +3406,16 @@ void ApplyReadestEbookPage(MainWindow* win) {
         if (!dm->ValidPageNo(pageNo)) {
             pageNo = dm->PageCount();
         }
-        if (dm->ValidPageNo(pageNo)) {
+        if (!tab->holdPaintForFontReload && dm->ValidPageNo(pageNo)) {
             dm->GoToPage(pageNo, false);
+        }
+    }
+    if (changed) {
+        if (tab->holdPaintForFontReload) FinishFontReloadPlacement(win, tab, dm);
+        if (!tab->holdPaintForFontReload) {
+            RemapAnchorsAfterReflow(tab, win);
+        } else if (!EngineIsProgressiveEbookLoading(engine)) {
+            PresentFinishedEbookFontReload(win, tab, dm);
         }
     }
     dm->RecalcVisibleParts();
@@ -3427,11 +3472,12 @@ static void FinishEbookFontAsyncReload(MainWindow* win, WindowTab* tab, bool loa
 // Font reload replaces page numbers. Keep the utterance, and stop follow from
 // scrolling to the old boxes until they are rebuilt.
 static void HoldReadAloudAcrossFontReload(MainWindow* win, WindowTab* tab) {
-    if (!tab || GetReadAloudSourceTab() != tab || !tab->readAloudHighlight) {
+    if (!tab || !tab->readAloudHighlight || (GetReadAloudSourceTab() != tab && tab->readAloudResumePos < 0)) {
         return;
     }
     tab->readAloudLayoutStale = true;
     tab->readAloudStaleScanPages = -1;
+    if (GetReadAloudSourceTab() != tab) return;
     ReadAloudBarUpdate(win);
     if (!win) {
         return;
@@ -5427,6 +5473,7 @@ static MainWindow* MaybeCreateWindowForFileLoad(LoadArgs* args) {
 }
 
 struct LoadDocumentAsyncData {
+    EbookReadestPageCss fontReloadPage{};
     NotificationWnd* wndNotif = nullptr;
     LoadArgs* args = nullptr;
     EngineBase* engine = nullptr;
@@ -5799,7 +5846,11 @@ static void LoadDocumentAsync(LoadDocumentAsyncData* d) {
     if (!engine) {
         // Lay the book out to the window on this first pass. A second pagination
         // after the window is shown fights the background loader and the UI hangs.
-        RememberReadestOpeningPage(win, path);
+        if (d->fontReloadPage.active) {
+            EbookReadestPageRemember(d->fontReloadPage);
+        } else {
+            RememberReadestOpeningPage(win, path);
+        }
         engine = CreateEngineFromFile(path, &pwdUI, chmInFixedUI);
     }
 
@@ -5872,6 +5923,17 @@ void StartLoadDocument(LoadArgs* argsIn) {
     auto wndNotif = ShowLoadingNotif(win, argsIn);
     UpdateAsyncLoadingProgress(wndNotif, argsIn, 10);
     LoadArgs* args = argsIn->Clone();
+    // Opening defaults would place the saved line in a temporary pagination.
+    EbookReadestPageCss reloadPage{};
+    if (args->forceReuse && IsEbookFontAsyncReload(win->CurrentTab()) && win->AsFixed() &&
+        EngineUsesReadestWindowPage(win->AsFixed()->GetEngine()) && !EbookLayoutSizeIsUserOverride()) {
+        DisplayModel* dm = win->AsFixed();
+        int w, h, cols, gap;
+        if (MeasureReadestEbookPage(win, dm, false, dm->GetDisplayMode(), &w, &h, &cols, &gap)) {
+            EbookReadestPageFromViewport(w, h, cols, gap, ReadestDisplayDpi(win, dm), &reloadPage,
+                                         dm->zoomVirtual == kZoomFitWidth);
+        }
+    }
 
     bool willCreateNewTab = SettingsUseTabs() && !args->forceReuse;
     PrepareLoadingTab(win, args);
@@ -5912,6 +5974,7 @@ void StartLoadDocument(LoadArgs* argsIn) {
     }
 
     auto data = new LoadDocumentAsyncData;
+    data->fontReloadPage = reloadPage;
     data->wndNotif = wndNotif;
     data->args = args;
     data->targetTab = win->CurrentTab();
@@ -11701,8 +11764,7 @@ static void ChangeZoomLevel(MainWindow* win, float newZoom, bool pagesContinuous
         EngineUsesReadestWindowPage(engine) && !EbookLayoutSizeIsUserOverride() && !win->changingEbookFitPreset;
     if (preset) {
         win->changingEbookFitPreset = true;
-        win->readestColumnLockKey = engine;
-        win->readestColumnsUserLocked = true;
+        win->CurrentTab()->readestColumnsUserLocked = true;
     }
     defer {
         if (preset && IsMainWindowValid(win)) {

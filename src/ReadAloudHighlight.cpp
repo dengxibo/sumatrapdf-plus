@@ -1911,6 +1911,20 @@ static bool ReadAloudRemapPlayingText(WindowTab* tab, ReadAloudHighlightMap* new
     return true;
 }
 
+// Exercise the playing branch with a frozen synthesis offset and real reflowed glyphs.
+bool TestReadAloudPlayingAnchor(WindowTab* rebuilt, const char* original, int offset) {
+    WindowTab playing(nullptr);
+    playing.readAloudText = str::Dup(original);
+    playing.readAloudHighlight = new ReadAloudHighlightMap{};
+    if (!ReadAloudRemapPlayingText(&playing, rebuilt->readAloudHighlight, rebuilt->readAloudText, offset) ||
+        offset >= playing.readAloudHighlight->len)
+        return false;
+    auto loc = playing.readAloudHighlight->locs[offset];
+    auto expected = rebuilt->readAloudHighlight->locs[rebuilt->readAloudResumePos];
+    return loc.pageNo == expected.pageNo && loc.x == expected.x && loc.y == expected.y && loc.dx == expected.dx &&
+           loc.dy == expected.dy;
+}
+
 static bool ReadAloudRelocateTextAndMap(WindowTab* tab, ReadAloudHighlightMap* newMap, const char* rebuiltText,
                                         int anchorAbs) {
     if (!tab || !newMap || str::IsEmpty(rebuiltText) || newMap->len != str::Leni(rebuiltText)) {

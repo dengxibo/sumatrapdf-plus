@@ -7605,6 +7605,10 @@ bool EngineMupdfRelayoutForFontSizeChange(EngineBase* engine) {
     return EngineMupdfApplyReflowChange(engine, MupdfReflowChangeKind::FontSize);
 }
 
+bool EngineMupdfHasReadestPage(EngineBase* engine, const EbookReadestPageCss& page) {
+    return ReadestPageMatches(AsEngineMupdf(engine), page);
+}
+
 bool EngineMupdfApplyReadestPage(EngineBase* engine, const EbookReadestPageCss& page) {
     EngineMupdf* e = AsEngineMupdf(engine);
     if (!e || !e->_doc || e->pdfdoc || !page.active || EbookLayoutSizeIsUserOverride()) {
@@ -13303,7 +13307,9 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
     } else {
         // Dark EPUB only. Automatic mode uses the same image treatment as PDF.
         // Simple and tone bake those maps; original skips this callback.
-        bool cutout = EpubFlattenedCutoutWanted(defaultExt);
+        // KF8 keeps its original .azw3/.mobi extension after conversion.
+        bool cutout =
+            args.target == RenderTarget::View && EngineMupdfUsesEpubLayout(this) && EpubFlattenedCutoutWanted();
         if (cutout) {
             EpubFlattenedCutoutPush();
         }

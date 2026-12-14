@@ -26,18 +26,23 @@ function index(pos:number,len:number) {
     header.writeUInt32BE(header.length+row.length,20);
     return [meta, Buffer.concat([header,row,Buffer.from("IDXT"),Buffer.from([0,56])])];
 }
-function redSquare() {
+function redSquare(paper=false) {
     const u32=(n:number)=>{const b=Buffer.alloc(4);b.writeUInt32BE(n);return b};
     function chunk(type:string, data:Buffer){
         const payload=Buffer.concat([Buffer.from(type),data]);
         return Buffer.concat([u32(data.length),payload,u32(crc32(payload))]);
     }
     const row=Buffer.concat([Buffer.of(0),Buffer.alloc(384,Buffer.of(255,0,0))]);
+    const rows=Array(128).fill(row);
+    if(paper) {
+        row.fill(255,1);
+        for(let y=22;y<106;y+=12) for(let i=y;i<y+4;i++) rows[i]=Buffer.from(row).fill(0,61,325);
+    }
     return Buffer.concat([Buffer.from("89504e470d0a1a0a","hex"),
         chunk("IHDR",Buffer.concat([u32(128),u32(128),Buffer.of(8,2,0,0,0)])),
-        chunk("IDAT",deflateSync(Buffer.concat(Array(128).fill(row)))),chunk("IEND",Buffer.alloc(0))]);
+        chunk("IDAT",deflateSync(Buffer.concat(rows))),chunk("IEND",Buffer.alloc(0))]);
 }
-function fixture(name:string, family:string, font?:Buffer, markup?:string, rules="", svg="") {
+function fixture(name:string, family:string, font?:Buffer, markup?:string, rules="", svg="",paper=false) {
     const start='<html><head><link rel="stylesheet" href="kindle:flow:0001?mime=text/css"/></head><body>';
     const skeleton=Buffer.from(start+"</body></html>");
     const body=Buffer.from(markup??'<p class="sample">中文排版测试春夏秋冬</p>');
@@ -55,7 +60,7 @@ function fixture(name:string, family:string, font?:Buffer, markup?:string, rules
         d.writeUInt32BE(html.length+css.length,28);
         d.writeUInt32BE(text.length,32);
     }
-    let resource=markup?redSquare():Buffer.from("NULL");
+    let resource=markup?redSquare(paper):Buffer.from("NULL");
     if(font) {
         const f=Buffer.alloc(24);
         f.write("FONT");f.writeUInt32BE(font.length,4);f.writeUInt32BE(1,8);f.writeUInt32BE(24,12);
@@ -81,7 +86,7 @@ function render(book:string,page:number,probe=false,options:Record<string,string
     const env:NodeJS.ProcessEnv={...process.env,SUMATRA_DUMP_RENDER_BMP:bmp,...options};
     if(probe) env.SUMATRA_TEST_KF8_EPUB="1";
     else delete env.SUMATRA_TEST_KF8_EPUB;
-    const result=spawnSync(exe,["-render",String(page),resolve(book)],{env,timeout:90000});
+    const result=spawnSync(exe,["-appdata",dir,"-render",String(page),resolve(book)],{env,timeout:90000});
     assert.equal(result.status,0,id);
     const log=readFileSync(join(dirname(exe),"render_bench.txt"),"utf8");
     report=log;
@@ -128,13 +133,13 @@ function bounds(b:Buffer,red=false){
     return {width:right-left+1,height:bottom-top+1,offset:(left+right+1-w)/2,top,bottom,h};
 }
 // MOBI 6 has no KF8 skeleton or CSS flows. Exercise the native formatter.
-function classic(name:string,markup:string,cover=false,page=1){
+function classic(name:string,markup:string,cover=false,page=1,strategy=""){
     const text=Buffer.from("<html><body><div>"+markup+"</div></body></html>");
     const h=Buffer.alloc(300);
     h.writeUInt16BE(1);h.writeUInt32BE(text.length,4);h.writeUInt16BE(1,8);h.writeUInt16BE(4096,10);h.write("MOBI",16);
     for(const [offset,value] of [[20,232],[24,2],[28,65001],[36,6],[108,2],[168,0xffffffff],[244,0xffffffff]])
         h.writeUInt32BE(value,offset);
-    const images=[redSquare()];
+    const images=[redSquare(!!strategy)];
     if(cover){
         h.writeUInt32BE(0x40,128);
         h.write("EXTH",248);
@@ -143,6 +148,7 @@ function classic(name:string,markup:string,cover=false,page=1){
     }
     const book=writePalmBook(name+".mobi",[h,text,...images,Buffer.from([233,142,13,10])]);
     const pixels=render(book,page,false,{SUMATRA_RENDER_EXIT_AFTER_DUMP:"1",SUMATRA_TEST_MOBI_NOTES:"1",
+        ...(strategy?{SUMATRA_TEST_EBOOK_IMAGES:strategy}:{}),
         ...(name.startsWith("widow-")?{SUMATRA_TEST_MOBI_TEXT:"1"}:{})});
     assert.match(report,/MOBI engine=engineMobi/);
     return pixels;
@@ -231,6 +237,22 @@ const punctuation=fixture("标点测试","SimSun",undefined,
 render(punctuation,1,true,{SUMATRA_TEST_KF8_BREAKS:"1"});
 console.log(report.match(/linebreaks=.*/)?.[0]);
 assert.match(report,/linebreaks=[1-9]\d+ violations=0/);
+const paperBook=fixture("paper","SimSun",undefined,"<p>"+img+"</p>","","",true);
+for(const legacy of [false,true]){
+    const whiteCounts=["original","auto","tone"].map(strategy=>{
+        const b=legacy?classic("paper-"+strategy,'<p><img recindex="00001"/></p>',false,1,strategy):
+            render(paperBook,1,false,{SUMATRA_TEST_EBOOK_IMAGES:strategy,SUMATRA_RENDER_EXIT_AFTER_DUMP:"1"});
+        const w=b.readInt32LE(18),h=b.readInt32LE(22),start=b.readUInt32LE(10),stride=(w*3+3)&~3;
+        let white=0;
+        for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+            const p=start+y*stride+x*3;
+            if(Math.min(b[p],b[p+1],b[p+2])>230) white++;
+        }
+        return white;
+    });
+    console.log(legacy?"MOBI":"KF8","white pixels",whiteCounts);
+    assert(whiteCounts[0]>1000 && whiteCounts.slice(1).every(n=>n<whiteCounts[0]/2));
+}
 const sample=fixture("theme","SimSun",undefined,'<p>春夏秋冬</p>');
 for(const theme of ["Light-White","Light-Warm","Dark-Black"]){
     const pixels=render(sample,1,true,{SUMATRA_TEST_KF8_THEME:theme});
