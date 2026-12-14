@@ -652,9 +652,90 @@ static int ReflowChapterIndexForPageNo(EngineMupdf* e, int pageNo1) {
     return chapter;
 }
 
+bool EngineMupdfUsesEpubLayout(EngineBase* engine) {
+    auto e = AsEngineMupdf(engine);
+    return e && (e->reopenSource || str::EqI(e->defaultExt, ".epub"));
+}
+
+void EngineMupdfSetNotePreviews(EngineBase* engine, const StrVec& keys, const StrVec& notes) {
+    auto e = AsEngineMupdf(engine);
+    if (!e || keys.Size() != notes.Size()) return;
+    e->noteKeys = keys;
+    e->notePreviews = notes;
+}
+
+static const char* SkipNotePathDots(const char* s, const char* end) {
+    while (s < end) {
+        if (*s == '/') {
+            s++;
+            continue;
+        }
+        if (s + 1 < end && s[0] == '.' && s[1] == '/') {
+            s += 2;
+            continue;
+        }
+        break;
+    }
+    return s;
+}
+
+static bool NoteKeyMatchesUri(const char* key, const char* uri) {
+    if (!key || !uri) {
+        return false;
+    }
+    if (str::EqI(key, uri)) {
+        return true;
+    }
+    const char* kh = str::FindChar(key, '#');
+    const char* uh = str::FindChar(uri, '#');
+    if (!kh || !uh || kh == key || uh == uri || !str::EqI(kh + 1, uh + 1)) {
+        return false;
+    }
+    const char* kp = SkipNotePathDots(key, kh);
+    const char* up = SkipNotePathDots(uri, uh);
+    size_t kn = (size_t)(kh - kp);
+    size_t un = (size_t)(uh - up);
+    if (kn == un && str::EqNI(kp, up, kn)) {
+        return true;
+    }
+    // Spine paths and link paths often differ by an OEBPS/ or OPS/ prefix.
+    if (kn > un && kp[kn - un - 1] == '/' && str::EqNI(kp + (kn - un), up, un)) {
+        return true;
+    }
+    if (un > kn && up[un - kn - 1] == '/' && str::EqNI(up + (un - kn), kp, kn)) {
+        return true;
+    }
+    return false;
+}
+
+const char* EngineMupdfNotePreview(EngineBase* engine, IPageDestination* dest) {
+    auto e = AsEngineMupdf(engine);
+    if (!e || e->noteKeys.IsEmpty() || !dest || dest->GetKind() != kindDestinationMupdf) return nullptr;
+    auto uri = static_cast<PageDestinationMupdf*>(dest)->uriOwned;
+    if (!uri) return nullptr;
+    while (*uri == '/') uri++;
+    for (int i = 0; i < e->noteKeys.Size(); i++) {
+        if (NoteKeyMatchesUri(e->noteKeys[i], uri)) {
+            return e->notePreviews[i];
+        }
+    }
+    return nullptr;
+}
+
+char* EngineMupdfCopyDestUri(IPageDestination* dest) {
+    if (!dest || dest->GetKind() != kindDestinationMupdf) {
+        return nullptr;
+    }
+    const char* uri = static_cast<PageDestinationMupdf*>(dest)->uriOwned;
+    if (!uri || !*uri) {
+        return nullptr;
+    }
+    return str::Dup(uri);
+}
+
 bool EngineMupdfGetReflowPageChapter(EngineBase* engine, int pageNo, int* chapterOut, int* chapterStartPageOut) {
     EngineMupdf* e = AsEngineMupdf(engine);
-    if (!e || !str::EqI(engine->defaultExt, ".epub") || pageNo < 1 || !chapterOut || !chapterStartPageOut) {
+    if (!e || !EngineMupdfUsesEpubLayout(engine) || pageNo < 1 || !chapterOut || !chapterStartPageOut) {
         return false;
     }
 
@@ -683,7 +764,7 @@ bool EngineMupdfGetReflowPageChapter(EngineBase* engine, int pageNo, int* chapte
 
 bool EngineMupdfGetReflowChapterPageRange(EngineBase* engine, int chapter, int* startPageOut, int* endPageOut) {
     EngineMupdf* e = AsEngineMupdf(engine);
-    if (!e || !str::EqI(engine->defaultExt, ".epub") || chapter < 0 || !startPageOut || !endPageOut) {
+    if (!e || !EngineMupdfUsesEpubLayout(engine) || chapter < 0 || !startPageOut || !endPageOut) {
         return false;
     }
     ScopedCritSec scope(&e->pagesLock);
@@ -3915,6 +3996,7 @@ class PasswordCloner : public PasswordUI {
 };
 
 EngineBase* EngineMupdf::Clone() {
+    if (reopenSource) return reopenSource(FilePath(), displayDPI);
     ScopedCritSec scope(&docLock);
     if (!FilePath()) {
         // before port we could clone streams but it's no longer possible
@@ -5248,8 +5330,11 @@ bool EbookNeedsCjkTypography(const char* filePath, const char* nameHint) {
     return DetectEbookTypographyKind(filePath, nameHint) == EbookTypographyKind::Cjk;
 }
 
+static EbookReadestPageCss ReadestPageOf(const EngineMupdf* e);
+
 // stm is either freed or retained via _doc
-static void GetMupdfReflowLayoutPt(const char* nameHint, float* ldxPtOut, float* ldyPtOut, float* lfontDyPtOut);
+static void GetMupdfReflowLayoutPt(const char* nameHint, float* ldxPtOut, float* ldyPtOut, float* lfontDyPtOut,
+                                   const EbookReadestPageCss* readest, const char* filePath);
 
 static bool IsMarkdownReflowDocument(const char* nameHint, const char* filePath) {
     auto isMdPath = [](const char* path) -> bool {
@@ -5532,12 +5617,12 @@ pre {
     if (mdFontCss) {
         css = css ? str::JoinTemp(css, "\n", mdFontCss) : mdFontCss;
     }
-    float fontSize = GetEbookReaderFontSizePt(filePath);
+    float fontSize = GetEbookReaderFontSizePx(filePath);
     if (fontSize > 0.f) {
         // Scale the Markdown body from its original size. Descendants retain
         // their relative heading/code sizes, and resetting restores the CSS.
         TempStr sizeCss =
-            str::FormatTemp("body { font-size: %.4fem !important; }\n", fontSize / kEbookFontSizeBuiltinPt);
+            str::FormatTemp("body { font-size: %.4fem !important; }\n", fontSize / kEbookFontSizeBuiltinPx);
         css = css ? str::JoinTemp(css, "\n", sizeCss) : sizeCss;
     }
     return css;
@@ -5671,7 +5756,7 @@ static TempStr GetCustomReflowCss() {
 }
 
 static TempStr BuildMupdfReflowUserCss(const char* nameHint, const char* filePath, float ldx, float ldy, float lfontDy,
-                                       int displayDpi, bool txtUsesRenderPalette) {
+                                       int displayDpi, bool txtUsesRenderPalette, const EbookReadestPageCss* readest) {
     ReportIf(IsMarkdownReflowDocument(nameHint, filePath));
     bool isEpub = IsEpubReflowNameHint(nameHint);
     TempStr ext = path::GetExtTemp(nameHint);
@@ -5681,10 +5766,9 @@ static TempStr BuildMupdfReflowUserCss(const char* nameHint, const char* filePat
     TempStr ebookCss = nullptr;
     auto eBookUI = GetEBookUI();
     if (eBookUI) {
-        // EPUB files ship with their own CSS (e.g. calibre stylesheets) - don't override
-        // fonts or paragraph layout. Other formats get CJK fallbacks only when needed.
-        // All ebooks: Literata primary; CJK glyphs fall back to songti via load_windows_fallback_font.
-        // Office (docx/…) emits real rFonts in HTML — never blanket !important Literata on span.
+        // EPUB keeps the book's fonts and paragraph metrics. The reader face and
+        // line-height are inherited fallbacks on html only. Missing glyphs still
+        // use the reader CJK font. Office HTML already carries its own faces.
         static const char* kEpubFontCss = R"(html, body,
 p, span, blockquote, h1, h2, h3, h4, h5, h6, li, td, th, div,
 section, article, main, header, footer,
@@ -5750,34 +5834,13 @@ html, body {
   color-scheme: light;
 }
 body {
-  text-align: left;
-  line-height: 1.54;
   margin: 0;
 }
-p {
-  line-height: 1.52 !important;
-  margin-top: 0.42em !important;
-  margin-bottom: 0.42em !important;
-}
+/* Paragraph metrics, heading size and alignment stay with the book.
+   Line-height on html is only the inherited fallback. The user-agent
+   heading scale (h1 2em … h6 0.67em) tracks the body font-size. */
 /* Preserve publisher weights, including headings, emphasis and table headers.
    Calibre class numbers have no semantic meaning and must not reset weight. */
-li, blockquote {
-  line-height: 1.5;
-}
-blockquote {
-  margin: 0.8em 1.5em;
-}
-h1, h2 {
-  text-align: center;
-  line-height: 1.25;
-  margin-top: 1.1em;
-  margin-bottom: 0.8em;
-}
-h3, h4, h5, h6 {
-  line-height: 1.3;
-  margin-top: 0.9em;
-  margin-bottom: 0.55em;
-}
 em, i, cite, dfn, var, .italic {
   font-style: italic !important;
 }
@@ -5931,17 +5994,21 @@ figcaption, caption, p.caption, div.caption, span.caption,
   text-indent: 0 !important;
   opacity: 0.82;
 }
-/* cnepub/kindle-cn side floats: MuPDF ignores float; size on <img> (container % often ignored). */
+/* Side figures sit beside the paragraph. A plate wider than the line stays in normal flow. */
 div.kindle-cn-bodycontent-div-right,
 div.kindle-cn-bodycontent-div-right1,
-div.kindle-cn-bodycontent-div-right11,
+div.kindle-cn-bodycontent-div-right11 {
+  float: right;
+  margin: 0.15em 0 0.55em 0.7em;
+  text-align: center;
+  text-indent: 0;
+}
 div.kindle-cn-bodycontent-div-left,
 div.kindle-cn-bodycontent-div-left1 {
-  float: none !important;
-  clear: both !important;
-  margin: 1em auto !important;
-  text-align: center !important;
-  text-indent: 0 !important;
+  float: left;
+  margin: 0.15em 0.7em 0.55em 0;
+  text-align: center;
+  text-indent: 0;
 }
 img.kindle-cn-bodycontent-divright-image-withnote,
 img.kindle-cn-bodycontent-divright-image-withoutnote,
@@ -5956,8 +6023,8 @@ p.kindle-cn-para-center img {
   margin: 0.5em auto !important;
 }
 /* Firefly/cnepub reuse zhijiao1 for list boxes (bodyContent_101/187) as well as diary
- * quotes (bodyContent_136 + float). MuPDF has no float — center float wrappers instead of
- * table+rtl on the whole frame (that mis-laid out the Everest attempt list). */
+ * quotes (bodyContent_136). Floating those wrappers mis-laid out the Everest attempt
+ * list, so this frame stays in normal flow. */
 div.kindle-cn-frame-zhijiao1 {
   display: block !important;
   width: 100% !important;
@@ -6118,53 +6185,26 @@ p a, .calibre_2 a, .calibre_3 a, .sgc-toc-level a {
   line-height: 1.45;
 }
 )";
-        static const char* kEpubReaderLatinCss = R"(body {
+        static const char* kEpubReaderLatinCss = R"(html {
   line-height: 1.52;
 }
-p {
-  line-height: 1.52 !important;
-  margin-top: 0.42em !important;
-  margin-bottom: 0.42em !important;
-}
-li, blockquote {
-  line-height: 1.5;
-}
 )";
-        static const char* kEpubReaderCjkCss = R"(body {
+        static const char* kEpubReaderCjkCss = R"(html {
   line-height: 1.68;
 }
 p {
-  line-height: 1.68 !important;
-  margin-top: 0.24em !important;
-  margin-bottom: 0.24em !important;
-}
-li, blockquote {
-  line-height: 1.62;
-}
-h1, h2 {
-  line-height: 1.35;
+  orphans: 1;
 }
 )";
-        static const char* kEpubReaderMixedCss = R"(body {
+        static const char* kEpubReaderMixedCss = R"(html {
   line-height: 1.62;
-}
-p {
-  line-height: 1.62 !important;
-  margin-top: 0.32em !important;
-  margin-bottom: 0.32em !important;
-}
-li, blockquote {
-  line-height: 1.56;
 }
 )";
         if (isEpub) {
-            TempStr fontCss;
-            bool forceFonts = UsesNonDefaultEbookReaderFonts() || typographyKind == EbookTypographyKind::Bilingual;
-            if (forceFonts) {
-                fontCss = BuildEbookForceFontCss(typographyKind);
-            } else {
-                fontCss = BuildEbookReaderFontCss(typographyKind);
-            }
+            // EPUB and rebuilt KF8/AZW. Off: the reader face is only the html fallback.
+            // On: paragraphs, lists and cells use it. Headings keep the book's face.
+            TempStr fontCss = EbookOverridesBookFont() ? BuildEbookOverrideFontCss(typographyKind)
+                                                       : BuildEbookPreserveFontCss(typographyKind);
             const char* rhythmCss = kEpubReaderLatinCss;
             if (typographyKind == EbookTypographyKind::Cjk) {
                 rhythmCss = kEpubReaderCjkCss;
@@ -6173,18 +6213,31 @@ li, blockquote {
             }
             ebookCss = str::JoinTemp(fontCss, "\n", kEpubReaderBaseCss);
             ebookCss = str::JoinTemp(ebookCss, "\n", rhythmCss);
+            // Reader chrome, in the same layout units as the dpi-scaled page box.
+            // Publisher @page margins must not replace this.
+            if (readest && readest->active && !EbookLayoutSizeIsUserOverride()) {
+                float scale = displayDpi > 0 ? (float)displayDpi / 96.f : 1.f;
+                TempStr pageCss = str::FormatTemp("@page { margin: %.2fpx %.2fpx %.2fpx %.2fpx !important; }\n",
+                                                  readest->marginTop * scale, readest->marginRight * scale,
+                                                  readest->marginBottom * scale, readest->marginLeft * scale);
+                ebookCss = str::JoinTemp(pageCss, ebookCss);
+            }
         }
-        if (GetEbookReaderFontSizePt(filePath) > 0.f && !isOffice) {
+        if (GetEbookReaderFontSizePx(filePath) > 0.f && !isOffice) {
             TempStr sizeCss = BuildEbookForceFontSizeCss(displayDpi, filePath, isEpub);
             if (sizeCss) {
                 ebookCss = ebookCss ? str::JoinTemp(ebookCss, "\n", sizeCss) : sizeCss;
             }
         }
-        // FB2/MOBI etc: force a readable face. Word/OOXML already carries 仿宋/楷体/黑体 —
-        // BuildEbookFallbackFontCss uses span{font-family:…!important} and would wipe them.
-        if (!isEpub && !isOffice) {
-            TempStr fallbackCss = BuildEbookFallbackFontCss();
-            ebookCss = ebookCss ? str::JoinTemp(fallbackCss, "\n", ebookCss) : fallbackCss;
+        // FB2, HTML, TXT and PalmDoc use the same switch. Office faces stay untouched.
+        bool otherEbook =
+            !isEpub && !isOffice &&
+            (str::EqI(ext, ".fb2") || str::EqI(ext, ".fb2z") || str::EqI(ext, ".html") || str::EqI(ext, ".htm") ||
+             str::EqI(ext, ".txt") || str::EqI(ext, ".pdb") || str::EqI(ext, ".prc") || str::EqI(ext, ".xml"));
+        if (otherEbook) {
+            TempStr fontCss = EbookOverridesBookFont() ? BuildEbookOverrideFontCss(EbookTypographyKind::Bilingual)
+                                                       : BuildEbookPreserveFontCss(EbookTypographyKind::Bilingual);
+            ebookCss = ebookCss ? str::JoinTemp(fontCss, "\n", ebookCss) : fontCss;
         }
         bool isFb2 = str::EqI(ext, ".fb2");
         const char* selector = nullptr;
@@ -6263,7 +6316,8 @@ p.picture > img, p.picture1 > img {
 // fz_set_user_css / fz_set_use_document_css). Must run after the document is
 // opened and before fz_layout_document / reparse.
 static void StyleMupdfReflowDocument(fz_context* ctx, fz_document* doc, const char* nameHint, const char* filePath,
-                                     float ldx, float ldy, float lfontDy, int displayDpi, bool txtUsesRenderPalette) {
+                                     float ldx, float ldy, float lfontDy, int displayDpi, bool txtUsesRenderPalette,
+                                     const EbookReadestPageCss* readest) {
     if (!doc) {
         return;
     }
@@ -6278,7 +6332,8 @@ static void StyleMupdfReflowDocument(fz_context* ctx, fz_document* doc, const ch
         if (eBookUI) {
             usePublisherCss = eBookUI->ignoreDocumentCSS ? 0 : 1;
         }
-        ownedCss = BuildMupdfReflowUserCss(nameHint, filePath, ldx, ldy, lfontDy, displayDpi, txtUsesRenderPalette);
+        ownedCss =
+            BuildMupdfReflowUserCss(nameHint, filePath, ldx, ldy, lfontDy, displayDpi, txtUsesRenderPalette, readest);
         userCss = ownedCss;
     }
     fz_style_document(ctx, doc, usePublisherCss, userCss);
@@ -6294,7 +6349,7 @@ static void LayoutMupdfReflowDocument(fz_context* ctx, fz_document* doc, int dis
                             str::EqI(ext, ".pptx") || str::EqI(ext, ".hwpx"));
     float dx = isOffice ? ldx : DpiScale(ldx, displayDPI);
     float dy = isOffice ? ldy : DpiScale(ldy, displayDPI);
-    float fontDy = isOffice ? lfontDy : DpiScale(lfontDy, displayDPI);
+    float fontDy = isOffice ? lfontDy : EbookCssPxToDevicePx(lfontDy, displayDPI);
     fz_layout_document(ctx, doc, dx, dy, fontDy);
     if (dxOut) {
         *dxOut = dx;
@@ -6308,9 +6363,10 @@ static void LayoutMupdfReflowDocument(fz_context* ctx, fz_document* doc, int dis
 // BuildMupdfReflowUserCss are identical for open and theme when nameHint and layout pt match;
 // only BuildMupdfReflowPaletteCss varies with theme / document color mode.
 static void ApplyMupdfThemeCssOnly(fz_context* ctx, fz_document* doc, const char* nameHint, const char* filePath,
-                                   float ldxPt, float ldyPt, float lfontDyPt, int displayDpi,
-                                   bool txtUsesRenderPalette = false) {
-    StyleMupdfReflowDocument(ctx, doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, displayDpi, txtUsesRenderPalette);
+                                   float ldxPt, float ldyPt, float lfontDyPt, int displayDpi, bool txtUsesRenderPalette,
+                                   const EbookReadestPageCss* readest) {
+    StyleMupdfReflowDocument(ctx, doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, displayDpi, txtUsesRenderPalette,
+                             readest);
 }
 
 static void WaitForReflowUiDocLock(EngineMupdf* e);
@@ -6547,8 +6603,21 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, const char* nameHint, PasswordU
         lfontDy = 8.f;
     }
 
+    if (isEpub && !EbookLayoutSizeIsUserOverride()) {
+        EbookReadestPageCss noted = EbookReadestPageCurrent();
+        if (noted.active) {
+            readestPageActive = true;
+            readestPageW = noted.width;
+            readestPageH = noted.height;
+            readestMarginT = noted.marginTop;
+            readestMarginR = noted.marginRight;
+            readestMarginB = noted.marginBottom;
+            readestMarginL = noted.marginLeft;
+        }
+    }
+    EbookReadestPageCss readestPage = ReadestPageOf(this);
     float ldxPt, ldyPt, lfontDyPt;
-    GetMupdfReflowLayoutPt(nameHint, &ldxPt, &ldyPt, &lfontDyPt);
+    GetMupdfReflowLayoutPt(nameHint, &ldxPt, &ldyPt, &lfontDyPt, &readestPage, FilePath());
 
     float dx, dy;
     _doc = nullptr;
@@ -6558,7 +6627,7 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, const char* nameHint, PasswordU
         _doc = fz_open_accelerated_document_with_stream(ctx, nameHint, stm, nullptr);
         txtUsesRenderPalette = IsTxtParagraphLayoutFile(FilePath()) && !GetCustomReflowCss();
         StyleMupdfReflowDocument(ctx, _doc, nameHint, FilePath(), ldxPt, ldyPt, lfontDyPt, displayDPI,
-                                 txtUsesRenderPalette);
+                                 txtUsesRenderPalette, &readestPage);
         pdfdoc = pdf_specifics(ctx, _doc);
         LayoutMupdfReflowDocument(ctx, _doc, displayDPI, ldxPt, ldyPt, lfontDyPt, &dx, &dy, nameHint);
         reflowLayoutW = dx;
@@ -6870,7 +6939,40 @@ static void GrowReflowPageCount(EngineMupdf* e, int newCount) {
     GrowReflowPageCountLocked(e, newCount);
 }
 
-static void GetMupdfReflowLayoutPt(const char* nameHint, float* ldxPtOut, float* ldyPtOut, float* lfontDyPtOut) {
+static EbookReadestPageCss ReadestPageOf(const EngineMupdf* e) {
+    EbookReadestPageCss page;
+    if (!e || !e->readestPageActive) {
+        return page;
+    }
+    page.active = true;
+    page.width = e->readestPageW;
+    page.height = e->readestPageH;
+    page.marginTop = e->readestMarginT;
+    page.marginRight = e->readestMarginR;
+    page.marginBottom = e->readestMarginB;
+    page.marginLeft = e->readestMarginL;
+    return page;
+}
+
+static bool ReadestPageNear(float a, float b) {
+    float d = a - b;
+    if (d < 0) {
+        d = -d;
+    }
+    return d < 0.75f;
+}
+
+static bool ReadestPageMatches(const EngineMupdf* e, const EbookReadestPageCss& page) {
+    if (!e || !e->readestPageActive || !page.active) {
+        return false;
+    }
+    return ReadestPageNear(e->readestPageW, page.width) && ReadestPageNear(e->readestPageH, page.height) &&
+           ReadestPageNear(e->readestMarginT, page.marginTop) && ReadestPageNear(e->readestMarginR, page.marginRight) &&
+           ReadestPageNear(e->readestMarginB, page.marginBottom) && ReadestPageNear(e->readestMarginL, page.marginLeft);
+}
+
+static void GetMupdfReflowLayoutPt(const char* nameHint, float* ldxPtOut, float* ldyPtOut, float* lfontDyPtOut,
+                                   const EbookReadestPageCss* readest, const char* filePath) {
     bool isEpub = IsEpubReflowNameHint(nameHint);
     TempStr ext = path::GetExtTemp(nameHint);
     bool isOffice = str::EqI(ext, ".docx") || str::EqI(ext, ".doc") || str::EqI(ext, ".xlsx") ||
@@ -6879,7 +6981,11 @@ static void GetMupdfReflowLayoutPt(const char* nameHint, float* ldxPtOut, float*
     float ldx = layoutA5DxPt;
     float ldy = layoutA5DyPt;
     float lfontDy = layoutFontEm;
-    if (isEpub) {
+    if (isEpub && readest && readest->active && !EbookLayoutSizeIsUserOverride()) {
+        // CSS px. LayoutMupdfReflowDocument scales by displayDPI/96, same as the font.
+        ldx = readest->width;
+        ldy = readest->height;
+    } else if (isEpub) {
         if (typographyKind == EbookTypographyKind::Cjk || typographyKind == EbookTypographyKind::Bilingual) {
             ldx = layoutCjkEpubDxPt;
             ldy = layoutCjkEpubDyPt;
@@ -6900,6 +7006,14 @@ static void GetMupdfReflowLayoutPt(const char* nameHint, float* ldxPtOut, float*
         }
     } else {
         lfontDy = 8.f;
+    }
+    if (isEpub) {
+        // Readest's root em is the reader size in CSS px (default 16). Layout
+        // dpi-scales it, and 1rem / absolute font sizes are fractions of it.
+        float reader = GetEbookReaderFontSizePx(filePath);
+        if (reader > 0.f) {
+            lfontDy = reader;
+        }
     }
     auto eBookUI = GetEBookUI();
     if (eBookUI) {
@@ -7024,7 +7138,7 @@ static void RefreshReflowChapterForTheme(fz_context* ctx, EngineMupdf* e, int ch
     // anthology chapter again during one theme switch.
     // EPUB refreshes cached chapter colors lazily while preserving its layout.
     // Non-EPUB reflow documents still use the existing HTML invalidation path.
-    if (!IsEpubReflowNameHint(e->FilePath())) {
+    if (!e->reopenSource && !IsEpubReflowNameHint(e->FilePath())) {
         fz_purge_stored_html_chapter(ctx, e->_doc, chapter);
     }
 
@@ -7110,8 +7224,9 @@ static bool RelayoutSingleChapterReflowHtml(EngineMupdf* e, fz_context* ctx, con
     bool ok = false;
     fz_try(ctx) {
         MaybeReportRelayoutProgress(20);
+        EbookReadestPageCss readestPage = ReadestPageOf(e);
         ApplyMupdfThemeCssOnly(ctx, e->_doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, e->displayDPI,
-                               e->txtUsesRenderPalette);
+                               e->txtUsesRenderPalette, &readestPage);
         MaybeReportRelayoutProgress(35);
         buf = fz_new_buffer_from_copied_data(ctx, e->reflowHtmlSource.data(), e->reflowHtmlSource.size());
         float em = DpiScale(lfontDyPt, e->displayDPI);
@@ -7227,6 +7342,8 @@ static void InvalidateReflowPageCachesForThemeCssLocked(EngineMupdf* e, fz_conte
             continue;
         }
         DropSingleFzPageCache(ctx, pi);
+        // The previous column width is no longer a valid fit-zoom input.
+        pi->mediabox = {};
         pi->reflowThemeCssEpoch = 0;
     }
 }
@@ -7369,8 +7486,10 @@ bool EngineMupdfApplyReflowChange(EngineBase* engine, MupdfReflowChangeKind chan
     };
 
     const char* nameHint = str::EqI(e->defaultExt, ".fb2") ? "book.fb2" : filePath;
+    if (e->reopenSource) nameHint = "book.epub";
+    EbookReadestPageCss readestPage = ReadestPageOf(e);
     float ldxPt, ldyPt, lfontDyPt;
-    GetMupdfReflowLayoutPt(nameHint, &ldxPt, &ldyPt, &lfontDyPt);
+    GetMupdfReflowLayoutPt(nameHint, &ldxPt, &ldyPt, &lfontDyPt, &readestPage, filePath);
 
     fz_context* ctx = e->_ctx;
     if (!paletteOnly) {
@@ -7401,7 +7520,8 @@ bool EngineMupdfApplyReflowChange(EngineBase* engine, MupdfReflowChangeKind chan
                 ok = RelayoutSingleChapterReflowHtml(e, ctx, nameHint, filePath, ldxPt, ldyPt, lfontDyPt);
             } else {
                 MaybeReportRelayoutProgress(20);
-                ApplyMupdfThemeCssOnly(ctx, e->_doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, e->displayDPI);
+                ApplyMupdfThemeCssOnly(ctx, e->_doc, nameHint, filePath, ldxPt, ldyPt, lfontDyPt, e->displayDPI, false,
+                                       &readestPage);
                 if (paletteOnly) {
                     fz_epub_preserve_palette_page_counts(ctx, e->_doc);
                 }
@@ -7483,6 +7603,41 @@ bool EngineMupdfRelayoutForFontChange(EngineBase* engine) {
 
 bool EngineMupdfRelayoutForFontSizeChange(EngineBase* engine) {
     return EngineMupdfApplyReflowChange(engine, MupdfReflowChangeKind::FontSize);
+}
+
+bool EngineMupdfApplyReadestPage(EngineBase* engine, const EbookReadestPageCss& page) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !e->_doc || e->pdfdoc || !page.active || EbookLayoutSizeIsUserOverride()) {
+        return false;
+    }
+    const char* hint = e->reopenSource ? "book.epub" : e->FilePath();
+    if (!IsEpubReflowNameHint(hint) && !IsEpubReflowNameHint(e->defaultExt)) {
+        return false;
+    }
+    if (ReadestPageMatches(e, page)) {
+        return false;
+    }
+    EbookReadestPageCss previous = ReadestPageOf(e);
+    e->readestPageActive = true;
+    e->readestPageW = page.width;
+    e->readestPageH = page.height;
+    e->readestMarginT = page.marginTop;
+    e->readestMarginR = page.marginRight;
+    e->readestMarginB = page.marginBottom;
+    e->readestMarginL = page.marginLeft;
+    // Ask the chapter counter to drop the document lock before this thread waits for it.
+    ReflowLoadingPauseScope pause(engine);
+    if (EngineMupdfApplyReflowChange(engine, MupdfReflowChangeKind::PageGeometry)) {
+        return true;
+    }
+    e->readestPageActive = previous.active;
+    e->readestPageW = previous.width;
+    e->readestPageH = previous.height;
+    e->readestMarginT = previous.marginTop;
+    e->readestMarginR = previous.marginRight;
+    e->readestMarginB = previous.marginBottom;
+    e->readestMarginL = previous.marginLeft;
+    return false;
 }
 
 void EngineMupdfSetReflowLoadingPaused(EngineBase* engine, bool paused) {
@@ -13282,7 +13437,7 @@ Vec<IPageElement*> EngineMupdf::GetElements(int pageNo) {
 // returns 1-based page number, or 0 if unresolved
 int EngineMupdfFindReflowAnchor(EngineBase* engine, int chapter, const char* text, int* pageOut, RectF* rectOut) {
     EngineMupdf* e = AsEngineMupdf(engine);
-    if (!e || !str::EqI(e->defaultExt, ".epub") || chapter < 0 || !text || !pageOut || !rectOut) {
+    if (!EngineMupdfUsesEpubLayout(engine) || chapter < 0 || !text || !pageOut || !rectOut) {
         return 0;
     }
     int start, end;
@@ -13398,7 +13553,7 @@ static int ResolveMupdfLinkPageNo1(EngineMupdf* e, const char* uri, fz_link_dest
 
 int EngineMupdfEpubChapterForPath(EngineBase* engine, const char* docPath) {
     EngineMupdf* e = AsEngineMupdf(engine);
-    if (!e || e->pdfdoc || !str::EqI(engine->defaultExt, ".epub") || str::IsEmpty(docPath)) {
+    if (!e || e->pdfdoc || !EngineMupdfUsesEpubLayout(engine) || str::IsEmpty(docPath)) {
         return -1;
     }
     int chapter = -1;
@@ -13420,7 +13575,7 @@ int EngineMupdfEpubChapterForPath(EngineBase* engine, const char* docPath) {
 
 const char* EngineMupdfEpubPathForChapter(EngineBase* engine, int chapter) {
     EngineMupdf* e = AsEngineMupdf(engine);
-    if (!e || e->pdfdoc || !str::EqI(engine->defaultExt, ".epub") || chapter < 0) {
+    if (!e || e->pdfdoc || !EngineMupdfUsesEpubLayout(engine) || chapter < 0) {
         return nullptr;
     }
     const char* path = nullptr;
@@ -13448,7 +13603,7 @@ bool EngineMupdfEpubFragmentRects(EngineBase* engine, const char* docPath, const
         *chapterPageOut = 0;
     }
     EngineMupdf* e = AsEngineMupdf(engine);
-    if (!e || e->pdfdoc || !str::EqI(engine->defaultExt, ".epub") || str::IsEmpty(docPath)) {
+    if (!e || e->pdfdoc || !EngineMupdfUsesEpubLayout(engine) || str::IsEmpty(docPath)) {
         return false;
     }
     constexpr int kMaxRects = 256;
@@ -13692,7 +13847,7 @@ static PageText ExtractPageTextFromFzPageInfo(EngineMupdf* e, FzPageInfo* pageIn
     if (!pageInfo->searchStext) {
         fz_stext_page* stext = nullptr;
         fz_var(stext);
-        fz_stext_options opts = NewTextPageOptions(str::EqI(e->defaultExt, ".epub") ? FZ_STEXT_HTML_FLOW : 0);
+        fz_stext_options opts = NewTextPageOptions(EngineMupdfUsesEpubLayout(e) ? FZ_STEXT_HTML_FLOW : 0);
         fz_try(ctx) {
             stext = fz_new_stext_page_from_page(ctx, pageInfo->page, &opts);
         }
@@ -13706,7 +13861,7 @@ static PageText ExtractPageTextFromFzPageInfo(EngineMupdf* e, FzPageInfo* pageIn
     }
     PageText res;
     WCHAR* text =
-        FzTextPageToStr(pageInfo->searchStext, &res.coords, e->pdfdoc != nullptr, str::EqI(e->defaultExt, ".epub"));
+        FzTextPageToStr(pageInfo->searchStext, &res.coords, e->pdfdoc != nullptr, EngineMupdfUsesEpubLayout(e));
     res.text = text;
     res.len = (int)str::Len(text);
     return res;
@@ -13720,7 +13875,7 @@ static PageTextUtf8 ExtractPageTextUtf8FromFzPageInfo(EngineMupdf* e, FzPageInfo
     if (!pageInfo->searchStext) {
         fz_stext_page* stext = nullptr;
         fz_var(stext);
-        fz_stext_options opts = NewTextPageOptions(str::EqI(e->defaultExt, ".epub") ? FZ_STEXT_HTML_FLOW : 0);
+        fz_stext_options opts = NewTextPageOptions(EngineMupdfUsesEpubLayout(e) ? FZ_STEXT_HTML_FLOW : 0);
         fz_try(ctx) {
             stext = fz_new_stext_page_from_page(ctx, pageInfo->page, &opts);
         }
@@ -14570,6 +14725,7 @@ void EngineMupdf::GetProperties(StrVec& keyValOut) {
 }
 
 ByteSlice EngineMupdf::GetFileData() {
+    if (reopenSource) return file::ReadFile(FilePath());
     auto ctx = Ctx();
 
     if (!pdfdoc) {
@@ -18091,12 +18247,21 @@ EngineBase* CreateEngineMupdfFromFile(const char* path, Kind kind, int displayDP
     if (ext) {
         str::ReplaceWithCopy(&engine->defaultExt, ext);
     }
+    if (kind == kindFileEpub) {
+        EngineMupdfCollectEpubNotes(engine, path);
+    }
     return engine;
 }
 
-EngineBase* CreateEngineMupdfFromStream(IStream* stream, const char* nameHint, PasswordUI* pwdUI) {
+EngineBase* CreateEngineMupdfFromStream(IStream* stream, const char* nameHint, PasswordUI* pwdUI,
+                                        const char* sourcePath, int dpi, EngineBase* (*reopen)(const char*, int)) {
     EngineMupdf* engine = new EngineMupdf();
-    if (!engine->Load(stream, nameHint, pwdUI)) {
+    if (sourcePath) {
+        engine->displayDPI = dpi > 0 ? dpi : 96;
+        engine->reopenSource = reopen;
+        str::ReplaceWithCopy(&engine->defaultExt, path::GetExtTemp(sourcePath));
+    }
+    if (!engine->Load(stream, nameHint, pwdUI, sourcePath)) {
         SafeEngineRelease(&engine);
         return nullptr;
     }

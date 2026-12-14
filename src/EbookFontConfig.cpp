@@ -164,6 +164,10 @@ bool UsesNonDefaultEbookReaderFonts() {
     return UsesCustomInstalledEbookFonts();
 }
 
+bool EbookOverridesBookFont() {
+    return gGlobalPrefs && gGlobalPrefs->eBookUI.overrideBookFont;
+}
+
 struct BookFontSize {
     char* path;
     float size;
@@ -291,38 +295,38 @@ static bool SetBookFontSize(const char* path, float size) {
     return true;
 }
 
-float GetEbookReaderFontSizePt(const char* filePath) {
+float GetEbookReaderFontSizePx(const char* filePath) {
     float bookSize = GetBookFontSize(filePath);
-    if (bookSize >= kEbookFontSizeMinPt && bookSize <= kEbookFontSizeMaxPt) return bookSize;
+    if (bookSize >= kEbookFontSizeMinPx && bookSize <= kEbookFontSizeMaxPx) return bookSize;
     auto* ui = GetEBookUI();
     if (UsesEbookOpeningDefaults(filePath)) {
         float size = ui ? ui->defaultFontSize : 0.f;
-        return size >= kEbookFontSizeMinPt && size <= kEbookFontSizeMaxPt ? size : kDefaultEbookReaderFontSizePt;
+        return size >= kEbookFontSizeMinPx && size <= kEbookFontSizeMaxPx ? size : kDefaultEbookReaderFontSizePx;
     }
-    if (!ui || ui->fontSize < kEbookFontSizeMinPt || ui->fontSize > kEbookFontSizeMaxPt) {
+    if (!ui || ui->fontSize < kEbookFontSizeMinPx || ui->fontSize > kEbookFontSizeMaxPx) {
         return 0.f;
     }
     return ui->fontSize;
 }
 
 bool UsesNonDefaultEbookFontSize(const char* filePath) {
-    return filePath ? GetBookFontSize(filePath) > 0.f : GetEbookReaderFontSizePt() > 0.f;
+    return filePath ? GetBookFontSize(filePath) > 0.f : GetEbookReaderFontSizePx() > 0.f;
 }
 
-float GetEffectiveEbookFontSizePt(const char* filePath) {
-    float pt = GetEbookReaderFontSizePt(filePath);
-    if (pt > 0.f) {
-        return pt;
+float GetEffectiveEbookFontSizePx(const char* filePath) {
+    float cssPx = GetEbookReaderFontSizePx(filePath);
+    if (cssPx > 0.f) {
+        return cssPx;
     }
-    return kEbookFontSizeBuiltinPt;
+    return kEbookFontSizeBuiltinPx;
 }
 
 bool CanIncreaseEbookFontSize(const char* filePath) {
-    return GetEffectiveEbookFontSizePt(filePath) < kEbookFontSizeMaxPt;
+    return GetEffectiveEbookFontSizePx(filePath) < kEbookFontSizeMaxPx;
 }
 
 bool CanDecreaseEbookFontSize(const char* filePath) {
-    return GetEffectiveEbookFontSizePt(filePath) > kEbookFontSizeMinPt;
+    return GetEffectiveEbookFontSizePx(filePath) > kEbookFontSizeMinPx;
 }
 
 bool AdjustEbookFontSize(int direction, const char* filePath) {
@@ -336,9 +340,9 @@ bool AdjustEbookFontSize(int direction, const char* filePath) {
     } else if (!CanDecreaseEbookFontSize(filePath)) {
         return false;
     }
-    float effective = GetEffectiveEbookFontSizePt(filePath);
-    float next = effective + (float)direction * kEbookFontSizeStepPt;
-    next = limitValue(next, kEbookFontSizeMinPt, kEbookFontSizeMaxPt);
+    float effective = GetEffectiveEbookFontSizePx(filePath);
+    float next = effective + (float)direction * kEbookFontSizeStepPx;
+    next = limitValue(next, kEbookFontSizeMinPx, kEbookFontSizeMaxPx);
     return SetBookFontSize(filePath, next);
 }
 bool ResetEbookFontSize(const char* filePath) {
@@ -362,7 +366,7 @@ void ApplyEbookFontSettingsFromPrefs() {
                     float preferred = facing ? fs->ebookFacingFontSize : fs->ebookSinglePageFontSize;
                     float other = facing ? fs->ebookSinglePageFontSize : fs->ebookFacingFontSize;
                     float size = preferred > 0.f ? preferred : other;
-                    if (size > 0.f) fs->ebookFontSize = limitValue(size, kEbookFontSizeMinPt, kEbookFontSizeMaxPt);
+                    if (size > 0.f) fs->ebookFontSize = limitValue(size, kEbookFontSizeMinPx, kEbookFontSizeMaxPx);
                 }
                 fs->ebookSinglePageFontSize = 0.f;
                 fs->ebookFacingFontSize = 0.f;
@@ -470,13 +474,41 @@ html, body {
         latin);
 }
 
+TempStr BuildEbookPreserveFontCss(EbookTypographyKind typographyKind) {
+    TempStr latin = CssFontFamilyToken(gLatinFontFamily);
+    TempStr cjk = CssFontFamilyToken(gCjkFontFamily);
+    // Readest leaves Override Book Font off by default. A rule on html, with
+    // no !important, is only the inherited fallback. Publisher font-family on
+    // body, headings, spans and classes is a specified value and wins.
+    if (typographyKind == EbookTypographyKind::Cjk) {
+        return str::FormatTemp(
+            R"(html {
+  font-family: %s, "思源宋体", "Source Han Serif", "Noto Serif CJK SC", %s, Georgia, "NSimSun", "SimSun", "宋体", serif;
+}
+)",
+            cjk, latin);
+    }
+    if (typographyKind == EbookTypographyKind::Bilingual) {
+        return str::FormatTemp(
+            R"(html {
+  font-family: %s, Georgia, Charter, "Palatino Linotype", "Times New Roman", %s, "思源宋体", "Source Han Serif", "Noto Serif CJK SC", serif;
+}
+)",
+            latin, cjk);
+    }
+    return str::FormatTemp(
+        R"(html {
+  font-family: %s, Georgia, Charter, "Palatino Linotype", "Times New Roman", serif;
+}
+)",
+        latin);
+}
+
 TempStr BuildEbookFallbackFontCss() {
     return BuildEbookForceFontCss(EbookTypographyKind::Bilingual);
 }
 
 static const char* kEbookForceFontSelectors =
-    "html, body, p, span, blockquote, h1, h2, h3, h4, h5, h6, li, td, th, div,\n"
-    "section, article, main, header, footer,\n"
     ".calibre,\n"
     ".calibre1, .calibre2, .calibre3, .calibre4, .calibre5, .calibre6, .calibre7, .calibre8, .calibre9, .calibre10,\n"
     ".calibre11, .calibre12, .calibre13, .calibre14, .calibre15, .calibre16, .calibre17, .calibre18, .calibre19, "
@@ -484,7 +516,78 @@ static const char* kEbookForceFontSelectors =
     ".calibre_1, .calibre_2, .calibre_3, .calibre_4, .calibre_5, .calibre_6, .calibre_7, .calibre_8, .calibre_9, "
     ".calibre_10,\n"
     ".calibre_11, .calibre_12, .calibre_13, .calibre_14, .calibre_15, .calibre_16, .calibre_17, .calibre_18, "
-    ".calibre_19, .calibre_20";
+    ".calibre_19, .calibre_20,\n"
+    "html, body, p, span, blockquote, h1, h2, h3, h4, h5, h6, li, td, th, div,\n"
+    "section, article, main, header, footer";
+
+TempStr BuildEbookOverrideFontCss(EbookTypographyKind typographyKind) {
+    TempStr latin = CssFontFamilyToken(gLatinFontFamily);
+    TempStr cjk = CssFontFamilyToken(gCjkFontFamily);
+    const char* stack = nullptr;
+    if (typographyKind == EbookTypographyKind::Cjk) {
+        stack = str::FormatTemp(
+            "%s, \"思源宋体\", \"Source Han Serif\", \"Noto Serif CJK SC\", %s, Georgia, \"NSimSun\", \"SimSun\", "
+            "\"宋体\", serif",
+            cjk, latin);
+    } else if (typographyKind == EbookTypographyKind::Bilingual) {
+        stack = str::FormatTemp(
+            "%s, Georgia, Charter, \"Palatino Linotype\", \"Times New Roman\", %s, \"思源宋体\", \"Source Han Serif\", "
+            "\"Noto Serif CJK SC\", serif",
+            latin, cjk);
+    } else {
+        stack = str::FormatTemp("%s, Georgia, Charter, \"Palatino Linotype\", \"Times New Roman\", serif", latin);
+    }
+    // Body text only. Headings and note blocks keep the face the book named.
+    // Class selectors are their own rules so a calibre paragraph beats a bare p,
+    // and an h1.calibre heading is not selected.
+    StrBuilder css(12 * 1024);
+    auto rule = [&](const char* selectors) {
+        css.AppendFmt(
+            "%s {\n"
+            "  font-family: %s !important;\n"
+            "}\n",
+            selectors, stack);
+    };
+    rule("p, li, td, th, pre.sumatra-txt-paragraph");
+    StrBuilder sel(1024);
+    int count = 0;
+    auto flush = [&]() {
+        if (!sel.Size()) {
+            return;
+        }
+        rule(sel.Get());
+        sel.Reset();
+        count = 0;
+    };
+    auto add = [&](const char* tag, const char* cls) {
+        if (count == 12) {
+            flush();
+        }
+        if (count) {
+            sel.Append(",\n");
+        }
+        sel.AppendFmt("%s.%s", tag, cls);
+        count++;
+    };
+    auto addClass = [&](const char* cls) {
+        for (const char* tag : {"p", "li", "td", "th"}) {
+            add(tag, cls);
+        }
+    };
+    addClass("calibre");
+    for (int i = 1; i <= 20; i++) {
+        char cls[32];
+        snprintf(cls, sizeof(cls), "calibre%d", i);
+        addClass(cls);
+    }
+    for (int i = 1; i <= 20; i++) {
+        char cls[32];
+        snprintf(cls, sizeof(cls), "calibre_%d", i);
+        addClass(cls);
+    }
+    flush();
+    return str::DupTemp(css.Get());
+}
 
 // Bilingual EPUB (bookworm/cnepub): Latin default on body elements; Han via fallback +
 // fz_purge_fallback_font_cache on font change. CJK in CSS only on cnepub classes
@@ -745,21 +848,38 @@ p {
 }
 
 TempStr BuildEbookForceFontSizeCss(int displayDpi, const char* filePath, bool preserveRelativeSizes) {
-    float pt = GetEbookReaderFontSizePt(filePath);
-    if (pt <= 0.f) {
+    float cssPx = GetEbookReaderFontSizePx(filePath);
+    if (cssPx <= 0.f) {
         return nullptr;
     }
     ReportIf(displayDpi < 70);
+    if (preserveRelativeSizes) {
+        // 1rem is the layout em, which is this reader size in CSS px. Publisher
+        // px/pt font sizes are rewritten against that em (16px and 12pt = 1rem).
+        (void)displayDpi;
+        return str::DupTemp(
+            R"(/* readest-font */
+html, body {
+  font-size: 1rem !important;
+}
+font[size="1"] { font-size: 0.5rem !important; }
+font[size="2"] { font-size: 0.75rem !important; }
+font[size="3"] { font-size: 1rem !important; }
+font[size="4"] { font-size: 1.2rem !important; }
+font[size="5"] { font-size: 1.5rem !important; }
+font[size="6"] { font-size: 2rem !important; }
+font[size="7"] { font-size: 3rem !important; }
+)");
+    }
     // MuPDF layout coordinates are dpi-scaled (see EngineMupdf::DpiScale). CSS pt/px
     // values are layout units, not physical points, so match fz_layout_document.
-    float layoutPx = pt * (float)displayDpi / 96.f;
+    float layoutPx = EbookCssPxToDevicePx(cssPx, displayDpi);
     return str::FormatTemp(
         R"(%s {
   font-size: %.1fpx !important;
 }
 )",
-        // EPUB descendants retain publisher em/percent sizes and semantic defaults.
-        preserveRelativeSizes ? "body" : kEbookForceFontSelectors, layoutPx);
+        kEbookForceFontSelectors, layoutPx);
 }
 
 TempStr BuildEbookForceFontCss(EbookTypographyKind typographyKind) {
@@ -798,4 +918,108 @@ p {
 }
 )",
         selectors, cjk, latin);
+}
+
+static SRWLOCK gReadestPageLock = SRWLOCK_INIT;
+static EbookReadestPageCss gReadestPage;
+
+EbookReadestPageCss EbookReadestPageCurrent() {
+    AcquireSRWLockShared(&gReadestPageLock);
+    EbookReadestPageCss page = gReadestPage;
+    ReleaseSRWLockShared(&gReadestPageLock);
+    return page;
+}
+
+void EbookReadestPageRemember(const EbookReadestPageCss& page) {
+    AcquireSRWLockExclusive(&gReadestPageLock);
+    gReadestPage = page;
+    ReleaseSRWLockExclusive(&gReadestPageLock);
+}
+
+bool EbookLayoutSizeIsUserOverride() {
+    EBookUI* ui = GetEBookUI();
+    if (!ui) {
+        return false;
+    }
+    // 560×680 is the previous built-in page, not a choice the user saved.
+    if (ui->layoutDx > 100 && ui->layoutDx != 560) {
+        return true;
+    }
+    if (ui->layoutDy > 100 && ui->layoutDy != 680) {
+        return true;
+    }
+    return false;
+}
+
+int EbookReadestColumnCount(int viewportDx, int dpi) {
+    if (viewportDx <= 0 || dpi < 36) {
+        return 1;
+    }
+    float cssW = (float)viewportDx * 96.f / (float)dpi;
+    return cssW > 720.f ? 2 : 1;
+}
+
+bool EbookReadestPageFromViewport(int viewportDx, int viewportDy, int columns, int gapPx, int dpi,
+                                  EbookReadestPageCss* out, bool fitWidth) {
+    if (!out) {
+        return false;
+    }
+    *out = {};
+    if (viewportDx < 40 || viewportDy < 40 || dpi < 36) {
+        return false;
+    }
+    if (columns < 1) {
+        columns = 1;
+    }
+    if (columns > 2) {
+        columns = 2;
+    }
+    float cssW = (float)viewportDx * 96.f / (float)dpi;
+    float cssH = (float)viewportDy * 96.f / (float)dpi;
+    float gap = (float)(gapPx > 0 ? gapPx : 0) * 96.f / (float)dpi;
+    float gaps = gap * (float)(columns - 1);
+    if (gaps > cssW * 0.5f) {
+        gaps = 0;
+    }
+    float slotW = (cssW - gaps) / (float)columns;
+    if (slotW < 80.f || cssH < 80.f) {
+        return false;
+    }
+    constexpr float kTop = 44.f;
+    constexpr float kSide = 16.f;
+    constexpr float kMaxMeasure = 720.f;
+    float ml = kSide;
+    float mr = kSide;
+    float mt = kTop;
+    float mb = kTop;
+    float content = slotW - ml - mr;
+    // Fit Width expands the text itself, retaining only the normal side padding.
+    if (!fitWidth && content > kMaxMeasure) {
+        float extra = content - kMaxMeasure;
+        ml += extra * 0.5f;
+        mr += extra * 0.5f;
+    }
+    auto fitAxis = [](float& a, float& b, float span, float minContent) {
+        float room = span - minContent;
+        if (room < 1.f) {
+            return false;
+        }
+        if (a + b > room) {
+            float scale = room / (a + b);
+            a *= scale;
+            b *= scale;
+        }
+        return true;
+    };
+    if (!fitAxis(ml, mr, slotW, 80.f) || !fitAxis(mt, mb, cssH, 80.f)) {
+        return false;
+    }
+    out->active = true;
+    out->width = slotW;
+    out->height = cssH;
+    out->marginLeft = ml;
+    out->marginRight = mr;
+    out->marginTop = mt;
+    out->marginBottom = mb;
+    return true;
 }

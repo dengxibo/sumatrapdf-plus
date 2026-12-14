@@ -970,7 +970,7 @@ bool EbookAnnotationsSupported(WindowTab* tab) {
     }
     EngineBase* engine = tab->GetEngine();
     bool isFixedEbook = engine && (engine->kind == kindEngineEpub || engine->kind == kindEngineMobi);
-    bool isMupdfEpub = engine && engine->kind == kindEngineMupdf && str::EqI(engine->defaultExt, ".epub");
+    bool isMupdfEpub = EngineMupdfUsesEpubLayout(engine);
     return (isFixedEbook || isMupdfEpub) && CanAccessDisk();
 }
 

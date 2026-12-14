@@ -519,7 +519,7 @@ bool MobiDoc::ParseHeader() {
         return false;
     }
 
-    auto rec = pdbReader->GetRecord(0);
+    auto rec = pdbReader->GetRecord(headerRec);
     u8* firstRecData = rec.data();
     size_t recSize = rec.size();
     if (!firstRecData || recSize < kPalmDocHeaderLen) {
@@ -543,6 +543,7 @@ bool MobiDoc::ParseHeader() {
         }
     }
     docRecCount = palmDocHdr.recordsCount;
+    if (headerRec && docRecCount >= pdbReader->GetRecordCount() - headerRec) return false;
     if (docRecCount == pdbReader->GetRecordCount()) {
         // catch the case where a broken document has an off-by-one error
         // cf. https://code.google.com/p/sumatrapdf/issues/detail?id=2529
@@ -582,15 +583,39 @@ bool MobiDoc::ParseHeader() {
     if ((u32)mobiHdr.indxRec != (u32)-1 && mobiHdr.indxRec != 0) {
         ncxIndexRec = (u32)mobiHdr.indxRec;
     }
-    if (mobiHdr.hdrLen >= 236 && mobiDataLen >= 240) {
+    if (IsKf8() && mobiHdr.hdrLen >= 240 && mobiDataLen >= 240) {
         const u8* mobiBase = firstRecData + kPalmDocHeaderLen;
         ByteOrderDecoder kd(mobiBase + 232, 8, ByteOrderDecoder::BigEndian);
-        kf8SkelIdx = kd.UInt32();
+        ByteOrderDecoder fd(mobiBase + 176, 4, ByteOrderDecoder::BigEndian);
+        kf8FdstIdx = fd.UInt32();
         kf8FragIdx = kd.UInt32();
+        kf8SkelIdx = kd.UInt32();
     }
 
-    if (0 != mobiHdr.imageFirstRec && (u32)-1 != mobiHdr.imageFirstRec &&
-        pdbReader->GetRecordCount() > mobiHdr.imageFirstRec) {
+    if (headerRec) {
+        // The second edition numbers text, dictionaries and indexes relative
+        // to its header. Images and fonts are shared with the first edition.
+        if (!IsKf8()) return false;
+        auto absolute = [&](u32 index) -> u32 {
+            if (!index || index >= pdbReader->GetRecordCount() - headerRec) return (u32)-1;
+            return index + headerRec;
+        };
+        ncxIndexRec = absolute(ncxIndexRec);
+        kf8FdstIdx = absolute(kf8FdstIdx);
+        kf8FragIdx = absolute(kf8FragIdx);
+        kf8SkelIdx = absolute(kf8SkelIdx);
+        if (compressionType == COMPRESSION_HUFF) {
+            mobiHdr.huffmanFirstRec = absolute(mobiHdr.huffmanFirstRec);
+            if (mobiHdr.huffmanFirstRec >= pdbReader->GetRecordCount() ||
+                mobiHdr.huffmanRecCount > pdbReader->GetRecordCount() - mobiHdr.huffmanFirstRec)
+                return false;
+        }
+        if (imageFirstRec && imageFirstRec < headerRec - 1)
+            imagesCount = headerRec - 1 - imageFirstRec;
+        else
+            imageFirstRec = 0;
+    } else if (0 != mobiHdr.imageFirstRec && (u32)-1 != mobiHdr.imageFirstRec &&
+               pdbReader->GetRecordCount() > mobiHdr.imageFirstRec) {
         imageFirstRec = mobiHdr.imageFirstRec;
         imagesCount = pdbReader->GetRecordCount() - imageFirstRec;
     } else if (0 == mobiHdr.imageFirstRec || (u32)-1 == mobiHdr.imageFirstRec) {
@@ -846,22 +871,6 @@ ByteSlice* MobiDoc::GetPdbRecordImage(size_t pdbRecNo) {
     return &pdbImageFallback;
 }
 
-// KF8/AZW3 images use src="kindle:embed:XXXX" where XXXX is a base-32 resource index
-// into the dense list of image records (skipping FLIS/FDST/etc.).
-ByteSlice* MobiDoc::GetImageByResourceIndex(size_t resourceIndex) const {
-    size_t seen = 0;
-    for (size_t i = 0; i < imagesCount; i++) {
-        if (images[i].empty()) {
-            continue;
-        }
-        if (seen == resourceIndex) {
-            return &images[i];
-        }
-        seen++;
-    }
-    return nullptr;
-}
-
 ByteSlice* MobiDoc::GetCoverImage() {
     if (!coverImageRec || coverImageRec < imageFirstRec) {
         return nullptr;
@@ -911,7 +920,7 @@ static size_t GetRealRecordSize(const u8* recData, size_t recLen, size_t trailer
 // Load a given record of a document into strOut, uncompressing if necessary.
 // Returns false if error.
 bool MobiDoc::LoadDocRecordIntoBuffer(size_t recNo, StrBuilder& strOut) {
-    auto rec = pdbReader->GetRecord(recNo);
+    auto rec = pdbReader->GetRecord(headerRec + recNo);
     u8* recData = rec.data();
     if (nullptr == recData) {
         return false;
@@ -1202,6 +1211,8 @@ static size_t ParseKf8FragmentTableAt(MobiDoc* doc, u32 baseIdx) {
     return doc->kf8FragInsertPosCount;
 }
 
+static bool RebuildKf8(MobiDoc* book);
+
 bool MobiDoc::BuildKf8FragmentTable() {
     if (kf8FragInsertPosCount > 0) {
         return true;
@@ -1210,6 +1221,9 @@ bool MobiDoc::BuildKf8FragmentTable() {
         return false;
     }
 
+    if (textEncoding == CP_UTF8 && RebuildKf8(this)) {
+        return true;
+    }
     u32 bestIdx = 0;
     size_t bestCount = 0;
     const u32 candidates[2] = {kf8FragIdx, kf8SkelIdx};
@@ -1262,6 +1276,7 @@ int MobiDoc::ResolveKindlePos(const char* url) const {
 
 // don't free the result
 ByteSlice MobiDoc::GetHtmlData() const {
+    if (kf8Flows.size()) return kf8Flows[0];
     if (doc) {
         return doc->AsByteSlice();
     }
@@ -1512,6 +1527,115 @@ static void NcxParseEntryTags(int controlByteCount, const Vec<NcxTagx>& tags, co
         }
         NcxStoreTag(e, p.tag, vals, nv);
     }
+}
+
+struct Kf8Part {
+    u32 start;
+    u32 length;
+    u32 count; // skeleton fragment count, or absolute insertion position
+};
+
+static bool ReadKf8Parts(PdbReader* pdb, u32 index, bool skeleton, Vec<Kf8Part>& parts) {
+    if (!index || index >= pdb->GetRecordCount()) return false;
+    auto header = pdb->GetRecord(index);
+    NcxIndxHeader h;
+    if (!NcxReadIndxHeader(header.data(), header.size(), &h) || h.hdrLen > header.size() ||
+        h.count >= pdb->GetRecordCount() - index)
+        return false;
+    Vec<NcxTagx> tags;
+    int controls = NcxReadTagx(header.data(), header.size(), h.hdrLen, tags);
+    if (controls <= 0 || controls > 48) return false;
+    for (u32 i = 1; i <= h.count; i++) {
+        auto record = pdb->GetRecord(index + i);
+        const u8* data = record.data();
+        NcxIndxHeader block;
+        if (!NcxReadIndxHeader(data, record.size(), &block) || block.idxt > record.size() - 4 ||
+            block.count > (record.size() - block.idxt - 4) / 2 || memcmp(data + block.idxt, "IDXT", 4))
+            return false;
+        const u8* offsets = data + block.idxt + 4;
+        for (u32 j = 0; j < block.count; j++) {
+            size_t begin = NcxBE16(offsets + 2 * j);
+            size_t end = j + 1 < block.count ? NcxBE16(offsets + 2 * j + 2) : block.idxt;
+            if (begin >= end || end > block.idxt) return false;
+            size_t nameLen = data[begin++];
+            if (nameLen + controls > end - begin) return false;
+            NcxEntry e;
+            NcxParseEntryTags(controls, tags, data, end, begin + nameLen, e);
+            // TAGX 6 is an offset/length pair here, instead of NCX fid/off.
+            if (!e.hasPosFid || (skeleton && e.pos < 0)) return false;
+            u32 value = (u32)e.pos;
+            if (!skeleton) {
+                if (!nameLen) return false;
+                value = 0;
+                for (size_t k = 0; k < nameLen; k++) {
+                    int digit = data[begin + k] - '0';
+                    if (digit < 0 || digit > 9 || value > (u32)(INT_MAX - digit) / 10) return false;
+                    value = value * 10 + digit;
+                }
+            }
+            parts.Append(Kf8Part{e.posFid, e.posOff, value});
+        }
+    }
+    return parts.size() > 0;
+}
+
+static void ReadKf8Flows(MobiDoc* book) {
+    if (book->kf8FdstIdx >= book->pdbReader->GetRecordCount()) return;
+    auto table = book->pdbReader->GetRecord(book->kf8FdstIdx);
+    const u8* p = table.data();
+    if (table.size() < 12 || memcmp(p, "FDST", 4)) return;
+    u32 count = NcxBE32(p + 8);
+    if (count > (table.size() - 12) / 8) return;
+    auto raw = book->doc->AsByteSlice();
+    size_t last = 0;
+    for (u32 i = 0; i < count; i++) {
+        size_t start = NcxBE32(p + 12 + 8 * i), end = NcxBE32(p + 16 + 8 * i);
+        if (start < last || end < start || end > raw.size() || (!i && (start || !end))) {
+            book->kf8Flows.Reset();
+            return;
+        }
+        book->kf8Flows.Append(ByteSlice(raw.data() + start, end - start));
+        last = end;
+    }
+}
+
+static bool RebuildKf8(MobiDoc* book) {
+    ReadKf8Flows(book);
+    Vec<Kf8Part> skeletons, fragments;
+    if (!ReadKf8Parts(book->pdbReader, book->kf8SkelIdx, true, skeletons) ||
+        !ReadKf8Parts(book->pdbReader, book->kf8FragIdx, false, fragments))
+        return false;
+    auto html = book->GetHtmlData();
+    const u8* raw = html.data();
+    StrBuilder result(html.size());
+    size_t fid = 0;
+    // Walk the ordered insertion points once. Keep byte positions stable for kindle:pos links.
+    for (auto& sk : skeletons) {
+        if (sk.start != result.size() || sk.length > html.size() - sk.start || sk.count > fragments.size() - fid)
+            return false;
+        size_t cursor = sk.start, payload = cursor + sk.length, used = 0;
+        for (u32 j = 0; j < sk.count; j++) {
+            auto& f = fragments[fid++];
+            if (f.count < result.size() || f.count - result.size() > payload - cursor || f.start != used ||
+                f.length > html.size() - payload - used)
+                return false;
+            size_t gap = f.count - result.size();
+            result.Append(raw + cursor, gap);
+            cursor += gap;
+            result.Append(raw + payload + f.start, f.length);
+            used += f.length;
+        }
+        result.Append(raw + cursor, payload - cursor);
+    }
+    if (fid != fragments.size() || result.size() != html.size()) return false;
+    memcpy(html.data(), result.Get(), html.size());
+    book->kf8FragInsertPos = AllocArray<i32>(fid);
+    for (size_t i = 0; i < fid; i++) book->kf8FragInsertPos[i] = (i32)fragments[i].count;
+    book->kf8FragInsertPosCount = fid;
+    book->kf8FragIdxUsed = book->kf8FragIdx;
+    for (auto& sk : skeletons) book->kf8ChapterStarts.Append(sk.start);
+    book->kf8Rebuilt = true;
+    return true;
 }
 
 static void NcxEncodeBase32(u32 value, int width, char* out, size_t outSize) {
@@ -2216,9 +2340,42 @@ bool MobiDoc::IsSupportedFileType(Kind kind) {
     return kind == kindFileMobi;
 }
 
-MobiDoc* MobiDoc::CreateFromFile(const char* fileName) {
+static void SelectJointKf8(MobiDoc* book, PdbReader* pdb) {
+    if (!pdb->GetRecordCount()) return;
+    auto first = pdb->GetRecord(0);
+    const u8* data = first.data();
+    if (first.size() < 132 || memcmp(data + 16, "MOBI", 4) || NcxBE32(data + 36) >= 8 || NcxBE16(data + 12) != 0)
+        return;
+    size_t len = NcxBE32(data + 20);
+    if (len < 116 || len > first.size() - 28 || !(NcxBE32(data + 128) & 0x40)) return;
+    const u8* exth = data + 16 + len;
+    if (memcmp(exth, "EXTH", 4)) return;
+    size_t size = NcxBE32(exth + 4);
+    if (size < 12 || size > first.size() - 16 - len) return;
+    size_t pos = 12;
+    for (u32 count = NcxBE32(exth + 8); count && size - pos >= 8; count--) {
+        size_t bytes = NcxBE32(exth + pos + 4);
+        if (bytes < 8 || bytes > size - pos) return;
+        if (NcxBE32(exth + pos) == 121 && bytes == 12) {
+            u32 index = NcxBE32(exth + pos + 8);
+            if (index < 2 || index >= pdb->GetRecordCount()) return;
+            auto marker = pdb->GetRecord(index - 1);
+            auto second = pdb->GetRecord(index);
+            if (marker.size() != 8 || memcmp(marker.data(), "BOUNDARY", 8) || second.size() < 256 ||
+                memcmp(second.data() + 16, "MOBI", 4) || NcxBE32(second.data() + 36) != 8)
+                return;
+            book->headerRec = index;
+            book->imageFirstRec = NcxBE32(data + 108);
+            return;
+        }
+        pos += bytes;
+    }
+}
+
+MobiDoc* MobiDoc::CreateFromFile(const char* fileName, bool preferKf8) {
     MobiDoc* mb = new MobiDoc(fileName);
     PdbReader* pdbReader = PdbReader::CreateFromFile(fileName);
+    if (pdbReader && preferKf8) SelectJointKf8(mb, pdbReader);
     if (!pdbReader || !mb->LoadForPdbReader(pdbReader)) {
         delete mb;
         return nullptr;

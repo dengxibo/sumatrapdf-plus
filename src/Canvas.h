@@ -32,6 +32,7 @@ void ClearPdfAnnotationInteraction(WindowTab*);
 
 extern Kind kNotifAnnotation;
 
+void CloseEbookNotePopup();
 void RegisterCanvasDropTarget(HWND hwndCanvas);
 void RevokeCanvasDropTarget(HWND hwndCanvas);
 

@@ -56,8 +56,16 @@ enum class DrawInstrType {
     RtlString,
 };
 
+struct HeadingBorder {
+    float width;
+    u32 color;
+    bool dashed;
+};
+
 struct DrawInstr {
     DrawInstrType type{DrawInstrType::Unknown};
+    bool alignToTextMiddle = false;
+    float scriptOffset = 0;
     union {
         // info specific to a given instruction
         // InstrString, InstrLinkStart, InstrAnchor, InstrRtlString, InstrImage
@@ -65,6 +73,7 @@ struct DrawInstr {
             const char* s;
             size_t len;
         } str{nullptr, 0};
+        HeadingBorder border;
         mui::CachedFont* font; // InstrSetFont
     };
     RectF bbox{}; // common to most instructions
@@ -107,14 +116,24 @@ struct StyleRule {
         px,
         pt,
         em,
-        inherit
+        inherit,
+        rem
     };
 
+    float lineHeightEm = 0;
     float textIndent = 0;
     Unit textIndentUnit = inherit;
     AlignAttr textAlign = AlignAttr::NotFound;
 
-    WCHAR* fontFamily = nullptr;
+    // Rules are copied by value for grouped selectors and the style cascade.
+    WCHAR fontFamily[LF_FACESIZE]{};
+    WCHAR cssFamily[LF_FACESIZE]{};
+    HeadingBorder borderTop{}, borderBottom{};
+    float paddingTopEm = -1, paddingBottomEm = -1;
+    int breakBefore = -1;
+    int breakAfter = -1;
+    float marginTopEm = -1;
+    float marginBottomEm = -1;
     float fontSize = -1;
     Unit fontSizeUnit = inherit;
     int fontBold = -1;
@@ -129,6 +148,15 @@ struct StyleRule {
 };
 
 struct DrawStyle {
+    float scriptOffset = 0;
+    float scriptSize = 0;
+    bool kindleBreakMarker = false;
+    bool breakAfter = false;
+    float headingLimit = 0;
+    HeadingBorder headingBorder{};
+    float headingPaddingEm = 0;
+    float headingBottomEm = -1;
+    float lineHeightEm = 0;
     mui::CachedFont* font = nullptr;
     AlignAttr align{AlignAttr::NotFound};
     bool dirRtl = false;
@@ -137,6 +165,7 @@ struct DrawStyle {
 struct IPageElement;
 
 struct HtmlPage {
+    bool startsMobiSection = false;
     explicit HtmlPage(int reparseIdx = 0) : reparseIdx(reparseIdx) {}
 
     Vec<DrawInstr> instructions;
@@ -154,6 +183,7 @@ struct HtmlPage {
 // just to pack args to HtmlFormatter
 struct HtmlFormatterArgs {
     HtmlFormatterArgs() = default;
+    Vec<mui::DocumentFont*>* documentFonts = nullptr;
 
     float pageDx = 0;
     float pageDy = 0;
@@ -188,6 +218,7 @@ class HtmlFormatter {
   protected:
     void HandleTagBr();
     void HandleTagP(HtmlToken* t, bool isDiv = false);
+    virtual float ParagraphIndentHint(HtmlToken*) { return -1.f; }
     virtual const EpubParagraphLayout* GetParagraphLayoutOverride(HtmlToken*, AlignAttr) { return nullptr; }
     // 图注 sits under a centered illustration. Body indent would pin it to the left margin.
     virtual bool IsFigureCaption(HtmlToken*) { return false; }
@@ -198,6 +229,12 @@ class HtmlFormatter {
     const EpubParagraphLayout* bodyParagraphLayout = nullptr;
     bool replaceLeadingParagraphWhitespace = false;
     bool paragraphHasContent = false;
+    bool firstBodyLine = false;
+    int bodyLinesOnPage = 0;
+    size_t lastLineIndex = 0;
+    float lastLineTop = 0;
+    ptrdiff_t lastLineSource = -1;
+    mui::CachedFont* lastLineFont = nullptr;
     void HandleTagFont(HtmlToken* t);
     bool HandleTagA(HtmlToken* t, const char* linkAttr = "href", const char* attrNS = nullptr);
     void HandleTagHx(HtmlToken* t);
@@ -227,6 +264,10 @@ class HtmlFormatter {
     void JustifyLineBoth();
     void JustifyCurrLine(AlignAttr align);
     bool FlushCurrLine(bool isParagraphBreak);
+    // A centered paragraph is one block. After two or more lines, shorter lines
+    // share the left edge of the longest line instead of each sitting in the middle.
+    void RealignCenteredParagraph();
+    Vec<size_t> centerLineStarts;
     void UpdateLinkBboxes(HtmlPage* page);
 
     // maxSize is a ceiling. allowEnlarge is only for a low-resolution cover thumbnail.
@@ -244,12 +285,18 @@ class HtmlFormatter {
 
     DrawStyle* CurrStyle() { return &styleStack.Last(); }
     mui::CachedFont* CurrFont() { return CurrStyle()->font; }
-    void SetFont(const WCHAR* fontName, FontStyle fs, float fontSize = -1);
+    struct FontBinding {
+        WCHAR alias[LF_FACESIZE]{};
+        mui::DocumentFont* source = nullptr;
+    };
+    Vec<FontBinding> fontBindings;
+    void SetFont(const WCHAR* fontName, FontStyle fs, float fontSize = -1, mui::DocumentFont* source = nullptr);
     void SetFontBasedOn(mui::CachedFont* origFont, FontStyle fs, float fontSize = -1);
     void ChangeFontStyle(FontStyle fs, bool addStyle);
     void SetAlignment(AlignAttr align);
     void RevertStyleChange();
 
+    virtual void HandleFontFace(CssPullParser&) {}
     void ParseStyleSheet(const char* data, size_t len);
     StyleRule* FindStyleRule(HtmlTag tag, const char* clazz, size_t clazzLen);
     StyleRule ComputeStyleRule(HtmlToken* t);
@@ -258,6 +305,9 @@ class HtmlFormatter {
     void AppendInstr(const DrawInstr& di);
     void AppendStringInstr(const char* s, size_t utf8Len, RectF bbox, bool rtl, const WCHAR* wbuf, size_t wlen);
     bool IsCurrLineEmpty();
+    void DiscardUnusedIndent();
+    static size_t AdjustCjkLineBreak(const WCHAR* buf, size_t len, size_t fit);
+    static bool IsEmptyPage(HtmlPage* p);
     virtual bool IgnoreText();
     virtual void OnParserProgress() {}
     virtual bool BeforeTextRun(const char* s, size_t sLen) {
@@ -276,6 +326,9 @@ class HtmlFormatter {
     EbookTypographyKind readerTypographyKind;
     bool cjkTypography = false;
     bool mobiReaderStyle = false;
+    bool kf8Layout = false;
+    bool headingContinuation = false;
+    void Kf8PageBreak();
     float spaceDx = 0;
     Graphics* gfx = nullptr; // for measuring text
     AutoFreeWStr defaultFontName;
@@ -298,6 +351,19 @@ class HtmlFormatter {
     // current position in a page
     float currX = 0;
     float currY = 0;
+    float floatBottom = 0;
+    float floatLeft = 0;
+    float floatFullWidth = 0;
+    float pageDxFull = 0;
+    struct SideFloat {
+        float top = 0;
+        float bottom = 0;
+        float edge = 0;
+        bool right = false;
+        bool used = false;
+    };
+    SideFloat sideFloats[6]{};
+    void EndFloat(bool clear);
     // remembered when we start a new line, used when we actually
     // layout a line
     float currLineTopPadding = 0;

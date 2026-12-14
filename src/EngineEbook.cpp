@@ -134,7 +134,7 @@ static float GetDefaultFontSize(const char* filePath) {
         size = 11.f;
     }
     auto eBookUI = GetEBookUI();
-    float readerFontSize = GetEbookReaderFontSizePt(filePath);
+    float readerFontSize = GetEbookReaderFontSizePx(filePath);
     if (readerFontSize > 0.f) {
         size = readerFontSize;
     }
@@ -220,6 +220,15 @@ class EngineEbook : public EngineBase {
         return (int)pages->size();
     }
 
+    bool StartsSection(int pageNo) const {
+        // Called under the render cache lock. A speculative request can wait
+        // for the next repaint if the background formatter is publishing.
+        if (pageNo < 1 || !TryEnterCriticalSection(&pagesAccess)) return false;
+        bool result = pages && pageNo <= pages->Size() && pages->at(pageNo - 1)->startsMobiSection;
+        LeaveCriticalSection(&pagesAccess);
+        return result;
+    }
+
     bool IsTocFilePosFormatted(int filePos, const char* htmlStart, size_t htmlLen) const {
         if (filePos < 0 || !htmlStart || htmlLen == 0) {
             return false;
@@ -292,6 +301,19 @@ class EngineEbook : public EngineBase {
     // page dimensions can vary between filetypes
     RectF pageRect;
     float pageBorder;
+    // Readest window page. Pads are CSS px and may differ on each side.
+    bool windowPage = false;
+    float padLeft = 0;
+    float padTop = 0;
+    float padRight = 0;
+    float padBottom = 0;
+
+    float ContentOffX() const { return windowPage ? padLeft : pageBorder; }
+    float ContentOffY() const { return windowPage ? padTop : pageBorder; }
+    float ContentPadRight() const { return windowPage ? padRight : pageBorder; }
+    float ContentPadBottom() const { return windowPage ? padBottom : pageBorder; }
+    float ContentDx() const { return (float)pageRect.dx - ContentOffX() - ContentPadRight(); }
+    float ContentDy() const { return (float)pageRect.dy - ContentOffY() - ContentPadBottom(); }
     EbookTypographyKind typographyKind = EbookTypographyKind::Latin;
     bool readerStyleMobi = false;
     mutable int tocReachCacheNFormatted = -1;
@@ -390,11 +412,25 @@ void EngineEbook::ConfigureMobiReaderStyle(const char* filePath, const ByteSlice
     if (!readerStyleMobi) {
         typographyKind = EbookTypographyKind::Latin;
         SetEbookTypographyKind(typographyKind);
-        return;
+    } else {
+        typographyKind = DetectMobiReaderTypography(html);
+        SetEbookTypographyKind(typographyKind);
     }
 
-    typographyKind = DetectMobiReaderTypography(html);
-    SetEbookTypographyKind(typographyKind);
+    EbookReadestPageCss noted = EbookReadestPageCurrent();
+    if (noted.active && !EbookLayoutSizeIsUserOverride()) {
+        windowPage = true;
+        padLeft = noted.marginLeft;
+        padRight = noted.marginRight;
+        padTop = noted.marginTop;
+        padBottom = noted.marginBottom;
+        pageRect = RectF(0, 0, noted.width, noted.height);
+        return;
+    }
+    windowPage = false;
+    if (!readerStyleMobi) {
+        return;
+    }
 
     float dpi = GetFileDPI();
     float w = layoutLatinMobiDxPt;
@@ -455,7 +491,16 @@ RectF EngineEbook::PageMediabox(int) {
 
 RectF EngineEbook::PageContentBox(int pageNo, RenderTarget) {
     RectF mbox = PageMediabox(pageNo);
-    mbox.Inflate(-pageBorder, -pageBorder);
+    mbox.x += ContentOffX();
+    mbox.y += ContentOffY();
+    mbox.dx -= ContentOffX() + ContentPadRight();
+    mbox.dy -= ContentOffY() + ContentPadBottom();
+    if (mbox.dx < 1.f) {
+        mbox.dx = 1.f;
+    }
+    if (mbox.dy < 1.f) {
+        mbox.dy = 1.f;
+    }
     return mbox;
 }
 
@@ -656,8 +701,8 @@ RenderedBitmap* EngineEbook::RenderPage(RenderPageArgs& args) {
     mui::ITextRender* textDraw = mui::CreateTextRender(method, &g, 10, 10);
     bool processDarkImages = kind == kindEngineMobi && args.target == RenderTarget::View && darkTheme &&
                              docMode != PdfDocumentColorMode::Light;
-    DrawHtmlPage(&g, textDraw, pageInstrs, pageBorder, pageBorder, false, pageText, cookie ? &cookie->abort : nullptr,
-                 pageLink, processDarkImages);
+    DrawHtmlPage(&g, textDraw, pageInstrs, ContentOffX(), ContentOffY(), false, pageText,
+                 cookie ? &cookie->abort : nullptr, pageLink, processDarkImages);
     delete textDraw;
     DeleteDC(hDC);
 
@@ -670,9 +715,9 @@ RenderedBitmap* EngineEbook::RenderPage(RenderPageArgs& args) {
     return new RenderedBitmap(hbmp, screen.Size(), hMap);
 }
 
-static RectF GetInstrBboxF(DrawInstr& instr, float border) {
+static RectF GetInstrBboxF(DrawInstr& instr, float offX, float offY) {
     RectF bbox = instr.bbox;
-    bbox.Offset(border, border);
+    bbox.Offset(offX, offY);
     return bbox;
 }
 
@@ -800,8 +845,8 @@ static bool RangeIsNonCjkLatin(const WCHAR* run, int start, int end) {
 }
 
 static RectF LatinRangeBBoxFromInstr(const DrawInstr& di, int latinStart, int wlen, int charStart, int charEnd,
-                                     float border) {
-    RectF rb = GetInstrBboxF(const_cast<DrawInstr&>(di), border);
+                                     float offX, float offY) {
+    RectF rb = GetInstrBboxF(const_cast<DrawInstr&>(di), offX, offY);
     float latinX0 = di.charRelX[latinStart];
     float span = di.bbox.dx - latinX0;
     if (span <= 0.f) {
@@ -830,8 +875,8 @@ static RectF LatinRangeBBoxFromInstr(const DrawInstr& di, int latinStart, int wl
     return RectF(x0, rb.y, dx, rb.dy);
 }
 
-static RectF CharBBoxFromInstr(const DrawInstr& di, int charIdx, int wlen, float border, bool rtl) {
-    RectF rb = GetInstrBboxF(const_cast<DrawInstr&>(di), border);
+static RectF CharBBoxFromInstr(const DrawInstr& di, int charIdx, int wlen, float offX, float offY, bool rtl) {
+    RectF rb = GetInstrBboxF(const_cast<DrawInstr&>(di), offX, offY);
     if (wlen <= 0 || charIdx < 0) {
         return rb;
     }
@@ -908,7 +953,7 @@ bool EngineEbook::HitTestText(int pageNo, PointF pagePt, EbookTextHit* hitOut) {
         if (di.type != DrawInstrType::String && di.type != DrawInstrType::RtlString) {
             continue;
         }
-        RectF runBox = GetInstrBboxF(di, pageBorder);
+        RectF runBox = GetInstrBboxF(di, ContentOffX(), ContentOffY());
         if (!runBox.Contains(pagePt)) {
             continue;
         }
@@ -917,11 +962,11 @@ bool EngineEbook::HitTestText(int pageNo, PointF pagePt, EbookTextHit* hitOut) {
         if (wlen <= 0) {
             continue;
         }
-        float localX = LocalXInDrawInstr(pagePt.x, pageBorder, di.bbox.x);
+        float localX = LocalXInDrawInstr(pagePt.x, ContentOffX(), di.bbox.x);
         WCHAR* run = ToWStrTemp(di.str.s, di.str.len);
         str::RemoveCharsInPlace(run, L"\xad");
         int charIdx = CharIndexFromLocalXMixed(di, localX, wlen, rtl, run);
-        RectF charBox = CharBBoxFromInstr(di, charIdx, wlen, pageBorder, rtl);
+        RectF charBox = CharBBoxFromInstr(di, charIdx, wlen, ContentOffX(), ContentOffY(), rtl);
         uint dist = DistSqPointToRectF(pagePt, charBox);
         if (dist < bestDist) {
             bestDist = dist;
@@ -959,7 +1004,7 @@ TempWStr EngineEbook::GetRunTextTemp(int pageNo, int instrIndex) {
     return buf;
 }
 
-static bool GetCharRangeBboxForInstr(DrawInstr& di, float pageBorder, int charStart, int charEnd, RectF* out) {
+static bool GetCharRangeBboxForInstr(DrawInstr& di, float offX, float offY, int charStart, int charEnd, RectF* out) {
     if (!out || charEnd <= charStart) {
         return false;
     }
@@ -979,14 +1024,14 @@ static bool GetCharRangeBboxForInstr(DrawInstr& di, float pageBorder, int charSt
     if (IsValidCharRelX(di.charRelX, di.charRelXLen, (size_t)wlen) && RangeIsNonCjkLatin(run, charStart, charEnd)) {
         int latinStart = LatinStartInRun(run, wlen);
         if (charStart >= latinStart) {
-            *out = LatinRangeBBoxFromInstr(di, latinStart, wlen, charStart, charEnd, pageBorder);
+            *out = LatinRangeBBoxFromInstr(di, latinStart, wlen, charStart, charEnd, offX, offY);
             return true;
         }
     }
     RectF u;
     bool any = false;
     for (int i = charStart; i < charEnd; i++) {
-        RectF b = CharBBoxFromInstr(di, i, wlen, pageBorder, rtl);
+        RectF b = CharBBoxFromInstr(di, i, wlen, offX, offY, rtl);
         u = any ? u.Union(b) : b;
         any = true;
     }
@@ -1003,7 +1048,7 @@ bool EngineEbook::GetCharRangeBbox(int pageNo, int instrIndex, int charStart, in
     if (!pageInstrs || !pageInstrs->isValidIndex(instrIndex)) {
         return false;
     }
-    return GetCharRangeBboxForInstr(pageInstrs->at(instrIndex), pageBorder, charStart, charEnd, out);
+    return GetCharRangeBboxForInstr(pageInstrs->at(instrIndex), ContentOffX(), ContentOffY(), charStart, charEnd, out);
 }
 
 bool EngineEbook::GetSourceOffset(int pageNo, int glyphIndex, bool endBoundary, int* offsetOut) {
@@ -1084,7 +1129,7 @@ bool EngineEbook::GetSourceRangeRects(int pageNo, int sourceStart, int sourceEnd
         int charStart = sourceStart > instrStart ? sourceStart - instrStart : 0;
         int charEnd = sourceEnd < instrEnd ? sourceEnd - instrStart : di.textLen;
         RectF rect;
-        if (GetCharRangeBboxForInstr(di, pageBorder, charStart, charEnd, &rect)) {
+        if (GetCharRangeBboxForInstr(di, ContentOffX(), ContentOffY(), charStart, charEnd, &rect)) {
             rectsOut.Append(rect);
         }
     }
@@ -1197,9 +1242,9 @@ int EngineEbookGetSourcePageNo(EngineBase* engine, int sourceOffset) {
     return static_cast<EngineEbook*>(engine)->GetSourcePageNo(sourceOffset);
 }
 
-static Rect GetInstrBbox(DrawInstr& instr, float pageBorder) {
+static Rect GetInstrBbox(DrawInstr& instr, float offX, float offY) {
     RectF bbox(instr.bbox.x, instr.bbox.y, instr.bbox.dx, instr.bbox.dy);
-    bbox.Offset(pageBorder, pageBorder);
+    bbox.Offset(offX, offY);
     return bbox.Round();
 }
 
@@ -1277,7 +1322,7 @@ PageText EngineEbook::ExtractPageTextImpl(int pageNo) {
         return {};
     }
     for (DrawInstr& i : *pageInstrs) {
-        Rect bbox = GetInstrBbox(i, pageBorder);
+        Rect bbox = GetInstrBbox(i, ContentOffX(), ContentOffY());
         switch (i.type) {
             case DrawInstrType::String:
                 if (coords.size() > 0 &&
@@ -1391,7 +1436,7 @@ PageTextUtf8 EngineEbook::ExtractPageTextUtf8(int pageNo) {
         return {};
     }
     for (DrawInstr& i : *pageInstrs) {
-        Rect bbox = GetInstrBbox(i, pageBorder);
+        Rect bbox = GetInstrBbox(i, ContentOffX(), ContentOffY());
         switch (i.type) {
             case DrawInstrType::String:
                 if (coords.size() > 0 &&
@@ -1600,11 +1645,11 @@ Vec<IPageElement*> EngineEbook::GetElements(int pageNo) {
     for (size_t idx = 0; idx < n; idx++) {
         DrawInstr& i = pageInstrs->at(idx);
         if (DrawInstrType::Image == i.type) {
-            auto box = GetInstrBbox(i, pageBorder);
+            auto box = GetInstrBbox(i, ContentOffX(), ContentOffY());
             auto el = NewImageDataElement(pageNo, box, (int)idx);
             els.Append(el);
         } else if (DrawInstrType::LinkStart == i.type && !i.bbox.IsEmpty()) {
-            IPageElement* link = CreatePageLink(&i, GetInstrBbox(i, pageBorder), pageNo);
+            IPageElement* link = CreatePageLink(&i, GetInstrBbox(i, ContentOffX(), ContentOffY()), pageNo);
             if (link) {
                 els.Append(link);
             }
@@ -1693,16 +1738,14 @@ IPageDestination* EngineEbook::GetNamedDest(const char* name) {
         }
         // note: at least CHM treats URLs as case-independent
         if (id_len == anchor->instr->str.len && str::EqNI(id, anchor->instr->str.s, id_len)) {
-            RectF rect(0, anchor->instr->bbox.y + pageBorder, pageRect.dx, 10);
-            rect.Inflate(-pageBorder, 0);
+            RectF rect(ContentOffX(), anchor->instr->bbox.y + ContentOffY(), ContentDx(), 10);
             return NewSimpleDest(anchor->pageNo, rect);
         }
     }
 
     // don't fail if an ID doesn't exist in a merged document
     if (basePageNo != 0) {
-        RectF rect(0, pageBorder, pageRect.dx, 10);
-        rect.Inflate(-pageBorder, 0);
+        RectF rect(ContentOffX(), ContentOffY(), ContentDx(), 10);
         return NewSimpleDest(basePageNo, rect);
     }
 
@@ -1967,8 +2010,8 @@ bool EngineEpub::FinishLoading() {
     SetEbookReaderStyleMobi(false);
     HtmlFormatterArgs args{};
     args.htmlStr = doc->GetHtmlData();
-    args.pageDx = (float)pageRect.dx - 2 * pageBorder;
-    args.pageDy = (float)pageRect.dy - 2 * pageBorder;
+    args.pageDx = ContentDx();
+    args.pageDy = ContentDy();
     SetupHtmlFormatterFont(args, FilePath(), EbookTypographyKind::Latin);
     args.fontSize = GetDefaultFontSize(FilePath());
     args.textAllocator = allocator;
@@ -2121,8 +2164,8 @@ bool EngineFb2::FinishLoading() {
     SetEbookReaderStyleMobi(false);
     HtmlFormatterArgs args;
     args.htmlStr = doc->GetXmlData();
-    args.pageDx = (float)pageRect.dx - 2 * pageBorder;
-    args.pageDy = (float)pageRect.dy - 2 * pageBorder;
+    args.pageDx = ContentDx();
+    args.pageDy = ContentDy();
     SetupHtmlFormatterFont(args, FilePath(), EbookTypographyKind::Latin);
     args.fontSize = GetDefaultFontSize(FilePath());
     args.textAllocator = allocator;
@@ -2205,6 +2248,10 @@ bool EngineIsProgressiveEbookLoading(EngineBase* engine) {
     return engine && engine->IsProgressiveEbookLoading();
 }
 
+bool EngineMobiStartsSection(EngineBase* engine, int pageNo) {
+    return engine && engine->kind == kindEngineMobi && static_cast<EngineEbook*>(engine)->StartsSection(pageNo);
+}
+
 int EngineEbookGetFormattedPageCount(EngineBase* engine) {
     if (!engine || engine->kind != kindEngineMobi) {
         return engine ? engine->PageCount() : 0;
@@ -2228,6 +2275,7 @@ class EngineMobi : public EngineEbook {
         for (TocTree* retired : retiredTocTrees) {
             delete retired;
         }
+        for (auto font : documentFonts) delete font;
         delete doc;
     }
     EngineBase* Clone() override {
@@ -2261,11 +2309,13 @@ class EngineMobi : public EngineEbook {
 
     ByteSlice GetDocHtmlData() const { return doc ? doc->GetHtmlData() : ByteSlice(); }
 
-    static EngineBase* CreateFromFile(const char* fileName);
+    static EngineBase* CreateFromFile(const char* fileName, MobiDoc* parsed = nullptr);
     static EngineBase* CreateFromStream(IStream* stream);
     static void FinishFormatAsync(EngineMobi* e);
+    bool ApplyReadestPage(const EbookReadestPageCss& page);
 
   protected:
+    Vec<mui::DocumentFont*> documentFonts;
     MobiDoc* doc = nullptr;
     TocTree* tocTree = nullptr;
     // The UI (WindowTab::currToc, filtered tree, tree view items) can still point
@@ -2276,16 +2326,11 @@ class EngineMobi : public EngineEbook {
 
     IPageDestination* GetNamedDestAtFilePos(int filePos);
 
-    bool Load(const char* fileName);
     bool Load(IStream* stream);
     bool FinishLoading();
+    bool BeginFormatting();
+    void ClearFormattedPages();
 };
-
-bool EngineMobi::Load(const char* fileName) {
-    SetFilePath(fileName);
-    doc = MobiDoc::CreateFromFile(fileName);
-    return FinishLoading();
-}
 
 bool EngineMobi::Load(IStream* stream) {
     doc = MobiDoc::CreateFromStream(stream);
@@ -2299,34 +2344,82 @@ bool EngineMobi::FinishLoading() {
 
     ByteSlice htmlData = doc->GetHtmlData();
     ConfigureMobiReaderStyle(FilePath(), htmlData);
+    return BeginFormatting();
+}
 
+void EngineMobi::ClearFormattedPages() {
+    EnterCriticalSection(&pagesAccess);
+    if (pages) {
+        for (HtmlPage* page : *pages) {
+            DeleteVecMembers(page->elements);
+        }
+        DeleteVecMembers(*pages);
+        delete pages;
+        pages = nullptr;
+    }
+    pageCount = 0;
+    anchors.Reset();
+    baseAnchors.Reset();
+    lastBaseAnchor = nullptr;
+    tocReachCacheNFormatted = -1;
+    tocReachCacheMaxOff = 0;
+    LeaveCriticalSection(&pagesAccess);
+    for (auto* font : documentFonts) {
+        delete font;
+    }
+    documentFonts.Reset();
+}
+
+static bool ReadestMobiNear(float a, float b) {
+    float d = a - b;
+    if (d < 0.f) {
+        d = -d;
+    }
+    return d < 0.75f;
+}
+
+bool EngineMobi::ApplyReadestPage(const EbookReadestPageCss& page) {
+    if (!doc || !page.active || EbookLayoutSizeIsUserOverride()) {
+        return false;
+    }
+    if (windowPage && ReadestMobiNear((float)pageRect.dx, page.width) &&
+        ReadestMobiNear((float)pageRect.dy, page.height) && ReadestMobiNear(padLeft, page.marginLeft) &&
+        ReadestMobiNear(padRight, page.marginRight) && ReadestMobiNear(padTop, page.marginTop) &&
+        ReadestMobiNear(padBottom, page.marginBottom)) {
+        return false;
+    }
+    AbortEbookLoading();
+    windowPage = true;
+    padLeft = page.marginLeft;
+    padRight = page.marginRight;
+    padTop = page.marginTop;
+    padBottom = page.marginBottom;
+    pageRect = RectF(0, 0, page.width, page.height);
+    ClearFormattedPages();
+    return BeginFormatting();
+}
+
+bool EngineEbookApplyReadestPage(EngineBase* engine, const EbookReadestPageCss& page) {
+    if (!engine || engine->kind != kindEngineMobi) {
+        return false;
+    }
+    return static_cast<EngineMobi*>(engine)->ApplyReadestPage(page);
+}
+
+bool EngineMobi::BeginFormatting() {
+    if (!doc) {
+        return false;
+    }
+    ByteSlice htmlData = doc->GetHtmlData();
     HtmlFormatterArgs args;
     args.htmlStr = htmlData;
-    args.pageDx = (float)pageRect.dx - 2 * pageBorder;
-    args.pageDy = (float)pageRect.dy - 2 * pageBorder;
+    args.pageDx = ContentDx();
+    args.pageDy = ContentDy();
     SetupHtmlFormatterFont(args, FilePath(), typographyKind);
-    if (readerStyleMobi) {
-        // TXT puts userPt on a 560pt page and dpi-scales the page and the CSS
-        // font together, so the em is userPt/560 of the page at any zoom.
-        // The formatter bitmap and this render memory DC are both 96 DPI
-        // (PerMonitorV2 compatible DCs report 96). Dividing by the monitor
-        // DPI shrunk the em while the page stayed at file DPI, so fit-width
-        // AZW3 sat well below the same setting in a TXT. A font of
-        // userPt * pagePt/560 points restores that fraction (CJK page is 600pt).
-        float pt = GetEbookReaderFontSizePt(FilePath());
-        if (pt <= 0.f) {
-            pt = kDefaultEbookReaderFontSizePt;
-        }
-        float txtPagePt = 560.f;
-        auto eBookUI = GetEBookUI();
-        if (eBookUI && eBookUI->layoutDx > 100.f && eBookUI->layoutDx != 560.f) {
-            txtPagePt = eBookUI->layoutDx;
-        }
-        float pagePt = pageRect.dx * 72.f / GetFileDPI();
-        if (pagePt < 1.f) {
-            pagePt = txtPagePt;
-        }
-        args.fontSize = pt * pagePt / txtPagePt;
+    if (windowPage || readerStyleMobi) {
+        // The formatter DC is always 96 DPI. Display zoom handles monitor scaling.
+        float cssPx = GetEbookReaderFontSizePx(FilePath());
+        args.fontSize = EbookCssPxToGdiPoints(cssPx > 0.f ? cssPx : kDefaultEbookReaderFontSizePx);
     } else {
         args.fontSize = GetDefaultFontSize(FilePath());
         args.fontSize *= kMobiReaderFontScale;
@@ -2336,6 +2429,7 @@ bool EngineMobi::FinishLoading() {
         readerStyleMobi ? mui::TextRenderMethod::GdiplusTypographic : mui::TextRenderMethod::GdiplusQuick;
 
     pages = new Vec<HtmlPage*>();
+    args.documentFonts = &documentFonts;
     pendingFormatter =
         new MobiFormatter(&args, doc, typographyKind, readerStyleMobi, GetEffectiveEbookParagraphLayout(FilePath()));
 
@@ -2418,6 +2512,8 @@ void EngineMobi::FinishFormatAsync(EngineMobi* e) {
     formatter->RecreateGfxForCurrentThread();
 
     int batchCount = 0;
+    bool firstBatch = true;
+    int sectionLead = 0;
     long long _dbgIter = 0;
     DWORD lastNotify = GetTickCount();
     bool exitedByAbort = false;
@@ -2437,7 +2533,12 @@ void EngineMobi::FinishFormatAsync(EngineMobi* e) {
             e->pages->Append(page);
             e->pageCount = (int)e->pages->size();
         }
-        if (++batchCount >= kEbookFormatBatchPages) {
+        // Publish a new section as soon as its opening spread is ready.
+        // Keep the time throttle for books with many short sections.
+        if (page->startsMobiSection) sectionLead = 2;
+        bool spreadReady = sectionLead > 0 && --sectionLead == 0;
+        if (++batchCount >= (firstBatch ? 3 : kEbookFormatBatchPages) ||
+            (spreadReady && GetTickCount() - lastNotify >= kEbookNotifyIntervalMs)) {
             batchCount = 0;
             // incremental: only scans the pages added since the last call
             e->ExtractPageAnchors();
@@ -2446,10 +2547,11 @@ void EngineMobi::FinishFormatAsync(EngineMobi* e) {
             // count (and thus total relayout work) stays bounded regardless
             // of how many pages the book has
             DWORD now = GetTickCount();
-            if (path && (now - lastNotify) >= kEbookNotifyIntervalMs) {
+            if (path && (firstBatch || (now - lastNotify) >= kEbookNotifyIntervalMs)) {
                 lastNotify = now;
                 NotifyEbookPagesLoadingProgress(path, false);
             }
+            firstBatch = false;
             Sleep(0);
         }
     }
@@ -2508,6 +2610,59 @@ int EngineEbookParseTocLinkFilePos(EngineBase* engine, IPageDestination* dest) {
     }
     auto* mobi = static_cast<EngineMobi*>(engine);
     return mobi->ParseTocUrlFilePos(name);
+}
+
+// Classic MOBI endnotes often begin with a numbered link back to the reference.
+// Read only that paragraph, even while later pages are still being formatted.
+TempStr EngineMobiNotePreview(EngineBase* engine, IPageDestination* dest) {
+    int pos = EngineEbookParseTocLinkFilePos(engine, dest);
+    if (pos < 0) return nullptr;
+    auto html = static_cast<EngineMobi*>(engine)->GetDocHtmlData();
+    if ((size_t)pos >= html.size()) return nullptr;
+    HtmlPullParser scan((const char*)html.data() + pos, std::min<size_t>(html.size() - pos, 8192));
+    StrBuilder text;
+    bool backlink = false, label = false, body = false;
+    while (auto t = scan.Next()) {
+        if (t->IsError()) return nullptr;
+        if (t->IsTag()) {
+            if (t->tag == Tag_Mbp_Pagebreak || t->tag == Tag_Br || (t->tag == Tag_P && (body || t->IsEndTag()))) break;
+            if (t->tag == Tag_A && !body) {
+                if (t->IsStartTag()) {
+                    auto a = t->GetAttrByName("filepos");
+                    int back = 0;
+                    if (!a || a->valLen > 10 || !str::Parse(a->val, a->valLen, "%d%$", &back) || back < 0 ||
+                        back >= pos)
+                        return nullptr;
+                    backlink = true;
+                } else if (t->IsEndTag() && label)
+                    body = true;
+            }
+            continue;
+        }
+        if (!t->IsText() || IsSpaceOnly(t->s, t->s + t->sLen)) continue;
+        if (!body) {
+            if (!backlink || label || t->sLen > 32) return nullptr;
+            auto p = ToWStrTemp(t->s, t->sLen);
+            if (!p) return nullptr;
+            for (; *p; p++) {
+                if (*p >= L'0' && *p <= L'9')
+                    label = true;
+                else if (!wcschr(L"[]［］【】()（）. ", *p))
+                    return nullptr;
+            }
+            continue;
+        }
+        auto s = strconv::FromHtmlUtf8Temp(t->s, t->sLen);
+        if (!s) return nullptr;
+        text.Append(s);
+        if (text.size() > 1200) break;
+    }
+    if (!body || !text.size()) return nullptr;
+    auto s = text.Get();
+    if (text.size() <= 1200) return str::DupTemp(s);
+    size_t n = 1200;
+    while (n && ((u8)s[n] & 0xc0) == 0x80) n--;
+    return str::JoinTemp(str::DupTemp(s, n), "…");
 }
 
 bool EngineEbookIsTocFilePosReachable(EngineBase* engine, int filePos) {
@@ -2575,16 +2730,15 @@ IPageDestination* EngineMobi::GetNamedDestAtFilePos(int filePos) {
     }
 
     HtmlPage* page = pages->at(pageNo - 1);
-    float currY = (float)pageRect.dy;
+    float currY = 0;
     for (DrawInstr& instr : page->instructions) {
         if ((DrawInstrType::String == instr.type || DrawInstrType::RtlString == instr.type) && instr.str.s >= start &&
-            instr.str.s <= start + htmlLen && instr.str.s - start >= filePos) {
+            instr.str.s <= start + htmlLen && (size_t)(instr.str.s - start) + instr.str.len > (size_t)filePos) {
             currY = instr.bbox.y;
             break;
         }
     }
-    RectF rect(0, currY + pageBorder, pageRect.dx, 10);
-    rect.Inflate(-pageBorder, 0);
+    RectF rect(ContentOffX(), currY + ContentOffY(), ContentDx(), 10);
     return NewSimpleDest(pageNo, rect);
 }
 
@@ -2633,9 +2787,11 @@ TocTree* EngineMobi::GetToc() {
     return tocTree;
 }
 
-EngineBase* EngineMobi::CreateFromFile(const char* fileName) {
+EngineBase* EngineMobi::CreateFromFile(const char* fileName, MobiDoc* parsed) {
     EngineMobi* engine = new EngineMobi();
-    if (!engine->Load(fileName)) {
+    engine->SetFilePath(fileName);
+    engine->doc = parsed ? parsed : MobiDoc::CreateFromFile(fileName);
+    if (!engine->FinishLoading()) {
         SafeEngineRelease(&engine);
         return nullptr;
     }
@@ -2651,8 +2807,8 @@ EngineBase* EngineMobi::CreateFromStream(IStream* stream) {
     return engine;
 }
 
-EngineBase* CreateEngineMobiFromFile(const char* fileName) {
-    return EngineMobi::CreateFromFile(fileName);
+EngineBase* CreateEngineMobiFromFile(const char* fileName, MobiDoc* parsed) {
+    return EngineMobi::CreateFromFile(fileName, parsed);
 }
 
 EngineBase* CreateEngineMobiFromStream(IStream* stream) {
@@ -2707,8 +2863,8 @@ bool EnginePdb::Load(const char* fileName) {
 
     HtmlFormatterArgs args;
     args.htmlStr = doc->GetHtmlData();
-    args.pageDx = (float)pageRect.dx - 2 * pageBorder;
-    args.pageDy = (float)pageRect.dy - 2 * pageBorder;
+    args.pageDx = ContentDx();
+    args.pageDy = ContentDy();
     SetupHtmlFormatterFont(args, FilePath(), EbookTypographyKind::Latin);
     args.fontSize = GetDefaultFontSize(FilePath());
     args.textAllocator = allocator;
@@ -3063,8 +3219,8 @@ bool EngineChm::Load(const char* fileName) {
 
     HtmlFormatterArgs args;
     args.htmlStr = dataCache->GetHtmlData();
-    args.pageDx = (float)pageRect.dx - 2 * pageBorder;
-    args.pageDy = (float)pageRect.dy - 2 * pageBorder;
+    args.pageDx = ContentDx();
+    args.pageDy = ContentDy();
     SetupChmHtmlFormatterFont(args);
     args.fontSize = GetDefaultFontSize(FilePath());
     args.textAllocator = allocator;
@@ -3204,8 +3360,8 @@ bool EngineHtml::Load(const char* fileName) {
 
     HtmlFormatterArgs args;
     args.htmlStr = doc->GetHtmlData();
-    args.pageDx = (float)pageRect.dx - 2 * pageBorder;
-    args.pageDy = (float)pageRect.dy - 2 * pageBorder;
+    args.pageDx = ContentDx();
+    args.pageDy = ContentDy();
     SetupHtmlFormatterFont(args, FilePath(), EbookTypographyKind::Latin);
     args.fontSize = GetDefaultFontSize(FilePath());
     args.textAllocator = allocator;
@@ -3329,8 +3485,8 @@ bool EngineTxt::Load(const char* fileName) {
 
     HtmlFormatterArgs args;
     args.htmlStr = doc->GetHtmlData();
-    args.pageDx = (float)pageRect.dx - 2 * pageBorder;
-    args.pageDy = (float)pageRect.dy - 2 * pageBorder;
+    args.pageDx = ContentDx();
+    args.pageDy = ContentDy();
     SetupHtmlFormatterFont(args, FilePath(), EbookTypographyKind::Latin);
     args.fontSize = GetDefaultFontSize(FilePath());
     args.textAllocator = allocator;

@@ -90,6 +90,8 @@ AlignAttr FindAlignAttr(const char* name, size_t len);
 u32 FindHtmlEntityRune(const char* name, size_t len);
 
 enum CssProp {
+    Css_Border_Bottom,
+    Css_Border_Top,
     Css_Color,
     Css_Display,
     Css_Font,
@@ -97,6 +99,7 @@ enum CssProp {
     Css_Font_Size,
     Css_Font_Style,
     Css_Font_Weight,
+    Css_Line_Height,
     Css_List_Style,
     Css_Margin,
     Css_Margin_Bottom,
@@ -112,6 +115,7 @@ enum CssProp {
     Css_Padding_Top,
     Css_Page_Break_After,
     Css_Page_Break_Before,
+    Css_Src,
     Css_Text_Align,
     Css_Text_Decoration,
     Css_Text_Indent,

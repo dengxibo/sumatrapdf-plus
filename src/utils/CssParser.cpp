@@ -150,18 +150,15 @@ const CssSelector* CssPullParser::NextSelector() {
 
     // parse "*", "el", ".class" and "el.class"
     const char* c = sEnd;
-    for (; c > sel.s && (isalnum((u8) * (c - 1)) || *(c - 1) == '-'); c--) {
-        ;
-    }
+    auto isNameChar = [](u8 ch) { return isalnum(ch) || ch == '-' || ch == '_'; };
+    while (c > sel.s && isNameChar((u8)c[-1])) c--;
     if (c > sel.s && *(c - 1) == '.') {
         sel.clazz = c;
         sel.clazzLen = sEnd - c;
         c--;
     }
-    for (; c > sel.s && (isalnum((u8) * (c - 1)) || *(c - 1) == '-'); c--) {
-        ;
-    }
-    if (sel.clazz - 1 == sel.s) {
+    while (c > sel.s && isNameChar((u8)c[-1])) c--;
+    if (sel.clazz && sel.clazz - 1 == sel.s) {
         sel.tag = Tag_Any;
     } else if (c == (sel.clazz ? sel.clazz - 1 : sEnd) && c == sel.s + 1 && *sel.s == '*') {
         sel.tag = Tag_Any;
@@ -205,11 +202,12 @@ GetNextProperty:
            *currPos != '}') {
         currPos++;
     }
+    size_t nameLen = currPos - name;
     SkipWsAndComments(currPos, end);
     if (currPos == end || *currPos != ':') {
         goto GetNextProperty;
     }
-    prop.type = FindCssProp(name, currPos - name);
+    prop.type = FindCssProp(name, nameLen);
     currPos++;
     SkipWsAndComments(currPos, end);
 

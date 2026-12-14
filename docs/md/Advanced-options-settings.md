@@ -410,7 +410,7 @@ EBookUI [
     ; forces this size for other reflow documents
     FontSize = 0
 
-    ; default ebook font size for all views, 8-32 pt; 0 uses 14 pt
+    ; default ebook font size in CSS pixels for all views, 8-32, 0 uses 16
     DefaultFontSize = 0
 
     ; legacy single-page font size, migrated to DefaultFontSize
@@ -446,6 +446,12 @@ EBookUI [
     ; optional override: bundled CJK font file in fonts\ when auto-detect by
     ; CjkFontFamily fails (introduced in version 3.7.21)
     CjkFontFile =
+
+    ; if true, the reader Latin and CJK fonts replace the book font on
+    ; paragraphs, lists and table cells for every ebook type. Headings and
+    ; separately styled notes keep the book's font. false uses the reader fonts
+    ; only as a fallback (introduced in version 3.7.154)
+    OverrideBookFont = false
 
     ; page width in pt for flowed ebooks. 0 means automatic reader-style width
     LayoutDx = 0
@@ -895,7 +901,8 @@ FileStates [
     ; width of the left sidebar panel containing the table of contents
     SidebarDx = 0
 
-    ; ebook font size for this file; 0 inherits the reading options default
+    ; ebook font size in CSS pixels for this file, 0 inherits the reading
+    ; options default
     EbookFontSize = 0
 
     ; legacy single-page font size for this file, migrated to EbookFontSize

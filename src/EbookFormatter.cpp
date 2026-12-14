@@ -2,12 +2,15 @@
    License: GPLv3 */
 
 #include "utils/BaseUtil.h"
+#include "utils/ByteOrderDecoder.h"
+#include <zlib.h>
 #include "utils/ScopedWin.h"
 #include "utils/GdiPlusUtil.h"
 #include "utils/WinUtil.h"
 #include "utils/Archive.h"
 #include "utils/HtmlParserLookup.h"
 #include "utils/HtmlPullParser.h"
+#include "utils/CssParser.h"
 #include "mui/Mui.h"
 
 #include "wingui/UIModels.h"
@@ -32,9 +35,8 @@ static bool TextContainsUtf8(const char* s, size_t sLen, const char* needle) {
 }
 
 // kindle:embed:000H?mime=image/jpeg (KF8/AZW3)
-static bool ParseKindleEmbedResourceIndex(const char* s, size_t sLen, size_t* indexOut) {
-    const char* prefix = "kindle:embed:";
-    size_t prefixLen = 13;
+bool ParseKindleResourceIndex(const char* s, size_t sLen, const char* prefix, size_t* indexOut) {
+    size_t prefixLen = str::Len(prefix);
     if (sLen < prefixLen + 1 || !str::EqN(s, prefix, prefixLen)) {
         return false;
     }
@@ -70,17 +72,20 @@ static bool ParseKindleEmbedResourceIndex(const char* s, size_t sLen, size_t* in
         } else {
             return false;
         }
+        if (val > (SIZE_MAX - d) / 32) return false;
         val = val * 32 + (u64)d;
     }
     *indexOut = (size_t)val;
     return true;
 }
 
-static bool MobiHtmlHasEarlyCoverImage(ByteSlice html);
+static bool MobiHtmlHasEarlyCoverImage(MobiDoc* doc, ByteSlice* cover);
 
 MobiFormatter::MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypographyKind typographyKind,
                              bool readerStyle, EpubParagraphLayout layout)
     : HtmlFormatter(args), doc(doc), typographyKind(typographyKind), readerStyle(readerStyle), paragraphLayout(layout) {
+    kf8Layout = doc && doc->IsKf8();
+    documentFonts = args->documentFonts;
     // MOBI/AZW3 reads better left-aligned; justify widens CJK lines awkwardly
     styleStack.Last().align = AlignAttr::Left;
     nextPageStyle.align = AlignAttr::Left;
@@ -106,7 +111,21 @@ MobiFormatter::MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypogra
         }
     }
 
-    LoadEmbeddedKf8Css(args->htmlStr);
+    if (doc && doc->kf8Flows.size()) {
+        // A resumed layout can start after the chapter's stylesheet links.
+        if (args->reparseIdx > 0 && (size_t)args->reparseIdx < args->htmlStr.size()) {
+            const char* start = (const char*)args->htmlStr.data();
+            const char* p = start + args->reparseIdx;
+            while (p > start && !(*p == '<' && str::StartsWithI(p, "<html"))) --p;
+            HtmlPullParser head(p, start + args->reparseIdx - p);
+            while (HtmlToken* token = head.Next()) {
+                if (token->tag == Tag_Body) break;
+                if (token->tag == Tag_Link) HandleTagLink(token);
+            }
+        }
+    } else {
+        LoadEmbeddedKf8Css(args->htmlStr);
+    }
 
     bool fromBeginning = (0 == args->reparseIdx);
     if (!doc || !fromBeginning) {
@@ -117,7 +136,7 @@ MobiFormatter::MobiFormatter(HtmlFormatterArgs* args, MobiDoc* doc, EbookTypogra
     if (!img) {
         return;
     }
-    if (MobiHtmlHasEarlyCoverImage(doc->GetHtmlData())) {
+    if (MobiHtmlHasEarlyCoverImage(doc, img)) {
         return;
     }
 
@@ -188,12 +207,8 @@ void MobiFormatter::StartTocPage() {
     if (tocPageBreakDone) {
         return;
     }
-    FlushCurrLine(true);
-    UpdateLinkBboxes(currPage);
-    pagesToSend.Append(currPage);
-    EmitNewPage();
-    currX = NewLineX();
-    currLineTopPadding = 0.f;
+    // Reconstructed XHTML already starts a new page at the chapter boundary.
+    if (!doc || !doc->kf8Rebuilt) Kf8PageBreak();
     tocPageBreakDone = true;
     inToc = true;
     blockquoteDepth = 0;
@@ -241,8 +256,58 @@ void MobiFormatter::HandleBodyBr() {
     paragraphHasContent = false;
 }
 
+static int ListNumber(HtmlToken* t, const char* name, int fallback) {
+    auto attr = t->GetAttrByName(name);
+    int n;
+    if (attr && attr->valLen <= 9 && str::Parse(attr->val, attr->valLen, "%d%$", &n)) return n;
+    return fallback;
+}
+
+void MobiFormatter::HandleLegacyList(HtmlToken* t) {
+    UpdateTagNesting(t);
+    pendingMarker = nullptr;
+    DiscardUnusedIndent();
+    FlushCurrLine(true);
+    if (t->tag == Tag_Li) {
+        if (t->IsStartTag() && lists.size() && textAllocator) {
+            auto& level = lists.Last();
+            if (level.ordered) {
+                int value = ListNumber(t, "value", level.next);
+                pendingMarker = str::Dup(textAllocator, str::FormatTemp("%d.", value));
+                if (value < INT_MAX) level.next = value + 1;
+            } else {
+                pendingMarker = "•";
+            }
+        }
+    } else if (t->IsStartTag()) {
+        lists.Append(ListLevel{t->tag == Tag_Ol, ListNumber(t, "start", 1)});
+    } else if (t->IsEndTag() && lists.size()) {
+        lists.Pop();
+    }
+    currX = NewLineX();
+}
+
+// Wait for the first text, since a list item can start with a paragraph.
+// Reserve the gutter on continuation lines without editing source filepos offsets.
+void MobiFormatter::EmitListMarker() {
+    const char* marker = pendingMarker;
+    pendingMarker = nullptr;
+    DiscardUnusedIndent();
+    auto w = ToWStrTemp(marker);
+    textMeasure->SetFont(CurrFont());
+    auto box = textMeasure->Measure(w, str::Len(w));
+    float gap = defaultFontSize * 0.45f;
+    float back = std::min(NewLineX(), box.dx + gap);
+    AppendInstr(DrawInstr::FixedSpace(-back));
+    // Generated labels have no corresponding characters in saved annotations.
+    AppendInstr(DrawInstr::Str(marker, str::Len(marker), box, false));
+    AppendInstr(DrawInstr::FixedSpace(gap));
+    currX += box.dx + gap - back;
+}
+
 bool MobiFormatter::BeforeTextRun(const char* s, size_t sLen) {
     UpdateTocState();
+    if (pendingMarker && SkipEbookLeadingIndent(s, s + sLen) != s + sLen) EmitListMarker();
     if (pendingBodyParagraph && InBodyBrParagraph()) {
         const char* end = s + sLen;
         const char* stripped = SkipEbookLeadingIndent(s, end);
@@ -297,6 +362,10 @@ void MobiFormatter::OnParserProgress() {
 
 float MobiFormatter::ListIndentDx() const {
     float em = defaultFontSize > 0 ? defaultFontSize : 12.f;
+    if (readerStyle && !kf8Layout && gfx) {
+        float px = em * gfx->GetDpiX() / 72.f;
+        return std::min(pageDx * 0.45f, px * (blockquoteDepth + 2.5f * lists.size() + 0.75f * listDepth));
+    }
     if (inToc) {
         return (float)blockquoteDepth * em * 1.25f;
     }
@@ -334,24 +403,29 @@ void MobiFormatter::HandleTagBlockquote(HtmlToken* t) {
     currX = NewLineX();
 }
 
-// parses size in the form "1em" or "3pt". To interpret ems we need emInPoints
-// to be passed by the caller
-static float ParseSizeAsPixels(const char* s, size_t len, float emInPoints) {
-    float sizeInPoints = 0;
-    if (str::Parse(s, len, "%fem", &sizeInPoints)) {
-        sizeInPoints *= emInPoints;
-    } else if (str::Parse(s, len, "%fin", &sizeInPoints)) {
-        sizeInPoints *= 72;
-    } else if (str::Parse(s, len, "%fpt", &sizeInPoints)) {
-        // no conversion needed
-    } else if (str::Parse(s, len, "%fpx", &sizeInPoints)) {
-        return sizeInPoints;
-    } else {
-        return 0;
-    }
-    // TODO: take dpi into account
-    float sizeInPixels = sizeInPoints;
-    return sizeInPixels;
+// A missing length allows reader defaults. An explicit zero suppresses them.
+static float MobiLength(AttrInfo* attr, float em, float dpi, float percentBase = 0) {
+    if (!attr) return -1;
+    auto s = attr->val;
+    auto n = attr->valLen;
+    float v = 0;
+    if (str::Parse(s, n, "%fem%$", &v))
+        v *= em * dpi / 72.f;
+    else if (str::Parse(s, n, "%fin%$", &v))
+        v *= dpi;
+    else if (str::Parse(s, n, "%fpt%$", &v))
+        v *= dpi / 72.f;
+    else if (percentBase > 0 && str::Parse(s, n, "%f%%%$", &v))
+        v *= percentBase / 100.f;
+    else if (!str::Parse(s, n, "%fpx%$", &v) && !str::Parse(s, n, "%f%$", &v))
+        return -1;
+    return v >= 0 && v < 100000 ? v : -1;
+}
+
+float MobiFormatter::ParagraphIndentHint(HtmlToken* t) {
+    if (kf8Layout || inToc) return -1;
+    float dx = MobiLength(t->GetAttrByName("width"), CurrFont()->GetSize(), gfx->GetDpiX(), pageDx);
+    return dx <= pageDx / 2 ? dx : -1;
 }
 
 void MobiFormatter::LoadEmbeddedKf8Css(const ByteSlice& html) {
@@ -419,9 +493,94 @@ bool MobiFormatter::IgnoreText() {
     return HtmlFormatter::IgnoreText();
 }
 
+ByteSlice DecodeKf8Font(ByteSlice record, size_t remaining) {
+    if (record.size() < 24 || memcmp(record.data(), "FONT", 4)) return {};
+    const u8* p = record.data();
+    u32 size = UInt32BE(p + 4), flags = UInt32BE(p + 8), start = UInt32BE(p + 12);
+    u32 keyLen = UInt32BE(p + 16), key = UInt32BE(p + 20);
+    if (!size || size > remaining || start < 24 || start >= record.size() || record.size() - start > remaining)
+        return {};
+    if ((flags & 2) && (!keyLen || key > start || keyLen > start - key)) return {};
+    ByteSlice data = ByteSlice(p + start, record.size() - start).Clone();
+    if (flags & 2) {
+        size_t n = std::min(data.size(), size_t(keyLen == 16 ? 1024 : 1040));
+        for (size_t i = 0; i < n; i++) data.data()[i] ^= p[key + i % keyLen];
+    }
+    if (flags & 1) {
+        z_stream stream{};
+        stream.next_in = data.data();
+        stream.avail_in = (uInt)data.size();
+        if (inflateInit(&stream) != Z_OK) {
+            data.Free();
+            return {};
+        }
+        auto output = AllocArray<u8>(size);
+        stream.next_out = output;
+        stream.avail_out = size;
+        int status = inflate(&stream, Z_FINISH);
+        inflateEnd(&stream);
+        data.Free();
+        if (status != Z_STREAM_END || stream.total_out != size) {
+            free(output);
+            return {};
+        }
+        return {output, size};
+    }
+    if (size != data.size()) data.Free();
+    return data;
+}
+
+void MobiFormatter::HandleFontFace(CssPullParser& parser) {
+    if (!documentFonts || !doc || !doc->IsKf8() || !doc->imageFirstRec) return;
+    FontBinding binding;
+    size_t index = 0;
+    while (auto prop = parser.NextProperty()) {
+        if (prop->type == Css_Font_Family) {
+            const char* name = prop->s;
+            size_t n = prop->sLen;
+            if (n >= 2 && (*name == '"' || *name == '\'') && name[n - 1] == *name) {
+                name++;
+                n -= 2;
+            }
+            str::BufSet(binding.alias, dimof(binding.alias), ToWStrTemp(name, n));
+        } else if (prop->type == Css_Src) {
+            int pos = str::BufFind(prop->s, (int)prop->sLen, "kindle:embed:");
+            if (pos >= 0) ParseKindleResourceIndex(prop->s + pos, prop->sLen - pos, "kindle:embed:", &index);
+        }
+    }
+    if (!binding.alias[0] || !index || index > doc->imagesCount) return;
+    size_t remaining = 64 * 1024 * 1024;
+    for (auto font : *documentFonts) {
+        if (font->resource == index) binding.source = font;
+        remaining -= font->bytes.size();
+    }
+    if (!binding.source && documentFonts->size() < 64) {
+        auto record = doc->pdbReader->GetRecord(doc->imageFirstRec + index - 1);
+        auto data = DecodeKf8Font(record, remaining);
+        if (data.empty()) return;
+        auto font = new mui::DocumentFont();
+        if (!font->Load(data)) {
+            delete font;
+            return;
+        }
+        font->resource = index;
+        documentFonts->Append(font);
+        binding.source = font;
+    }
+    if (binding.source) fontBindings.Append(binding);
+}
+
 void MobiFormatter::HandleTagLink(HtmlToken* t) {
-    // KF8/AZW3 chapters reference kindle:flow:…?mime=text/css; CSS is preloaded above.
-    (void)t;
+    if (!doc || t->IsEndTag() || !doc->kf8Flows.size()) return;
+    AttrInfo* rel = t->GetAttrByName("rel");
+    if (!rel || !rel->ValIs("stylesheet")) return;
+    AttrInfo* href = t->GetAttrByName("href");
+    size_t index = 0;
+    if (!href || !ParseKindleResourceIndex(href->val, href->valLen, "kindle:flow:", &index) || !index ||
+        index >= doc->kf8Flows.size())
+        return;
+    auto& css = doc->kf8Flows[index];
+    ParseStyleSheet((const char*)css.data(), css.size());
 }
 
 static bool MobiParagraphAlignAllowsIndent(AlignAttr align) {
@@ -478,10 +637,11 @@ void MobiFormatter::EnsureCjkParagraphIndent(HtmlToken* t) {
     if (IsMobiFigureCaptionClass(t)) {
         return;
     }
-    if (InTocLikeRegion() || MobiParagraphExplicitNoIndent(t)) {
+    if (InTocLikeRegion() || MobiParagraphExplicitNoIndent(t) || (t->tag == Tag_P && ParagraphIndentHint(t) >= 0)) {
         return;
     }
     StyleRule rule = ComputeStyleRule(t);
+    if (doc && doc->kf8Flows.size() && rule.textIndentUnit != StyleRule::inherit) return;
     if (rule.textIndentUnit != StyleRule::inherit && rule.textIndent == 0) {
         AttrInfo* classAttr = t->GetAttrByName("class");
         if (classAttr && ClassAttrContains(classAttr->val, classAttr->valLen, "noindent")) {
@@ -521,8 +681,10 @@ void MobiFormatter::HandleSpacing_Mobi(HtmlToken* t) {
     // the first line of the paragrap is indented by 1em and there's
     // 3pt top padding (the same seems to apply for <blockquote>)
     AttrInfo* attr = t->GetAttrByName("width");
-    if (attr && !inToc && (!paragraphLayoutOverride || !paragraphLayoutOverride->firstLineIndent)) {
-        float lineIndent = ParseSizeAsPixels(attr->val, attr->valLen, CurrFont()->GetSize());
+    if (attr && (!readerStyle || kf8Layout || t->tag != Tag_P) && !inToc &&
+        (kf8Layout || MobiParagraphAlignAllowsIndent(CurrStyle()->align)) &&
+        (!paragraphLayoutOverride || !paragraphLayoutOverride->firstLineIndent)) {
+        float lineIndent = MobiLength(attr, CurrFont()->GetSize(), 72.f);
         // there are files with negative width which produces partially invisible
         // text, so don't allow that
         if (lineIndent > 0 && !paragraphIndentEmitted) {
@@ -540,27 +702,12 @@ void MobiFormatter::HandleSpacing_Mobi(HtmlToken* t) {
     attr = t->GetAttrByName("height");
     if (attr && (!paragraphLayoutOverride || !paragraphLayoutOverride->paragraphSpacing)) {
         // for use it in FlushCurrLine()
-        currLineTopPadding = ParseSizeAsPixels(attr->val, attr->valLen, CurrFont()->GetSize());
+        bool legacy = readerStyle && !kf8Layout;
+        float dy = MobiLength(attr, CurrFont()->GetSize(), legacy ? gfx->GetDpiY() : 72.f);
+        // Adjacent paragraphs already have the reader's minimum gap.
+        if (legacy && t->tag == Tag_P && currY > 0) dy -= ExtraParagraphDy();
+        currLineTopPadding = limitValue(dy, 0.f, pageDy * 0.5f);
     }
-}
-
-static bool MobiHtmlHasEarlyCoverImage(ByteSlice html) {
-    if (html.empty()) {
-        return false;
-    }
-    size_t scanLen = std::min(html.size(), (size_t)8192);
-    char* buf = str::DupTemp((const char*)html.data(), scanLen);
-    if (!buf) {
-        return false;
-    }
-    char* pageBreak = strstr(buf, "mbp:pagebreak");
-    if (pageBreak) {
-        *pageBreak = 0;
-    }
-    if (!strstr(buf, "<img") && !strstr(buf, "<IMG")) {
-        return false;
-    }
-    return strstr(buf, "recindex") || strstr(buf, "kindle:embed");
 }
 
 static ByteSlice* MobiImageFromToken(MobiDoc* doc, HtmlToken* t) {
@@ -581,11 +728,26 @@ static ByteSlice* MobiImageFromToken(MobiDoc* doc, HtmlToken* t) {
     attr = t->GetAttrByName("src");
     if (attr) {
         size_t resourceIndex = 0;
-        if (ParseKindleEmbedResourceIndex(attr->val, attr->valLen, &resourceIndex)) {
-            return doc->GetImageByResourceIndex(resourceIndex);
+        if (ParseKindleResourceIndex(attr->val, attr->valLen, "kindle:embed:", &resourceIndex)) {
+            // KF8 embed IDs, like recindex, count all resource slots starting at one.
+            return doc->GetImage(resourceIndex);
         }
     }
     return nullptr;
+}
+
+// A logo or an illustration on the opening page isn't necessarily the cover.
+static bool MobiHtmlHasEarlyCoverImage(MobiDoc* doc, ByteSlice* cover) {
+    auto html = doc->GetHtmlData();
+    if (html.empty()) return false;
+    HtmlPullParser parser((const char*)html.data(), std::min<size_t>(html.size(), 8192));
+    while (auto t = parser.Next()) {
+        if (t->IsError()) break;
+        if (!t->IsTag() || t->IsEndTag()) continue;
+        if (t->tag == Tag_Mbp_Pagebreak) break;
+        if ((t->tag == Tag_Img || t->tag == Tag_Image) && MobiImageFromToken(doc, t) == cover) return true;
+    }
+    return false;
 }
 
 static bool IsInlineMobiImage(HtmlToken* t, MobiDoc* doc) {
@@ -669,16 +831,117 @@ void MobiFormatter::HandleTagImg(HtmlToken* t) {
     if (!doc || t->IsEndTag()) {
         return;
     }
-    if (injectedExthCover && IsEarlyMobiCoverImage(t, doc, currReparseIdx)) {
+    ByteSlice* img = MobiImageFromToken(doc, t);
+    if (injectedExthCover && img && img == doc->GetCoverImage() && IsEarlyMobiCoverImage(t, doc, currReparseIdx)) {
         injectedExthCover = false;
         return;
     }
     bool needAlt = true;
-    ByteSlice* img = MobiImageFromToken(doc, t);
     if (img) {
         SizeF maxSize = MaxImageSize(t);
         bool center = !IsInlineMobiImage(t, doc);
-        needAlt = !EmitImage(img, &maxSize, center);
+        float dx = -1, dy = -1;
+        if (readerStyle && !kf8Layout) {
+            float em = CurrFont()->GetSize();
+            dx = MobiLength(t->GetAttrByName("width"), em, gfx->GetDpiX(), pageDx);
+            dy = MobiLength(t->GetAttrByName("height"), em, gfx->GetDpiY(), pageDy);
+            // A high-resolution icon can be declared as a one-em glyph.
+            float inlineLimit = 1.5f * em * gfx->GetDpiY() / 72.f;
+            if ((dx > 0 || dy > 0) && dx <= inlineLimit && dy <= inlineLimit) center = false;
+            if (center) DiscardUnusedIndent();
+        }
+        // A KF8 chapter title may be a full illustration even when styled inline.
+        bool chapterArt = false;
+        float ornamentEm = 0;
+        bool title = tagNesting.Contains(Tag_H1);
+        bool subtitle = tagNesting.Contains(Tag_H2) || tagNesting.Contains(Tag_H3) || tagNesting.Contains(Tag_H4) ||
+                        tagNesting.Contains(Tag_H5) || tagNesting.Contains(Tag_H6);
+        if ((title || subtitle) && (!t->GetAttrByName("recindex") || (!kf8Layout && !center))) {
+            Size size = ImageSizeFromData(*img);
+            chapterArt = title && size.dx >= 200 && size.dy >= 200;
+            if (chapterArt) {
+                maxSize = {pageDx * 0.92f, pageDy * 0.8f};
+            } else if (!center && size.dx < 200 && size.dy < 200 && size.dx <= 2 * size.dy && size.dy <= 2 * size.dx) {
+                // Keep small inline heading ornaments on the scale of the adjacent text.
+                ornamentEm = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+                maxSize = {0.9f * ornamentEm, 0.9f * ornamentEm};
+            }
+        }
+        bool sized = dx > 0 || dy > 0;
+        if (dx > 0) maxSize.dx = std::min(dx, maxSize.dx);
+        if (dy > 0) maxSize.dy = std::min(dy, maxSize.dy);
+        // Legacy HTML align=left/right puts the image beside the following text.
+        // Keep large plates, linked images and title art in the normal flow.
+        if (readerStyle && !kf8Layout && !currLinkIdx && !title && !subtitle && !dirRtl) {
+            auto a = t->GetAttrByName("align");
+            if (a && (a->ValIs("left") || a->ValIs("right"))) {
+                bool left = a->ValIs("left");
+                auto size = ImageSizeFromData(*img);
+                SideFloat* slot = nullptr;
+                for (auto& candidate : sideFloats) {
+                    if (!candidate.used) {
+                        slot = &candidate;
+                        break;
+                    }
+                }
+                if (slot && !size.IsEmpty()) {
+                    float full = pageDxFull > 0 ? pageDxFull : pageDx;
+                    float scale = std::min(maxSize.dx / size.dx, maxSize.dy / size.dy);
+                    if (!sized) scale = std::min(1.f, scale);
+                    float w = size.dx * scale, h = size.dy * scale;
+                    float gap = CurrFont()->GetSize() * gfx->GetDpiX() / 72.f;
+                    if (w <= full * 0.48f && full - w > 8 * gap && h <= pageDy * 0.75f) {
+                        DiscardUnusedIndent();
+                        FlushCurrLine(true);
+                        float imgY = currY;
+                        for (auto& older : sideFloats) {
+                            if (older.used && older.right != left && older.bottom > imgY && older.top <= imgY + 0.5f)
+                                imgY = older.bottom;
+                        }
+                        float leftEdge = 0, rightEdge = full;
+                        for (auto& older : sideFloats) {
+                            if (!older.used || imgY + 0.5f < older.top || imgY >= older.bottom - 0.5f) continue;
+                            if (older.right)
+                                rightEdge = std::min(rightEdge, older.edge);
+                            else
+                                leftEdge = std::max(leftEdge, older.edge);
+                        }
+                        if (rightEdge - leftEdge < w + gap) {
+                            for (auto& older : sideFloats)
+                                if (older.used && older.bottom > imgY) imgY = older.bottom;
+                        }
+                        if (imgY + h > pageDy) {
+                            if (currY > 0) Kf8PageBreak();
+                            imgY = currY;
+                        }
+                        if (imgY + h <= pageDy) {
+                            float x = left ? ListIndentDx() : full - w;
+                            currPage->instructions.Append(DrawInstr::Image(*img, RectF(x, imgY, w, h)));
+                            slot->used = true;
+                            slot->right = !left;
+                            slot->top = imgY;
+                            slot->bottom = imgY + h + gap * 0.25f;
+                            slot->edge = left ? x + w + gap : x - gap;
+                            if (pageDxFull <= 0) pageDxFull = pageDx;
+                            floatFullWidth = pageDxFull;
+                            EndFloat(false);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        needAlt = !EmitImage(img, &maxSize, center || chapterArt, chapterArt || ornamentEm > 0 || sized);
+        if (!needAlt && readerStyle && !kf8Layout && !center) {
+            auto a = t->GetAttrByName("align");
+            if (!a || a->ValIs("middle") || a->ValIs("center")) currLineInstr.Last().alignToTextMiddle = true;
+        }
+        if (!needAlt && ornamentEm > 0) {
+            currLineInstr.Last().alignToTextMiddle = true;
+            float gap = 0.5f * ornamentEm;
+            AppendInstr(DrawInstr::FixedSpace(gap));
+            currX += gap;
+        }
     }
     AttrInfo* attr = t->GetAttrByName("alt");
     if (needAlt && attr != nullptr) {
@@ -686,15 +949,395 @@ void MobiFormatter::HandleTagImg(HtmlToken* t) {
     }
 }
 
+// Legacy converters sometimes flatten a chapter number into an ordinary paragraph.
+// Only promote a complete, unstyled label. Keep the original stream for filepos links.
+static const char* ChapterParagraphEnd(HtmlToken* t, HtmlPullParser* parser, bool pageStart, bool& section) {
+    const char* s = t->s + t->sLen;
+    const char* end = parser->Start() + parser->Len();
+    if (s >= end || *s++ != '>') return nullptr;
+    while (s < end && str::IsWs(*s)) s++;
+    if (end - s < 11) return nullptr;
+    section = str::EqN(s, "※", 3);
+    if (!section && !str::EqN(s, "第", 3)) return nullptr;
+    const char* close = (const char*)memchr(s, '<', std::min<size_t>(128, end - s));
+    if (!close || end - close < 4 || !str::EqNI(close, "</p>", 4) || t->GetAttrByName("class") ||
+        t->GetAttrByName("style"))
+        return nullptr;
+    auto align = t->GetAttrByName("align");
+    if (align && FindAlignAttr(align->val, align->valLen) != AlignAttr::Justify) return nullptr;
+    const WCHAR* p = ToWStrTemp(s + 3, close - s - 3);
+    if (!p) return nullptr;
+    auto space = [](WCHAR c) { return str::IsWs(c) || c == 0x3000 || c == 0xa0; };
+    auto shortTitle = [&](const WCHAR* title) {
+        if (!space(*title)) return false;
+        while (*title && space(*title)) title++;
+        return *title && str::Len(title) <= 28 && !wcspbrk(title, L"。；，：！;.,!&");
+    };
+    if (section) return shortTitle(p) ? close + 2 : nullptr;
+    bool number = false;
+    for (; *p; p++) {
+        if (space(*p)) continue;
+        if (!wcschr(L"0123456789０１２３４５６７８９零〇一二三四五六七八九十百千万", *p)) break;
+        number = true;
+    }
+    if (!number || !*p || !wcschr(L"章回卷篇節节", *p)) return nullptr;
+    section = *p == L'节' || *p == L'節';
+    p++;
+    if (pageStart && shortTitle(p)) return close + 2;
+    while (*p && space(*p)) p++;
+    return *p ? nullptr : close + 2;
+}
+
+// Probe a bounded text grid before consuming any input. Rich cells and grids
+// too wide for the viewport retain the streaming formatter (links, images).
+bool MobiFormatter::LayoutTextTable(HtmlToken* table, Vec<TableRun>* parent, float width, float* measured, int depth) {
+    if (!htmlParser || !textAllocator || currLinkIdx || tagNesting.Contains(Tag_Table)) return false;
+    constexpr int maxCols = 16;
+    struct Cell {
+        int row, col, rows, cols;
+        AlignAttr align;
+        const char* text;
+        size_t len;
+        int first, count;
+        float width;
+        const char* nested = nullptr;
+        float valign = 0;
+        float contentHeight = 0;
+        const char* href = nullptr;
+        size_t hrefLen = 0;
+        const char* image = nullptr;
+        size_t imageLen = 0;
+        float imageW = 0;
+        float imageH = 0;
+    };
+    struct Row {
+        ptrdiff_t pos;
+        int first, end;
+        float height;
+    };
+    Vec<Cell> cells;
+    Vec<Row> rows;
+    Vec<TableRun> lines;
+    const char* start = htmlParser->Start();
+    const char* body = table->s + table->sLen + 1;
+    HtmlPullParser scan(body, std::min<size_t>(start + htmlParser->Len() - body, 256 * 1024));
+    const char* after = nullptr;
+    int occupied[maxCols]{};
+    int col = 0, columns = 0;
+    bool inRow = false, inCell = false;
+    float em = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+    float line = std::max(CurrLineDy(), 1.25f * em);
+    float pad = 0.35f * em;
+    float left = parent ? 0.f : NewLineX(), available = parent ? width : pageDx - left;
+    while (auto t = scan.Next()) {
+        if (t->IsError()) return false;
+        if (t->IsText()) {
+            if (IsSpaceOnly(t->s, t->s + t->sLen)) continue;
+            if (!inCell || cells.Last().text || cells.Last().nested || t->sLen > 4096) return false;
+            auto& c = cells.Last();
+            c.text = ResolveHtmlEntities(t->s, t->s + t->sLen, textAllocator);
+            c.len = c.text == t->s ? t->sLen : str::Len(c.text);
+            continue;
+        }
+        if (t->tag == Tag_Table) {
+            if (t->IsStartTag() && inCell && !cells.Last().text && !cells.Last().nested && depth < 3) {
+                auto& c = cells.Last();
+                c.nested = t->s - 1;
+                int nesting = 1;
+                while (auto inner = scan.Next()) {
+                    if (inner->IsError()) return false;
+                    if (!inner->IsTag() || inner->tag != Tag_Table) continue;
+                    if (inner->IsStartTag()) nesting++;
+                    if (inner->IsEndTag() && --nesting == 0) {
+                        c.len = inner->s + inner->sLen + 1 - c.nested;
+                        break;
+                    }
+                }
+                if (nesting) return false;
+                continue;
+            }
+            if (!t->IsEndTag() || inRow) return false;
+            after = t->s + t->sLen + 1;
+            break;
+        }
+        if (t->tag == Tag_Tr) {
+            if (inCell || inRow == t->IsStartTag() || t->IsEmptyElementEndTag()) return false;
+            inRow = t->IsStartTag();
+            if (inRow) {
+                if (rows.size() >= 512) return false;
+                rows.Append(Row{t->s - start - 1, cells.Size(), 0, line + pad});
+                col = 0;
+            } else
+                rows.Last().end = cells.Size();
+        } else if (t->tag == Tag_Td || t->tag == Tag_Th) {
+            if (!inRow) return false;
+            if (t->IsEndTag()) {
+                if (!inCell) return false;
+                inCell = false;
+                continue;
+            }
+            if (inCell) return false;
+            inCell = t->IsStartTag();
+            int r = rows.Size() - 1;
+            while (col < maxCols && occupied[col] > r) col++;
+            int nr = ListNumber(t, "rowspan", 1), nc = ListNumber(t, "colspan", 1);
+            if (nr < 1 || nr > 512 || nc < 1 || nc > maxCols - col) return false;
+            for (int i = col; i < col + nc; i++) {
+                if (occupied[i] > r) return false;
+                occupied[i] = r + nr;
+            }
+            auto a = t->GetAttrByName("align");
+            AlignAttr align =
+                a ? FindAlignAttr(a->val, a->valLen) : (t->tag == Tag_Th ? AlignAttr::Center : AlignAttr::Left);
+            float hint = MobiLength(t->GetAttrByName("width"), CurrFont()->GetSize(), gfx->GetDpiX(), available);
+            cells.Append(Cell{r, col, nr, nc, align, nullptr, 0, 0, 0, hint});
+            if (auto v = t->GetAttrByName("valign"))
+                cells.Last().valign = v->ValIs("bottom") ? 1.f : v->ValIs("middle") ? 0.5f : 0.f;
+            col += nc;
+            columns = std::max(columns, col);
+        } else if (inCell && t->tag == Tag_A) {
+            auto href = t->GetAttrByName("href");
+            if (t->IsStartTag() && href && !cells.Last().href) {
+                cells.Last().href = href->val;
+                cells.Last().hrefLen = href->valLen;
+            }
+        } else if (inCell && (t->tag == Tag_Img || t->tag == Tag_Image) && !t->IsEndTag()) {
+            if (cells.Last().image) return false;
+            ByteSlice* picture = MobiImageFromToken(doc, t);
+            if (!picture) return false;
+            Size pictureSize = ImageSizeFromData(*picture);
+            if (pictureSize.IsEmpty()) return false;
+            float maxW = std::max(available * 0.9f, 1.f);
+            float maxH = pageDy * 0.45f;
+            float scale = std::min(maxW / pictureSize.dx, maxH / pictureSize.dy);
+            if (scale > 1.f) scale = 1.f;
+            cells.Last().image = (const char*)picture->data();
+            cells.Last().imageLen = picture->size();
+            cells.Last().imageW = pictureSize.dx * scale;
+            cells.Last().imageH = pictureSize.dy * scale;
+        } else if (!inCell || (t->tag != Tag_Font && t->tag != Tag_B && t->tag != Tag_Strong && t->tag != Tag_Span &&
+                               t->tag != Tag_P && t->tag != Tag_I && t->tag != Tag_Em && t->tag != Tag_U &&
+                               t->tag != Tag_Br && t->tag != Tag_A && t->tag != Tag_Img && t->tag != Tag_Image))
+            return false;
+    }
+    if (!after || !columns || available < columns * 2.8f * em) return false;
+    textMeasure->SetFont(CurrFont());
+    float weight[maxCols]{}, x[maxCols + 1]{};
+    for (auto& c : cells) {
+        if (c.row + c.rows > rows.Size()) return false;
+        float w = c.width;
+        if (c.nested && w <= 0) w = available;
+        if (c.imageW > w) w = c.imageW;
+        if (w <= 0 && c.len) {
+            auto s = ToWStrTemp(c.text, c.len);
+            if (!s) return false;
+            w = textMeasure->Measure(s, str::Len(s)).dx + 2 * pad;
+        }
+        for (int j = c.col; j < c.col + c.cols; j++) weight[j] = std::max(weight[j], std::min(w / c.cols, available));
+    }
+    float total = 0, base = 2.8f * em;
+    for (int j = 0; j < columns; j++) total += std::max(weight[j], base);
+    x[0] = left;
+    for (int j = 0; j < columns; j++)
+        x[j + 1] = x[j] + base + (available - columns * base) * std::max(weight[j], base) / total;
+    for (auto& c : cells) {
+        if (!c.len && !c.image) continue;
+        float inner = x[c.col + c.cols] - x[c.col] - 2 * pad;
+        c.first = lines.Size();
+        if (c.image && c.imageW > 0) {
+            float iw = std::min(c.imageW, inner);
+            float ih = c.imageH * iw / c.imageW;
+            RectF box(x[c.col] + pad, c.contentHeight, iw, ih);
+            if (c.align == AlignAttr::Right) box.x += inner - iw;
+            if (c.align == AlignAttr::Center) box.x += (inner - iw) / 2;
+            lines.Append(TableRun{nullptr, 0, box, c.href, c.hrefLen, c.image, c.imageLen});
+            c.contentHeight += ih + pad * 0.35f;
+        }
+        if (!c.len) {
+            c.count = lines.Size() - c.first;
+            float need = c.contentHeight + pad;
+            for (int r = c.row; r < c.row + c.rows - 1; r++) need -= rows[r].height;
+            auto& last = rows[c.row + c.rows - 1];
+            last.height = std::max(last.height, need);
+            continue;
+        }
+        if (c.nested) {
+            HtmlPullParser child(c.nested, c.len);
+            auto open = child.Next();
+            float before = c.contentHeight;
+            float nestedH = 0;
+            int from = lines.Size();
+            if (!open || !open->IsStartTag() || !LayoutTextTable(open, &lines, inner, &nestedH, depth + 1))
+                return false;
+            for (int i = from; i < lines.Size(); i++) {
+                lines[i].box.x += x[c.col] + pad;
+                lines[i].box.y += before;
+            }
+            c.contentHeight = before + nestedH;
+        } else {
+            auto s = ToWStrTemp(c.text, c.len);
+            if (!s) return false;
+            size_t n = str::Len(s);
+            const char* raw = c.text;
+            while (n) {
+                size_t k = mui::StringLenForWidth(textMeasure, s, n, inner);
+                if (!k || k > n || lines.size() >= 8192) return false;
+                if (k >= 6 && k + 1 == n && s[k] >= 0x4e00 && s[k] <= 0x9fff) k--;
+                k = AdjustCjkLineBreak(s, n, k);
+                if (k < n && s[k - 1] >= 0xd800 && s[k - 1] <= 0xdbff) k--;
+                if (!k) return false;
+                RectF box = textMeasure->Measure(s, k);
+                if (box.dx > inner + 1) return false;
+                box.x = x[c.col] + pad;
+                if (c.align == AlignAttr::Right) box.x += inner - box.dx;
+                if (c.align == AlignAttr::Center) box.x += (inner - box.dx) / 2;
+                int bytes = WideCharToMultiByte(CP_UTF8, 0, s, (int)k, nullptr, 0, nullptr, nullptr);
+                if (bytes <= 0 || (size_t)(raw - c.text) + bytes > c.len) return false;
+                box.y = c.contentHeight;
+                lines.Append(TableRun{raw, (size_t)bytes, box, c.href, c.hrefLen});
+                c.contentHeight += line;
+                s += k;
+                n -= k;
+                raw += bytes;
+            }
+        }
+        c.count = lines.Size() - c.first;
+        float need = c.contentHeight + pad;
+        for (int r = c.row; r < c.row + c.rows - 1; r++) need -= rows[r].height;
+        auto& last = rows[c.row + c.rows - 1];
+        last.height = std::max(last.height, need);
+    }
+    if (!lines.size()) return false;
+    for (auto& c : cells) {
+        float room = -pad - c.contentHeight;
+        for (int r = c.row; r < c.row + c.rows; r++) room += rows[r].height;
+        for (int l = 0; l < c.count; l++) lines[c.first + l].box.y += pad / 2 + c.valign * std::max(0.f, room);
+    }
+    // A nested grid contributes runs to its parent, never pages or parser state.
+    if (parent) {
+        if (parent->size() + lines.size() > 8192) return false;
+        float y = 0;
+        for (auto& row : rows) {
+            for (int j = row.first; j < row.end; j++) {
+                auto& c = cells[j];
+                for (int l = 0; l < c.count; l++) {
+                    auto run = lines[c.first + l];
+                    run.box.y += y;
+                    parent->Append(run);
+                }
+            }
+            y += row.height;
+        }
+        *measured = y;
+        return true;
+    }
+    // A row span joins the rows it covers into one pagination unit.
+    Vec<int> ends;
+    for (int r = 0; r < rows.Size();) {
+        float height = 0;
+        int end = r + 1;
+        for (; r < end; r++) {
+            height += rows[r].height;
+            for (int j = rows[r].first; j < rows[r].end; j++) end = std::max(end, r + cells[j].rows);
+        }
+        if (height > pageDy) return false;
+        ends.Append(end);
+    }
+    DiscardUnusedIndent();
+    FlushCurrLine(true);
+    int r = 0;
+    for (int end : ends) {
+        float height = 0;
+        for (int i = r; i < end; i++) height += rows[i].height;
+        currReparseIdx = rows[r].pos;
+        if (currY + height > pageDy) Kf8PageBreak();
+        for (; r < end; r++) {
+            for (int j = rows[r].first; j < rows[r].end; j++) {
+                auto& c = cells[j];
+                for (int l = 0; l < c.count; l++) {
+                    auto& run = lines[c.first + l];
+                    run.box.y += currY;
+                    if (run.href) AppendInstr(DrawInstr::LinkStart(run.href, run.hrefLen));
+                    if (run.image) {
+                        AppendInstr(DrawInstr::Image(ByteSlice((const u8*)run.image, run.imageLen), run.box));
+                    } else {
+                        auto w = ToWStrTemp(run.text, run.len);
+                        AppendStringInstr(run.text, run.len, run.box, false, w, str::Len(w));
+                    }
+                    if (run.href) AppendInstr(DrawInstr(DrawInstrType::LinkEnd));
+                }
+            }
+            currY += rows[r].height;
+        }
+        currPage->instructions.Append(currLineInstr.LendData(), currLineInstr.size());
+        currLineInstr.Reset();
+        currLineReparseIdx = -1;
+        DrawInstr rule(DrawInstrType::Line, RectF(left, currY - 1, available, 1));
+        rule.border = {1.f, 0x60808080, false};
+        currPage->instructions.Append(rule);
+    }
+    htmlParser->SetCurrPosOff(after - start);
+    currX = NewLineX();
+    currY += pad;
+    return true;
+}
+
 void MobiFormatter::HandleHtmlTag(HtmlToken* t) {
     ReportIf(!t->IsTag());
     UpdateTocState();
+    if (floatFullWidth && !t->IsEndTag() &&
+        (t->tag == Tag_Table || t->tag == Tag_Hr || t->tag == Tag_Img || t->tag == Tag_Image ||
+         (t->tag >= Tag_H1 && t->tag <= Tag_H6) || (t->tag == Tag_Br && t->GetAttrByName("clear")))) {
+        FlushCurrLine(true);
+        EndFloat(true);
+        if (t->tag == Tag_Br) return;
+    }
 
-    if (Tag_Blockquote == t->tag) {
+    if (readerStyle && !kf8Layout && t->tag == Tag_Table && t->IsStartTag() && LayoutTextTable(t)) return;
+    if (readerStyle && !kf8Layout && t->IsStartTag() && tagNesting.Contains(Tag_Div) &&
+        (t->tag == Tag_P || (t->tag >= Tag_H1 && t->tag <= Tag_H6)))
+        DiscardUnusedIndent();
+
+    if (readerStyle && !kf8Layout && (t->tag == Tag_Ol || t->tag == Tag_Ul || t->tag == Tag_Li)) {
+        HandleLegacyList(t);
+    } else if (readerStyle && !kf8Layout && (t->tag == Tag_Sup || t->tag == Tag_Sub || t->tag == Tag_Small)) {
+        bool opened = tagNesting.Contains(t->tag) || keepTagNesting;
+        UpdateTagNesting(t);
+        if (t->IsStartTag()) {
+            float size = CurrFont()->GetSize();
+            bool isSmall = t->tag == Tag_Small;
+            size_t depth = styleStack.size();
+            SetFontBasedOn(CurrFont(), (FontStyle)CurrFont()->GetStyle(), size * (isSmall ? 0.83f : 0.72f));
+            if (!isSmall && styleStack.size() > depth) {
+                // Common MOBI nesting: sup > small > a > font. Scale once.
+                CurrStyle()->scriptSize = CurrFont()->GetSize();
+                CurrStyle()->scriptOffset = size * gfx->GetDpiY() / 72.f * (t->tag == Tag_Sup ? -0.14f : 0.38f);
+            }
+        } else if (t->IsEndTag() && opened)
+            RevertStyleChange();
+    } else if (doc && doc->kf8Rebuilt && t->tag == Tag_Html && t->IsStartTag()) {
+        Kf8PageBreak();
+        styleRules.Reset();
+        fontBindings.Reset();
+        inToc = inTocRegion = sawColophonPhone = pendingMu = false;
+        HtmlFormatter::HandleHtmlTag(t);
+    } else if (Tag_Blockquote == t->tag) {
         UpdateTagNesting(t);
         HandleTagBlockquote(t);
         HandleSpacing_Mobi(t);
     } else if (Tag_P == t->tag) {
+        if (readerStyle && !kf8Layout && htmlParser && t->IsStartTag() && !InTocLikeRegion())
+            chapterParagraphEnd =
+                ChapterParagraphEnd(t, htmlParser, IsCurrLineEmpty() && IsEmptyPage(currPage), sectionHeading);
+        if (chapterParagraphEnd && (t->IsStartTag() || (t->IsEndTag() && t->s == chapterParagraphEnd))) {
+            HtmlToken heading{};
+            const char* name = sectionHeading ? "h3" : "h2";
+            heading.SetTag(t->type, name, name + 2);
+            if (t->IsEndTag()) chapterParagraphEnd = nullptr;
+            UpdateTagNesting(&heading);
+            HandleTagHx(&heading);
+            return;
+        }
         if (!tocPageBreakDone && t->IsStartTag()) {
             AttrInfo* attr = t->GetAttrByName("align");
             if (attr && FindAlignAttr(attr->val, attr->valLen) == AlignAttr::Center) {
@@ -712,11 +1355,12 @@ void MobiFormatter::HandleHtmlTag(HtmlToken* t) {
         HtmlFormatter::HandleHtmlTag(t);
         // An explicit indent already replaced the default. EnsureCjk would
         // put the two-character indent back.
-        if (t->IsStartTag() && paragraphLayout.firstLineIndent == 0) {
+        if (t->IsStartTag() && !CurrStyle()->kindleBreakMarker && paragraphLayout.firstLineIndent == 0) {
             EnsureCjkParagraphIndent(t);
         }
     } else if (Tag_Br == t->tag) {
         HandleBodyBr();
+        if (CurrStyle()->headingLimit > 0) headingContinuation = true;
     } else if (Tag_Center == t->tag) {
         if (!tocPageBreakDone && t->IsStartTag() && (sawColophonPhone || inTocRegion)) {
             StartTocPage();
@@ -733,7 +1377,8 @@ void MobiFormatter::HandleHtmlTag(HtmlToken* t) {
         inTocRegion = false;
         sawColophonPhone = false;
         pendingMu = false;
-        ForceNewPage();
+        Kf8PageBreak();
+        currPage->startsMobiSection = true;
     } else if (Tag_A == t->tag) {
         HandleAnchorAttr(t);
         // handle internal and external links (prefer internal ones)

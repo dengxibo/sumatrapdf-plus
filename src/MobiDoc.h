@@ -1,6 +1,9 @@
 /* Copyright 2022 the SumatraPDF project authors (see AUTHORS file).
    License: Simplified BSD (see COPYING.BSD) */
 
+bool ParseKindleResourceIndex(const char* s, size_t len, const char* prefix, size_t* index);
+ByteSlice DecodeKf8Font(ByteSlice record, size_t remaining);
+
 class HuffDicDecompressor;
 class PdbReader;
 
@@ -8,6 +11,7 @@ struct MobiDoc {
     char* fileName = nullptr;
 
     PdbReader* pdbReader = nullptr;
+    u32 headerRec = 0; // Secondary KF8 header in a joint MOBI publication.
 
     PdbDocType docType = PdbDocType::Unknown;
     size_t docRecCount = 0;
@@ -17,6 +21,10 @@ struct MobiDoc {
     size_t docTocIndex = 0;
     u32 mobiFormatVersion = 0;
     u32 ncxIndexRec = (u32)-1;
+    Vec<ByteSlice> kf8Flows;
+    Vec<u32> kf8ChapterStarts;
+    bool kf8Rebuilt = false;
+    u32 kf8FdstIdx = (u32)-1;
     u32 kf8SkelIdx = (u32)-1;
     u32 kf8FragIdx = (u32)-1;
     u32 kf8FragIdxUsed = (u32)-1;
@@ -56,7 +64,6 @@ struct MobiDoc {
     ByteSlice GetHtmlData() const;
     ByteSlice* GetCoverImage();
     ByteSlice* GetImage(size_t imgRecIndex);
-    ByteSlice* GetImageByResourceIndex(size_t resourceIndex) const;
     ByteSlice* GetPdbRecordImage(size_t pdbRecNo);
     const char* GetFileName() const { return fileName; }
     TempStr GetPropertyTemp(const char* name);
@@ -74,6 +81,6 @@ struct MobiDoc {
     u32 GetKf8FragIdxUsed() const { return kf8FragIdxUsed; }
 
     static bool IsSupportedFileType(Kind);
-    static MobiDoc* CreateFromFile(const char* fileName);
+    static MobiDoc* CreateFromFile(const char* fileName, bool preferKf8 = false);
     static MobiDoc* CreateFromStream(IStream* stream);
 };

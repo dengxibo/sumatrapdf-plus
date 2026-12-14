@@ -179,9 +179,51 @@ static bool IsMonospaceFontName(const char* name, size_t len) {
     return str::EqN(name, "Courier", len) || str::EqN(name, "Consolas", len) || str::EqN(name, "monospace", len);
 }
 
+static bool IsPublisherFace(const WCHAR* face) {
+    return face && (str::EqI(face, L"KaiTi") || str::EqI(face, L"SimHei") || str::EqI(face, L"FangSong") ||
+                    str::EqI(face, L"Microsoft YaHei"));
+}
+
+static const WCHAR* KindleFontAlias(const char* name, size_t len) {
+    static const struct {
+        const char* alias;
+        const WCHAR* face;
+    } aliases[] = {{"STKai", L"KaiTi"},
+                   {"MKai PRC", L"KaiTi"},
+                   {"Kai", L"KaiTi"},
+                   {"KaiTi", L"KaiTi"},
+                   {"Kaiti SC", L"KaiTi"},
+                   {"KaiTi_GB2312", L"KaiTi"},
+                   {"楷体", L"KaiTi"},
+                   {"华文楷体", L"KaiTi"},
+                   {"MYing Hei S", L"SimHei"},
+                   {"Hei", L"SimHei"},
+                   {"SimHei", L"SimHei"},
+                   {"STHeiti", L"SimHei"},
+                   {"黑体", L"SimHei"},
+                   {"Microsoft YaHei", L"Microsoft YaHei"},
+                   {"微软雅黑", L"Microsoft YaHei"},
+                   {"FangSong", L"FangSong"},
+                   {"STFangsong", L"FangSong"},
+                   {"FangSong_GB2312", L"FangSong"},
+                   {"仿宋", L"FangSong"}};
+    for (auto& a : aliases) {
+        if (str::EqNIx(name, len, a.alias)) return a.face;
+    }
+    return nullptr;
+}
+
 // MOBI/CJK ebooks often specify Times New Roman etc. in HTML; map those to the reader Latin font.
-static const WCHAR* ResolveReaderFontFaceW(const WCHAR* fontName, bool cjkTypography, bool mobiReaderStyle) {
+static const WCHAR* ResolveReaderFontFaceW(const WCHAR* fontName, bool cjkTypography, bool mobiReaderStyle,
+                                           bool keepBookFace) {
+    // Headings keep the face the book named. The override switch only replaces body text.
+    if (keepBookFace && fontName) {
+        return fontName;
+    }
     if (!fontName || (!cjkTypography && !mobiReaderStyle)) {
+        return fontName;
+    }
+    if (mobiReaderStyle && !EbookOverridesBookFont() && IsPublisherFace(fontName)) {
         return fontName;
     }
     if (str::EqI(fontName, GetEbookCjkFontFamilyW()) || str::EqI(fontName, GetEbookLatinFontFamilyW())) {
@@ -264,9 +306,12 @@ static TempWStr MapGenericFontFamily(const char* name, size_t len, EbookTypograp
     return ToWStrTemp(name, len);
 }
 
-static TempWStr ParseFirstFontFamily(const char* s, size_t len, EbookTypographyKind kind, bool mobiReaderStyle) {
+static TempWStr ParseFirstFontFamily(const char* s, size_t len, EbookTypographyKind kind, bool mobiReaderStyle,
+                                     StyleRule& rule) {
     const char* end = s + len;
     const char* cur = s;
+    const char* first = nullptr;
+    size_t firstLen = 0;
     while (cur < end) {
         while (cur < end && (*cur == ',' || str::IsWs(*cur))) {
             cur++;
@@ -303,10 +348,46 @@ static TempWStr ParseFirstFontFamily(const char* s, size_t len, EbookTypographyK
             nameLen--;
         }
         if (nameLen > 0) {
-            return MapGenericFontFamily(nameStart, nameLen, kind, mobiReaderStyle);
+            if (!first) {
+                first = nameStart;
+                firstLen = nameLen;
+                str::BufSet(rule.cssFamily, dimof(rule.cssFamily), ToWStrTemp(first, firstLen));
+            }
+            if (!mobiReaderStyle || kind == EbookTypographyKind::Latin) break;
+            if (auto face = KindleFontAlias(nameStart, nameLen)) return (TempWStr)face;
+            if (str::EqNIx(nameStart, nameLen, "serif"))
+                return MapGenericFontFamily(nameStart, nameLen, kind, mobiReaderStyle);
+            if (str::EqNIx(nameStart, nameLen, "Song") || str::EqNIx(nameStart, nameLen, "STSong") ||
+                str::EqNIx(nameStart, nameLen, "SimSun") || str::EqNIx(nameStart, nameLen, "宋体"))
+                return (TempWStr)GetEbookCjkFontFamilyW();
+            if (str::EqNIx(nameStart, nameLen, "sans-serif")) return (TempWStr)L"Microsoft YaHei";
         }
     }
-    return nullptr;
+    return first ? MapGenericFontFamily(first, firstLen, kind, mobiReaderStyle) : nullptr;
+}
+
+// Readest absolute keywords, as a fraction of the reader size (1 = body).
+static bool ReadestFontSizeKeyword(const char* s, size_t len, float* rem) {
+    if (str::EqNIx(s, len, "xx-small")) {
+        *rem = 0.6f;
+    } else if (str::EqNIx(s, len, "x-small")) {
+        *rem = 0.75f;
+    } else if (str::EqNIx(s, len, "small")) {
+        *rem = 0.875f;
+    } else if (str::EqNIx(s, len, "medium")) {
+        *rem = 1.f;
+    } else if (str::EqNIx(s, len, "large")) {
+        *rem = 1.2f;
+    } else if (str::EqNIx(s, len, "x-large")) {
+        *rem = 1.5f;
+    } else if (str::EqNIx(s, len, "xx-large")) {
+        *rem = 2.f;
+    } else if (str::EqNIx(s, len, "xxx-large")) {
+        *rem = 3.f;
+    } else {
+        return false;
+    }
+    return true;
 }
 
 // parses size in the form "1em", "3pt" or "15px"
@@ -330,23 +411,113 @@ StyleRule StyleRule::Parse(CssPullParser* parser, EbookTypographyKind kind, bool
     const CssProperty* prop;
     while ((prop = parser->NextProperty()) != nullptr) {
         switch (prop->type) {
+            case Css_Page_Break_Before:
+            case Css_Page_Break_After: {
+                bool force = str::EqNIx(prop->s, prop->sLen, "always");
+                if (prop->type == Css_Page_Break_Before)
+                    rule.breakBefore = force;
+                else
+                    rule.breakAfter = force;
+                break;
+            }
+            case Css_Border_Top:
+            case Css_Border_Bottom: {
+                if (!mobiReaderStyle) break;
+                HeadingBorder b{};
+                b.color = 0xffaaaaaa;
+                size_t pos = 0;
+                while (pos < prop->sLen) {
+                    while (pos < prop->sLen && str::IsWs(prop->s[pos])) pos++;
+                    size_t start = pos;
+                    while (pos < prop->sLen && !str::IsWs(prop->s[pos])) pos++;
+                    size_t len = pos - start;
+                    const char* token = prop->s + start;
+                    float width = 0;
+                    if (!len) break;
+                    if (str::EqNIx(token, len, "dashed"))
+                        b.dashed = true;
+                    else if (str::Parse(token, len, "%fpx%$", &width) && width > 0 && width <= 12)
+                        b.width = width;
+                    else if (len == 7 && token[0] == '#')
+                        b.color = 0xff000000 | (u32)strtoul(str::DupTemp(token + 1, 6), nullptr, 16);
+                }
+                if (prop->type == Css_Border_Top)
+                    rule.borderTop = b;
+                else
+                    rule.borderBottom = b;
+                break;
+            }
+            case Css_Padding:
+            case Css_Padding_Top:
+            case Css_Padding_Bottom:
+            case Css_Margin:
+            case Css_Margin_Top:
+            case Css_Margin_Bottom: {
+                if (!mobiReaderStyle) break;
+                // Only vertical heading margins are used. Keep unsupported units at their defaults.
+                float values[4] = {-1, -1, -1, -1};
+                int n = 0;
+                size_t pos = 0;
+                while (pos < prop->sLen && n < 4) {
+                    while (pos < prop->sLen && str::IsWs(prop->s[pos])) pos++;
+                    size_t start = pos;
+                    while (pos < prop->sLen && !str::IsWs(prop->s[pos])) pos++;
+                    if (pos == start) break;
+                    float v = 0;
+                    if (str::EqNIx(prop->s + start, pos - start, "0"))
+                        values[n] = 0;
+                    else if (str::Parse(prop->s + start, pos - start, "%fem%$", &v) && v >= 0 && v <= 4)
+                        values[n] = v;
+                    n++;
+                }
+                if (prop->type == Css_Padding || prop->type == Css_Padding_Top || prop->type == Css_Padding_Bottom) {
+                    if (prop->type != Css_Padding_Bottom) rule.paddingTopEm = values[0];
+                    if (prop->type != Css_Padding_Top) rule.paddingBottomEm = values[n >= 3 ? 2 : 0];
+                    break;
+                }
+                if (prop->type != Css_Margin_Bottom) rule.marginTopEm = values[0];
+                if (prop->type != Css_Margin_Top) rule.marginBottomEm = values[n >= 3 ? 2 : 0];
+                break;
+            }
+            case Css_Line_Height: {
+                float value = 0;
+                if (str::Parse(prop->s, prop->sLen, "%f%%%$", &value))
+                    value /= 100.f;
+                else if (!str::Parse(prop->s, prop->sLen, "%fem%$", &value) &&
+                         !str::Parse(prop->s, prop->sLen, "%f%$", &value))
+                    break;
+                if (value >= 1 && value <= 3) rule.lineHeightEm = value;
+                break;
+            }
             case Css_Text_Align:
                 rule.textAlign = FindAlignAttr(prop->s, prop->sLen);
                 break;
             // TODO: some documents use Css_Padding_Left for indentation
             case Css_Text_Indent:
-                ParseSizeWithUnit(prop->s, prop->sLen, &rule.textIndent, &rule.textIndentUnit);
+                if (str::EqNIx(prop->s, prop->sLen, "0"))
+                    rule.textIndentUnit = StyleRule::em;
+                else
+                    ParseSizeWithUnit(prop->s, prop->sLen, &rule.textIndent, &rule.textIndentUnit);
                 break;
             case Css_Font_Family: {
-                TempWStr family = ParseFirstFontFamily(prop->s, prop->sLen, kind, mobiReaderStyle);
+                TempWStr family = ParseFirstFontFamily(prop->s, prop->sLen, kind, mobiReaderStyle, rule);
                 if (family) {
-                    str::FreePtr(&rule.fontFamily);
-                    rule.fontFamily = str::Dup(family);
+                    str::BufSet(rule.fontFamily, dimof(rule.fontFamily), family);
                 }
             } break;
             case Css_Font_Size:
                 if (mobiReaderStyle && str::Parse(prop->s, prop->sLen, "%f%%%$", &rule.fontSize)) {
                     rule.fontSize /= 100.f;
+                    rule.fontSizeUnit = StyleRule::em;
+                } else if (mobiReaderStyle && str::Parse(prop->s, prop->sLen, "%frem", &rule.fontSize)) {
+                    rule.fontSizeUnit = StyleRule::rem;
+                } else if (mobiReaderStyle && ReadestFontSizeKeyword(prop->s, prop->sLen, &rule.fontSize)) {
+                    rule.fontSizeUnit = StyleRule::rem;
+                } else if (mobiReaderStyle && str::EqNIx(prop->s, prop->sLen, "larger")) {
+                    rule.fontSize = 1.2f;
+                    rule.fontSizeUnit = StyleRule::em;
+                } else if (mobiReaderStyle && str::EqNIx(prop->s, prop->sLen, "smaller")) {
+                    rule.fontSize = 1.f / 1.2f;
                     rule.fontSizeUnit = StyleRule::em;
                 } else {
                     ParseSizeWithUnit(prop->s, prop->sLen, &rule.fontSize, &rule.fontSizeUnit);
@@ -385,6 +556,7 @@ StyleRule StyleRule::Parse(const char* s, size_t len, EbookTypographyKind kind, 
 }
 
 void StyleRule::Merge(StyleRule& source) {
+    if (source.lineHeightEm > 0) lineHeightEm = source.lineHeightEm;
     if (source.textAlign != AlignAttr::NotFound) {
         textAlign = source.textAlign;
     }
@@ -392,10 +564,18 @@ void StyleRule::Merge(StyleRule& source) {
         textIndent = source.textIndent;
         textIndentUnit = source.textIndentUnit;
     }
-    if (source.fontFamily) {
-        str::FreePtr(&fontFamily);
-        fontFamily = str::Dup(source.fontFamily);
+    if (*source.fontFamily) {
+        str::BufSet(fontFamily, dimof(fontFamily), source.fontFamily);
+        str::BufSet(cssFamily, dimof(cssFamily), source.cssFamily);
     }
+    if (source.breakBefore >= 0) breakBefore = source.breakBefore;
+    if (source.breakAfter >= 0) breakAfter = source.breakAfter;
+    if (source.borderTop.width) borderTop = source.borderTop;
+    if (source.borderBottom.width) borderBottom = source.borderBottom;
+    if (source.paddingTopEm >= 0) paddingTopEm = source.paddingTopEm;
+    if (source.paddingBottomEm >= 0) paddingBottomEm = source.paddingBottomEm;
+    if (source.marginTopEm >= 0) marginTopEm = source.marginTopEm;
+    if (source.marginBottomEm >= 0) marginBottomEm = source.marginBottomEm;
     if (source.fontSizeUnit != StyleRule::inherit) {
         fontSize = source.fontSize;
         fontSizeUnit = source.fontSizeUnit;
@@ -464,12 +644,12 @@ void HtmlFormatter::RecreateGfxForCurrentThread() {
     for (DrawStyle& s : styleStack) {
         mui::CachedFont* f = s.font;
         if (f && f->GetName()) {
-            s.font = mui::GetCachedFont(f->GetName(), f->GetSize(), f->GetStyle());
+            s.font = f->ForCurrentThread();
         }
     }
     if (nextPageStyle.font && nextPageStyle.font->GetName()) {
         mui::CachedFont* f = nextPageStyle.font;
-        nextPageStyle.font = mui::GetCachedFont(f->GetName(), f->GetSize(), f->GetStyle());
+        nextPageStyle.font = f->ForCurrentThread();
     }
     if (CurrFont()) {
         textMeasure->SetFont(CurrFont());
@@ -493,6 +673,7 @@ void HtmlFormatter::AppendInstr(const DrawInstr& di) {
 void HtmlFormatter::AppendStringInstr(const char* s, size_t utf8Len, RectF bbox, bool rtl, const WCHAR* wbuf,
                                       size_t wlen) {
     DrawInstr di = DrawInstr::Str(s, utf8Len, bbox, rtl);
+    di.scriptOffset = CurrStyle()->scriptOffset;
     di.textOffset = textOffset;
     di.textLen = (int)wlen;
     textOffset += (int)wlen;
@@ -567,15 +748,25 @@ void HtmlFormatter::AppendStringInstr(const char* s, size_t utf8Len, RectF bbox,
     AppendInstr(di);
 }
 
-void HtmlFormatter::SetFont(const WCHAR* fontName, FontStyle fs, float fontSize) {
+void HtmlFormatter::SetFont(const WCHAR* fontName, FontStyle fs, float fontSize, mui::DocumentFont* source) {
     if (fontSize < 0) {
         fontSize = CurrFont()->GetSize();
     }
-    const WCHAR* resolved = ResolveReaderFontFaceW(fontName, cjkTypography, mobiReaderStyle);
+    if (CurrStyle()->scriptSize > 0) fontSize = CurrStyle()->scriptSize;
+    if (CurrStyle()->headingLimit > 0) {
+        float limit = CurrStyle()->headingLimit;
+        // A smaller run after an explicit heading line break is a subtitle.
+        if (headingContinuation && fontSize < CurrFont()->GetSize()) limit = std::min(limit, 1.3f * defaultFontSize);
+        fontSize = std::min(fontSize, limit);
+    }
+    bool keepBookFace = CurrStyle()->headingLimit > 0;
+    const WCHAR* resolved = ResolveReaderFontFaceW(fontName, cjkTypography, mobiReaderStyle, keepBookFace);
     if (!mobiReaderStyle && cjkTypography && IsReaderLatinFontFaceW(resolved) && (fs & FontStyleBold)) {
         fs = (FontStyle)(fs & ~FontStyleBold);
     }
-    mui::CachedFont* newFont = mui::GetCachedFont(resolved, fontSize, fs);
+    if (!source && CurrFont()->source && str::EqI(fontName, CurrFont()->GetName())) source = CurrFont()->source;
+    mui::CachedFont* newFont = source ? source->Get(fontSize, fs) : nullptr;
+    if (!newFont) newFont = mui::GetCachedFont(resolved, fontSize, fs);
     if (!newFont || !newFont->font) {
         return;
     }
@@ -599,13 +790,15 @@ void HtmlFormatter::SetFont(const WCHAR* fontName, FontStyle fs, float fontSize)
 void HtmlFormatter::ApplyStyleRule(const StyleRule& rule) {
     const WCHAR* faceName = nullptr;
     float fontSize = -1;
-    if (rule.fontFamily) {
+    if (*rule.fontFamily) {
         faceName = rule.fontFamily;
     }
     if (rule.fontSizeUnit != StyleRule::inherit && rule.fontSize >= 0) {
         float factor = defaultFontSize;
         if (rule.fontSizeUnit == StyleRule::em) {
             factor = CurrFont()->GetSize();
+        } else if (rule.fontSizeUnit == StyleRule::rem) {
+            factor = mobiReaderStyle && defaultFontSize > 0.f ? defaultFontSize : 12.f;
         } else if (mobiReaderStyle && defaultFontSize > 0.f && rule.fontSizeUnit == StyleRule::px) {
             // 16px is the CSS reference body. Map it onto the reader size, as TXT's
             // font-size !important does, so a publisher px does not replace it.
@@ -628,7 +821,11 @@ void HtmlFormatter::ApplyStyleRule(const StyleRule& rule) {
         if (!faceName) {
             faceName = CurrFont()->GetName();
         }
-        SetFont(faceName, (FontStyle)style, fontSize);
+        mui::DocumentFont* source = nullptr;
+        for (auto& binding : fontBindings) {
+            if (str::EqI(rule.cssFamily, binding.alias)) source = binding.source;
+        }
+        SetFont(faceName, (FontStyle)style, fontSize, source);
     }
 }
 
@@ -668,6 +865,11 @@ void HtmlFormatter::RevertStyleChange() {
         DrawStyle style = styleStack.Pop();
         if (style.font != CurrFont()) {
             AppendInstr(DrawInstr::SetFont(CurrFont()));
+            if (mobiReaderStyle && !kf8Layout) {
+                textMeasure->SetFont(CurrFont());
+                lineSpacing = textMeasure->GetCurrFontLineSpacing();
+                spaceDx = std::min(CurrFont()->GetSize() / 2.5f, GetSpaceDx(textMeasure));
+            }
         }
         dirRtl = style.dirRtl;
     }
@@ -708,16 +910,20 @@ float HtmlFormatter::CurrLineDy() {
     // Same 1.25 / 1.55 / 1.85 steps as the EPUB stylesheet. Multiplying the
     // 1.68 reader default by 0.95 made Compact look like Default.
     const EpubParagraphLayout* layout = paragraphLayoutOverride ? paragraphLayoutOverride : bodyParagraphLayout;
-    if (layout && layout->lineSpacing >= 1 && layout->lineSpacing <= 3) {
+    if (CurrStyle()->headingLimit > 0) {
+        dy = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f * 1.25f;
+    } else if (layout && layout->lineSpacing >= 1 && layout->lineSpacing <= 3) {
         const float heights[] = {1.25f, 1.55f, 1.85f};
         dy = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f * heights[layout->lineSpacing - 1];
+    } else if (readerLineHeightEm > 0 && CurrStyle()->lineHeightEm > 0) {
+        dy = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f * CurrStyle()->lineHeightEm;
     } else if (readerLineHeightEm > 0) {
         // GDI+ font sizes are in points, while the formatter lays out in pixels.
         dy = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f * readerLineHeightEm;
     }
     for (DrawInstr& i : currLineInstr) {
         if (IsVisibleDrawInstr(i)) {
-            dy = std::max(dy, i.bbox.dy);
+            dy = std::max(dy, i.bbox.dy + std::max(0.f, i.scriptOffset));
         }
     }
     return dy;
@@ -731,7 +937,7 @@ float HtmlFormatter::ExtraParagraphDy() {
 }
 
 float HtmlFormatter::NewLineX() const {
-    float x = ListIndentDx();
+    float x = std::max(floatLeft, ListIndentDx());
     if (x < pageDx - 20.f) {
         return x;
     }
@@ -761,6 +967,21 @@ void HtmlFormatter::LayoutLeftStartingAt(float offX) {
         }
     }
 
+    // Center the complete illustration row. Centering only the last image
+    // can paint it on top of its neighbour.
+    if (mobiReaderStyle && !kf8Layout && lastInstr && lastInstr->type == DrawInstrType::Image) {
+        DrawInstr* first = nullptr;
+        for (auto& i : currLineInstr) {
+            if (i.type == DrawInstrType::String || i.type == DrawInstrType::RtlString) return;
+            if (!first && i.type == DrawInstrType::Image) first = &i;
+        }
+        if (first) {
+            float shift = (pageDx + NewLineX() - first->bbox.x - lastInstr->bbox.x - lastInstr->bbox.dx) / 2;
+            for (auto& i : currLineInstr)
+                if (i.type == DrawInstrType::Image) i.bbox.x += shift;
+        }
+        return;
+    }
     // center a single image (ignoring spaces and anchors)
     if (lastInstr && DrawInstrType::Image == lastInstr->type) {
         bool onlyImageAndSpaces = true;
@@ -777,9 +998,18 @@ void HtmlFormatter::LayoutLeftStartingAt(float offX) {
 }
 
 static void SetYPos(Vec<DrawInstr>& instr, float y) {
+    float textHeight = 0;
     for (DrawInstr& i : instr) {
+        if (i.type == DrawInstrType::String || i.type == DrawInstrType::RtlString) {
+            textHeight = std::max(textHeight, i.bbox.dy);
+        }
         if (IsVisibleDrawInstr(i)) {
-            i.bbox.y = y;
+            i.bbox.y = std::max(0.f, y + i.scriptOffset);
+        }
+    }
+    for (DrawInstr& i : instr) {
+        if (i.alignToTextMiddle && textHeight > i.bbox.dy) {
+            i.bbox.y += (textHeight - i.bbox.dy) * 0.5f;
         }
     }
 }
@@ -818,11 +1048,9 @@ void HtmlFormatter::JustifyLineBoth() {
     if (endsWithSpace) {
         spaces--;
     }
-    if (0 == spaces) {
-        const EpubParagraphLayout* layout = paragraphLayoutOverride ? paragraphLayoutOverride : bodyParagraphLayout;
-        if (!layout || layout->alignment != 2 || !cjkTypography) {
-            return;
-        }
+    const EpubParagraphLayout* layout = paragraphLayoutOverride ? paragraphLayoutOverride : bodyParagraphLayout;
+    bool justifyCjk = layout && layout->alignment == 2 && cjkTypography;
+    if (justifyCjk && (spaces == 0 || (mobiReaderStyle && !kf8Layout))) {
         // Chinese text often has no elastic spaces. Use the measured glyph
         // positions so both drawing and text selection see the same spacing.
         auto cjkGaps = [](const DrawInstr& i) {
@@ -834,16 +1062,16 @@ void HtmlFormatter::JustifyLineBoth() {
         for (const DrawInstr& i : currLineInstr) {
             gaps += cjkGaps(i);
         }
-        if (!gaps) {
-            return;
-        }
-        float space = extraSpaceDxTotal / gaps;
+        if (!gaps && !spaces) return;
+        float space = extraSpaceDxTotal / (gaps + spaces);
+        if (mobiReaderStyle && !kf8Layout && space > defaultFontSize * 0.35f) return;
         float offset = 0.f;
         for (DrawInstr& i : currLineInstr) {
             if (IsVisibleDrawInstr(i)) {
                 i.bbox.x += offset;
             }
             int count = cjkGaps(i);
+            if (i.type == DrawInstrType::ElasticSpace) offset += space;
             if (count) {
                 for (int j = 1; j <= count; ++j) {
                     i.charRelX[j] += j * space;
@@ -857,6 +1085,7 @@ void HtmlFormatter::JustifyLineBoth() {
         return;
     }
     // redistribute extra dx space among elastic spaces
+    if (!spaces) return;
     float extraSpaceDx = extraSpaceDxTotal / (float)spaces;
     float offX = 0.f;
     DrawInstr* lastStr = nullptr;
@@ -874,6 +1103,22 @@ void HtmlFormatter::JustifyLineBoth() {
     if (lastStr) {
         lastStr->bbox.x = pageDx - lastStr->bbox.dx;
     }
+}
+
+// A wrapper div may add its first-line indent before the first child block.
+// Flushing just that indent would produce a phantom line before the child.
+void HtmlFormatter::DiscardUnusedIndent() {
+    for (auto& i : currLineInstr)
+        if (IsVisibleDrawInstr(i)) return;
+    for (size_t k = currLineInstr.size(); k > 0; k--) {
+        auto& i = currLineInstr.at(k - 1);
+        if (i.type == DrawInstrType::FixedSpace) {
+            currX -= i.bbox.dx;
+            if (k < currLinkIdx) --currLinkIdx;
+            currLineInstr.RemoveAt(k - 1);
+        }
+    }
+    paragraphIndentEmitted = false;
 }
 
 bool HtmlFormatter::IsCurrLineEmpty() {
@@ -951,6 +1196,17 @@ void HtmlFormatter::UpdateLinkBboxes(HtmlPage* page) {
     }
 }
 
+// Kindle often emits both a CSS break and a separate empty marker for the same boundary.
+void HtmlFormatter::Kf8PageBreak() {
+    FlushCurrLine(true);
+    if (!IsEmptyPage(currPage)) {
+        ForceNewPage();
+    } else {
+        currY = 0;
+        currLineTopPadding = 0;
+    }
+}
+
 void HtmlFormatter::ForceNewPage() {
     bool createdNewPage = FlushCurrLine(true);
     if (createdNewPage) {
@@ -962,6 +1218,74 @@ void HtmlFormatter::ForceNewPage() {
     EmitNewPage();
     currX = NewLineX();
     currLineTopPadding = 0.f;
+}
+
+static bool LineHasText(Vec<DrawInstr>& line) {
+    for (DrawInstr& i : line) {
+        if (i.type == DrawInstrType::String || i.type == DrawInstrType::RtlString) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Center each line first, then pull shorter lines to the longest line's left edge.
+void HtmlFormatter::RealignCenteredParagraph() {
+    if (centerLineStarts.size() < 2 || !currPage) {
+        centerLineStarts.Reset();
+        return;
+    }
+    Vec<size_t> starts = centerLineStarts;
+    centerLineStarts.Reset();
+    Vec<DrawInstr>& instr = currPage->instructions;
+    size_t n = starts.size();
+    Vec<float> minX;
+    Vec<size_t> ends;
+    float maxW = 0;
+    for (size_t i = 0; i < n; i++) {
+        size_t a = starts.at(i);
+        size_t b = (i + 1 < n) ? starts.at(i + 1) : instr.size();
+        if (a > instr.size()) {
+            a = instr.size();
+        }
+        if (b > instr.size() || b < a) {
+            b = instr.size();
+        }
+        float lo = pageDx;
+        float hi = 0;
+        bool any = false;
+        for (size_t k = a; k < b; k++) {
+            DrawInstr& di = instr.at(k);
+            if (di.type != DrawInstrType::String && di.type != DrawInstrType::RtlString &&
+                di.type != DrawInstrType::Image) {
+                continue;
+            }
+            lo = std::min(lo, di.bbox.x);
+            hi = std::max(hi, di.bbox.x + di.bbox.dx);
+            any = true;
+        }
+        if (!any) {
+            lo = 0;
+            hi = 0;
+        }
+        minX.Append(lo);
+        ends.Append(b);
+        maxW = std::max(maxW, hi - lo);
+    }
+    float left = std::max(0.f, (pageDx - maxW) / 2.f);
+    for (size_t i = 0; i < n; i++) {
+        float delta = left - minX.at(i);
+        if (delta > -0.5f && delta < 0.5f) {
+            continue;
+        }
+        for (size_t k = starts.at(i); k < ends.at(i); k++) {
+            DrawInstr& di = instr.at(k);
+            if (di.type == DrawInstrType::String || di.type == DrawInstrType::RtlString ||
+                di.type == DrawInstrType::Image) {
+                di.bbox.x += delta;
+            }
+        }
+    }
 }
 
 // returns true if created a new page
@@ -976,6 +1300,9 @@ bool HtmlFormatter::FlushCurrLine(bool isParagraphBreak) {
                 currLineInstr.RemoveAt(k - 1);
             }
         }
+        if (isParagraphBreak) {
+            RealignCenteredParagraph();
+        }
         return false;
     }
     AlignAttr align = CurrStyle()->align;
@@ -988,11 +1315,41 @@ bool HtmlFormatter::FlushCurrLine(bool isParagraphBreak) {
         align = AlignAttr::Left;
     }
     JustifyCurrLine(align);
+    bool centerText = align == AlignAttr::Center && !dirRtl && LineHasText(currLineInstr);
+    if (!centerText) {
+        RealignCenteredParagraph();
+    }
 
     // create a new page if necessary
     float totalLineDy = CurrLineDy() + currLineTopPadding;
     bool createdPage = false;
-    if (currY + totalLineDy > pageDy) {
+    bool orphan = firstBodyLine && !isParagraphBreak && currY > 0 &&
+                  currY + totalLineDy + (totalLineDy - currLineTopPadding) > pageDy && !IsEmptyPage(currPage);
+    firstBodyLine = false;
+    if (currY + totalLineDy > pageDy || orphan) {
+        // Finish the centered block before this page is sent. The current line
+        // has not been appended yet and starts again on the next page.
+        RealignCenteredParagraph();
+        // A final line alone at the top of a page can take the previous line
+        // with it if the old page keeps at least two lines of this paragraph.
+        Vec<DrawInstr> carry;
+        float carryHeight = currY - lastLineTop;
+        auto& prev = currPage->instructions;
+        if (isParagraphBreak && bodyLinesOnPage >= 3 && lastLineSource >= 0 && lastLineFont &&
+            lastLineIndex < prev.size() && !floatFullWidth && !currLinkIdx && carryHeight > 0 &&
+            carryHeight + totalLineDy <= pageDy) {
+            for (size_t k = lastLineIndex; k < prev.size(); k++) {
+                auto item = prev[k];
+                if (item.type == DrawInstrType::String || item.type == DrawInstrType::RtlString)
+                    item.bbox.y -= lastLineTop;
+                else if (item.type != DrawInstrType::ElasticSpace && item.type != DrawInstrType::SetFont) {
+                    carry.Reset();
+                    break;
+                }
+                carry.Append(item);
+            }
+            if (carry.size()) prev.RemoveAt(lastLineIndex, carry.size());
+        }
         // current line too big to fit in current page,
         // so need to start another page
         UpdateLinkBboxes(currPage);
@@ -1003,10 +1360,26 @@ bool HtmlFormatter::FlushCurrLine(bool isParagraphBreak) {
         EmitNewPage();
         ReportIf(currLineReparseIdx > INT_MAX);
         currPage->reparseIdx = (int)currLineReparseIdx;
+        if (carry.size()) {
+            currPage->reparseIdx = (int)lastLineSource;
+            currPage->instructions.Append(DrawInstr::SetFont(lastLineFont));
+            currPage->instructions.Append(carry.LendData(), carry.size());
+            currPage->instructions.Append(DrawInstr::SetFont(nextPageStyle.font));
+            currY = carryHeight;
+        }
         createdPage = true;
     }
+    if (!isParagraphBreak && mobiReaderStyle && !kf8Layout && !floatFullWidth && tagNesting.Contains(Tag_P)) {
+        bodyLinesOnPage++;
+        lastLineIndex = currPage->instructions.size();
+        lastLineTop = currY;
+        lastLineSource = currLineReparseIdx;
+        lastLineFont = nextPageStyle.font;
+    } else
+        bodyLinesOnPage = 0;
     SetYPos(currLineInstr, currY + currLineTopPadding);
     currY += totalLineDy;
+    if (currY >= floatBottom) EndFloat(false);
 
     DrawInstr link;
     if (currLinkIdx) {
@@ -1014,7 +1387,11 @@ bool HtmlFormatter::FlushCurrLine(bool isParagraphBreak) {
         // TODO: this occasionally leads to empty links
         AppendInstr(DrawInstr(DrawInstrType::LinkEnd));
     }
+    size_t centerAt = currPage->instructions.size();
     currPage->instructions.Append(currLineInstr.LendData(), currLineInstr.size());
+    if (centerText) {
+        centerLineStarts.Append(centerAt);
+    }
     currLineInstr.Reset();
     currLineReparseIdx = -1; // mark as not set
     currLineTopPadding = 0;
@@ -1024,14 +1401,65 @@ bool HtmlFormatter::FlushCurrLine(bool isParagraphBreak) {
         currLinkIdx = currLineInstr.size();
     }
     nextPageStyle = styleStack.Last();
+    if (isParagraphBreak) {
+        RealignCenteredParagraph();
+    }
     return createdPage;
 }
 
+void HtmlFormatter::EndFloat(bool clear) {
+    if (!floatFullWidth) return;
+    if (clear) {
+        float bottom = currY;
+        for (auto& slot : sideFloats)
+            if (slot.used && slot.bottom > bottom) bottom = slot.bottom;
+        currY = bottom;
+        for (auto& slot : sideFloats) slot.used = false;
+    } else {
+        for (auto& slot : sideFloats)
+            if (slot.used && currY >= slot.bottom - 0.5f) slot.used = false;
+    }
+    bool any = false;
+    for (auto& slot : sideFloats)
+        if (slot.used) any = true;
+    float full = pageDxFull > 0 ? pageDxFull : pageDx;
+    if (!any) {
+        if (pageDxFull > 0) pageDx = pageDxFull;
+        pageDxFull = floatFullWidth = floatLeft = floatBottom = 0;
+        currX = NewLineX();
+        return;
+    }
+    float right = full;
+    float left = 0;
+    float next = 1e9f;
+    for (auto& slot : sideFloats) {
+        if (!slot.used) continue;
+        if (currY + 0.5f < slot.top) next = std::min(next, slot.top);
+        if (currY < slot.bottom - 0.5f && currY + 0.5f >= slot.top) {
+            if (slot.right)
+                right = std::min(right, slot.edge);
+            else
+                left = std::max(left, slot.edge);
+            next = std::min(next, slot.bottom);
+        }
+    }
+    pageDx = right;
+    floatLeft = left;
+    floatBottom = next < 1e8f ? next : currY;
+    floatFullWidth = full;
+    currX = NewLineX();
+}
+
 void HtmlFormatter::EmitNewPage() {
+    bodyLinesOnPage = 0;
+    for (auto& slot : sideFloats) slot.used = false;
+    if (pageDxFull > 0) pageDx = pageDxFull;
+    pageDxFull = floatFullWidth = floatLeft = floatBottom = 0;
     ReportIf(currReparseIdx > INT_MAX);
     currPage = new HtmlPage((int)currReparseIdx);
     currPage->instructions.Append(DrawInstr::SetFont(nextPageStyle.font));
     currY = 0.f;
+    currX = NewLineX();
 }
 
 void HtmlFormatter::EmitEmptyLine(float lineDy) {
@@ -1039,6 +1467,7 @@ void HtmlFormatter::EmitEmptyLine(float lineDy) {
         return;
     }
     currY += lineDy;
+    if (currY >= floatBottom) EndFloat(false);
     if (currY <= pageDy) {
         currX = NewLineX();
         // remove elastic spaces (keep paragraph-indent FixedSpace)
@@ -1116,7 +1545,7 @@ bool HtmlFormatter::EmitImage(const ByteSlice* img, const SizeF* maxSize, bool c
         }
     }
 
-    if (center && newSize.dx < pageDx - currX) {
+    if (center && !(mobiReaderStyle && !kf8Layout) && newSize.dx < pageDx - currX) {
         currX = std::max(currX, (pageDx - newSize.dx) / 2);
     }
     RectF bbox(PointF(currX, 0), newSize);
@@ -1132,7 +1561,9 @@ void HtmlFormatter::EmitHr() {
     FlushCurrLine(true);
     ReportIf(NewLineX() != currX);
     RectF bbox(0.f, 0.f, pageDx, lineSpacing);
-    AppendInstr(DrawInstr(DrawInstrType::Line, bbox));
+    DrawInstr line(DrawInstrType::Line, bbox);
+    line.border = {};
+    AppendInstr(line);
     FlushCurrLine(true);
 }
 
@@ -1201,22 +1632,21 @@ static bool CanBreakWordOnChar(WCHAR c) {
 }
 
 static bool IsCjkLineStartForbidden(WCHAR c) {
-    return str::FindChar(L"，。、．！？；：）】」〉》』」％℃°", c) != nullptr;
+    return str::FindChar(L"，。、．！？；：）】」〉》』〕〗］｝％℃°”’…", c) != nullptr;
 }
 
 static bool IsCjkLineEndForbidden(WCHAR c) {
-    return str::FindChar(L"（【「〈《『「￥＄（“‘", c) != nullptr;
+    return str::FindChar(L"（【「〈《『〔〖［｛￥＄“‘", c) != nullptr;
 }
 
-static size_t AdjustCjkLineBreak(const WCHAR* buf, size_t strLen, size_t lenThatFits) {
+size_t HtmlFormatter::AdjustCjkLineBreak(const WCHAR* buf, size_t strLen, size_t lenThatFits) {
     if (lenThatFits == 0 || lenThatFits >= strLen) {
         return lenThatFits;
     }
     // never reduce to 0; that would stall EmitTextRun without advancing s
-    while (lenThatFits > 1 && lenThatFits < strLen && IsCjkLineStartForbidden(buf[lenThatFits])) {
-        lenThatFits--;
-    }
-    while (lenThatFits > 1 && IsCjkLineEndForbidden(buf[lenThatFits - 1])) {
+    while (lenThatFits > 1 &&
+           (IsCjkLineStartForbidden(buf[lenThatFits]) || IsCjkLineEndForbidden(buf[lenThatFits - 1]) ||
+            (buf[lenThatFits] == L'—' && buf[lenThatFits - 1] == L'—'))) {
         lenThatFits--;
     }
     return lenThatFits;
@@ -1387,7 +1817,9 @@ void HtmlFormatter::EmitMixedScriptTextRun(const char* s, const char* end) {
         }
         const WCHAR* fontName = nullptr;
         if (segScript == MixedScriptKind::Cjk || inlineLatinUsesCjk) {
-            fontName = GetEbookCjkFontFamilyW();
+            fontName = mobiReaderStyle && !EbookOverridesBookFont() && IsPublisherFace(baseFont->GetName())
+                           ? baseFont->GetName()
+                           : GetEbookCjkFontFamilyW();
         } else {
             fontName = GetEbookLatinFontFamilyW();
         }
@@ -1403,10 +1835,11 @@ void HtmlFormatter::EmitMixedScriptTextRun(const char* s, const char* end) {
         if (segFont != CurrFont()) {
             SetFont(segFont->GetName(), (FontStyle)segFont->GetStyle(), segFont->GetSize());
         }
-        char* utf8Part = strconv::WStrToUtf8(w + i, j - i, textAllocator);
-        size_t utf8Len = str::Len(utf8Part);
-        if (utf8Len > 0) {
-            EmitTextRun(utf8Part, utf8Part + utf8Len, false, false);
+        // Preserve source pointers so filepos destinations can resolve to a line.
+        int bytes = WideCharToMultiByte(CP_UTF8, 0, w + i, (int)(j - i), nullptr, 0, nullptr, nullptr);
+        if (bytes > 0 && bytes <= end - s) {
+            EmitTextRun(s, s + bytes, false, true);
+            s += bytes;
         }
         while ((int)styleStack.size() > stackDepth) {
             RevertStyleChange();
@@ -1438,7 +1871,8 @@ void HtmlFormatter::EmitTextRun(const char* s, const char* end, bool allowScript
         }
         replaceLeadingParagraphWhitespace = false;
     }
-    bool useMixedScript = allowScriptSplit && trackSourcePos && !resolved && cjkTypography;
+    bool useMixedScript = allowScriptSplit && trackSourcePos && !resolved && cjkTypography && !CurrFont()->source &&
+                          CurrStyle()->headingLimit <= 0;
     if (useMixedScript) {
         EmitMixedScriptTextRun(s, end);
         return;
@@ -1515,6 +1949,10 @@ void HtmlFormatter::EmitTextRun(const char* s, const char* end, bool allowScript
                     lenThatFits = lenTmp;
                 }
             }
+            // Avoid leaving a single Han character on the last line of a run.
+            if (mobiReaderStyle && !kf8Layout && lenThatFits >= 6 && lenThatFits + 1 == strLen &&
+                IsCjkChar(buf[lenThatFits]) && IsCjkChar(buf[lenThatFits - 1]))
+                lenThatFits--;
             lenThatFits = AdjustCjkLineBreak(buf, strLen, lenThatFits);
             if (lenThatFits == 0) {
                 FlushCurrLine(false);
@@ -1554,6 +1992,10 @@ void HtmlFormatter::EmitTextRun(const char* s, const char* end, bool allowScript
         AppendStringInstr(s, utf8Len, bbox, dirRtl, buf, lenThatFits);
         currX += bbox.dx;
         s += utf8Len;
+        // Otherwise the next iteration can put the backed-off character straight back.
+        if (mobiReaderStyle && !kf8Layout && s < end && lenThatFits < strLen &&
+            (IsCjkChar(buf[lenThatFits - 1]) || IsCjkChar(buf[lenThatFits]) || IsCjkLineEndForbidden(buf[lenThatFits])))
+            FlushCurrLine(false);
     }
 }
 
@@ -1620,6 +2062,13 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
         float indent = 0;
 
         StyleRule rule = ComputeStyleRule(t);
+        auto marker = kf8Layout && isDiv ? t->GetAttrByName("data-AmznPageBreak") : nullptr;
+        bool kindleBreak = marker && marker->ValIs("always");
+        if (kf8Layout && (kindleBreak || rule.breakBefore == 1)) Kf8PageBreak();
+        if (kf8Layout && t->IsEmptyElementEndTag()) {
+            if (rule.breakAfter == 1) Kf8PageBreak();
+            return;
+        }
         size_t paragraphStyle = styleStack.size();
         ApplyStyleRule(rule);
         if (rule.textAlign != AlignAttr::NotFound) {
@@ -1628,14 +2077,7 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             // prefer CSS styling to align attribute
             align = GetAlignAttr(t, align);
         }
-        bool skipDefaultIndent = false;
-        if (rule.textIndentUnit != StyleRule::inherit && rule.textIndent == 0) {
-            AttrInfo* classAttr = t->GetAttrByName("class");
-            if (classAttr) {
-                char* buf = str::DupTemp(classAttr->val, classAttr->valLen);
-                skipDefaultIndent = buf && strstr(buf, "noindent");
-            }
-        }
+        bool skipDefaultIndent = rule.textIndentUnit != StyleRule::inherit && rule.textIndent == 0;
         if (rule.textIndentUnit != StyleRule::inherit && rule.textIndent > 0) {
             float factor = CurrFont()->GetSize();
             if (rule.textIndentUnit != StyleRule::em) {
@@ -1652,8 +2094,12 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             if (mobiReaderStyle && cjkTypography && rule.textIndentUnit == StyleRule::em) {
                 indent *= kCjkMobiCharAdvanceEm;
             }
-        } else if (!skipDefaultIndent && mobiReaderStyle && cjkTypography) {
-            indent = CjkMobiIndentForChars(CurrFont()->GetSize());
+        } else if (!skipDefaultIndent && mobiReaderStyle) {
+            float hint = isDiv ? -1.f : ParagraphIndentHint(t);
+            if (hint >= 0)
+                indent = hint;
+            else if (cjkTypography)
+                indent = CjkMobiIndentForChars(CurrFont()->GetSize());
         }
 
         // Divs are often a chapter wrapper, so they don't own the paragraph
@@ -1680,20 +2126,30 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             layout = nullptr;
         }
         SetAlignment(align);
+        CurrStyle()->kindleBreakMarker = kindleBreak;
+        CurrStyle()->breakAfter = kf8Layout && rule.breakAfter == 1;
+        if (rule.lineHeightEm > 0) CurrStyle()->lineHeightEm = rule.lineHeightEm;
         if (mobiReaderStyle && styleStack.size() > paragraphStyle + 1) {
             styleStack.RemoveAt(paragraphStyle);
         }
         BeginParagraphScope(isDiv ? Tag_Div : Tag_P);
-        EmitParagraph(indent);
+        EmitParagraph(kindleBreak ? 0 : indent);
+        firstBodyLine = mobiReaderStyle && !kf8Layout && !isDiv;
+        bodyLinesOnPage = 0;
         paragraphLayoutOverride = layout;
         replaceLeadingParagraphWhitespace = (layout && layout->firstLineIndent != 0) || (isDiv && explicitIndent);
         paragraphHasContent = false;
     } else {
-        if (paragraphLayoutOverride && paragraphLayoutOverride->paragraphSpacing && !paragraphHasContent) {
+        firstBodyLine = false;
+        bool breakAfter = CurrStyle()->breakAfter;
+        bool emptyMarker = CurrStyle()->kindleBreakMarker && IsCurrLineEmpty();
+        if (breakAfter ||
+            (paragraphLayoutOverride && paragraphLayoutOverride->paragraphSpacing && !paragraphHasContent)) {
             // A blank publisher paragraph is a spacer. The selected gap
             // already supplies that space after the previous paragraph.
             for (size_t i = currLineInstr.size(); i > 0; --i) {
                 const DrawInstr& instr = currLineInstr.at(i - 1);
+                if (breakAfter && IsVisibleDrawInstr(currLineInstr.at(i - 1))) break;
                 if (instr.type == DrawInstrType::String || instr.type == DrawInstrType::RtlString ||
                     instr.type == DrawInstrType::FixedSpace || instr.type == DrawInstrType::ElasticSpace) {
                     if (i < currLinkIdx) {
@@ -1714,7 +2170,10 @@ void HtmlFormatter::HandleTagP(HtmlToken* t, bool isDiv) {
             float emPx = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
             gap = paragraphHasContent ? emPx * margins[spacing - 1] : 0.f;
         }
-        EmitEmptyLine(gap);
+        if (breakAfter)
+            Kf8PageBreak();
+        else if (!emptyMarker)
+            EmitEmptyLine(gap);
     }
 }
 
@@ -1732,7 +2191,7 @@ void HtmlFormatter::HandleTagFont(HtmlToken* t) {
         // multiple font names can be comma separated
         if (strLen > 0 && *buf != ',') {
             str::TransCharsInPlace(buf, L",", L"\0");
-            faceName = ResolveReaderFontFaceW(buf, cjkTypography, mobiReaderStyle);
+            faceName = ResolveReaderFontFaceW(buf, cjkTypography, mobiReaderStyle, CurrStyle()->headingLimit > 0);
         }
     }
 
@@ -1747,8 +2206,14 @@ void HtmlFormatter::HandleTagFont(HtmlToken* t) {
             size += 3;
         }
         size = limitValue(size, 1, 7);
-        float scale = (float)pow(1.2f, size - 3);
-        fontSize = defaultFontSize * scale;
+        if (mobiReaderStyle) {
+            // Readest: 1 = half the reader size, 3 = the reader size, 7 = three times.
+            static const float kReadestHtmlFontScale[7] = {0.5f, 0.75f, 1.f, 1.2f, 1.5f, 2.f, 3.f};
+            fontSize = defaultFontSize * kReadestHtmlFontScale[size - 1];
+        } else {
+            float scale = (float)pow(1.2f, size - 3);
+            fontSize = defaultFontSize * scale;
+        }
     }
 
     SetFont(faceName, (FontStyle)CurrFont()->GetStyle(), fontSize);
@@ -1784,14 +2249,28 @@ inline bool IsTagH(HtmlTag tag) {
 }
 
 void HtmlFormatter::HandleTagHx(HtmlToken* t) {
+    auto drawBorder = [&](HeadingBorder border) {
+        if (border.width <= 0 || currY + border.width > pageDy) return;
+        DrawInstr line(DrawInstrType::Line, RectF(0, currY, pageDx, border.width));
+        line.border = border;
+        currPage->instructions.Append(line);
+        currY += border.width;
+    };
     if (t->IsEndTag()) {
         FlushCurrLine(true);
-        currY += CurrFont()->GetSize() / 2;
+        currY += CurrStyle()->headingPaddingEm * CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+        drawBorder(CurrStyle()->headingBorder);
+        float gap = CurrStyle()->headingBottomEm;
+        currY += CurrFont()->GetSize() * (gap >= 0 ? gap * gfx->GetDpiY() / 72.f : 0.5f);
+        bool breakAfter = CurrStyle()->breakAfter;
         RevertStyleChange();
+        headingContinuation = false;
+        if (breakAfter) Kf8PageBreak();
     } else {
+        StyleRule rule = ComputeStyleRule(t);
+        if (kf8Layout && rule.breakBefore == 1) Kf8PageBreak();
         BeginParagraphScope(t->tag);
         EmitParagraph(0);
-        StyleRule rule = ComputeStyleRule(t);
         int level = t->s[1] - '1';
         float fontSize = defaultFontSize * (float)pow(1.1f, 4 - level);
         if (mobiReaderStyle) {
@@ -1802,16 +2281,38 @@ void HtmlFormatter::HandleTagHx(HtmlToken* t) {
                 fontSize *= headingSizes[level];
             }
         }
-        if (currY > 0) {
-            currY += fontSize / 2;
+        float limit = 0;
+        if (mobiReaderStyle) {
+            const float limits[] = {1.8f, 1.4f, 1.2f, 1.2f, 1.1f, 1.f};
+            limit = defaultFontSize * limits[level];
+            fontSize = std::min(fontSize, limit);
         }
         SetFontBasedOn(CurrFont(), FontStyleBold, fontSize);
+        CurrStyle()->headingLimit = limit;
+        CurrStyle()->breakAfter = kf8Layout && rule.breakAfter == 1;
 
         size_t headingStyle = styleStack.size() - 1;
         ApplyStyleRule(rule);
         if (mobiReaderStyle && styleStack.size() > headingStyle + 1) {
             styleStack.RemoveAt(headingStyle);
         }
+        CurrStyle()->headingBottomEm = rule.marginBottomEm;
+        CurrStyle()->headingBorder = rule.borderBottom;
+        CurrStyle()->headingPaddingEm = std::max(0.f, rule.paddingBottomEm);
+        float paddingTop = std::max(0.f, rule.paddingTopEm) * CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+        if (currY > 0) {
+            float em = CurrFont()->GetSize() * gfx->GetDpiY() / 72.f;
+            float top = rule.marginTopEm >= 0 ? rule.marginTopEm * em : fontSize / 2;
+            // Keep room for the heading and at least one following line.
+            if (mobiReaderStyle &&
+                currY + top + paddingTop + rule.borderTop.width + (2.5f + std::max(0.f, rule.marginBottomEm)) * em >
+                    pageDy)
+                ForceNewPage();
+            else
+                currY += top;
+        }
+        drawBorder(rule.borderTop);
+        currY += paddingTop;
         if (AlignAttr::NotFound == rule.textAlign) {
             bool centerHeading = mobiReaderStyle && (t->tag == Tag_H1 || t->tag == Tag_H2);
             rule.textAlign = GetAlignAttr(t, centerHeading ? AlignAttr::Center : AlignAttr::Left);
@@ -1862,6 +2363,7 @@ StyleRule HtmlFormatter::ComputeStyleRule(HtmlToken* t) {
         if (mobiReaderStyle) {
             // The reader's base size wins on body, as in the EPUB reader CSS.
             rule.fontSizeUnit = StyleRule::inherit;
+            rule.fontFamily[0] = rule.cssFamily[0] = 0;
         }
     }
     prevRule = FindStyleRule(Tag_Any, nullptr, 0);
@@ -1872,16 +2374,23 @@ StyleRule HtmlFormatter::ComputeStyleRule(HtmlToken* t) {
     if (prevRule) {
         rule.Merge(*prevRule);
     }
-    // TODO: support multiple class names
     AttrInfo* attr = t->GetAttrByName("class");
     if (attr) {
-        prevRule = FindStyleRule(Tag_Any, attr->val, attr->valLen);
-        if (prevRule) {
-            rule.Merge(*prevRule);
+        // Class order in the markup does not determine CSS precedence.
+        Vec<u32> classes;
+        size_t pos = 0;
+        while (pos < attr->valLen) {
+            while (pos < attr->valLen && str::IsWs(attr->val[pos])) pos++;
+            size_t start = pos;
+            while (pos < attr->valLen && !str::IsWs(attr->val[pos])) pos++;
+            if (pos > start) classes.Append(MurmurHash2(attr->val + start, pos - start));
         }
-        prevRule = FindStyleRule(t->tag, attr->val, attr->valLen);
-        if (prevRule) {
-            rule.Merge(*prevRule);
+        HtmlTag levels[] = {Tag_Any, t->tag};
+        for (auto tag : levels) {
+            for (auto& candidate : styleRules) {
+                if (candidate.tag == tag && candidate.classHash && classes.Contains(candidate.classHash))
+                    rule.Merge(candidate);
+            }
         }
     }
     attr = t->GetAttrByName("style");
@@ -1895,9 +2404,14 @@ StyleRule HtmlFormatter::ComputeStyleRule(HtmlToken* t) {
 void HtmlFormatter::ParseStyleSheet(const char* data, size_t len) {
     CssPullParser parser(data, len);
     while (parser.NextRule()) {
+        const CssSelector* sel = parser.NextSelector();
+        if (!sel) continue;
+        if (str::EqNIx(sel->s, sel->sLen, "@font-face")) {
+            HandleFontFace(parser);
+            continue;
+        }
         StyleRule rule = StyleRule::Parse(&parser, readerTypographyKind, mobiReaderStyle);
-        const CssSelector* sel;
-        while ((sel = parser.NextSelector()) != nullptr) {
+        do {
             if (Tag_NotFound == sel->tag) {
                 continue;
             }
@@ -1909,7 +2423,7 @@ void HtmlFormatter::ParseStyleSheet(const char* data, size_t len) {
                 rule.classHash = sel->clazz ? MurmurHash2(sel->clazz, sel->clazzLen) : 0;
                 styleRules.Append(rule);
             }
-        }
+        } while ((sel = parser.NextSelector()) != nullptr);
     }
 }
 
@@ -2194,7 +2708,7 @@ bool HtmlFormatter::IgnoreText() {
 }
 
 // empty page is one that consists of only invisible instructions
-static bool IsEmptyPage(HtmlPage* p) {
+bool HtmlFormatter::IsEmptyPage(HtmlPage* p) {
     if (!p) {
         return false;
     }
@@ -2231,7 +2745,7 @@ HtmlPage* HtmlFormatter::Next(bool skipEmptyPages) {
         while (pagesToSend.size() > 0) {
             HtmlPage* ret = pagesToSend.PopAt(0);
             pageCount++;
-            if (skipEmptyPages && IsEmptyPage(ret)) {
+            if ((skipEmptyPages || kf8Layout) && IsEmptyPage(ret)) {
                 delete ret;
             } else {
                 return ret;
@@ -2357,7 +2871,7 @@ void DrawHtmlPage(Graphics* g, mui::ITextRender* textDraw, Vec<DrawInstr>* drawI
         } else if (DrawInstrType::SetFont == i.type) {
             mui::CachedFont* font = i.font;
             if (font && font->GetName()) {
-                font = mui::GetCachedFont(font->GetName(), font->GetSize(), font->GetStyle());
+                font = font->ForCurrentThread();
             }
             textDraw->SetFont(font);
         }
@@ -2390,7 +2904,12 @@ void DrawHtmlPage(Graphics* g, mui::ITextRender* textDraw, Vec<DrawInstr>* drawI
                 status = g->DrawRectangle(&debugPen, ToGdipRectF(bbox));
                 ReportIf(status != Ok);
             }
-            status = g->DrawLine(&linePen, p1, p2);
+            if (i.border.width > 0) {
+                Pen borderPen(Color(i.border.color), i.border.width);
+                if (i.border.dashed) borderPen.SetDashStyle(Gdiplus::DashStyleDash);
+                status = g->DrawLine(&borderPen, p1, p2);
+            } else
+                status = g->DrawLine(&linePen, p1, p2);
             ReportIf(status != Ok);
         } else if (DrawInstrType::Image == i.type) {
             // TODO: cache the bitmap somewhere (?)

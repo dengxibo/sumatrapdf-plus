@@ -120,6 +120,7 @@ void CreateMovePatternLazy(MainWindow* win) {
 }
 
 MainWindow::~MainWindow() {
+    CloseEbookNotePopup();
     KillTimer(hwndCanvas, kSmoothScrollTimerID);
     KillTimer(hwndCanvas, kWheelZoomTimerID);
     FinishStressTest(this);
@@ -469,6 +470,7 @@ void MainWindow::UpdateCanvasSize() {
                 OnFindViewLayoutChanged(this);
                 ScheduleRepaint(this, 0);
                 PresentEbookFontReloadAfterLayout(this);
+                ApplyReadestEbookPage(this);
                 if (ClientRect(hwndCanvas) != rc) {
                     UpdateCanvasSize();
                 }
@@ -521,6 +523,7 @@ void MainWindow::UpdateCanvasSize() {
     // A font-size reload can finish pagination and still be showing the old
     // frame. The new viewport is the layout that placement was waiting for.
     PresentEbookFontReloadAfterLayout(this);
+    ApplyReadestEbookPage(this);
 }
 
 Size MainWindow::GetViewPortSize() const {

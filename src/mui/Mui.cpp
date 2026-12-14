@@ -97,6 +97,45 @@ class FontListItem {
 // per-thread; bundled/private fonts must be measured on the same thread that created them.
 static FontListItem* gFontsCache = nullptr;
 
+DocumentFont::~DocumentFont() {
+    delete cache;
+    delete collection;
+    bytes.Free();
+}
+
+bool DocumentFont::Load(ByteSlice data) {
+    bytes = data;
+    collection = new Gdiplus::PrivateFontCollection();
+    if (collection->AddMemoryFont(bytes.data(), (int)bytes.size()) != Ok) return false;
+    Gdiplus::FontFamily face;
+    int found = 0;
+    return collection->GetFamilies(1, &face, &found) == Ok && found == 1 && face.GetFamilyName(family) == Ok;
+}
+
+CachedFont* DocumentFont::Get(float size, FontStyle style) {
+    ScopedMuiCritSec lock;
+    DWORD tid = GetCurrentThreadId();
+    for (auto item = cache; item; item = item->next) {
+        if (item->threadId == tid && item->cf.SameAs(family, size, style)) return &item->cf;
+    }
+    auto font = new Font(family, size, style, Gdiplus::UnitPoint, collection);
+    if (font->GetLastStatus() != Ok) {
+        delete font;
+        return nullptr;
+    }
+    auto item = new FontListItem(family, size, style, font, nullptr);
+    item->cf.source = this;
+    ListInsertFront(&cache, item);
+    return &item->cf;
+}
+
+CachedFont* CachedFont::ForCurrentThread() {
+    if (source) {
+        if (auto local = source->Get(sizePt, style)) return local;
+    }
+    return GetCachedFont(name, sizePt, style);
+}
+
 // Graphics objects cannot be used across threads. We have a per-thread
 // cache so that it's easy to grab Graphics object to be used for
 // measuring text

@@ -154,7 +154,7 @@ function isComment(f: Field): boolean {
 
 const ebookUI: Field[] = [
   mkField("FontSize", Float, 0, "legacy ebook body font size in points; 0 uses built-in default; 8-32 forces this size for other reflow documents"),
-  mkField("DefaultFontSize", Float, 0, "default ebook font size for all views, 8-32 pt; 0 uses 14 pt"),
+  mkField("DefaultFontSize", Float, 0, "default ebook font size in CSS pixels for all views, 8-32, 0 uses 16"),
   mkField("SinglePageFontSize", Float, 0, "legacy single-page font size, migrated to DefaultFontSize"),
   mkField("FacingFontSize", Float, 0, "legacy facing-view font size, migrated to DefaultFontSize"),
   mkField("OpenEpubInContinuousFacing", Bool, true, "open new ebooks (EPUB, MOBI/AZW, FB2, PalmDoc, and TXT) in continuous facing view; false uses the global default layout"),
@@ -188,6 +188,15 @@ const ebookUI: Field[] = [
       "optional override: bundled CJK font file in fonts\\ when auto-detect by CjkFontFamily fails",
     ),
     "3.7.21",
+  ),
+  setVersion(
+    mkField(
+      "OverrideBookFont",
+      Bool,
+      false,
+      "if true, the reader Latin and CJK fonts replace the book font on paragraphs, lists and table cells for every ebook type. Headings and separately styled notes keep the book's font. false uses the reader fonts only as a fallback",
+    ),
+    "3.7.154",
   ),
   mkField("LayoutDx", Float, 0, "page width in pt for flowed ebooks. 0 means automatic reader-style width"),
   mkField("LayoutDy", Float, 0, "page height in pt for flowed ebooks. 0 means automatic reader-style height"),
@@ -642,7 +651,7 @@ const fileSettings: Field[] = [
   ),
   mkField("SidebarVisibilityManual", Bool, false, "sidebar visibility was set manually for this file"),
   mkField("SidebarDx", Int, 0, "width of the left sidebar panel containing the table of contents"),
-  mkField("EbookFontSize", Float, 0, "ebook font size for this file; 0 inherits the reading options default"),
+  mkField("EbookFontSize", Float, 0, "ebook font size in CSS pixels for this file, 0 inherits the reading options default"),
   mkField("EbookSinglePageFontSize", Float, 0, "legacy single-page font size for this file, migrated to EbookFontSize"),
   mkField("EbookFacingFontSize", Float, 0, "legacy facing-view font size for this file, migrated to EbookFontSize"),
   mkField("EpubParagraphSpacing", Int, 0, "per-book EPUB paragraph spacing preset"),

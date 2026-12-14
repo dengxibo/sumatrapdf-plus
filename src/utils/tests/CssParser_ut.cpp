@@ -16,14 +16,15 @@ static inline bool IsSelector(const CssSelector* sel, const char* val) {
 }
 
 static void Test01() {
-    const char* inlineCss = "color: red; text-indent: 20px; /* comment */";
+    const char* inlineCss = "color: red; text-indent: 20px; /* comment */ line-height : 1.2em;";
     CssPullParser parser(inlineCss, str::Len(inlineCss));
     const CssProperty* prop = parser.NextProperty();
     utassert(prop && Css_Color == prop->type && IsPropVal(prop, "red"));
     prop = parser.NextProperty();
     utassert(prop && Css_Text_Indent == prop->type && IsPropVal(prop, "20px"));
     prop = parser.NextProperty();
-    utassert(!prop);
+    utassert(prop && Css_Line_Height == prop->type && IsPropVal(prop, "1.2em"));
+    utassert(!parser.NextProperty());
 }
 
 static void Test02() {
@@ -184,7 +185,47 @@ static void Test08() {
     utassert(!ok);
 }
 
+static void TestPublisherStyles() {
+    const char* centered = "p.bodycontent-text_center-xb, .chapter_subtitle { text-align: center; }";
+    CssPullParser subtitles(centered, str::Len(centered));
+    utassert(subtitles.NextRule());
+    auto p = subtitles.NextSelector();
+    utassert(p && p->tag == Tag_P && p->clazz && str::EqNIx(p->clazz, p->clazzLen, "bodycontent-text_center-xb"));
+    p = subtitles.NextSelector();
+    utassert(p && p->tag == Tag_Any && p->clazz && str::EqNIx(p->clazz, p->clazzLen, "chapter_subtitle"));
+    auto align = subtitles.NextProperty();
+    utassert(align && align->type == Css_Text_Align && IsPropVal(align, "center"));
+
+    const char* css =
+        "@font-face {font-family: Local; src: url(kindle:embed:0001)} h1, h2 {border-top: 2px dashed #c7c7c7; "
+        "border-bottom: 1px solid #aaaaaa}";
+    CssPullParser parser(css, str::Len(css));
+    utassert(parser.NextRule());
+    auto sel = parser.NextSelector();
+    utassert(sel && IsSelector(sel, "@font-face"));
+    auto prop = parser.NextProperty();
+    utassert(prop && prop->type == Css_Font_Family);
+    prop = parser.NextProperty();
+    utassert(prop && prop->type == Css_Src && IsPropVal(prop, "url(kindle:embed:0001)"));
+    utassert(parser.NextRule());
+    sel = parser.NextSelector();
+    utassert(sel && sel->tag == Tag_H1);
+    prop = parser.NextProperty();
+    utassert(prop && prop->type == Css_Border_Top);
+    prop = parser.NextProperty();
+    utassert(prop && prop->type == Css_Border_Bottom);
+    sel = parser.NextSelector();
+    utassert(sel && sel->tag == Tag_H2);
+}
+
 void CssParser_UnitTests() {
+    const char* breaks = "page-break-before: always; page-break-after: always";
+    CssPullParser parser(breaks, str::Len(breaks));
+    auto prop = parser.NextProperty();
+    utassert(prop && prop->type == Css_Page_Break_Before && IsPropVal(prop, "always"));
+    prop = parser.NextProperty();
+    utassert(prop && prop->type == Css_Page_Break_After && IsPropVal(prop, "always"));
+    TestPublisherStyles();
     Test01();
     Test02();
     Test03();

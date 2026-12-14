@@ -93,7 +93,7 @@ struct EBookUI {
     // legacy ebook body font size in points; 0 uses built-in default; 8-32
     // forces this size for other reflow documents
     float fontSize;
-    // default ebook font size for all views, 8-32 pt; 0 uses 14 pt
+    // default ebook font size in CSS pixels for all views, 8-32, 0 uses 16
     float defaultFontSize;
     // legacy single-page font size, migrated to DefaultFontSize
     float singlePageFontSize;
@@ -119,6 +119,11 @@ struct EBookUI {
     // optional override: bundled CJK font file in fonts\ when auto-detect
     // by CjkFontFamily fails
     char* cjkFontFile;
+    // if true, the reader Latin and CJK fonts replace the book font on
+    // paragraphs, lists and table cells for every ebook type. Headings and
+    // separately styled notes keep the book's font. false uses the reader
+    // fonts only as a fallback
+    bool overrideBookFont;
     // page width in pt for flowed ebooks. 0 means automatic reader-style
     // width
     float layoutDx;
@@ -415,8 +420,8 @@ struct FileState {
     bool sidebarVisibilityManual;
     // width of the left sidebar panel containing the table of contents
     int sidebarDx;
-    // ebook font size for this file; 0 inherits the reading options
-    // default
+    // ebook font size in CSS pixels for this file, 0 inherits the reading
+    // options default
     float ebookFontSize;
     // legacy single-page font size for this file, migrated to
     // EbookFontSize
@@ -943,7 +948,7 @@ static const StructInfo gFixedPageUIInfo = {
 static const FieldInfo gEBookUIFields[] = {
     {offsetof(EBookUI, fontSize), SettingType::Float, (intptr_t)"0", "其他重排文档的旧版字号设置，8–32 pt；0=内置默认"},
     {offsetof(EBookUI, defaultFontSize), SettingType::Float, (intptr_t)"0",
-     "电子书各视图共用的默认字号，8–32 pt；0=14 pt"},
+     "电子书各视图共用的默认字号，8–32 CSS 像素，0 使用 16 像素"},
     {offsetof(EBookUI, singlePageFontSize), SettingType::Float, (intptr_t)"0", "旧版单页字号，迁移至 DefaultFontSize"},
     {offsetof(EBookUI, facingFontSize), SettingType::Float, (intptr_t)"0", "旧版双页字号，迁移至 DefaultFontSize"},
     {offsetof(EBookUI, openEpubInContinuousFacing), SettingType::Bool, true, nullptr},
@@ -954,6 +959,8 @@ static const FieldInfo gEBookUIFields[] = {
     {offsetof(EBookUI, fontFamily), SettingType::String, (intptr_t)"Literata", "电子书西文/默认衬线字体"},
     {offsetof(EBookUI, cjkFontFamily), SettingType::String, (intptr_t)"Source Han Serif SC", "电子书中文正文字体"},
     {offsetof(EBookUI, cjkFontFile), SettingType::String, 0, nullptr},
+    {offsetof(EBookUI, overrideBookFont), SettingType::Bool, false,
+     "覆盖正文字体。关闭时阅读字体只作后备；打开后段落、列表和单元格改用阅读字体，标题和注释仍用书中字体"},
     {offsetof(EBookUI, layoutDx), SettingType::Float, (intptr_t)"0", "页面宽度 pt"},
     {offsetof(EBookUI, layoutDy), SettingType::Float, (intptr_t)"0", "页面高度 pt"},
     {offsetof(EBookUI, ignoreDocumentCSS), SettingType::Bool, false, "忽略文档 CSS"},
@@ -963,10 +970,11 @@ static const FieldInfo gEBookUIFields[] = {
     {offsetof(EBookUI, windowBgCol), SettingType::Color, (intptr_t)"", "电子书画布背景色"},
 };
 static const StructInfo gEBookUIInfo = {
-    sizeof(EBookUI), 19, gEBookUIFields,
+    sizeof(EBookUI), 20, gEBookUIFields,
     "FontSize\0DefaultFontSize\0SinglePageFontSize\0FacingFontSize\0OpenEpubInContinuousFacing\0DefaultEpubParagraphSpa"
     "cing\0DefaultEpubLineSpacing\0DefaultEpubFirstLineIndent\0DefaultEpubTextAlignment\0FontFamily\0CjkFontFamily\0Cjk"
-    "FontFile\0LayoutDx\0LayoutDy\0IgnoreDocumentCSS\0CustomCSS\0EpubProgressiveLoad\0EpubPerfLog\0WindowBgCol"};
+    "FontFile\0OverrideBookFont\0LayoutDx\0LayoutDy\0IgnoreDocumentCSS\0CustomCSS\0EpubProgressiveLoad\0EpubPerfLog\0Wi"
+    "ndowBgCol"};
 
 static const FieldInfo gWindowMargin_1_Fields[] = {
     {offsetof(WindowMargin, top), SettingType::Int, 0, nullptr},
@@ -1244,8 +1252,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-146.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-146.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-153.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-153.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},

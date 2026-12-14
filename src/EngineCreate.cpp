@@ -237,6 +237,10 @@ static EngineBase* CreateEngineForKind(Kind kind, Kind contentHintKind, const ch
         return engine;
     }
     if (kind == kindFileMobi) {
+        if (str::EndsWithI(path, ".azw3") || str::EndsWithI(path, ".mobi")) {
+            engine = CreateEngineKf8FromFile(path, dpi);
+            if (engine) return engine;
+        }
         engine = CreateEngineMobiFromFile(path);
         return engine;
     }

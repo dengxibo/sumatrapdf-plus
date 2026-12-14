@@ -1788,6 +1788,7 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE, _In_ LPST
         if (getenv("SUMATRA_TEST_TOOLBAR_OVERFLOW") || getenv("SUMATRA_TEST_ANNOTATION_UI") ||
             getenv("SUMATRA_TEST_TOC_LOCATE") || getenv("SUMATRA_TEST_OCR_IMAGE_LINKS") ||
             getenv("SUMATRA_TEST_CANVAS_MODES") || getenv("SUMATRA_TEST_PROGRESSIVE_EBOOK_TAB_LAYOUT") ||
+            getenv("SUMATRA_TEST_EPUB_FIT") || getenv("SUMATRA_TEST_KF8_VIEWPORT") ||
             getenv("SUMATRA_TEST_WINDOW_COMPARE")) {
             RegisterWinClass();
             InstanceInit();

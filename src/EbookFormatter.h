@@ -19,11 +19,33 @@ class MobiFormatter : public HtmlFormatter {
 
     size_t tocStartIdx = (size_t)-1;
     bool inTocRegion = false;
+    const char* chapterParagraphEnd = nullptr;
+    bool sectionHeading = false;
+    float ParagraphIndentHint(HtmlToken* t) override;
     bool inToc = false;
     bool tocPageBreakDone = false;
     bool sawColophonPhone = false;
     bool pendingMu = false;
     int blockquoteDepth = 0;
+    struct ListLevel {
+        bool ordered;
+        int next;
+    };
+    Vec<ListLevel> lists;
+    const char* pendingMarker = nullptr;
+    void HandleLegacyList(HtmlToken* t);
+    void EmitListMarker();
+    struct TableRun {
+        const char* text;
+        size_t len;
+        RectF box;
+        const char* href = nullptr;
+        size_t hrefLen = 0;
+        const char* image = nullptr;
+        size_t imageLen = 0;
+    };
+    bool LayoutTextTable(HtmlToken* table, Vec<TableRun>* parent = nullptr, float width = 0, float* measured = nullptr,
+                         int depth = 0);
     bool injectedExthCover = false;
     ptrdiff_t embeddedCssStart = -1;
     // Old MOBI novels (雪国) are "&nbsp;paragraph<br>" with no <p>. The next
@@ -32,6 +54,8 @@ class MobiFormatter : public HtmlFormatter {
 
     bool InTocLikeRegion() const { return inToc || (sawColophonPhone && !tocPageBreakDone); }
 
+    Vec<mui::DocumentFont*>* documentFonts = nullptr;
+    void HandleFontFace(CssPullParser& parser) override;
     void LoadEmbeddedKf8Css(const ByteSlice& html);
     void UpdateTocState();
     void EnsureCjkParagraphIndent(HtmlToken* t);

@@ -64,6 +64,8 @@ struct fz_html_font_set_s
 	fz_font *fonts[12]; /* Times, Helvetica, Courier in R,I,B,BI */
 	fz_html_font_face *custom;
 	int prefer_regular_cjk_sans;
+	/* EPUB/AZW: font-size px/pt/rem track the layout em (the reader size). */
+	int reader_rem;
 };
 
 #define UCS_MAX 0x10ffff
@@ -234,6 +236,8 @@ enum { VA_BASELINE, VA_SUB, VA_SUPER, VA_TOP, VA_BOTTOM, VA_TEXT_TOP, VA_TEXT_BO
 enum { BS_NONE, BS_SOLID, BS_DOTTED, BS_DASHED, BS_DOUBLE, BS_GROOVE, BS_RIDGE, BS_INSET, BS_OUTSET };
 enum { V_VISIBLE, V_HIDDEN, V_COLLAPSE };
 enum { PB_AUTO, PB_ALWAYS, PB_AVOID, PB_LEFT, PB_RIGHT };
+enum { FLOAT_NONE, FLOAT_LEFT, FLOAT_RIGHT };
+enum { CLEAR_NONE, CLEAR_LEFT, CLEAR_RIGHT, CLEAR_BOTH };
 enum { TD_NONE, TD_UNDERLINE, TD_LINE_THROUGH };
 enum { HYP_NONE, HYP_MANUAL, HYP_AUTO };
 
@@ -265,7 +269,7 @@ enum {
 	/* We do not support 'anywhere'. */
 };
 
-enum { N_NUMBER='u', N_LENGTH='p', N_SCALE='m', N_PERCENT='%', N_AUTO='a', N_UNDEFINED='x' };
+enum { N_NUMBER='u', N_LENGTH='p', N_SCALE='m', N_PERCENT='%', N_AUTO='a', N_REM='r', N_UNDEFINED='x' };
 
 enum {
 	FZ_CSS_PSEUDO_NONE,
@@ -328,6 +332,8 @@ struct fz_css_style_s
 	unsigned int border_collapse : 1;
 	unsigned int hyphens : 2;
 	unsigned int allow_single_orphan : 1;
+	unsigned int css_float : 2;
+	unsigned int css_clear : 2;
 };
 
 struct fz_css_style_splay_s {

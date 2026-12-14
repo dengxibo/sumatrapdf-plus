@@ -9,6 +9,7 @@ struct AnnotCreateArgs;
 struct TocTree;
 
 #include "EbookTypography.h"
+#include "EbookFontConfig.h"
 #include "PdfTocEditModel.h"
 
 /* EngineDjVu.cpp */
@@ -22,7 +23,8 @@ EngineBase* CreateEngineEpubFromFile(const char* fileName);
 EngineBase* CreateEngineEpubFromStream(IStream* stream);
 EngineBase* CreateEngineFb2FromFile(const char* fileName);
 EngineBase* CreateEngineFb2FromStream(IStream* stream);
-EngineBase* CreateEngineMobiFromFile(const char* fileName);
+struct MobiDoc;
+EngineBase* CreateEngineMobiFromFile(const char* fileName, MobiDoc* parsed = nullptr);
 EngineBase* CreateEngineMobiFromStream(IStream* stream);
 EngineBase* CreateEnginePdbFromFile(const char* fileName);
 EngineBase* CreateEngineChmFromFile(const char* fileName);
@@ -42,6 +44,7 @@ int EngineEbookGetSourcePageNo(EngineBase* engine, int sourceOffset);
 void EngineEbookCleanup();
 bool EngineEbookIsProgressiveLoadingInProgress(EngineBase* engine);
 int EngineEbookGetFormattedPageCount(EngineBase* engine);
+bool EngineMobiStartsSection(EngineBase* engine, int pageNo);
 int EngineGetProgressivePageCount(EngineBase* engine);
 void EngineMupdfAckPdfDeferredUi(EngineBase* engine);
 bool EngineMupdfIsFollowThemeProbePending(EngineBase* engine);
@@ -54,6 +57,7 @@ int EngineMupdfGetFollowThemeDocClass(EngineBase* engine);
 int EngineMupdfGetFollowThemePageProbe(EngineBase* engine, int pageNo);
 void NotifyPdfFollowThemeProbeComplete(const char* filePath);
 int EngineEbookParseTocLinkFilePos(EngineBase* engine, IPageDestination* dest);
+TempStr EngineMobiNotePreview(EngineBase* engine, IPageDestination* dest);
 bool EngineEbookIsTocFilePosReachable(EngineBase* engine, int filePos);
 int EngineEbookPageNoForTocFilePos(EngineBase* engine, int filePos);
 
@@ -89,7 +93,11 @@ using ShowErrorCb = Func1<const char*>;
 
 bool IsEngineMupdfSupportedFileType(Kind);
 EngineBase* CreateEngineMupdfFromFile(const char* path, Kind kind, int displayDPI, PasswordUI* pwdUI = nullptr);
-EngineBase* CreateEngineMupdfFromStream(IStream* stream, const char* nameHint, PasswordUI* pwdUI = nullptr);
+EngineBase* CreateEngineMupdfFromStream(IStream* stream, const char* nameHint, PasswordUI* pwdUI = nullptr,
+                                        const char* sourcePath = nullptr, int dpi = 96,
+                                        EngineBase* (*reopen)(const char*, int) = nullptr);
+EngineBase* CreateEngineKf8FromFile(const char* path, int dpi);
+EngineBase* TestKf8Epub(const char* path, FILE* report);
 EngineBase* CreateEngineMupdfFromData(const ByteSlice& data, const char* nameHint, PasswordUI* pwdUI);
 ByteSlice LoadEmbeddedPDFFile(const char* path);
 const char* ParseEmbeddedStreamNumber(const char* path, int* streamNoOut);
@@ -118,6 +126,12 @@ bool EngineMupdfGetTextLineMetrics(EngineBase* engine, int pageNo, RectF rect, f
                                    float* strikeY);
 bool EngineMupdfIsReflowableLoadingInProgress(EngineBase* engine);
 bool EngineMupdfIsReflowWarmActive(EngineBase* engine);
+bool EngineMupdfUsesEpubLayout(EngineBase* engine);
+void EngineMupdfSetNotePreviews(EngineBase* engine, const StrVec& keys, const StrVec& notes);
+const char* EngineMupdfNotePreview(EngineBase* engine, IPageDestination* dest);
+// Index EPUB footnote and endnote bodies so a noteref can show the same preview as KF8.
+void EngineMupdfCollectEpubNotes(EngineBase* engine, const char* path);
+char* EngineMupdfCopyDestUri(IPageDestination* dest);
 bool EngineMupdfGetReflowPageChapter(EngineBase* engine, int pageNo, int* chapterOut, int* chapterStartPageOut);
 int EngineMupdfGetReflowChaptersCounted(EngineBase* engine);
 bool EngineMupdfGetReflowChapterPageRange(EngineBase* engine, int chapter, int* startPageOut, int* endPageOut);
@@ -283,6 +297,10 @@ enum class MupdfReflowChangeKind {
     PageGeometry,
 };
 bool EngineMupdfApplyReflowChange(EngineBase* engine, MupdfReflowChangeKind changeKind);
+// Window page for EPUB and KF8. False when the size is already applied or the engine is not reflowable.
+bool EngineMupdfApplyReadestPage(EngineBase* engine, const EbookReadestPageCss& page);
+// Window page for classic MOBI. Restarts formatting when the slot changes.
+bool EngineEbookApplyReadestPage(EngineBase* engine, const EbookReadestPageCss& page);
 bool EngineMupdfRelayoutForThemeChange(EngineBase* engine);
 bool EngineMupdfTxtUsesRenderPalette(EngineBase* engine);
 bool EngineMupdfRelayoutForFontChange(EngineBase* engine);

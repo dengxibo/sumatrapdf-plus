@@ -251,12 +251,15 @@ epub_resolve_link(fz_context *ctx, fz_document *doc_, const char *dest)
 
 				/* Search for a matching fragment */
 				y = fz_find_html_target(ctx, html, s+1);
-				fz_drop_html(ctx, html);
 				if (y >= 0)
 				{
+					/* Page bitmaps start at the margin; target y is in the content box. */
 					int page = y / ph;
-					return fz_make_link_dest_xyz(i, page, 0, y - page * ph, 0);
+					float dest_y = y - page * ph + html->page_margin[T];
+					fz_drop_html(ctx, html);
+					return fz_make_link_dest_xyz(i, page, 0, dest_y, 0);
 				}
+				fz_drop_html(ctx, html);
 			}
 			return fz_make_link_dest_xyz(i, 0, 0, 0, 0);
 		}

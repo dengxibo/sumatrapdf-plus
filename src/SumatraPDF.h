@@ -27,6 +27,8 @@ void NotifyEbookFontViewportPainted(MainWindow* win, bool rendered, bool failed 
 // (for example dragging the TOC splitter) relayouts the canvas. Call this
 // after the new pages are ready, and after a viewport change.
 void PresentEbookFontReloadAfterLayout(MainWindow* win);
+// EPUB, AZW and classic MOBI: size the page to the window. No-op for PDF and other formats.
+void ApplyReadestEbookPage(MainWindow* win);
 // automation hook: when set (env SUMATRA_COPY_BENCH=<path>), copy the
 // select-all text via the merged-copy path into this file and exit
 extern char* gCopyBenchOutPath;

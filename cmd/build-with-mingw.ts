@@ -1403,6 +1403,7 @@ const sumatraFiles: FileGroup[] = [
       "TableOfContents.*",
       "Tabs.*",
       "Tester.*",
+      "Kf8Epub.cpp",
       "Tests.cpp",
       "TextSearch.*",
       "TextSelection.*",

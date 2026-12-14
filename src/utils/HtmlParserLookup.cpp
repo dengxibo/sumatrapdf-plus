@@ -2151,8 +2151,13 @@ u32 FindHtmlEntityRune(const char* name, size_t len) {
 }
 
 CssProp FindCssProp(const char* name, size_t len) {
+    if (str::EqNIx(name, len, "src")) return Css_Src;
     u32 key = 0 == len ? 0 : 1 == len ? STR1i(name) : 2 == len ? STR2i(name) : 3 == len ? STR3i(name) : STR4i(name);
     switch (key) {
+        case CS4('b', 'o', 'r', 'd'):
+            if (str::EqNIx(name, len, "border-bottom")) return Css_Border_Bottom;
+            if (str::EqNIx(name, len, "border-top")) return Css_Border_Top;
+            break;
         case CS4('c', 'o', 'l', 'o'):
             if (5 == len && CS1('r') == STR1i(name + 4)) {
                 return Css_Color;
@@ -2179,6 +2184,9 @@ CssProp FindCssProp(const char* name, size_t len) {
             if (11 == len && str::EqNI(name + 4, "-weight", 7)) {
                 return Css_Font_Weight;
             }
+            break;
+        case CS4('l', 'i', 'n', 'e'):
+            if (11 == len && str::EqNI(name + 4, "-height", 7)) return Css_Line_Height;
             break;
         case CS4('l', 'i', 's', 't'):
             if (10 == len && str::EqNI(name + 4, "-style", 6)) {

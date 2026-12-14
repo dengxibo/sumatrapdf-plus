@@ -94,7 +94,7 @@ static u32 zip_compress(void* dst, u32 dstlen, const void* src, u32 srclen) {
     return newdstlen;
 }
 
-bool ZipCreator::AddFileData(const char* nameUtf8, const void* data, size_t size, u32 dosdate) {
+bool ZipCreator::AddFileData(const char* nameUtf8, const void* data, size_t size, u32 dosdate, bool storeOnly) {
     ReportIf(size >= UINT32_MAX);
     ReportIf(str::Len(nameUtf8) >= UINT16_MAX);
     if (size >= UINT32_MAX) {
@@ -117,21 +117,21 @@ bool ZipCreator::AddFileData(const char* nameUtf8, const void* data, size_t size
 
     u16 method = Z_DEFLATED;
     uLongf compressedSize = (u32)size;
-    char* compressed = nullptr;
-    if (size == 0) {
+    const void* compressed = data;
+    ScopedMem<char> scratch;
+    if (size == 0 || storeOnly) {
         method = 0;
-        compressed = (char*)"";
-        compressedSize = 0;
     } else {
-        compressed = AllocArrayTemp<char>(size);
-        if (!compressed) {
+        scratch.Set(AllocArray<char>(size));
+        if (!scratch) {
             return false;
         }
-        compressedSize = zip_compress(compressed, (u32)size, data, (u32)size);
+        compressedSize = zip_compress(scratch.Get(), (u32)size, data, (u32)size);
         if (!compressedSize) {
             method = 0; // Store
-            memcpy(compressed, data, size);
             compressedSize = (u32)size;
+        } else {
+            compressed = scratch.Get();
         }
     }
 

@@ -1909,10 +1909,31 @@ static bool TestEbookFontModes(const Flags& flags, const char* reportPath) {
     const char* book = "C:\\ebook-font-mode-test.mobi";
     FileState* fs = gFileHistory.MarkFileLoaded(book);
     check(GetDefaultEbookDisplayMode(book) == DisplayMode::ContinuousFacing, "new ebook defaults to facing");
+    EbookReadestPageCss readestPage;
+    check(EbookReadestColumnCount(720, 96) == 1 && EbookReadestColumnCount(721, 96) == 2,
+          "readest columns split just past 720 css px");
+    check(EbookReadestPageFromViewport(800, 1000, 1, 0, 96, &readestPage) && readestPage.width == 800.f &&
+              readestPage.marginLeft == 40.f && readestPage.marginRight == 40.f && readestPage.marginTop == 44.f,
+          "one column caps the measure at 720 css px");
+    check(EbookReadestPageFromViewport(1440, 900, 2, 0, 96, &readestPage) && readestPage.width == 720.f &&
+              readestPage.marginLeft == 16.f && readestPage.height == 900.f,
+          "two columns use the slot when it is already within 720");
+    check(EbookReadestPageFromViewport(1440, 900, 1, 0, 144, &readestPage) && readestPage.width == 960.f &&
+              readestPage.height == 600.f && readestPage.marginLeft == 120.f,
+          "css px follows the display dpi");
     float configuredSize = gGlobalPrefs->eBookUI.defaultFontSize;
-    float defaultSize = configuredSize > 0.f ? configuredSize : kDefaultEbookReaderFontSizePt;
-    check(GetEffectiveEbookFontSizePt(book) == defaultSize,
-          str::FormatTemp("new ebook uses the shared default %.1f pt", defaultSize));
+    gGlobalPrefs->eBookUI.defaultFontSize = 0;
+    for (const char* path : {"default.epub", "default.azw", "default.azw3", "default.mobi"}) {
+        float px = GetEbookReaderFontSizePx(path);
+        check(px == 16.f && EbookCssPxToGdiPoints(px) == 12.f && EbookCssPxToDevicePx(px, 96) == 16.f &&
+                  EbookCssPxToDevicePx(px, 120) == 20.f && EbookCssPxToDevicePx(px, 144) == 24.f &&
+                  EbookCssPxToDevicePx(px, 192) == 32.f,
+              str::FormatTemp("%s uses 16 CSS px across DPI settings", path));
+    }
+    gGlobalPrefs->eBookUI.defaultFontSize = configuredSize;
+    float defaultSize = configuredSize > 0.f ? configuredSize : kDefaultEbookReaderFontSizePx;
+    check(GetEffectiveEbookFontSizePx(book) == defaultSize,
+          str::FormatTemp("new ebook uses the shared default %.1f px", defaultSize));
     bool facingOverride = gGlobalPrefs->eBookUI.openEpubInContinuousFacing;
     DisplayMode defaultMode = gGlobalPrefs->defaultDisplayModeEnum;
     gGlobalPrefs->defaultDisplayModeEnum = DisplayMode::SinglePage;
@@ -1924,24 +1945,24 @@ static bool TestEbookFontModes(const Flags& flags, const char* reportPath) {
               str::FormatTemp("%s opens in continuous facing with the option on", path));
         gGlobalPrefs->eBookUI.openEpubInContinuousFacing = false;
         check(GetDefaultEbookDisplayMode(path) == DisplayMode::SinglePage &&
-                  GetEffectiveEbookFontSizePt(path) == defaultSize,
+                  GetEffectiveEbookFontSizePx(path) == defaultSize,
               str::FormatTemp("%s follows the global layout and keeps the shared size with the option off", path));
     }
     gGlobalPrefs->defaultDisplayModeEnum = defaultMode;
     gGlobalPrefs->eBookUI.openEpubInContinuousFacing = facingOverride;
-    int direction = defaultSize < kEbookFontSizeMaxPt ? 1 : -1;
+    int direction = defaultSize < kEbookFontSizeMaxPx ? 1 : -1;
     float adjustedSize =
-        limitValue(defaultSize + direction * kEbookFontSizeStepPt, kEbookFontSizeMinPt, kEbookFontSizeMaxPt);
+        limitValue(defaultSize + direction * kEbookFontSizeStepPx, kEbookFontSizeMinPx, kEbookFontSizeMaxPx);
     check(AdjustEbookFontSize(direction, book) && fs->ebookFontSize == adjustedSize, "MOBI stores a shared size");
     str::ReplaceWithCopy(&fs->displayMode, "continuous");
     ApplyEbookFontSettingsFromPrefs();
-    check(GetEffectiveEbookFontSizePt(book) == adjustedSize,
+    check(GetEffectiveEbookFontSizePx(book) == adjustedSize,
           "MOBI retains the shared size when reopened in single view");
     for (int n = 0; n < 30; n++) AdjustEbookFontSize(-1, book);
-    check(GetEffectiveEbookFontSizePt(book) == 8.f && !CanDecreaseEbookFontSize(book),
-          "minimum 8 pt, including partial step");
+    check(GetEffectiveEbookFontSizePx(book) == 8.f && !CanDecreaseEbookFontSize(book),
+          "minimum 8 px, including partial step");
     for (int n = 0; n < 30; n++) AdjustEbookFontSize(1, book);
-    check(GetEffectiveEbookFontSizePt(book) == 32.f && !CanIncreaseEbookFontSize(book), "maximum 32 pt");
+    check(GetEffectiveEbookFontSizePx(book) == 32.f && !CanIncreaseEbookFontSize(book), "maximum 32 px");
 
     const char* sharedBooks[] = {"C:\\ebook-shared-size-test.epub", "C:\\ebook-shared-size-test.mobi",
                                  "C:\\ebook-shared-size-test.AZW", "C:\\ebook-shared-size-test.azw3"};
@@ -1958,11 +1979,11 @@ static bool TestEbookFontModes(const Flags& flags, const char* reportPath) {
             str::FormatTemp("%s migrates the remembered size", path));
         str::ReplaceWithCopy(&state->displayMode, "continuous facing");
         ApplyEbookFontSettingsFromPrefs();
-        check(GetEffectiveEbookFontSizePt(path) == 14.f && GetEpubParagraphLayout(path).lineSpacing == 2,
+        check(GetEffectiveEbookFontSizePx(path) == 14.f && GetEpubParagraphLayout(path).lineSpacing == 2,
               str::FormatTemp("%s retains its migrated size and paragraph layout after a view change", path));
         check(ResetEbookFontSize(path), str::FormatTemp("%s resets the shared override", path));
         ApplyEbookFontSettingsFromPrefs();
-        check(GetEffectiveEbookFontSizePt(path) == defaultSize,
+        check(GetEffectiveEbookFontSizePx(path) == defaultSize,
               str::FormatTemp("%s reset survives reloading preferences", path));
     }
     SaveSettings();
@@ -2113,6 +2134,149 @@ static bool TestChmWarmTheme(const Flags& flags, const char* reportPath) {
     return ok && pass;
 }
 
+static bool TestKf8Viewport(const Flags& flags, const char* reportPath) {
+    if (flags.fileNames.Size() != 1) return false;
+    FILE* report = fopen(reportPath, "w");
+    if (!report) return false;
+    defer {
+        fclose(report);
+    };
+    LoadArgs args(flags.fileNames[0], nullptr);
+    args.syncLoad = true;
+    args.showWin = false;
+    args.noSavePrefs = true;
+    auto win = LoadDocument(&args);
+    if (!win || !win->AsFixed()) return false;
+    auto resize = [&](int w, int h) {
+        // Hidden maximized frames may ignore a requested outer window size.
+        SetWindowPos(win->hwndCanvas, nullptr, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        win->UpdateCanvasSize();
+    };
+    resize(1100, 800);
+    auto dm = win->AsFixed();
+    auto engine = dm->GetEngine();
+    if (!EngineMupdfUsesEpubLayout(engine)) return false;
+    EngineMupdfSetReflowLoadWhenForeground(engine, true);
+    auto until = GetTickCount64() + 60000;
+    while (EngineIsProgressiveEbookLoading(engine) && GetTickCount64() < until) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+        Sleep(10);
+    }
+    if (EngineIsProgressiveEbookLoading(engine) || engine->PageCount() < 6) return false;
+    const int sample = engine->PageCount() / 2;
+    bool ok = true;
+    const DisplayMode modes[] = {DisplayMode::Continuous, DisplayMode::SinglePage, DisplayMode::Facing};
+    for (auto mode : modes) {
+        dm->SetDisplayMode(mode);
+        dm->EnsureReflowLayoutForPage(sample);
+        dm->GoToPage(sample, false);
+        const int before = dm->CurrentPageNo();
+        for (auto size : {Size(840, 680), Size(1400, 900), Size(1100, 800)}) {
+            auto previous = dm->totalViewPortSize;
+            resize(size.dx, size.dy);
+            int after = dm->CurrentPageNo();
+            bool valid = dm->totalViewPortSize.dx != previous.dx && dm->totalViewPortSize.dx > 0 &&
+                         dm->totalViewPortSize.dy > 0 && before == after && dm->ValidPageNo(after);
+            fprintf(report, "viewport=%dx%d page=%d -> %d ok=%d\n", dm->totalViewPortSize.dx, dm->totalViewPortSize.dy,
+                    before, after, valid);
+            ok &= valid;
+        }
+    }
+    const int before = dm->CurrentPageNo();
+    const int pages = engine->PageCount();
+    for (auto name : {"Dark-Black", "Light-Warm", "Light-White"}) {
+        SetTheme(name);
+        UpdateDocumentColors(true, true);
+        int after = dm->CurrentPageNo();
+        bool valid = after == before && engine->PageCount() == pages;
+        fprintf(report, "theme=%s page=%d -> %d pages=%d ok=%d\n", name, before, after, engine->PageCount(), valid);
+        ok &= valid;
+    }
+    return ok;
+}
+
+static bool TestEpubFit(const Flags& flags, const char* reportPath) {
+    if (flags.fileNames.Size() != 1) return false;
+    FILE* report = fopen(reportPath, "w");
+    if (!report) return false;
+    defer {
+        fclose(report);
+    };
+    LoadArgs args(flags.fileNames[0], nullptr);
+    args.syncLoad = true;
+    args.noSavePrefs = true;
+    args.showWin = false;
+    fprintf(report, "loading %s\n", flags.fileNames[0]);
+    fflush(report);
+    MainWindow* win = LoadDocument(&args);
+    if (!win || !win->AsFixed()) return false;
+    DisplayModel* dm = win->AsFixed();
+    EngineMupdfSetReflowLoadWhenForeground(dm->GetEngine(), true);
+    fprintf(report, "loaded\n");
+    fflush(report);
+    auto settle = [&]() {
+        auto end = GetTickCount64() + 60000;
+        int quiet = 0;
+        while (GetTickCount64() < end && quiet < 20) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+            quiet = EngineIsProgressiveEbookLoading(dm->GetEngine()) ? 0 : quiet + 1;
+            Sleep(10);
+        }
+        fprintf(report, "sidebar=%d mode=%d zoom=%g viewport=%dx%d canvas=%dx%d pages=%d\n", win->tocVisible,
+                (int)dm->GetDisplayMode(), dm->GetZoomVirtual(), dm->viewPort.dx, dm->viewPort.dy, dm->canvasSize.dx,
+                dm->canvasSize.dy, dm->PageCount());
+        fflush(report);
+        return quiet == 20 && dm->viewPort.dx > 0 && dm->ValidPageNo(dm->CurrentPageNo());
+    };
+    SetWindowPos(win->hwndFrame, nullptr, 0, 0, 1350, 850, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetSidebarVisibility(win, true, false);
+    if (!settle() || !win->tocVisible) return false;
+    int narrow = dm->totalViewPortSize.dx;
+    SendMessageW(win->hwndFrame, WM_COMMAND, CmdToggleBookmarks, 0);
+    if (!settle() || win->tocVisible || dm->totalViewPortSize.dx <= narrow) return false;
+    int heights[2]{};
+    int counts[2]{};
+    for (int i = 0; i < 4; i++) {
+        bool width = i % 2 == 0;
+        int cmd = width ? CmdZoomFitWidthAndContinuous : CmdZoomFitPageAndSinglePage;
+        SendMessageW(win->hwndFrame, WM_COMMAND, cmd, 0);
+        if (!settle() || win->tocVisible ||
+            dm->GetDisplayMode() != (width ? DisplayMode::Continuous : DisplayMode::SinglePage) ||
+            dm->GetZoomVirtual() != (width ? kZoomFitWidth : kZoomFitPage) || dm->canvasSize.dx > dm->viewPort.dx + 1 ||
+            (!width && dm->canvasSize.dy > dm->viewPort.dy + 1))
+            return false;
+        int slot = i % 2;
+        if (width) {
+            auto page = EbookReadestPageCurrent();
+            if (!page.active || page.marginLeft > 16.01f || page.marginRight > 16.01f) return false;
+            EngineBase* engine = dm->GetEngine();
+            float coverage = 0;
+            for (int n = 10; n <= std::min(30, dm->PageCount()); n++) {
+                float w = (float)engine->PageMediabox(n).dx;
+                if (w <= 0) continue;
+                PageText data = engine->ExtractPageText(n);
+                int left = (int)w, right = 0;
+                for (int j = 0; data.coords && j < data.len; j++) {
+                    Rect r = data.coords[j];
+                    if (r.IsEmpty()) continue;
+                    left = std::min(left, r.x);
+                    right = std::max(right, r.x + r.dx);
+                }
+                FreePageText(&data);
+                coverage = std::max(coverage, (right - left) / w);
+            }
+            fprintf(report, "text span %.1f%% of page width\n", coverage * 100);
+            if (dm->PageCount() >= 30 && coverage < 0.85f) return false;
+        }
+        if (i >= 2 && (heights[slot] != dm->canvasSize.dy || counts[slot] != dm->PageCount())) return false;
+        heights[slot] = dm->canvasSize.dy;
+        counts[slot] = dm->PageCount();
+    }
+    return true;
+}
+
 static bool TestProgressiveEbookTabLayout(const Flags& flags, const char* reportPath) {
     FILE* report = fopen(reportPath, "w");
     if (!report) return false;
@@ -2169,7 +2333,13 @@ static bool TestProgressiveEbookTabLayout(const Flags& flags, const char* report
 
 static void DumpTxtStructureToc(FILE* report, EngineBase* engine, TocItem* item, int depth, int* total) {
     for (; item; item = item->next) {
-        int page = EngineMupdfResolveLinkPageNo(engine, item->GetPageDestination());
+        auto dest = item->GetPageDestination();
+        int page = item->pageNo;
+        if (engine->kind != kindEngineMobi) {
+            page = EngineMupdfResolveLinkPageNo(engine, dest);
+        } else if (page <= 0) {
+            page = EngineEbookPageNoForTocFilePos(engine, EngineEbookParseTocLinkFilePos(engine, dest));
+        }
         fprintf(report, "%d\t%d\t%s\n", depth, page, item->title ? item->title : "");
         if (page < 1 || page > engine->PageCount()) {
             ExitProcess(4);
@@ -2355,6 +2525,12 @@ void TestRenderPage(const Flags& i) {
         bool ok = TestWordLookupSenseLayout(report);
         fclose(report);
         ExitProcess(ok ? 0 : 1);
+    }
+    if (const char* report = getenv("SUMATRA_TEST_EPUB_FIT")) {
+        ExitProcess(TestEpubFit(i, report) ? 0 : 1);
+    }
+    if (const char* report = getenv("SUMATRA_TEST_KF8_VIEWPORT")) {
+        ExitProcess(TestKf8Viewport(i, report) ? 0 : 1);
     }
     if (const char* report = getenv("SUMATRA_TEST_PROGRESSIVE_EBOOK_TAB_LAYOUT")) {
         ExitProcess(TestProgressiveEbookTabLayout(i, report) ? 0 : 1);
@@ -2592,17 +2768,165 @@ void TestRenderPage(const Flags& i) {
     }
     for (auto fileName : files) {
         diag(str::FormatTemp("rendering page %d for '%s', zoom: %.2f\n", i.pageNumber, fileName, zoom));
-        auto engine = CreateEngineFromFile(fileName, nullptr, true);
+        bool testKf8 = getenv("SUMATRA_TEST_KF8_EPUB") != nullptr;
+        if (testKf8) {
+            if (auto theme = getenv("SUMATRA_TEST_KF8_THEME")) SetTheme(theme);
+            if (auto size = getenv("SUMATRA_TEST_KF8_SIZE")) {
+                gGlobalPrefs->eBookUI.defaultFontSize = (float)atoi(size);
+                gGlobalPrefs->eBookUI.fontSize = (float)atoi(size);
+            }
+        }
+        auto engine = testKf8 ? TestKf8Epub(fileName, bench) : CreateEngineFromFile(fileName, nullptr, true);
         if (engine == nullptr) {
             diag("failed to create engine\n");
             continue;
         }
         EngineMupdfEnsureFollowThemeProbeDone(engine);
         int pageNo = i.pageNumber;
+        if (testKf8) {
+            auto tmp = GetTempFilePathTemp("kf8");
+            bool saved = tmp && engine->SaveFileAs(tmp);
+            auto original = file::ReadFile(fileName);
+            auto copy = saved ? file::ReadFile(tmp) : ByteSlice();
+            bool same = !original.empty() && original.size() == copy.size() &&
+                        !memcmp(original.data(), copy.data(), copy.size());
+            original.Free();
+            copy.Free();
+            if (tmp) file::Delete(tmp);
+            auto clone = engine->Clone();
+            bool reopened = clone && str::Eq(clone->FilePath(), fileName) && clone->PageCount() > 0;
+            SafeEngineRelease(&clone);
+            diag(str::FormatTemp("  KF8 save identical=%d clone=%d\n", same, reopened));
+        }
+        if (str::EndsWithI(fileName, ".azw3") || str::EndsWithI(fileName, ".mobi")) {
+            diag(str::FormatTemp("  %s engine=%s ext=%s\n", str::EndsWithI(fileName, ".mobi") ? "MOBI" : "AZW3",
+                                 engine->kind, engine->defaultExt));
+            if (engine->kind == kindEngineMupdf) EngineMupdfSetReflowLoadWhenForeground(engine, true);
+        }
+        auto deadline = GetTickCount64() + 30000;
+        while (pageNo > engine->PageCount() && EngineIsProgressiveEbookLoading(engine) && GetTickCount64() < deadline) {
+            Sleep(10);
+        }
         if (pageNo < 1 || pageNo > engine->PageCount()) {
             diag(str::FormatTemp("invalid page number %d (document has %d pages)\n", pageNo, engine->PageCount()));
             SafeEngineRelease(&engine);
             continue;
+        }
+        if (str::EndsWithI(fileName, ".epub") && getenv("SUMATRA_TEST_EPUB_NOTES") && engine->kind == kindEngineMupdf) {
+            EngineMupdfSetReflowLoadWhenForeground(engine, true);
+            while (EngineIsProgressiveEbookLoading(engine) && GetTickCount64() < deadline) {
+                Sleep(10);
+            }
+            int previews = 0, returns = 0;
+            for (int p = 1; p <= engine->PageCount(); p++) {
+                auto links = EngineMupdfGetPageElementsForExtraction(engine, p);
+                for (auto el : links) {
+                    auto dest = el->AsLink();
+                    if (!dest) {
+                        continue;
+                    }
+                    auto note = EngineMupdfNotePreview(engine, dest);
+                    if (!note || !*note) {
+                        continue;
+                    }
+                    previews++;
+                    int target = EngineMupdfResolveLinkPageNo(engine, el->AsLink());
+                    if (target <= 0 || target > engine->PageCount()) {
+                        continue;
+                    }
+                    for (auto back : EngineMupdfGetPageElementsForExtraction(engine, target)) {
+                        if (!back->AsLink()) {
+                            continue;
+                        }
+                        // The citation itself is also on this page when the note
+                        // fits beside it. Only a link that is not another note
+                        // counts as the return to the citation.
+                        if (EngineMupdfNotePreview(engine, back->AsLink())) {
+                            continue;
+                        }
+                        if (EngineMupdfResolveLinkPageNo(engine, back->AsLink()) == p) {
+                            returns++;
+                            break;
+                        }
+                    }
+                }
+            }
+            diag(str::FormatTemp("  EPUB previews=%d returns=%d\n", previews, returns));
+            if (str::Find(fileName, "epub-notes-test") && (previews != 2 || returns != 2)) {
+                diag("  EPUB notes FAIL\n");
+            }
+        }
+        if (str::EndsWithI(fileName, ".epub") && getenv("SUMATRA_TEST_EPUB_WIDOW") && engine->kind == kindEngineMupdf) {
+            EngineMupdfSetReflowLoadWhenForeground(engine, true);
+            while (EngineIsProgressiveEbookLoading(engine) && GetTickCount64() < deadline) {
+                Sleep(10);
+            }
+            int widows = 0;
+            int pages = engine->PageCount();
+            for (int p = 1; p <= pages; p++) {
+                auto data = engine->ExtractPageText(p);
+                WCHAR first[160];
+                int n = 0;
+                float lineY = -1;
+                for (int j = 0; data.coords && j < data.len; j++) {
+                    if (str::IsWs(data.text[j]) || data.coords[j].dy <= 0) {
+                        continue;
+                    }
+                    if (lineY < 0) {
+                        lineY = data.coords[j].y;
+                    }
+                    if (data.coords[j].y > lineY + data.coords[j].dy / 2) {
+                        break;
+                    }
+                    if (n + 1 < dimof(first)) {
+                        first[n++] = data.text[j];
+                    }
+                }
+                first[n] = 0;
+                bool paraEnd = str::Find(first, L"PARAEND") != nullptr;
+                bool paraStart = str::Find(first, L"PARASTART") != nullptr;
+                if (p > 1 && paraEnd && !paraStart) {
+                    widows++;
+                }
+                FreePageText(&data);
+            }
+            diag(str::FormatTemp("  EPUB widows=%d pages=%d\n", widows, pages));
+            if (str::Find(fileName, "epub-widow-test") && (pages < 2 || widows != 0)) {
+                diag("  EPUB widow FAIL\n");
+            }
+        }
+        if (engine->kind == kindEngineMobi && getenv("SUMATRA_TEST_MOBI_NOTES")) {
+            while (EngineIsProgressiveEbookLoading(engine) && GetTickCount64() < deadline) Sleep(10);
+            if (EngineIsProgressiveEbookLoading(engine)) {
+                diag("  MOBI note scan timeout\n");
+            } else {
+                int previews = 0, returns = 0;
+                for (auto el : engine->GetElements(pageNo)) {
+                    if (!el->Is(kindPageElementDest) || !EngineMobiNotePreview(engine, el->AsLink())) continue;
+                    previews++;
+                    int pos = EngineEbookParseTocLinkFilePos(engine, el->AsLink());
+                    int target = EngineEbookPageNoForTocFilePos(engine, pos);
+                    if (target <= 0 || target > engine->PageCount() || target == pageNo) continue;
+                    for (auto back : engine->GetElements(target)) {
+                        if (!back->Is(kindPageElementDest)) continue;
+                        int ref = EngineEbookParseTocLinkFilePos(engine, back->AsLink());
+                        if (ref >= 0 && EngineEbookPageNoForTocFilePos(engine, ref) == pageNo) {
+                            returns++;
+                            break;
+                        }
+                    }
+                }
+                diag(str::FormatTemp("  MOBI previews=%d returns=%d\n", previews, returns));
+                if (getenv("SUMATRA_TEST_MOBI_TEXT")) {
+                    for (int page = 1; page <= engine->PageCount(); page++) {
+                        auto extracted = engine->ExtractPageTextUtf8(page);
+                        diag(str::FormatTemp("  MOBI text begin %d\n", page));
+                        if (extracted.text) diag(extracted.text);
+                        diag("\n  MOBI text end\n");
+                        FreePageTextUtf8(&extracted);
+                    }
+                }
+            }
         }
         RenderPageArgs args(pageNo, zoom, 0);
         i64 tLight0 = GetTickCount64();

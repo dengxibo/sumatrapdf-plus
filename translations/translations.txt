@@ -15605,6 +15605,9 @@ tr:E-kitap yazı tipi boyutu: varsayılana sıfırla
 tw:電子書字號：恢復預設
 uk:Розмір шрифту ebook: скинути за замовчуванням
 vn:Cỡ chữ ebook: đặt lại mặc định
+:&Override body font
+cn:覆盖正文字体(&O)
+tw:覆蓋正文字體(&O)
 :Ebook fonts
 br:Fontes de livros digitais
 cn:电子书字体
@@ -44378,17 +44381,17 @@ tw:下一張圖片
 uk:Наступне зображення
 vn:Ảnh tiếp theo
 
-:Default size (8-32 pt):
-cn:默认字号（8–32 磅）：
-tw:預設字號（8–32 磅）：
+:Default size (8-32 px):
+cn:默认字号（8–32 像素）：
+tw:預設字號（8–32 像素）：
 
 :Facing (8-32 pt):
 cn:双页（8–32 磅）：
 tw:雙頁（8–32 磅）：
 
-:Ebook font sizes must be between 8 and 32 pt.
-cn:电子书字号须在 8–32 磅之间。
-tw:電子書字號須在 8–32 磅之間。
+:Ebook font sizes must be between 8 and 32 px.
+cn:电子书字号须在 8–32 像素之间。
+tw:電子書字號須在 8–32 像素之間。
 
 :Toggle Single/Double Page View
 cn:切换单页／双页显示

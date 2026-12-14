@@ -39,6 +39,31 @@ TempStr GetPathInAppDataDirTemp(const char* fileName) {
     return nullptr;
 }
 
+bool EbookOverridesBookFont() {
+    return false;
+}
+
+bool EbookLayoutSizeIsUserOverride() {
+    return false;
+}
+
+EbookReadestPageCss EbookReadestPageCurrent() {
+    return {};
+}
+
+void EbookReadestPageRemember(const EbookReadestPageCss&) {}
+
+bool EbookReadestPageFromViewport(int, int, int, int, int, EbookReadestPageCss* out, bool) {
+    if (out) {
+        *out = {};
+    }
+    return false;
+}
+
+int EbookReadestColumnCount(int, int) {
+    return 1;
+}
+
 bool UsesNonDefaultEbookReaderFonts() {
     return false;
 }
@@ -60,6 +85,16 @@ void SetEbookReaderStyleMobi(bool readerStyle) {
 }
 
 TempStr BuildEbookReaderFontCss(EbookTypographyKind typographyKind) {
+    (void)typographyKind;
+    return nullptr;
+}
+
+TempStr BuildEbookPreserveFontCss(EbookTypographyKind typographyKind) {
+    (void)typographyKind;
+    return nullptr;
+}
+
+TempStr BuildEbookOverrideFontCss(EbookTypographyKind typographyKind) {
     (void)typographyKind;
     return nullptr;
 }
@@ -107,8 +142,8 @@ const WCHAR* GetEbookCjkFontFamilyW() {
     return nullptr;
 }
 
-float GetEbookReaderFontSizePt(const char*) {
-    return kEbookFontSizeBuiltinPt;
+float GetEbookReaderFontSizePx(const char*) {
+    return kEbookFontSizeBuiltinPx;
 }
 
 bool IsEbookCjkFontRequestW(const WCHAR* fontName) {

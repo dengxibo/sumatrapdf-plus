@@ -13,7 +13,9 @@ using Gdiplus::Graphics;
 
 namespace mui {
 
+struct DocumentFont;
 struct CachedFont {
+    DocumentFont* source = nullptr;
     const WCHAR* name;
     float sizePt;
     Gdiplus::FontStyle style;
@@ -22,11 +24,24 @@ struct CachedFont {
     // hFont is created out of font
     HFONT hFont;
 
+    CachedFont* ForCurrentThread();
     HFONT GetHFont();
     Gdiplus::FontStyle GetStyle() const { return style; }
     float GetSize() const { return sizePt; }
     const WCHAR* GetName() const { return name; }
     bool SameAs(const WCHAR* name, float sizePt, FontStyle style) const;
+};
+
+// Private fonts belong to a single book. Keep the backing bytes until its last page is released.
+struct DocumentFont {
+    size_t resource = 0;
+    ByteSlice bytes;
+    Gdiplus::PrivateFontCollection* collection = nullptr;
+    class FontListItem* cache = nullptr;
+    WCHAR family[LF_FACESIZE]{};
+    ~DocumentFont();
+    bool Load(ByteSlice data);
+    CachedFont* Get(float size, FontStyle style);
 };
 
 #include "TextRender.h"

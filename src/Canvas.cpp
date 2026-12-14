@@ -49,6 +49,7 @@
 #include "Notifications.h"
 #include "OverlayScrollbar.h"
 #include "MainWindow.h"
+#include "AppDialogTheme.h"
 #include "HandwrittenSignature.h"
 #include "resource.h"
 #include "Commands.h"
@@ -2997,6 +2998,221 @@ static bool OcrTextOverridesImageLink(MainWindow* win, Point pt, IPageElement* l
     return false;
 }
 
+struct EbookNotePopup {
+    HWND hwnd = nullptr;
+    HWND edit = nullptr;
+    MainWindow* win = nullptr;
+    WindowTab* tab = nullptr;
+    EngineBase* engine = nullptr;
+    int mobiPos = -1;
+    char* uri = nullptr;
+    char* note = nullptr;
+    HFONT font = nullptr;
+    HBRUSH bg = nullptr;
+};
+
+static EbookNotePopup* gEbookNote = nullptr;
+static WNDPROC gEbookNoteEditProc = nullptr;
+
+static void EbookNoteNavigate(EbookNotePopup* note) {
+    if (!note || !IsMainWindowValid(note->win) || note->win->CurrentTab() != note->tab) return;
+    auto dm = note->win->AsFixed();
+    if (!dm || dm->GetEngine() != note->engine) return;
+    if (note->engine->kind == kindEngineMobi) {
+        auto target = note->engine->GetNamedDest(str::FormatTemp("%d", note->mobiPos));
+        if (target) {
+            note->win->linkHandler->ScrollTo(target);
+            delete target;
+        }
+    } else if (note->uri) {
+        EngineMupdfNavigateUri(note->engine, note->uri, -1, DEST_USE_DEFAULT, DEST_USE_DEFAULT, note->win->linkHandler);
+    }
+}
+
+static void EbookNoteFree(EbookNotePopup* note) {
+    if (!note) return;
+    str::Free(note->uri);
+    str::Free(note->note);
+    if (note->font) DeleteObject(note->font);
+    if (note->bg) DeleteObject(note->bg);
+    delete note;
+}
+
+void CloseEbookNotePopup() {
+    if (!gEbookNote) return;
+    HWND hwnd = gEbookNote->hwnd;
+    if (hwnd)
+        DestroyWindow(hwnd);
+    else {
+        EbookNoteFree(gEbookNote);
+        gEbookNote = nullptr;
+    }
+}
+
+static LRESULT CALLBACK EbookNoteEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+        CloseEbookNotePopup();
+        return 0;
+    }
+    if (msg == WM_MOUSEWHEEL && gEbookNote && gEbookNote->win) {
+        SendMessageW(gEbookNote->win->hwndCanvas, msg, wp, lp);
+        return 0;
+    }
+    return CallWindowProcW(gEbookNoteEditProc, hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto note = (EbookNotePopup*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto created = (CREATESTRUCTW*)lp;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)created->lpCreateParams);
+            return TRUE;
+        }
+        case WM_ERASEBKGND: {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            FillRect((HDC)wp, &rc, note && note->bg ? note->bg : (HBRUSH)GetStockObject(WHITE_BRUSH));
+            return 1;
+        }
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLOREDIT: {
+            HDC dc = (HDC)wp;
+            SetTextColor(dc, ThemeWindowTextColor());
+            SetBkColor(dc, ThemeWindowBackgroundColor());
+            return (LRESULT)(note && note->bg ? note->bg : GetStockObject(WHITE_BRUSH));
+        }
+        case WM_DRAWITEM: {
+            auto dis = (DRAWITEMSTRUCT*)lp;
+            bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+            COLORREF bg = pressed ? ThemeNotificationsHighlightColor() : ThemeWindowControlBackgroundColor();
+            COLORREF fg = pressed ? ThemeNotificationsHighlightTextColor() : ThemeWindowTextColor();
+            HBRUSH brush = CreateSolidBrush(bg);
+            FillRect(dis->hDC, &dis->rcItem, brush);
+            DeleteObject(brush);
+            SetBkMode(dis->hDC, TRANSPARENT);
+            SetTextColor(dis->hDC, fg);
+            WCHAR label[64];
+            GetWindowTextW(dis->hwndItem, label, dimof(label));
+            DrawTextW(dis->hDC, label, -1, (RECT*)&dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            return TRUE;
+        }
+        case WM_COMMAND:
+            if (!note) break;
+            if (LOWORD(wp) == 1001) {
+                EbookNoteNavigate(note);
+                DestroyWindow(hwnd);
+            } else if (LOWORD(wp) == 1002) {
+                if (note->note) CopyTextToClipboard(note->note);
+            } else if (LOWORD(wp) == 1003) {
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) DestroyWindow(hwnd);
+            return 0;
+        case WM_MOUSEWHEEL:
+            if (note && note->win) SendMessageW(note->win->hwndCanvas, msg, wp, lp);
+            return 0;
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE && note && note->hwnd == hwnd) {
+                HWND other = (HWND)lp;
+                if (!other || (other != hwnd && !IsChild(hwnd, other))) DestroyWindow(hwnd);
+            }
+            return 0;
+        case WM_DESTROY:
+            if (note) {
+                if (gEbookNote == note) gEbookNote = nullptr;
+                note->hwnd = nullptr;
+                EbookNoteFree(note);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engine, int mobiPos, const char* uri,
+                               const char* text, int x, int y) {
+    CloseEbookNotePopup();
+    if (!win || !text || !*text) return;
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW cls{};
+        cls.cbSize = sizeof(cls);
+        cls.lpfnWndProc = EbookNoteProc;
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        cls.lpszClassName = L"SumatraEbookNote";
+        registered = RegisterClassExW(&cls) != 0;
+    }
+    if (!registered) return;
+
+    auto note = new EbookNotePopup();
+    note->win = win;
+    note->tab = tab;
+    note->engine = engine;
+    note->mobiPos = mobiPos;
+    note->uri = uri ? str::Dup(uri) : nullptr;
+    note->note = str::Dup(text);
+    note->bg = CreateSolidBrush(ThemeWindowBackgroundColor());
+    NONCLIENTMETRICSW metrics{};
+    metrics.cbSize = sizeof(metrics);
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
+    note->font = CreateFontIndirectW(&metrics.lfMessageFont);
+
+    POINT origin{x, y};
+    ClientToScreen(win->hwndCanvas, &origin);
+    int pad = DpiScale(win->hwndCanvas, 12);
+    int width = DpiScale(win->hwndCanvas, 360);
+    int textH = DpiScale(win->hwndCanvas, 110);
+    int btnH = DpiScale(win->hwndCanvas, 28);
+    int height = pad * 3 + DpiScale(win->hwndCanvas, 18) + textH + btnH;
+    RECT work{};
+    HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(monitor, &info))
+        work = info.rcWork;
+    else
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int left = origin.x;
+    int top = origin.y + DpiScale(win->hwndCanvas, 16);
+    if (left + width > work.right) left = work.right - width;
+    if (top + height > work.bottom) top = origin.y - height - DpiScale(win->hwndCanvas, 8);
+    if (left < work.left) left = work.left;
+    if (top < work.top) top = work.top;
+
+    gEbookNote = note;
+    note->hwnd =
+        CreateWindowExW(WS_EX_TOOLWINDOW, L"SumatraEbookNote", _TRW("Note"), WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
+                        left, top, width, height, win->hwndFrame, nullptr, GetModuleHandleW(nullptr), note);
+    if (!note->hwnd) {
+        gEbookNote = nullptr;
+        EbookNoteFree(note);
+        return;
+    }
+    int titleH = DpiScale(win->hwndCanvas, 18);
+    HWND title = CreateWindowExW(0, L"STATIC", _TRW("Note"), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, pad, pad,
+                                 width - 2 * pad, titleH, note->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    note->edit = CreateWindowExW(
+        0, L"EDIT", ToWStrTemp(text), WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
+        pad, pad + titleH, width - 2 * pad, textH, note->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    int btnW = (width - pad * 4) / 3;
+    int btnY = pad + titleH + textH + pad;
+    const WCHAR* labels[] = {_TRW("Go to page"), _TRW("Copy"), _TRW("Close")};
+    for (int i = 0; i < 3; i++) {
+        CreateWindowExW(0, L"BUTTON", labels[i], WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, pad + i * (btnW + pad), btnY,
+                        btnW, btnH, note->hwnd, (HMENU)(INT_PTR)(1001 + i), GetModuleHandleW(nullptr), nullptr);
+    }
+    for (HWND child = GetWindow(note->hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        SendMessageW(child, WM_SETFONT, (WPARAM)note->font, FALSE);
+    }
+    gEbookNoteEditProc = (WNDPROC)SetWindowLongPtrW(note->edit, GWLP_WNDPROC, (LONG_PTR)EbookNoteEditProc);
+    SendMessageW(title, WM_SETFONT, (WPARAM)note->font, FALSE);
+    ShowWindow(note->hwnd, SW_SHOWNA);
+    SetFocus(note->edit);
+}
+
 static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     // lf("Left button clicked on %d %d", x, y);
     if (IsRightDragging(win)) {
@@ -3635,6 +3851,22 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
             return;
         }
 
+        // The modal message loop can invalidate cached page elements. Keep the
+        // source offset or URI, and resolve a fresh destination afterwards.
+        auto engine = dm->GetEngine();
+        const char* preview = nullptr;
+        if (engine->kind == kindEngineMobi) {
+            preview = EngineMobiNotePreview(engine, dest);
+        } else if (engine->kind == kindEngineMupdf) {
+            preview = EngineMupdfNotePreview(engine, dest);
+        }
+        if (preview) {
+            int pos = engine->kind == kindEngineMobi ? EngineEbookParseTocLinkFilePos(engine, dest) : -1;
+            AutoFreeStr uri(engine->kind == kindEngineMupdf ? EngineMupdfCopyDestUri(dest) : nullptr);
+            win->DeleteToolTip();
+            ShowEbookNotePopup(win, tab, engine, pos, uri.Get(), preview, x, y);
+            return;
+        }
         win->ctrl->HandleLink(dest, win->linkHandler);
         return;
     }
@@ -4694,7 +4926,13 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     }
     auto r = pageEl->GetRect();
     Rect rc = dm->CvtToScreen(pageNo, r);
-    win->ShowToolTip(text, rc, true);
+    const char* note = nullptr;
+    if (pageEl->Is(kindPageElementDest)) {
+        auto dest = pageEl->AsLink();
+        note =
+            engine->kind == kindEngineMobi ? EngineMobiNotePreview(engine, dest) : EngineMupdfNotePreview(engine, dest);
+    }
+    win->ShowToolTip(note ? note : text, rc, true);
 
     bool isLink = pageEl->Is(kindPageElementDest);
     bool linkReachable = !isLink || IsPageElementLinkReachable(win->ctrl, pageEl);

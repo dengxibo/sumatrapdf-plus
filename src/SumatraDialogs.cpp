@@ -951,6 +951,7 @@ static const int gSettingsReadingControls[] = {IDC_GROUP_DEFAULT_VIEW,
                                                IDC_EBOOK_CJK_FONT,
                                                IDC_EBOOK_FONT_SIZE_LABEL,
                                                IDC_EBOOK_FONT_SIZE,
+                                               IDC_EBOOK_OVERRIDE_FONT,
                                                IDC_GROUP_FULLSCREEN,
                                                IDC_FULLSCREEN_TOOLBAR_LABEL,
                                                IDC_FULLSCREEN_TOOLBAR,
@@ -2997,6 +2998,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             CheckDlgButton(hDlg, IDC_DEFAULT_SHOW_TOC, prefs->showToc ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_OPEN_EPUB_CONTINUOUS_FACING,
                            prefs->eBookUI.openEpubInContinuousFacing ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hDlg, IDC_EBOOK_OVERRIDE_FONT,
+                           prefs->eBookUI.overrideBookFont ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT,
                            prefs->rememberStatePerDocument ? BST_CHECKED : BST_UNCHECKED);
             EnableWindow(GetDlgItem(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT), prefs->rememberOpenedFiles);
@@ -3050,7 +3053,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             SetDlgItemInt(hDlg, IDC_TAB_FONT_SIZE, prefs->tabFontSize, FALSE);
             SetDlgItemInt(hDlg, IDC_TAB_BAR_HEIGHT, prefs->tabBarHeight, FALSE);
             float ebookSize = prefs->eBookUI.defaultFontSize;
-            SetDlgItemInt(hDlg, IDC_EBOOK_FONT_SIZE, (int)(ebookSize > 0.f ? ebookSize : kDefaultEbookReaderFontSizePt),
+            SetDlgItemInt(hDlg, IDC_EBOOK_FONT_SIZE, (int)(ebookSize > 0.f ? ebookSize : kDefaultEbookReaderFontSizePx),
                           FALSE);
             SetDlgItemInt(hDlg, IDC_CUSTOM_DPI, prefs->customScreenDPI, FALSE);
             HwndSetDlgItemText(hDlg, IDC_DEFAULT_AUTHOR, prefs->annotations.defaultAuthor);
@@ -3266,7 +3269,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_GROUP_EBOOK_FONTS, _TRA("Ebook fonts"));
             HwndSetDlgItemText(hDlg, IDC_EBOOK_LATIN_FONT_LABEL, _TRA("&Western body font:"));
             HwndSetDlgItemText(hDlg, IDC_EBOOK_CJK_FONT_LABEL, _TRA("&CJK body font:"));
-            HwndSetDlgItemText(hDlg, IDC_EBOOK_FONT_SIZE_LABEL, _TRA("Default size (8-32 pt):"));
+            HwndSetDlgItemText(hDlg, IDC_EBOOK_FONT_SIZE_LABEL, _TRA("Default size (8-32 px):"));
+            HwndSetDlgItemText(hDlg, IDC_EBOOK_OVERRIDE_FONT, _TRA("&Override body font"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_COPY_TEXT, _TRA("Copy text"));
             HwndSetDlgItemText(hDlg, IDC_COPY_SINGLE_PARAGRAPH, _TRA("Copy as one paragraph by default"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_FULLSCREEN, _TRA("Fullscreen"));
@@ -3725,9 +3729,9 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                         HwndSetFocus(GetDlgItem(hDlg, IDC_TAB_BAR_HEIGHT));
                         return TRUE;
                     }
-                    if (!ebookFontSizeOk || ebookFontSize < kEbookFontSizeMinPt ||
-                        ebookFontSize > kEbookFontSizeMaxPt) {
-                        MessageBoxWarning(hDlg, _TRA("Ebook font sizes must be between 8 and 32 pt."),
+                    if (!ebookFontSizeOk || ebookFontSize < kEbookFontSizeMinPx ||
+                        ebookFontSize > kEbookFontSizeMaxPx) {
+                        MessageBoxWarning(hDlg, _TRA("Ebook font sizes must be between 8 and 32 px."),
                                           _TRA("Invalid value"));
                         HwndSetFocus(GetDlgItem(hDlg, IDC_EBOOK_FONT_SIZE));
                         return TRUE;
@@ -3834,6 +3838,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                         str::Free(prefs->eBookUI.cjkFontFile);
                         prefs->eBookUI.cjkFontFile = nullptr;
                     }
+                    prefs->eBookUI.overrideBookFont =
+                        (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_EBOOK_OVERRIDE_FONT));
                     int documentColorIdx = (int)SendDlgItemMessage(hDlg, IDC_DOCUMENT_COLOR, CB_GETCURSEL, 0, 0);
                     str::ReplaceWithCopy(&prefs->documentColorMode, documentColorIdx == 0 ? "original" : "theme");
                     int engineeringIdx = (int)SendDlgItemMessage(hDlg, IDC_ENGINEERING_ENHANCE, CB_GETCURSEL, 0, 0);

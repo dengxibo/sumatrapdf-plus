@@ -67,10 +67,10 @@ htdoc_resolve_link(fz_context *ctx, fz_document *doc_, const char *dest)
 		float y = fz_find_html_target(ctx, doc->html, s+1);
 		if (y >= 0)
 		{
-			float y0 = 0;
+			float y0 = 0, mt = 0;
 			int page = fz_html_page_number_at_y(doc->html, y);
-			fz_html_page_box(doc->html, page, &y0, NULL, NULL, NULL, NULL, NULL, NULL);
-			return fz_make_link_dest_xyz(0, page, 0, y - y0, 0);
+			fz_html_page_box(doc->html, page, &y0, NULL, NULL, NULL, NULL, &mt, NULL);
+			return fz_make_link_dest_xyz(0, page, 0, y - y0 + mt, 0);
 		}
 	}
 

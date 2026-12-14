@@ -457,9 +457,30 @@ static int can_expand_cjk_break(fz_html_flow* left, fz_html_flow* right, fz_html
     return is_cjk_justify_character(tail) && is_cjk_justify_character(right->content.text);
 }
 
+/* Heading marks such as a pencil icon are often an <img> with no space before
+ * the title. The bitmap runs to its edge, so the first glyph touches the icon. */
+static float inline_image_text_gap(fz_html_flow* node) {
+    fz_html_flow* next;
+    fz_html_box* box;
+    float em;
+
+    if (!node || node->type != FLOW_IMAGE || (node->bidi_level & 1) || !node->box) return 0;
+    em = node->box->s.layout.em;
+    if (!(em > 0)) return 0;
+    /* A full illustration in a heading is not a mark beside the title. */
+    if (node->h > em * 2.4f || node->w > em * 3.2f) return 0;
+    box = node->box;
+    while (box && !box->heading) box = box->up;
+    if (!box) return 0;
+    next = node->next;
+    while (next && (next->type == FLOW_SBREAK || next->type == FLOW_ANCHOR)) next = next->next;
+    if (!next || next->type != FLOW_WORD) return 0;
+    return em * 0.42f;
+}
+
 static void layout_line(fz_context* ctx, float indent, float page_w, float line_w, int align, fz_html_flow* start,
-                        fz_html_flow* end, fz_html_box* box, float baseline, float line_h) {
-    float x = box->s.layout.x + indent;
+                        fz_html_flow* end, fz_html_box* box, float baseline, float line_h, float origin_x) {
+    float x = origin_x + indent;
     float y = box->s.layout.b;
     float slop = page_w - line_w;
     float justify = 0;
@@ -554,6 +575,8 @@ static void layout_line(fz_context* ctx, float indent, float page_w, float line_
             w = 0;
         else if (node->type == FLOW_SHYPHEN && node->breaks_line)
             w = node->w;
+
+        if (node->type == FLOW_IMAGE) w += inline_image_text_gap(node);
 
         node->x = x;
         x += w;
@@ -655,6 +678,16 @@ typedef struct {
     fz_html_restarter* restart;
     fz_html_tree* tree;
     int measure_only; /* Unpaginated figure/caption measurement, using the same image sizes. */
+    /* Several side floats can be active at once. Each band excludes a strip
+     * between top and bottom. Text uses every band that covers the line. */
+    struct {
+        float top, bottom, edge;
+        int side;
+    } side_float[8];
+    int side_float_n;
+    fz_html_box* float_host;
+    float line_origin;
+    float line_width;
 } layout_data;
 
 /* "are we in a restarting context, and still skipping?" */
@@ -675,6 +708,7 @@ typedef struct {
     } while (0)
 
 static int layout_block_page_break(fz_context* ctx, layout_data* ld, float* yp, int page_break);
+static float largest_flow_image_h(fz_html_box* box);
 static void layout_extend_bounds_to_page_bottom(layout_data* ld);
 static int layout_flow_image_page_break(fz_context* ctx, layout_data* ld, fz_html_box* flow_box, fz_html_box* img_box,
                                         int page_break);
@@ -685,6 +719,32 @@ static float layout_page_remainder(layout_data* ld, float y) {
     float page_top = ld->page[T];
     if (page_h <= 0) return page_h;
     return page_h - fmodf(y - page_top, page_h);
+}
+
+/* True when no further word follows, so this line is the end of the paragraph. */
+static int flow_line_ends_paragraph(fz_html_flow* node) {
+    for (; node; node = node->next) {
+        if (node->type == FLOW_WORD || node->type == FLOW_IMAGE) return 0;
+        if (node->type == FLOW_BREAK) return 1;
+    }
+    return 1;
+}
+
+/* Keep the last two lines together. orphans:1 (allow_single_orphan) also allows
+ * a one-line widow, which is what CJK typography asks for. */
+static int pull_widow_line(layout_data* ld, fz_html_box* box, float prev_y, float prev_h, float last_h) {
+    float page_h = ld->page[B] - ld->page[T];
+    float remaining;
+    if (ld->measure_only || page_h <= 0 || prev_h <= 0 || last_h <= 0) return 0;
+    remaining = layout_page_remainder(ld, prev_y);
+    if (prev_h <= remaining && prev_h + last_h > remaining && prev_h + last_h <= page_h) {
+        box->s.layout.b = prev_y + remaining;
+        ld->bounds[T] = box->s.layout.b;
+        layout_extend_bounds_to_page_bottom(ld);
+        if (box->s.layout.b > ld->used[B]) ld->used[B] = box->s.layout.b;
+        return 1;
+    }
+    return 0;
 }
 
 /* An image that starts a few points before a page edge is painted on both
@@ -722,10 +782,58 @@ static void keep_flow_images_on_one_page(fz_html_box* box, layout_data* ld, fz_h
     }
 }
 
+static float side_float_bottom(layout_data* ld, int side) {
+    float bottom = 0;
+    int i;
+    for (i = 0; i < ld->side_float_n; i++)
+        if (ld->side_float[i].side == side && ld->side_float[i].bottom > bottom) bottom = ld->side_float[i].bottom;
+    return bottom;
+}
+
+/* The line beside a float is narrower than the paragraph. Several floats can
+ * cover one line. A strip that cannot hold a few characters drops below the
+ * floats that block it and uses the full measure. */
+static void flow_line_slot(layout_data* ld, fz_html_box* box) {
+    float full_l = box->s.layout.x;
+    float full_r = full_l + box->s.layout.w;
+    float em = box->s.layout.em > 1.f ? box->s.layout.em : 12.f;
+    int pass;
+
+    for (pass = 0; pass < 8; pass++) {
+        float y = box->s.layout.b;
+        float left = full_l;
+        float right = full_r;
+        float below = y;
+        int hit = 0;
+        int i;
+        for (i = 0; i < ld->side_float_n; i++) {
+            if (ld->side_float[i].bottom <= y + 0.5f || ld->side_float[i].top > y + 0.5f) continue;
+            hit = 1;
+            if (ld->side_float[i].side == FLOAT_LEFT)
+                left = fz_max(left, ld->side_float[i].edge);
+            else
+                right = fz_min(right, ld->side_float[i].edge);
+            if (ld->side_float[i].bottom > below) below = ld->side_float[i].bottom;
+        }
+        if (!hit || right - left >= em * 3.f) {
+            if (right < left + 1.f) {
+                left = full_l;
+                right = full_r;
+            }
+            ld->line_origin = left;
+            ld->line_width = right - left;
+            return;
+        }
+        if (below <= y) break;
+        box->s.layout.b = below;
+    }
+    ld->line_origin = full_l;
+    ld->line_width = full_r - full_l;
+}
+
 static int flush_line(fz_context* ctx, fz_html_box* box, layout_data* ld, float line_w, int align, float indent,
                       fz_html_flow* a, fz_html_flow* b, fz_html_restarter* restart) {
-    float avail, line_h, baseline;
-    float page_w = ld->bounds[R] - ld->bounds[L];
+    float avail, line_h, baseline, page_w, origin;
     float page_h = ld->page[B] - ld->page[T];
     float page_top = ld->page[T];
     line_h = measure_line(a, b, &baseline);
@@ -752,7 +860,14 @@ static int flush_line(fz_context* ctx, fz_html_box* box, layout_data* ld, float 
             if (box->s.layout.b > ld->used[B]) ld->used[B] = box->s.layout.b;
         }
     }
-    layout_line(ctx, indent, page_w, line_w, align, a, b, box, baseline, line_h);
+    flow_line_slot(ld, box);
+    page_w = ld->line_width;
+    origin = ld->line_origin;
+    if (page_w < 1.f) {
+        page_w = ld->bounds[R] - ld->bounds[L];
+        origin = box->s.layout.x;
+    }
+    layout_line(ctx, indent, page_w, line_w, align, a, b, box, baseline, line_h, origin);
     box->s.layout.b += line_h;
     if (box->s.layout.b > ld->used[B]) ld->used[B] = box->s.layout.b;
     keep_flow_images_on_one_page(box, ld, a, b);
@@ -1030,9 +1145,16 @@ static void layout_flow(fz_context* ctx, layout_data* ld, fz_html_box* box, fz_h
     int align;
     fz_html_restarter* restart = ld->restart;
     paragraph_first_line first = {0};
-    /* Apply the two-line minimum only to the start of a paginated text paragraph. */
-    int protect_start = !restart && !ld->measure_only && box->is_first_flow && !strcmp(top->tag, "p") &&
-                        !top->style->allow_single_orphan;
+    fz_html_flow* prev_a = NULL;
+    fz_html_flow* prev_end = NULL;
+    float prev_w = 0, prev_indent = 0, prev_y = 0;
+    int prev_align = 0;
+    int have_prev = 0;
+    /* Apply the two-line minimum only to the start of a paginated text paragraph.
+     * The same switch keeps a paragraph's last line from sitting alone on the next page. */
+    int protect_lines =
+        !restart && !ld->measure_only && top->tag && !strcmp(top->tag, "p") && !top->style->allow_single_orphan;
+    int protect_start = protect_lines && box->is_first_flow;
 
     float em = box->s.layout.em;
     indent = box->is_first_flow ? fz_from_css_number(top->style->text_indent, em, ld->bounds[R] - ld->bounds[L], 0) : 0;
@@ -1174,7 +1296,8 @@ static void layout_flow(fz_context* ctx, layout_data* ld, fz_html_box* box, fz_h
     candidate_w = 0;
     desperate = NULL;
     desperate_w = 0;
-    bounds_w = ld->bounds[R] - ld->bounds[L];
+    flow_line_slot(ld, box);
+    bounds_w = ld->line_width;
     if (top->auto_align_caption && getenv("SUMATRA_DEBUG_CAPTION_LAYOUT")) {
         fz_warn(ctx, "caption: alignment=%d first=%d restart=%d width=%g indent=%g", align, box->is_first_flow,
                 restart != NULL, bounds_w, indent);
@@ -1185,7 +1308,7 @@ static void layout_flow(fz_context* ctx, layout_data* ld, fz_html_box* box, fz_h
         if (getenv("SUMATRA_DEBUG_CAPTION_LAYOUT"))
             fz_warn(ctx, "caption: fitted=%g split=%d", fitted, caption_split != NULL);
         if (caption_split || fitted < bounds_w) {
-            box->s.layout.x += (bounds_w - fitted) / 2;
+            box->s.layout.x = ld->line_origin + (bounds_w - fitted) / 2;
             box->s.layout.w = bounds_w = fitted;
             indent = line_w = 0;
             align = TA_LEFT;
@@ -1194,10 +1317,15 @@ static void layout_flow(fz_context* ctx, layout_data* ld, fz_html_box* box, fz_h
 
     /* Now collate the measured nodes into a line. */
     while (node) {
+        if (node == line) {
+            flow_line_slot(ld, box);
+            bounds_w = ld->line_width;
+        }
         switch (node->type) {
             default:
                 // always same width
                 line_w += node->w;
+                if (node->type == FLOW_IMAGE) line_w += inline_image_text_gap(node);
                 break;
 
             case FLOW_WORD:
@@ -1261,11 +1389,31 @@ static void layout_flow(fz_context* ctx, layout_data* ld, fz_html_box* box, fz_h
                 first = (paragraph_first_line){line, break_at, break_w, indent, line_align};
                 protect_start = 0;
             } else {
+                int last = flow_line_ends_paragraph(break_at);
+                float saved_b = box->s.layout.b;
                 if (first.start) {
                     flush_paragraph_start(ctx, ld, box, first, line, break_at);
                     first.start = NULL;
+                    saved_b = box->s.layout.b;
+                } else if (last && have_prev && protect_lines) {
+                    float baseline;
+                    float last_h = measure_line(line, break_at, &baseline);
+                    float prev_h = measure_line(prev_a, prev_end, &baseline);
+                    if (pull_widow_line(ld, box, prev_y, prev_h, last_h)) {
+                        if (flush_line(ctx, box, ld, prev_w, prev_align, prev_indent, prev_a, prev_end, restart))
+                            return;
+                    }
                 }
                 if (flush_line(ctx, box, ld, break_w, line_align, indent, line, break_at, restart)) return;
+                if (!last) {
+                    prev_a = line;
+                    prev_end = break_at;
+                    prev_w = break_w;
+                    prev_align = line_align;
+                    prev_indent = indent;
+                    prev_y = saved_b;
+                    have_prev = 1;
+                }
             }
 
             line = break_at;
@@ -1292,7 +1440,15 @@ static void layout_flow(fz_context* ctx, layout_data* ld, fz_html_box* box, fz_h
 
     if (line) {
         int line_align = (align == TA_JUSTIFY) ? justify_align : align;
-        if (first.start) flush_paragraph_start(ctx, ld, box, first, line, NULL);
+        if (first.start) {
+            flush_paragraph_start(ctx, ld, box, first, line, NULL);
+        } else if (have_prev && protect_lines) {
+            float baseline;
+            float last_h = measure_line(line, NULL, &baseline);
+            float prev_h = measure_line(prev_a, prev_end, &baseline);
+            if (pull_widow_line(ld, box, prev_y, prev_h, last_h))
+                flush_line(ctx, box, ld, prev_w, prev_align, prev_indent, prev_a, prev_end, restart);
+        }
         flush_line(ctx, box, ld, line_w, line_align, indent, line, NULL, restart);
     }
 
@@ -2107,6 +2263,57 @@ static float block_padding(fz_context* ctx, fz_html_box* box) {
             box->u.block.border[R] + box->u.block.margin[R]);
 }
 
+static float largest_min_width(fz_context* ctx, fz_html_box* box);
+static float largest_max_width(fz_context* ctx, fz_html_box* box);
+
+/* A nested table used to contribute nothing, so the outer column collapsed
+ * and the inner table was squeezed into a zero-width cell. Sum each row. */
+static float nested_table_extent(fz_context* ctx, fz_html_box* table, int use_max) {
+    float best = 0;
+    float em, spacing;
+    fz_html_box* row;
+
+    if (!table || table->type != BOX_TABLE) return 0;
+    em = table->s.layout.em > 0 ? table->s.layout.em : 12;
+    spacing = 0;
+    if (table->style) {
+        spacing = fz_from_css_number(table->style->border_spacing, em, em, 0);
+        if (table->style->border_collapse) spacing = 0;
+    }
+    for (row = table->down; row; row = row->next) {
+        float sum = 0;
+        int n = 0;
+        fz_html_box* cell;
+        if (row->type != BOX_TABLE_ROW) continue;
+        for (cell = row->down; cell; cell = cell->next) {
+            float cell_w = 0;
+            fz_html_box* child;
+            if (cell->type != BOX_TABLE_CELL) continue;
+            n++;
+            if (cell->style && (cell->style->width.unit == N_LENGTH || cell->style->width.unit == N_NUMBER ||
+                                cell->style->width.unit == N_SCALE)) {
+                cell_w = fz_from_css_number(cell->style->width, em, 0, 0);
+                if (cell_w < 0) cell_w = 0;
+            }
+            for (child = cell->down; child; child = child->next) {
+                float w = use_max ? largest_max_width(ctx, child) : largest_min_width(ctx, child);
+                if (w > cell_w) cell_w = w;
+            }
+            cell_w += table_cell_padding(ctx, cell);
+            sum += cell_w;
+        }
+        sum += spacing * (float)(n + 1);
+        if (sum > best) best = sum;
+    }
+    best += block_padding(ctx, table);
+    if (table->style && (table->style->width.unit == N_LENGTH || table->style->width.unit == N_NUMBER ||
+                         table->style->width.unit == N_SCALE)) {
+        float specified = fz_from_css_number(table->style->width, em, 0, 0) + block_padding(ctx, table);
+        if (specified > best) best = specified;
+    }
+    return best;
+}
+
 static float largest_min_width(fz_context* ctx, fz_html_box* box) {
     /* The "minimum" width is the largest word in a paragraph. */
     float r_min = 0;
@@ -2120,10 +2327,18 @@ static float largest_min_width(fz_context* ctx, fz_html_box* box) {
         r_min += block_padding(ctx, box);
     } else if (box->type == BOX_FLOW) {
         fz_html_flow* flow;
-        for (flow = box->u.flow.head; flow; flow = flow->next)
-            if (flow->w > r_min) r_min = flow->w;
-    } else {
-        // TODO: nested TABLE
+        float em = box->s.layout.em > 0 ? box->s.layout.em : 12;
+        for (flow = box->u.flow.head; flow; flow = flow->next) {
+            float w = flow->w;
+            /* An image can shrink to the cell. Using its bitmap as the column
+             * minimum made a nested table wider than the page. */
+            if (flow->type == FLOW_IMAGE && flow->box && flow->box->style && flow->box->style->width.unit != N_LENGTH &&
+                flow->box->style->width.unit != N_NUMBER)
+                w = em * 2.f;
+            if (w > r_min) r_min = w;
+        }
+    } else if (box->type == BOX_TABLE) {
+        r_min = nested_table_extent(ctx, box, 0);
     }
     return r_min;
 }
@@ -2150,8 +2365,8 @@ static float largest_max_width(fz_context* ctx, fz_html_box* box) {
             }
         }
         if (max > r_max) r_max = max;
-    } else {
-        // TODO: nested TABLE
+    } else if (box->type == BOX_TABLE) {
+        r_max = nested_table_extent(ctx, box, 1);
     }
     return r_max;
 }
@@ -3020,6 +3235,144 @@ static void layout_apply_word_page(layout_data* ld, fz_html_box* box) {
     ld->used[B] = y;
 }
 
+static void apply_clear(layout_data* ld, int clear) {
+    float y;
+    if (ld->measure_only || WE_ARE_SKIPPING(ld->restart) || clear == CLEAR_NONE) return;
+    y = ld->bounds[T];
+    if (clear == CLEAR_LEFT || clear == CLEAR_BOTH) y = fz_max(y, side_float_bottom(ld, FLOAT_LEFT));
+    if (clear == CLEAR_RIGHT || clear == CLEAR_BOTH) y = fz_max(y, side_float_bottom(ld, FLOAT_RIGHT));
+    if (y > ld->bounds[T]) {
+        ld->bounds[T] = y;
+        if (ld->used[B] < y) ld->used[B] = y;
+    }
+}
+
+/* Margin-box width of a side float. A plate that already fills most of the line
+ * stays in normal flow so it is not squeezed into a column. */
+static float float_margin_box(fz_context* ctx, fz_html_box* box, float avail) {
+    float em = box->s.layout.em > 0 ? box->s.layout.em : 12;
+    float chrome = box->u.block.margin[L] + box->u.block.margin[R] + box->u.block.border[L] + box->u.block.border[R] +
+                   box->u.block.padding[L] + box->u.block.padding[R];
+    int unit = box->style->width.unit;
+    if (unit == N_PERCENT || unit == N_LENGTH || unit == N_SCALE || unit == N_NUMBER) {
+        float content = fz_from_css_number(box->style->width, em, avail, 0);
+        if (content < 0) content = 0;
+        return content + chrome;
+    }
+    return largest_max_width(ctx, box);
+}
+
+/* Lay the child out in a side column and let the following text start beside it.
+ * Returns 0 if the child is not a side float, 1 if placed, 2 if placed and the
+ * layout should restart at the next box. */
+static int place_side_float(fz_context* ctx, layout_data* ld, fz_html_box* parent, fz_html_box* child) {
+    int side, eop;
+    float avail, want, y0, gap, em;
+    float host_l, host_r, room_l, room_r, slot_l, slot_r;
+    float saved_bounds[4];
+    float outer_l, outer_r, outer_b;
+
+    if (!child || child->type != BOX_BLOCK || !child->style || ld->measure_only) return 0;
+    if (WE_ARE_SKIPPING(ld->restart)) return 0;
+    side = child->style->css_float;
+    if (side != FLOAT_LEFT && side != FLOAT_RIGHT) return 0;
+    if (child->style->position == POS_ABSOLUTE || child->style->position == POS_FIXED) return 0;
+
+    host_l = ld->bounds[L];
+    host_r = ld->bounds[R];
+    avail = host_r - host_l;
+    if (avail < 32.f) return 0;
+    want = float_margin_box(ctx, child, avail);
+    if (!(want > 1.f) || want > avail * 0.72f) return 0;
+    if (child->style->width.unit == N_AUTO || child->style->width.unit == N_UNDEFINED) {
+        if (want > avail * 0.46f) want = avail * 0.46f;
+    }
+    if (want > avail) want = avail;
+
+    if (ld->side_float_n >= (int)(sizeof(ld->side_float) / sizeof(ld->side_float[0]))) return 0;
+    em = child->s.layout.em > 0 ? child->s.layout.em : 12;
+    gap = em * 0.4f;
+    y0 = ld->bounds[T];
+    {
+        float same = side_float_bottom(ld, side);
+        int fit;
+        if (same > y0) y0 = same;
+        for (fit = 0; fit < 4; fit++) {
+            int i;
+            float block = y0;
+            room_l = host_l;
+            room_r = host_r;
+            for (i = 0; i < ld->side_float_n; i++) {
+                if (ld->side_float[i].bottom <= y0 + 0.5f || ld->side_float[i].top > y0 + 0.5f) continue;
+                if (ld->side_float[i].side == FLOAT_LEFT)
+                    room_l = fz_max(room_l, ld->side_float[i].edge);
+                else
+                    room_r = fz_min(room_r, ld->side_float[i].edge);
+                if (ld->side_float[i].bottom > block) block = ld->side_float[i].bottom;
+            }
+            if (want <= room_r - room_l) break;
+            if (block <= y0) return 0;
+            y0 = block;
+        }
+        if (want > room_r - room_l) return 0;
+    }
+    if (side == FLOAT_LEFT) {
+        slot_l = room_l;
+        slot_r = slot_l + want;
+    } else {
+        slot_r = room_r;
+        slot_l = slot_r - want;
+    }
+    if (slot_r > host_r) slot_r = host_r;
+    if (slot_l < host_l) slot_l = host_l;
+    if (slot_r - slot_l < em) return 0;
+
+    TRBLCPY(saved_bounds, ld->bounds);
+    ld->bounds[L] = slot_l;
+    ld->bounds[R] = slot_r;
+    ld->bounds[T] = y0;
+    ld->used[T] = y0;
+    ld->used[B] = y0;
+    ld->used[L] = slot_l;
+    ld->used[R] = slot_l;
+    if (!ld->float_host) ld->float_host = parent;
+    eop = layout_block(ctx, ld, child);
+
+    outer_l = child->s.layout.x - child->u.block.padding[L] - child->u.block.border[L] - child->u.block.margin[L];
+    outer_r = child->s.layout.x + child->s.layout.w + child->u.block.padding[R] + child->u.block.border[R] +
+              child->u.block.margin[R];
+    outer_b = child->s.layout.b + child->u.block.padding[B] + child->u.block.border[B] + child->u.block.margin[B];
+    ld->side_float[ld->side_float_n].top =
+        child->s.layout.y - child->u.block.padding[T] - child->u.block.border[T] - child->u.block.margin[T];
+    ld->side_float[ld->side_float_n].bottom = outer_b;
+    ld->side_float[ld->side_float_n].edge = side == FLOAT_LEFT ? outer_r + gap : outer_l - gap;
+    ld->side_float[ld->side_float_n].side = side;
+    ld->side_float_n++;
+
+    /* Following text starts beside the first float, not under the latest one. */
+    ld->bounds[L] = saved_bounds[L];
+    ld->bounds[R] = saved_bounds[R];
+    ld->bounds[B] = saved_bounds[B];
+    ld->bounds[T] = saved_bounds[T];
+    ld->used[T] = saved_bounds[T];
+    ld->used[B] = saved_bounds[T];
+    ld->used[L] = saved_bounds[L];
+    ld->used[R] = saved_bounds[L];
+    return eop ? 2 : 1;
+}
+
+static void contain_floats(layout_data* ld, fz_html_box* box) {
+    float bot = 0;
+    int i;
+    if (ld->float_host != box) return;
+    for (i = 0; i < ld->side_float_n; i++)
+        if (ld->side_float[i].bottom > bot) bot = ld->side_float[i].bottom;
+    if (bot > box->s.layout.b) box->s.layout.b = bot;
+    if (bot > ld->used[B]) ld->used[B] = bot;
+    ld->side_float_n = 0;
+    ld->float_host = NULL;
+}
+
 /*
         Layout a BOX_BLOCK.
 
@@ -3067,7 +3420,12 @@ static int layout_block(fz_context* ctx, layout_data* ld, fz_html_box* box) {
         if (restart->potential == NULL) restart->potential = box;
     }
 
-    if (box->keep_image_caption && !restart && !ld->measure_only) {
+    /* Keep a short heading with the two lines required at a paragraph start.
+       A forced break on either side still takes precedence. */
+    int keep_heading = box->heading && style->page_break_after == PB_AVOID && style->page_break_before == PB_AUTO &&
+                       box->next && box->next->tag && !strcmp(box->next->tag, "p") &&
+                       box->next->style->page_break_before == PB_AUTO;
+    if ((box->keep_image_caption || keep_heading) && !restart && !ld->measure_only) {
         float page_h = ld->page[B] - ld->page[T];
         float available = layout_page_remainder(ld, ld->bounds[T]);
         if (page_h > 0 && available < page_h - 1.f) {
@@ -3077,6 +3435,7 @@ static int layout_block(fz_context* ctx, layout_data* ld, fz_html_box* box) {
             measure.measure_only = 1;
             layout_block(ctx, &measure, box);
             height = measure.used[B] - start;
+            if (keep_heading) height += 3.6f * box->next->s.layout.em;
             if (height <= page_h && height > available) {
                 layout_block_page_break(ctx, ld, &ld->bounds[T], PB_ALWAYS);
                 layout_extend_bounds_to_page_bottom(ld);
@@ -3124,8 +3483,16 @@ static int layout_block(fz_context* ctx, layout_data* ld, fz_html_box* box) {
         }
         ld->used[L] = ld->bounds[L];
 
-        if (child->type == BOX_BLOCK)
-            eop = layout_block(ctx, ld, child);
+        if ((child->type == BOX_BLOCK || child->type == BOX_TABLE) && child->style)
+            apply_clear(ld, child->style->css_clear);
+
+        if (child->type == BOX_BLOCK) {
+            int placed = place_side_float(ctx, ld, box, child);
+            if (placed)
+                eop = placed == 2;
+            else
+                eop = layout_block(ctx, ld, child);
+        }
 
         else if (child->type == BOX_TABLE)
             eop = layout_table(ctx, ld, child);
@@ -3170,11 +3537,31 @@ static int layout_block(fz_context* ctx, layout_data* ld, fz_html_box* box) {
     /* If we've reached the endpoint, exit. */
     if (STOPPING_FOR_RESTART(restart)) return 0;
 
+    /* The block that placed a side float grows to cover it, then the float
+     * no longer affects the following section. */
+    contain_floats(ld, box);
+
     /* reserve space for the list mark */
     if (box->list_item && box->s.layout.y == box->s.layout.b) {
         float delta = fz_from_css_number_scale(style->line_height, em);
         box->s.layout.b += delta;
         ld->used[B] += delta;
+    }
+
+    /* A plate that already fills most of the page should not keep one line of
+     * the next paragraph in the strip underneath. */
+    if (!ld->measure_only && style->page_break_after != PB_ALWAYS && style->page_break_after != PB_LEFT &&
+        style->page_break_after != PB_RIGHT) {
+        float page_h = ld->page[B] - ld->page[T];
+        float img_h = largest_flow_image_h(box);
+        float block_h = box->s.layout.b - box->s.layout.y;
+        float remainder = layout_page_remainder(ld, ld->used[B]);
+        if (page_h > 0 && img_h > page_h * 0.62f && block_h > img_h * 0.8f && block_h < img_h * 1.45f &&
+            remainder > 0.5f && remainder < page_h && remainder < img_h * 0.22f) {
+            if (layout_block_page_break(ctx, ld, &ld->used[B], PB_ALWAYS)) {
+                if (SHOULD_STOP_FOR_RESTART(restart)) return 1;
+            }
+        }
     }
 
     if (layout_block_page_break(ctx, ld, &ld->used[B], style->page_break_after)) {
@@ -3188,8 +3575,23 @@ static int layout_block(fz_context* ctx, layout_data* ld, fz_html_box* box) {
 
 /* === LAYOUT === */
 
-// Compute new em, padding, border, margin.
-// Also compute layout x and w.
+static float largest_flow_image_h(fz_html_box* box) {
+    fz_html_box* child;
+    fz_html_flow* node;
+    float h = 0;
+    if (!box) return 0;
+    if (box->type == BOX_FLOW) {
+        for (node = box->u.flow.head; node; node = node->next)
+            if (node->type == FLOW_IMAGE && node->h > h) h = node->h;
+        return h;
+    }
+    for (child = box->down; child; child = child->next) {
+        float child_h = largest_flow_image_h(child);
+        if (child_h > h) h = child_h;
+    }
+    return h;
+}
+
 /* True when this block exists only to hold an <img> (display:block makes one). */
 static int box_contains_flow_image(fz_html_box* box) {
     fz_html_box* child;
@@ -3205,13 +3607,33 @@ static int box_contains_flow_image(fz_html_box* box) {
     return 0;
 }
 
+/* Outermost laid-out em is the document em passed to fz_layout_html. */
+static float css_document_em(fz_html_box* box, float fallback) {
+    float root = fallback;
+    for (; box; box = box->up) {
+        if (box->s.layout.em > 0) {
+            root = box->s.layout.em;
+        }
+    }
+    return root;
+}
+
+static float css_font_em(const fz_css_style* style, fz_html_box* top, float top_em) {
+    if (style->font_size.unit == N_REM) {
+        return style->font_size.value * css_document_em(top, top_em);
+    }
+    return fz_from_css_number(style->font_size, top_em, top_em, top_em);
+}
+
+// Compute new em, padding, border, margin.
+// Also compute layout x and w.
 static void layout_update_styles(fz_context* ctx, fz_html_box* box, fz_html_box* top) {
     float top_em = top->s.layout.em;
     float top_baseline = top->s.layout.baseline;
     float top_w = top->s.layout.w;
     while (box) {
         const fz_css_style* style = box->style;
-        float em = box->s.layout.em = fz_from_css_number(style->font_size, top_em, top_em, top_em);
+        float em = box->s.layout.em = css_font_em(style, top, top_em);
 
         if (style->vertical_align == VA_SUPER)
             box->s.layout.baseline = top_baseline - top_em / 3;
@@ -3249,7 +3671,9 @@ static void layout_update_styles(fz_context* ctx, fz_html_box* box, fz_html_box*
                 /* CSS 2.1 10.3.3: unused horizontal space goes to auto margins.
                    mupdf maps margin:auto to 0, so portrait EPUB figures (width:61%
                    + margin:auto, or inline-block + text-align:center) stay left. */
-                if (style->width.unit != N_AUTO && style->width.unit != N_UNDEFINED) {
+                /* A float with margin:auto would be centered in the full page, then
+                 * the side slot could not hold it. Keep the specified side margins. */
+                if (style->css_float == FLOAT_NONE && style->width.unit != N_AUTO && style->width.unit != N_UNDEFINED) {
                     int ml_auto = (style->margin[L].unit == N_AUTO);
                     int mr_auto = (style->margin[R].unit == N_AUTO);
                     if (ml_auto || mr_auto) {
@@ -3271,8 +3695,8 @@ static void layout_update_styles(fz_context* ctx, fz_html_box* box, fz_html_box*
                  * line, so the figure sticks to the left while the caption
                  * (still inline) stays centered. Put the figure back in the
                  * middle of that paragraph. */
-                if (top && top->style && top->style->text_align == TA_CENTER && style->width.unit != N_AUTO &&
-                    style->width.unit != N_UNDEFINED && box_contains_flow_image(box)) {
+                if (style->css_float == FLOAT_NONE && top && top->style && top->style->text_align == TA_CENTER &&
+                    style->width.unit != N_AUTO && style->width.unit != N_UNDEFINED && box_contains_flow_image(box)) {
                     float used = box->s.layout.w + border[L] + border[R] + padding[L] + padding[R];
                     float leftover = top_w - used;
                     if (leftover > 1.f) {

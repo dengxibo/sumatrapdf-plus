@@ -16,7 +16,7 @@ class ZipCreator {
 
   public:
     // Raw bytes under nameInZip. size 0 writes an empty stored entry.
-    bool AddFileData(const char* nameUtf8, const void* data, size_t size, u32 dosdate = 0);
+    bool AddFileData(const char* nameUtf8, const void* data, size_t size, u32 dosdate = 0, bool storeOnly = false);
     explicit ZipCreator(const char* zipFilePath);
     explicit ZipCreator(ISequentialStream* stream);
     ~ZipCreator();

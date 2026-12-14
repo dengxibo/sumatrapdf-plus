@@ -524,6 +524,25 @@ bool OpenFileExternally(const char* path) {
 }
 
 static bool SwitchEbookDisplayMode(MainWindow* win, DisplayMode displayMode, bool keepContinuous);
+static bool gApplyingReadestPage = false;
+
+static bool EngineUsesReadestWindowPage(EngineBase* engine) {
+    if (!engine) {
+        return false;
+    }
+    if (engine->kind == kindEngineMobi) {
+        return true;
+    }
+    if (engine->kind != kindEngineMupdf || str::EqI(engine->defaultExt, ".pdf")) {
+        return false;
+    }
+    if (str::EqI(engine->defaultExt, ".epub")) {
+        return true;
+    }
+    const char* path = engine->FilePath();
+    return path && (str::EndsWithI(path, ".epub") || str::EndsWithI(path, ".mobi") || str::EndsWithI(path, ".prc") ||
+                    str::EndsWithI(path, ".azw") || str::EndsWithI(path, ".azw1") || str::EndsWithI(path, ".azw3"));
+}
 
 void SwitchToDisplayMode(MainWindow* win, DisplayMode displayMode, bool keepContinuous) {
     if (!win->IsDocLoaded()) {
@@ -536,6 +555,14 @@ void SwitchToDisplayMode(MainWindow* win, DisplayMode displayMode, bool keepCont
                   TtsIsSpeaking();
     if (!SwitchEbookDisplayMode(win, displayMode, keepContinuous)) {
         win->ctrl->SetDisplayMode(displayMode, keepContinuous);
+    }
+    if (!gApplyingReadestPage) {
+        EngineBase* engine = tab ? tab->GetEngine() : nullptr;
+        if (EngineUsesReadestWindowPage(engine) && !EbookLayoutSizeIsUserOverride()) {
+            win->readestColumnsUserLocked = true;
+            win->readestColumnLockKey = engine;
+            ApplyReadestEbookPage(win);
+        }
     }
     if (!IsMainWindowValid(win)) {
         return;
@@ -741,14 +768,9 @@ static void EbookPagesProgressUI(EbookPagesProgressTask* task) {
     if (reloadToc && !EngineIsProgressiveEbookLoading(engine) && isForeground) {
         int pageCount = engine ? engine->PageCount() : dm->PageCount();
         UpdateToolbarPageText(win, pageCount);
-        bool wantToc = tab->showToc || DefaultShowTocForPath(path);
-        if (wantToc && win->ctrl && win->ctrl->HasToc()) {
-            if (!win->tocVisible) {
-                tab->showToc = true;
-                SetSidebarVisibility(win, true, gGlobalPrefs->showFavorites);
-            } else if (!tab->showToc) {
-                tab->showToc = true;
-            }
+        // Opening defaults were applied at load. A recount after closing the
+        // sidebar must only refresh the tree, never change visibility.
+        if (win->tocVisible && win->ctrl && win->ctrl->HasToc()) {
             if (win->tocLoaded) {
                 ClearTocBox(win, true);
             }
@@ -774,6 +796,9 @@ static void EbookPagesProgressUI(EbookPagesProgressTask* task) {
     }
     if (isForeground && engine && !EngineIsProgressiveEbookLoading(engine)) {
         gLastEbookProgressTocInvalidateMs = 0;
+        if (EngineUsesReadestWindowPage(engine)) {
+            ApplyReadestEbookPage(win);
+        }
     }
     if (isForeground && engine) {
         OnEbookPageCountChanged(win);
@@ -3168,6 +3193,192 @@ static void PresentFinishedEbookFontReload(MainWindow* win, WindowTab* tab, Disp
     if (wasHolding && !tab->holdPaintForFontReload) {
         RemapAnchorsAfterReflow(tab, win);
     }
+}
+
+static int ReadestDisplayDpi(MainWindow* win, DisplayModel* dm) {
+    if (dm && dm->GetEngine() && dm->dpiFactor > 0) {
+        int dpi = (int)(dm->dpiFactor * dm->GetEngine()->GetFileDPI() + 0.5f);
+        if (dpi >= 36) {
+            return dpi;
+        }
+    }
+    int dpi = 0;
+    if (gGlobalPrefs && gGlobalPrefs->customScreenDPI > 0) {
+        dpi = gGlobalPrefs->customScreenDPI;
+    } else if (win && win->hwndFrame) {
+        // Same HWND SetInitialViewSettings uses, so the open layout and the
+        // later fit use one DPI.
+        dpi = DpiGetForHwnd(win->hwndFrame);
+    } else if (win && win->hwndCanvas) {
+        dpi = DpiGetForHwnd(win->hwndCanvas);
+    }
+    return dpi >= 36 ? dpi : 96;
+}
+
+// One column is flush to the window (fit-width). Two columns keep the window margin
+// and the gap between the pages. The result is what both the first layout and a
+// later resize must use, so opening a book does not paginate twice.
+static bool MeasureReadestEbookPage(MainWindow* win, DisplayModel* dm, bool followWidth, DisplayMode mode, int* areaW,
+                                    int* areaH, int* columns, int* gap) {
+    if (!win || !areaW || !areaH || !columns || !gap) {
+        return false;
+    }
+    int outerW = 0;
+    int outerH = 0;
+    WindowMargin em{};
+    int spacingDx = 0;
+    if (dm && dm->totalViewPortSize.dy > 0) {
+        outerW = dm->totalViewPortSize.dx;
+        outerH = dm->totalViewPortSize.dy;
+        em = dm->windowMargin;
+        spacingDx = dm->pageSpacing.dx;
+        if (dm->PageCount() > 1 && !dm->InPresentation() && gGlobalPrefs && !ScrollbarsAreHidden() &&
+            (UsesPageScrollbar(mode, dm->zoomVirtual, gGlobalPrefs->scrollbarInSinglePage) ||
+             (IsContinuous(mode) && (dm->zoomVirtual == kZoomFitWidth || dm->zoomVirtual == kZoomFitPage)))) {
+            outerW = std::max(1, outerW - GetSystemMetrics(SM_CXVSCROLL));
+        }
+    } else {
+        Size view = win->GetViewPortSize();
+        outerW = view.dx;
+        outerH = view.dy;
+        if (gGlobalPrefs) {
+            em = gGlobalPrefs->fixedPageUI.windowMargin;
+            spacingDx = gGlobalPrefs->fixedPageUI.pageSpacing.dx;
+        }
+    }
+    int insetW = outerW - em.left - em.right;
+    int insetH = outerH - em.top - em.bottom;
+    int dpi = ReadestDisplayDpi(win, dm);
+    int cols = IsSingle(mode) ? 1 : 2;
+    if (followWidth) {
+        cols = EbookReadestColumnCount(std::max(insetW, 1), dpi);
+    }
+    *columns = cols;
+    *areaW = (dm && cols == 1 && dm->zoomVirtual == kZoomFitWidth) ? outerW : insetW;
+    *areaH = insetH;
+    *gap = cols > 1 ? spacingDx : 0;
+    return true;
+}
+
+static void RememberReadestOpeningPage(MainWindow* win, const char* path) {
+    if (!win || !gGlobalPrefs) {
+        return;
+    }
+    bool followWidth = gGlobalPrefs->eBookUI.openEpubInContinuousFacing;
+    DisplayMode opening = path ? GetDefaultEbookDisplayMode(path) : DisplayMode::ContinuousFacing;
+    int areaW = 0;
+    int areaH = 0;
+    int columns = 1;
+    int gap = 0;
+    if (!MeasureReadestEbookPage(win, nullptr, followWidth, opening, &areaW, &areaH, &columns, &gap)) {
+        return;
+    }
+    EbookReadestPageCss page;
+    if (EbookReadestPageFromViewport(areaW, areaH, columns, gap, ReadestDisplayDpi(win, nullptr), &page)) {
+        EbookReadestPageRemember(page);
+    }
+}
+
+void ApplyReadestEbookPage(MainWindow* win) {
+    if (!win || gApplyingReadestPage || win->changingEbookFitPreset) {
+        return;
+    }
+    if (win->inSizeMove || win->pdfSplitDividerDragging || IsSidebarSplitterLiveDrag()) {
+        return;
+    }
+    if (win->presentation != PM_DISABLED) {
+        return;
+    }
+    gApplyingReadestPage = true;
+    defer {
+        gApplyingReadestPage = false;
+    };
+
+    DisplayModel* dm = win->AsFixed();
+    if (!dm || !dm->GetEngine() || dm->totalViewPortSize.dy <= 0) {
+        const char* path = win->CurrentTab() ? win->CurrentTab()->filePath : nullptr;
+        RememberReadestOpeningPage(win, path);
+        return;
+    }
+
+    EngineBase* engine = dm->GetEngine();
+    if (win->readestColumnLockKey != engine) {
+        win->readestColumnLockKey = engine;
+        win->readestColumnsUserLocked = false;
+    }
+    // Chapter counting still holds the document lock. A second pagination here
+    // waits on that lock without pumping messages, so the window stops responding.
+    if (EngineIsProgressiveEbookLoading(engine)) {
+        return;
+    }
+    int areaW = 0;
+    int areaH = 0;
+    int columns = 1;
+    int gap = 0;
+    bool prefFacing = gGlobalPrefs && gGlobalPrefs->eBookUI.openEpubInContinuousFacing;
+    bool followWidth = !win->readestColumnsUserLocked && prefFacing && EngineUsesReadestWindowPage(engine) &&
+                       !EbookLayoutSizeIsUserOverride();
+    DisplayMode mode = dm->GetDisplayMode();
+    if (!MeasureReadestEbookPage(win, dm, followWidth, mode, &areaW, &areaH, &columns, &gap)) {
+        return;
+    }
+    int dpi = ReadestDisplayDpi(win, dm);
+    EbookReadestPageCss page;
+    if (!EbookReadestPageFromViewport(areaW, areaH, columns, gap, dpi, &page, dm->zoomVirtual == kZoomFitWidth)) {
+        return;
+    }
+    if (!EngineUsesReadestWindowPage(engine) || EbookLayoutSizeIsUserOverride()) {
+        return;
+    }
+    EbookReadestPageRemember(page);
+
+    DisplayMode next = mode;
+    if (followWidth) {
+        bool continuous = IsContinuous(mode);
+        if (columns == 1 && !IsSingle(mode)) {
+            next = continuous ? DisplayMode::Continuous : DisplayMode::SinglePage;
+        } else if (columns == 2 && IsSingle(mode)) {
+            next = continuous ? DisplayMode::ContinuousFacing : DisplayMode::Facing;
+        }
+    }
+    bool changed = engine->kind == kindEngineMobi ? EngineEbookApplyReadestPage(engine, page)
+                                                  : EngineMupdfApplyReadestPage(engine, page);
+    bool modeChanged = next != mode;
+    if (!changed && !modeChanged) {
+        return;
+    }
+
+    int pageNo = dm->CurrentPageNo();
+    if (changed) {
+        dm->SyncPageCountWithEngine(false);
+        dm->InvalidateReflowLayoutAfterEngineReparse();
+        gRenderCache->CancelRendering(dm);
+        gRenderCache->FreeForDisplayModel(dm);
+        if (WindowTab* tab = win->CurrentTab()) {
+            EbookAnnotationsInvalidateLayoutCaches(tab);
+        }
+        CloseEbookNotePopup();
+        pageNo = dm->CurrentPageNo();
+    }
+    if (modeChanged) {
+        dm->SetDisplayMode(next, false);
+        ToolbarUpdateStateForWindow(win, false);
+    }
+    if (changed && (!modeChanged || !IsContinuous(next))) {
+        dm->Relayout(dm->zoomVirtual, dm->GetRotation());
+        if (!dm->ValidPageNo(pageNo)) {
+            pageNo = dm->PageCount();
+        }
+        if (dm->ValidPageNo(pageNo)) {
+            dm->GoToPage(pageNo, false);
+        }
+    }
+    dm->RecalcVisibleParts();
+    if (dm->cb) {
+        dm->cb->UpdateScrollbars(dm->canvasSize);
+    }
+    dm->RenderVisibleParts();
+    dm->RepaintDisplay();
 }
 
 void PresentEbookFontReloadAfterLayout(MainWindow* win) {
@@ -5586,6 +5797,9 @@ static void LoadDocumentAsync(LoadDocumentAsyncData* d) {
 
     EngineBase* engine = args->engine;
     if (!engine) {
+        // Lay the book out to the window on this first pass. A second pagination
+        // after the window is shown fights the background loader and the UI hangs.
+        RememberReadestOpeningPage(win, path);
         engine = CreateEngineFromFile(path, &pwdUI, chmInFixedUI);
     }
 
@@ -6407,7 +6621,7 @@ bool SupportsEpubParagraphLayout(WindowTab* tab) {
         return true;
     }
     return IsReflowableMupdfForTheme(engine) &&
-           (str::EndsWithI(tab->filePath, ".epub") || str::EqI(engine->defaultExt, ".fb2") ||
+           (EngineMupdfUsesEpubLayout(engine) || str::EqI(engine->defaultExt, ".fb2") ||
             (str::EqI(engine->defaultExt, ".txt") && str::EndsWithI(tab->filePath, ".txt")));
 }
 
@@ -11119,6 +11333,7 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
     AutoFreeStr ebookCjkFontBefore(str::Dup(gGlobalPrefs->eBookUI.cjkFontFamily));
     float ebookFontSizeBefore = gGlobalPrefs->eBookUI.fontSize;
     float ebookDefaultSizeBefore = gGlobalPrefs->eBookUI.defaultFontSize;
+    bool ebookOverrideFontBefore = gGlobalPrefs->eBookUI.overrideBookFont;
     int treeFontSizeBefore = gGlobalPrefs->treeFontSize;
     int tabFontSizeBefore = gGlobalPrefs->tabFontSize;
     int tabBarHeightBefore = gGlobalPrefs->tabBarHeight;
@@ -11165,6 +11380,7 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
     }
     bool ebookFontChanged = ebookFontSizeBefore != gGlobalPrefs->eBookUI.fontSize ||
                             ebookDefaultSizeBefore != gGlobalPrefs->eBookUI.defaultFontSize ||
+                            ebookOverrideFontBefore != gGlobalPrefs->eBookUI.overrideBookFont ||
                             !EbookLatinFontFamiliesEquivalent(ebookLatinFontBefore, gGlobalPrefs->eBookUI.fontFamily) ||
                             !EbookCjkFontFamiliesEquivalent(ebookCjkFontBefore, gGlobalPrefs->eBookUI.cjkFontFamily);
     if (ebookFontChanged) {
@@ -11450,6 +11666,9 @@ void SmartZoom(MainWindow* win, float newZoom, Point* suggestedPoint, bool smart
     }
 
     win->ctrl->SetZoomVirtual(newZoom, pt);
+    if (EngineUsesReadestWindowPage(win->CurrentTab()->GetEngine())) {
+        ApplyReadestEbookPage(win);
+    }
     UpdateToolbarState(win);
     ShowZoomNotification(win, newZoom);
 }
@@ -11474,6 +11693,23 @@ static void ChangeZoomLevel(MainWindow* win, float newZoom, bool pagesContinuous
     float zoom = win->ctrl->GetZoomVirtual();
     DisplayMode mode = win->ctrl->GetDisplayMode();
     DisplayMode newMode = pagesContinuously ? DisplayMode::Continuous : DisplayMode::SinglePage;
+
+    // A preset changes mode and zoom together. Paginate once with both final
+    // values, even when the requested mode was already selected.
+    EngineBase* engine = win->CurrentTab()->GetEngine();
+    bool preset =
+        EngineUsesReadestWindowPage(engine) && !EbookLayoutSizeIsUserOverride() && !win->changingEbookFitPreset;
+    if (preset) {
+        win->changingEbookFitPreset = true;
+        win->readestColumnLockKey = engine;
+        win->readestColumnsUserLocked = true;
+    }
+    defer {
+        if (preset && IsMainWindowValid(win)) {
+            win->changingEbookFitPreset = false;
+            ApplyReadestEbookPage(win);
+        }
+    };
 
     if (mode != newMode || zoom != newZoom) {
         float prevZoom = win->CurrentTab()->prevZoomVirtual;
@@ -20607,6 +20843,7 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 win->inSizeMove = false;
                 win->tabDragActive = false;
                 RememberDefaultWindowPosition(win);
+                ApplyReadestEbookPage(win);
                 if (win->dpiChromeRefreshPending) {
                     if (!PostMessageW(hwnd, WM_MAIN_WINDOW_DPI_SETTLED, 0, 0)) {
                         FinishDeferredMainWindowDpiRefresh(win, hwnd);

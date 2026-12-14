@@ -699,11 +699,11 @@ bool LoadSettings() {
     }
     {
         float& fs = gprefs->eBookUI.fontSize;
-        if (fs != 0.f && (fs < kEbookFontSizeMinPt || fs > kEbookFontSizeMaxPt)) {
+        if (fs != 0.f && (fs < kEbookFontSizeMinPx || fs > kEbookFontSizeMaxPx)) {
             fs = 0.f;
         }
         auto& ebook = gprefs->eBookUI;
-        auto validSize = [](float size) { return size >= kEbookFontSizeMinPt && size <= kEbookFontSizeMaxPt; };
+        auto validSize = [](float size) { return size >= kEbookFontSizeMinPx && size <= kEbookFontSizeMaxPx; };
         if (!validSize(ebook.defaultFontSize)) {
             DisplayMode mode =
                 ebook.openEpubInContinuousFacing ? DisplayMode::ContinuousFacing : gprefs->defaultDisplayModeEnum;

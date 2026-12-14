@@ -158,13 +158,24 @@ find_first_content(fz_html_box *box)
 	return NULL;
 }
 
+/* flow->y is the baseline. The visible top is the same lift used for link boxes. */
+static float
+flow_scroll_y(fz_html_flow *flow)
+{
+	if (!flow)
+		return -1;
+	if (flow->type == FLOW_IMAGE || flow->h <= 0)
+		return flow->y;
+	return flow->y - 0.8f * flow->h;
+}
+
 static float
 find_flow_target(fz_html_flow *flow, const char *id)
 {
 	while (flow)
 	{
 		if (flow->box->id && !strcmp(id, flow->box->id))
-			return flow->y;
+			return flow_scroll_y(flow);
 		flow = flow->next;
 	}
 	return -1;
@@ -180,7 +191,7 @@ find_box_target(fz_html_box *box, const char *id)
 		{
 			fz_html_flow *flow = find_first_content(box);
 			if (flow)
-				return flow->y;
+				return flow_scroll_y(flow);
 			return box->s.layout.y;
 		}
 		if (box->type == BOX_FLOW)
@@ -244,7 +255,7 @@ html_id_index_walk(fz_context *ctx, fz_html *html, fz_html_box *box)
 			{
 				fz_html_flow *flow = find_first_content(box);
 				if (flow)
-					y = flow->y;
+					y = flow_scroll_y(flow);
 				else
 					y = box->s.layout.y;
 			}
@@ -256,7 +267,7 @@ html_id_index_walk(fz_context *ctx, fz_html *html, fz_html_box *box)
 			for (flow = box->u.flow.head; flow; flow = flow->next)
 			{
 				if (flow->box && flow->box->id && flow->box != box)
-					html_id_index_add(html, flow->box->id, flow->y);
+					html_id_index_add(html, flow->box->id, flow_scroll_y(flow));
 			}
 		}
 		else if (box->down)

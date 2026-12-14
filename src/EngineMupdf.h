@@ -189,6 +189,9 @@ class EngineMupdf : public EngineBase {
     fz_context* _ctx = nullptr;
     fz_locks_context fz_locks_ctx;
     int displayDPI{96};
+    EngineBase* (*reopenSource)(const char*, int) = nullptr;
+    StrVec noteKeys;
+    StrVec notePreviews;
     fz_document* _doc = nullptr;
     pdf_document* pdfdoc = nullptr;
     Vec<PdfPageOrderUndo*> pageOrderUndo;
@@ -223,6 +226,14 @@ class EngineMupdf : public EngineBase {
     // reflowable (EPUB etc.) progressive open
     float reflowLayoutW = 612.f;
     float reflowLayoutH = 792.f;
+    // Readest window page in CSS px. Layout multiplies by displayDPI/96.
+    bool readestPageActive = false;
+    float readestPageW = 0;
+    float readestPageH = 0;
+    float readestMarginT = 0;
+    float readestMarginR = 0;
+    float readestMarginB = 0;
+    float readestMarginL = 0;
     volatile LONG reflowableLoadingInProgress = 0;
     // 1 while this document is in a background tab: do not count/warm chapters
     // until the user actually selects it (session restore often never will).

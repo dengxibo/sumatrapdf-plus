@@ -106,6 +106,30 @@ static int ColumnsFromDisplayMode(DisplayMode displayMode) {
     return 1;
 }
 
+// EPUB / AZW / MOBI pages are one window-sized paper. Fit-width must use one
+// zoom for every page. A later page measured while its box was still a
+// placeholder otherwise stays at its own zoom, and the same paragraph
+// continues at a different size on the facing page.
+static bool EbookPagesShareOneZoom(EngineBase* engine) {
+    if (!engine) {
+        return false;
+    }
+    if (engine->kind == kindEngineMobi) {
+        return true;
+    }
+    if (engine->kind != kindEngineMupdf) {
+        return false;
+    }
+    const char* ext = engine->defaultExt;
+    if (ext && (str::EqI(ext, ".epub") || str::EqI(ext, ".mobi") || str::EqI(ext, ".prc") || str::EqI(ext, ".azw") ||
+                str::EqI(ext, ".azw1") || str::EqI(ext, ".azw3"))) {
+        return true;
+    }
+    const char* path = engine->FilePath();
+    return path && (str::EndsWithI(path, ".epub") || str::EndsWithI(path, ".mobi") || str::EndsWithI(path, ".prc") ||
+                    str::EndsWithI(path, ".azw") || str::EndsWithI(path, ".azw1") || str::EndsWithI(path, ".azw3"));
+}
+
 // PDF /PageLayout TwoPageLeft/Right is for portrait books. Landscape 图解/PPT
 // files often keep that catalog flag; two-column zoom then sizes each page to
 // half the canvas and book view parks page 1 in the right slot, so the cover
@@ -1533,11 +1557,16 @@ bool DisplayModel::PageVisibleNearby(int pageNo) const {
     DisplayMode mode = GetDisplayMode();
     int columns = ColumnsFromDisplayMode(mode);
 
+    int requested = pageNo;
     pageNo = FirstPageInARowNo(pageNo, columns, IsBookView(mode));
     for (int i = pageNo - columns; i < pageNo + 2 * columns; i++) {
         if (ValidPageNo(i) && PageVisible(i)) {
             return true;
         }
+    }
+    if (engine && engine->kind == kindEngineMobi && gPredictiveRender) {
+        for (int i = pageNo - 2 * columns; i < pageNo - columns; i++)
+            if (ValidPageNo(i) && PageVisible(i)) return EngineMobiStartsSection(engine, requested);
     }
     return false;
 }
@@ -1783,6 +1812,7 @@ void DisplayModel::CalcZoomReal(float newZoomVirtual) {
             zoomReal = 0;
         } else {
             zoomReal = minZoom;
+            bool oneZoom = EbookPagesShareOneZoom(engine);
             // Pages whose Fit zoom was skipped (empty box during progressive
             // EPUB load) must not fall through to zoom 1.0 — a 1398-wide FXL
             // cover at 100% makes a canvas wider than the pane, then the
@@ -1790,7 +1820,10 @@ void DisplayModel::CalcZoomReal(float newZoomVirtual) {
             for (int pageNo = 1; pageNo <= nPages; pageNo++) {
                 PageInfo* pi = GetPageInfo(pageNo);
                 if (!pi) break;
-                if (pi->isShown && pi->zoomReal < 0.01f) {
+                if (!pi->isShown) {
+                    continue;
+                }
+                if (oneZoom || pi->zoomReal < 0.01f) {
                     pi->zoomReal = minZoom;
                 }
             }
@@ -1837,6 +1870,11 @@ static float getZoomSafe(DisplayModel* dm, int pageNo, const PageInfo* pageInfo)
 float DisplayModel::GetZoomReal(int pageNo) const {
     DisplayMode mode = GetDisplayMode();
     if (IsContinuous(mode)) {
+        // One zoom for the whole ebook, even if a page still has a stale
+        // per-page value from before its real size was known.
+        if (EbookPagesShareOneZoom(engine) && zoomReal > 0.01f) {
+            return zoomReal;
+        }
         PageInfo* pageInfo = GetPageInfo(pageNo);
         if (!pageInfo) {
             return ZoomRealFromVirtualForPage(zoomVirtual, pageNo);
@@ -2505,6 +2543,17 @@ void DisplayModel::RenderVisibleParts() {
     }
     if (!gPredictiveRender || !visibleReady) {
         return;
+    }
+    // Queue at most one section opener beyond the immediate neighbours.
+    // The cache consumes newest requests first, so nearby pages take priority.
+    if (engine && engine->kind == kindEngineMobi) {
+        int columns = ColumnsFromDisplayMode(GetDisplayMode());
+        for (int i = lastVisiblePage + columns + 1; i <= lastVisiblePage + 2 * columns && i <= PageCount(); i++) {
+            if (EngineMobiStartsSection(engine, i)) {
+                cb->RequestRendering(i);
+                break;
+            }
+        }
     }
     // prerender two more pages in facing and book view modes
     // if the rendering queue still has place for them
@@ -3304,7 +3353,7 @@ char* DisplayModel::GetTextInRegion(int pageNo, RectF region, bool mergeLines) c
     // layout lines back into paragraphs. Cached OCR pages already carry their
     // paragraph structure in the '\n' markers.
     bool mergeLayoutLines = mergeLines && engine->kind == kindEngineMupdf && !engine->HasCachedOcrText(pageNo);
-    if (mergeLayoutLines && str::EqI(engine->defaultExt, ".epub") &&
+    if (mergeLayoutLines && EngineMupdfUsesEpubLayout(engine) &&
         AppendEpubParagraphText(result, pageText, coords, (int)str::Len(pageText), L"\r\n", &regionI)) {
         return ToUtf8(result.Get());
     }

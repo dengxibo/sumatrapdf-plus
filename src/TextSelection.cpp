@@ -1384,7 +1384,7 @@ static WCHAR* ExtractTextFromGlyphRange(TextSelection* ts, int fromPage, int fro
                 AppendCachedOcrParagraphLines(ts, page, glyph, glyph + length, lines);
                 continue;
             }
-            if (str::EqI(ts->engine->defaultExt, ".epub")) {
+            if (EngineMupdfUsesEpubLayout(ts->engine)) {
                 Rect* coords = nullptr;
                 const WCHAR* text = ts->engine->GetTextForPage(page, &textLen, &coords);
                 int start = limitValue(glyph, 0, textLen);

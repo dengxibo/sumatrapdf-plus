@@ -1619,6 +1619,9 @@ fz_from_css_number(fz_css_number number, float em, float percent_value, float au
 	case N_SCALE: return number.value * em;
 	case N_PERCENT: return number.value * 0.01f * percent_value;
 	case N_AUTO: return auto_value;
+	/* Font-size rem is resolved against the document em in layout_update_styles.
+	 * Any other caller falls back to the em it passed in. */
+	case N_REM: return number.value * em;
 	}
 }
 
@@ -1985,6 +1988,28 @@ static fz_css_color color_on_dark_paper(fz_css_color ink, fz_css_color paper) {
     return ink;
 }
 
+/* Readest: px and pt font sizes are fractions of the reader size (16px, 12pt). */
+static fz_css_number font_size_as_rem(fz_css_value *value)
+{
+	char *p;
+	float x;
+
+	if (!value || value->type != CSS_LENGTH)
+		return make_number(1, N_SCALE);
+	x = fz_css_strtof(value->data, &p);
+	if (p[0] == 'e' && p[1] == 'm' && p[2] == 0)
+		return make_number(x, N_SCALE);
+	if (p[0] == 'e' && p[1] == 'x' && p[2] == 0)
+		return make_number(x / 2, N_SCALE);
+	if (p[0] == 'r' && p[1] == 'e' && p[2] == 'm' && p[3] == 0)
+		return make_number(x, N_REM);
+	if (p[0] == 'p' && p[1] == 'x' && p[2] == 0)
+		return make_number(x / 16.f, N_REM);
+	if (p[0] == 'p' && p[1] == 't' && p[2] == 0)
+		return make_number(x / 12.f, N_REM);
+	return number_from_value(value, 12, N_LENGTH);
+}
+
 void fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *style, fz_css_match *match)
 {
 	fz_css_value *value;
@@ -2020,6 +2045,23 @@ void fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *st
 		else if (!strcmp(value->data, "absolute")) style->position = POS_ABSOLUTE;
 	}
 
+	value = value_from_property(match, PRO_FLOAT);
+	if (value)
+	{
+		if (!strcmp(value->data, "left")) style->css_float = FLOAT_LEFT;
+		else if (!strcmp(value->data, "right")) style->css_float = FLOAT_RIGHT;
+		else style->css_float = FLOAT_NONE;
+	}
+
+	value = value_from_property(match, PRO_CLEAR);
+	if (value)
+	{
+		if (!strcmp(value->data, "left")) style->css_clear = CLEAR_LEFT;
+		else if (!strcmp(value->data, "right")) style->css_clear = CLEAR_RIGHT;
+		else if (!strcmp(value->data, "both")) style->css_clear = CLEAR_BOTH;
+		else style->css_clear = CLEAR_NONE;
+	}
+
 	value = value_from_property(match, PRO_VERTICAL_ALIGN);
 	if (value)
 	{
@@ -2046,8 +2088,25 @@ void fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *st
 	value = value_from_property(match, PRO_FONT_SIZE);
 	if (value)
 	{
+		if (set && set->reader_rem)
+		{
+			/* Readest absolute sizes, as a fraction of the reader size. */
+			if (!strcmp(value->data, "xxx-large")) style->font_size = make_number(3.f, N_REM);
+			else if (!strcmp(value->data, "xx-large")) style->font_size = make_number(2.f, N_REM);
+			else if (!strcmp(value->data, "x-large")) style->font_size = make_number(1.5f, N_REM);
+			else if (!strcmp(value->data, "large")) style->font_size = make_number(1.2f, N_REM);
+			else if (!strcmp(value->data, "medium")) style->font_size = make_number(1.f, N_REM);
+			else if (!strcmp(value->data, "small")) style->font_size = make_number(0.875f, N_REM);
+			else if (!strcmp(value->data, "x-small")) style->font_size = make_number(0.75f, N_REM);
+			else if (!strcmp(value->data, "xx-small")) style->font_size = make_number(0.6f, N_REM);
+			else if (!strcmp(value->data, "larger")) style->font_size = make_number(1.2f, N_SCALE);
+			else if (!strcmp(value->data, "smaller")) style->font_size = make_number(1/1.2f, N_SCALE);
+			else if (value->type == CSS_PERCENT) style->font_size = number_from_value(value, 12, N_LENGTH);
+			else if (value->type == CSS_LENGTH) style->font_size = font_size_as_rem(value);
+			else style->font_size = make_number(1, N_SCALE);
+		}
 		/* absolute-size */
-		if (!strcmp(value->data, "xx-large")) style->font_size = make_number(1.73f, N_SCALE);
+		else if (!strcmp(value->data, "xx-large")) style->font_size = make_number(1.73f, N_SCALE);
 		else if (!strcmp(value->data, "x-large")) style->font_size = make_number(1.44f, N_SCALE);
 		else if (!strcmp(value->data, "large")) style->font_size = make_number(1.2f, N_SCALE);
 		else if (!strcmp(value->data, "medium")) style->font_size = make_number(1.0f, N_SCALE);

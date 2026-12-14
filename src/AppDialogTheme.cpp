@@ -2330,12 +2330,26 @@ HRESULT AppTaskDialogIndirect(const TASKDIALOGCONFIG* config, int* button, int* 
     return TaskDialogIndirect(&themed, button, radio, verification);
 }
 
+static const WCHAR* WarmDialogStockIcon(const TASKDIALOGCONFIG& cfg) {
+    if (cfg.pszMainIcon == TD_ERROR_ICON) {
+        return IDI_ERROR;
+    }
+    if (cfg.pszMainIcon == TD_INFORMATION_ICON) {
+        return IDI_INFORMATION;
+    }
+    if (cfg.pszMainIcon == TD_WARNING_ICON) {
+        return IDI_WARNING;
+    }
+    return nullptr;
+}
+
 static bool LayoutWarmWarning(HWND hwnd, const TASKDIALOGCONFIG& cfg) {
     SetWindowTextW(hwnd, cfg.pszWindowTitle);
     int dpi = DpiGet(hwnd);
     int pad = DpiScale(hwnd, 20), gap = DpiScale(hwnd, 10);
-    int icon = AppDialogMessageIconPx(dpi);
-    int left = pad + icon + AppDialogMessageIconGap(dpi);
+    const WCHAR* stockIcon = WarmDialogStockIcon(cfg);
+    int icon = stockIcon ? AppDialogMessageIconPx(dpi) : 0;
+    int left = pad + (stockIcon ? icon + AppDialogMessageIconGap(dpi) : 0);
     int ids[4]{};
     int count = (int)cfg.cButtons;
     auto instance = GetModuleHandleW(nullptr);
@@ -2401,13 +2415,20 @@ static bool LayoutWarmWarning(HWND hwnd, const TASKDIALOGCONFIG& cfg) {
         SendMessageW(body, WM_SETFONT, (WPARAM)font, FALSE);
         h = maxH;
     }
-    int lines = cfg.pszMainInstruction ? 1 : 2;
-    int anchor = y - pad + std::min(h, lines * MessageLineHeight(body));
-    int iconY = pad + std::max(0, (anchor - icon) / 2);
-    if (!cfg.pszMainInstruction) y += std::max(0, (icon - anchor) / 2);
+    int iconY = pad;
+    if (stockIcon) {
+        int lines = cfg.pszMainInstruction ? 1 : 2;
+        int anchor = y - pad + std::min(h, lines * MessageLineHeight(body));
+        iconY = pad + std::max(0, (anchor - icon) / 2);
+        if (!cfg.pszMainInstruction) {
+            y += std::max(0, (icon - anchor) / 2);
+        }
+    }
     MoveWindow(body, left, y, textWidth, h, FALSE);
-    AppDialogPlaceMessageIcon(hwnd, IDI_WARNING, pad, iconY, icon);
-    int row = std::max(y + h, iconY + icon) + pad;
+    if (stockIcon) {
+        AppDialogPlaceMessageIcon(hwnd, stockIcon, pad, iconY, icon);
+    }
+    int row = (stockIcon ? std::max(y + h, iconY + icon) : y + h) + pad;
     Rect window = WindowRect(hwnd), client = ClientRect(hwnd);
     SetWindowPos(hwnd, nullptr, 0, 0, width + window.dx - client.dx, row + buttonsHeight + pad + window.dy - client.dy,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
