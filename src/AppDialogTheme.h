@@ -65,6 +65,8 @@ void InitAppMessageBoxTheme();
 // Keep native button IDs, defaults, modality and TaskDialog callbacks intact.
 int AppMessageBoxW(HWND owner, const WCHAR* text, const WCHAR* caption, UINT flags);
 struct _TASKDIALOGCONFIG;
+// Warning prompts with 1-3 explicit buttons, optional Close and hyperlink notifications.
+HRESULT AppWarningDialog(const _TASKDIALOGCONFIG* config, int* button);
 HRESULT AppTaskDialogIndirect(const _TASKDIALOGCONFIG* config, int* button, int* radio, BOOL* verification);
 
 // A dark system file dialog with an owner shows its list, edits and buttons

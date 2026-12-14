@@ -620,7 +620,7 @@ static void NotifySuspiciousUpdate(HWND hwndParent, const char* dlURL) {
     dialogConfig.hwndParent = hwndParent;
     dialogConfig.pfCallback = TaskDialogHyperlinkCallback;
     int buttonPressedId = 0;
-    AppTaskDialogIndirect(&dialogConfig, &buttonPressedId, nullptr, nullptr);
+    AppWarningDialog(&dialogConfig, &buttonPressedId);
     if (buttonPressedId == kBtnIdVisitWebsite) {
         SumatraLaunchBrowser(kExpectedDlHost);
     }

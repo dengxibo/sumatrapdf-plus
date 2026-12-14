@@ -322,7 +322,7 @@ void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, COLO
         // Enter stays a little inside the maximize box. Exit is drawn larger
         // so its inward corners keep their weight. Scale about the em center,
         // then shift the bounds back onto the same horizontal line.
-        float glyphScale = kind == CaptionSysButtonKind::ExitFullscreen ? 1.08f : 0.93f;
+        float glyphScale = kind == CaptionSysButtonKind::ExitFullscreen ? 1.00f : 0.93f;
         shrink.Translate(-c, -c, Gdiplus::MatrixOrderAppend);
         shrink.Scale(glyphScale, glyphScale, Gdiplus::MatrixOrderAppend);
         shrink.Translate(c, c, Gdiplus::MatrixOrderAppend);

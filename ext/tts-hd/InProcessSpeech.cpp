@@ -74,9 +74,11 @@ struct Engine {
                 });
             bool update = false;
             const wchar_t* sample = L"Hello.";
-            if (self.locale.starts_with(L"zh"))
-                sample = L"好。Hi.";
-            else if (self.locale.starts_with(L"ja"))
+            if (self.locale.starts_with(L"zh")) {
+                // A single English word can leave Xiaoxiao HD truncating the first
+                // mixed-language request at the first English comma.
+                sample = self.name.find(L"(Natural HD)") != std::wstring::npos ? L"好。Hello world." : L"好。Hi.";
+            } else if (self.locale.starts_with(L"ja"))
                 sample = L"こんにちは。";
             else if (self.locale.starts_with(L"ko"))
                 sample = L"안녕하세요.";
