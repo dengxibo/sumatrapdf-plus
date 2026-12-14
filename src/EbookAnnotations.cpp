@@ -3501,12 +3501,34 @@ static void PaintEbookMarkup(WindowTab* tab, HDC hdc, Vec<Rect>& screenRects, Eb
     }
 }
 
+// One half of a sine, from an extremum to the next. u is 1 for a full half-wave
+// and less when the run ends mid-wave. Control points match a cosine hump.
+static void AppendSineHalf(Gdiplus::GraphicsPath& path, float x, float yStart, float half, float yEnd, float u) {
+    auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+    float p1x = half / 3.f;
+    float p2x = half * 2.f / 3.f;
+    float a1x = lerp(0.f, p1x, u);
+    float a1y = yStart;
+    float a2x = lerp(p1x, p2x, u);
+    float a2y = lerp(yStart, yEnd, u);
+    float a3x = lerp(p2x, half, u);
+    float a3y = yEnd;
+    float b1x = lerp(a1x, a2x, u);
+    float b1y = lerp(a1y, a2y, u);
+    float b2x = lerp(a2x, a3x, u);
+    float b2y = lerp(a2y, a3y, u);
+    float c1x = lerp(b1x, b2x, u);
+    float c1y = lerp(b1y, b2y, u);
+    path.AddBezier(x, yStart, x + a1x, a1y, x + b1x, b1y, x + c1x, c1y);
+}
+
 // Match MuPDF/Acrobat markup appearance (pdf-appearance.c):
 // highlight: Multiply on light paper, colored band with dark text on dark paper
 // underline: line at 1/7 of height from bottom, thickness h/16 unless a point width is set
 // strike-out: EPUB at the rect center (callers place that on the x-height);
 // PDF at 3/7 of height from bottom
-// squiggly: EPUB below glyphs; PDF peaks one step above the baseline
+// squiggly: smooth sine. EPUB sits below the glyphs; PDF crests three points
+// above the baseline and the rest of the wave hangs down.
 void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORREF color, Vec<Rect>& screenRects,
                             int opacity, bool underlineBelowText, float lineWidthPx, float pixelsPerPoint,
                             float waveHeight) {
@@ -3556,20 +3578,30 @@ void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORRE
         }
 
         // Keep the entire EPUB wave below the glyphs, including its stroke.
-        // Match pdf_write_squiggly_appearance, including the partial last tooth.
+        // The crest stays put; a taller wave hangs further down. A partial last
+        // hump follows the sine instead of jumping to the full height.
         float step = ValidWaveHeight(waveHeight) * pixelsPerPoint;
         if (!(step > 0)) continue;
         float waveBottom = underlineBelowText ? yBot + lineWidth * 0.5f + std::max(1.f, h * 0.04f) + step
                                               : yBot + step - kSquigglyStepPt * pixelsPerPoint;
+        float half = step * kSquigglyWavelengths * 0.5f;
+        float width = x2 - x1;
         Gdiplus::GraphicsPath path;
+        float x = 0;
         float y = waveBottom;
-        bool up = true;
-        for (float x = 0; x < x2 - x1; x += step) {
-            float dx = std::min(step, x2 - x1 - x);
-            float nextY = up ? y - dx : y + dx;
-            path.AddLine(x1 + x, y, x1 + x + dx, nextY);
-            y = nextY;
-            up = !up;
+        bool toPeak = true;
+        pen.SetLineJoin(Gdiplus::LineJoinRound);
+        while (x + 0.25f < width) {
+            float remain = width - x;
+            float u = remain >= half ? 1.f : remain / half;
+            float yEnd = toPeak ? y - step : y + step;
+            AppendSineHalf(path, x1 + x, y, half, yEnd, u);
+            if (u < 1.f) {
+                break;
+            }
+            x += half;
+            y = yEnd;
+            toPeak = !toPeak;
         }
         graphics.DrawPath(&pen, &path);
     }

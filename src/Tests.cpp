@@ -769,23 +769,27 @@ static void TestTextMarkupOverlay() {
                 failures++;
             if (type == AnnotationType::Squiggly && first <= 10 + height) failures++;
         }
-        // Adjacent valleys must be one wavelength apart, regardless of selection height.
+        // Valleys sit one wavelength apart. A wavelength is four peak-to-trough
+        // heights, and the crest is one height above the valley.
         for (int wave : {1, 3, 6})
             for (int scale : {1, 2}) {
                 int step = wave * scale;
+                int waveLen = step * (int)kSquigglyWavelengths;
                 PatBlt(dc, 0, 0, 220, 100, WHITENESS);
                 PaintTextMarkupOverlay(dc, Rect(0, 0, 220, 100), AnnotationType::Squiggly, RGB(255, 0, 0), rects, 100,
                                        true, 1.f, (float)scale, (float)wave);
+                int valleyX = 10 + waveLen;
+                int peakX = 10 + waveLen / 2;
                 int bottom = -1;
                 for (int y = 99; y >= 0; y--) {
-                    if (GetGValue(GetPixel(dc, 10 + 2 * step, y)) < 200) {
+                    if (GetGValue(GetPixel(dc, valleyX, y)) < 200) {
                         bottom = y;
                         break;
                     }
                 }
-                if (bottom < 0 || GetGValue(GetPixel(dc, 10 + 4 * step, bottom)) >= 200 ||
-                    GetGValue(GetPixel(dc, 10 + 3 * step, bottom)) < 200 ||
-                    GetGValue(GetPixel(dc, 10 + 3 * step, bottom - step)) >= 200)
+                if (bottom < 0 || GetGValue(GetPixel(dc, 10 + 2 * waveLen, bottom)) >= 200 ||
+                    GetGValue(GetPixel(dc, peakX, bottom)) < 200 ||
+                    GetGValue(GetPixel(dc, peakX, bottom - step)) >= 200)
                     failures++;
             }
         SelectObject(dc, old);

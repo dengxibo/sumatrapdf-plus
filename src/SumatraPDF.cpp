@@ -13236,10 +13236,14 @@ static void DeferredLoadTocTree(MainWindow* win) {
     if (!win->tocVisible || win->tocLoaded) {
         return;
     }
-    // Posted uitasks run before WM_PAINT. Paint the page first so a large
-    // GetToc() (1s+) does not leave the canvas blank/black.
+    // Posted uitasks run before WM_PAINT. Paint the page and the sidebar
+    // paper first. Otherwise a large GetToc() leaves the sidebar showing the
+    // previous full-width page (a clipped ghost).
     if (win->hwndCanvas) {
         UpdateWindow(win->hwndCanvas);
+    }
+    if (win->hwndTocBox) {
+        UpdateWindow(win->hwndTocBox);
     }
     WindowTab* tab = win->CurrentTab();
     EngineBase* engine = tab ? tab->GetEngine() : nullptr;
@@ -13355,6 +13359,11 @@ void SetSidebarVisibility(MainWindow* win, bool tocVisible, bool showFavorites, 
 
     if (relayout && column) {
         RedrawWindow(win->hwndTocBox, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+        // Paint the paper now. The bookmark fill is posted and runs before the
+        // normal WM_PAINT, so an unpainted sidebar keeps the page pixels.
+        if (win->hwndTocBox) {
+            UpdateWindow(win->hwndTocBox);
+        }
         InvalidateRect(win->sidebarSplitter->hwnd, nullptr, TRUE);
         UpdateTocFilterForDocumentLoading(win);
         if (GetDocumentLoadingNotification(win->hwndFrame, win->hwndCanvas)) {

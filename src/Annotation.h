@@ -5,7 +5,10 @@
 // Annotation.cpp, EngineMupdf.cpp and EditAnnotations.cpp
 
 // Keep in sync with pdf_write_squiggly_appearance.
+// Peak-to-trough, in points. One wavelength is four of these, a smooth sine
+// rather than a sawtooth. The crest stays three points above the baseline.
 constexpr float kSquigglyStepPt = 3.f;
+constexpr float kSquigglyWavelengths = 4.f;
 inline float ValidWaveHeight(float pt) {
     return pt >= 1.f && pt <= 6.f ? pt : kSquigglyStepPt;
 }

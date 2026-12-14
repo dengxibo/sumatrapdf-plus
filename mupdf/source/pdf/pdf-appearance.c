@@ -1301,18 +1301,35 @@ pdf_write_strike_out_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *bu
 	}
 }
 
+/* dist along the quad base, rise up from that base. Matches PaintTextMarkupOverlay. */
+static fz_point
+squiggle_point(const fz_point quad[4], float w, float h, float dist, float rise)
+{
+	fz_point a, b;
+
+	if (w < 1e-3f)
+		w = 1e-3f;
+	if (h < 1e-3f)
+		h = 1e-3f;
+	a = lerp_point(quad[LL], quad[LR], dist / w);
+	b = lerp_point(quad[UL], quad[UR], dist / w);
+	return lerp_point(a, b, rise / h);
+}
+
 static void
 pdf_write_squiggly_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rect *rect, pdf_obj **res)
 {
-	fz_point quad[4], a, b, c, v;
-	float h, x, w, lw;
+	fz_point quad[4], c, c1, c2, c3, v;
+	float h, x, w, lw, half;
 	float step = pdf_to_real(ctx, pdf_dict_gets(ctx, annot->obj, "SumatraWaveHeight"));
 	pdf_obj *qp;
 	int i, n;
 
-	/* Keep the crest anchored three points above the quad bottom. */
+	/* Crest stays three points above the quad bottom. Wavelength is four
+	 * peak-to-trough heights (kSquigglyWavelengths): a sine, not a sawtooth. */
 	if (!(step >= 1 && step <= 6))
 		step = 3;
+	half = step * 2;
 	*rect = fz_empty_rect;
 
 	pdf_write_opacity(ctx, annot, buf, res);
@@ -1331,23 +1348,39 @@ pdf_write_squiggly_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf,
 			x = 0;
 			lw = markup_line_width(ctx, annot, h);
 
-			fz_append_printf(ctx, buf, "%g w\n", lw);
-			if (!(h > 0))
+			fz_append_printf(ctx, buf, "%g w 1 J 1 j\n", lw);
+			if (!(h > 0) || !(w > 0))
 				continue;
-			c = lerp_point(quad[LL], quad[UL], (3 - step) / h);
+			c = squiggle_point(quad, w, h, 0, 3 - step);
 			fz_append_printf(ctx, buf, "%g %g m\n", c.x, c.y);
 			union_quad(rect, quad, lw + fz_max(step - 3, 0) + fz_max(3 - h, 0));
-			while (x < w)
+			while (x + 0.05f < w)
 			{
-				float dx = fz_min(step, w - x);
-				float rise = 3 - step + (up ? dx : step - dx);
-				if (x + dx <= x)
+				float remain = w - x;
+				float seg = remain < half ? remain : half;
+				float u = seg / half;
+				float rise0 = up ? 3 - step : 3;
+				float rise1 = up ? 3 : 3 - step;
+				float p1 = half / 3, p2 = half * 2 / 3;
+				float a1x = u * p1;
+				float a2x = p1 + u * (p2 - p1);
+				float a2y = rise0 + u * (rise1 - rise0);
+				float a3x = p2 + u * (half - p2);
+				float b1x = a1x + u * (a2x - a1x);
+				float b1y = rise0 + u * (a2y - rise0);
+				float b2x = a2x + u * (a3x - a2x);
+				float b2y = a2y + u * (rise1 - a2y);
+				float e1x = b1x + u * (b2x - b1x);
+				float e1y = b1y + u * (b2y - b1y);
+
+				c1 = squiggle_point(quad, w, h, x + a1x, rise0);
+				c2 = squiggle_point(quad, w, h, x + b1x, b1y);
+				c3 = squiggle_point(quad, w, h, x + e1x, e1y);
+				fz_append_printf(ctx, buf, "%g %g %g %g %g %g c\n",
+					c1.x, c1.y, c2.x, c2.y, c3.x, c3.y);
+				if (u < 1)
 					break;
-				x += dx;
-				a = lerp_point(quad[LL], quad[LR], x / w);
-				b = lerp_point(quad[UL], quad[UR], x / w);
-				c = lerp_point(a, b, rise / h);
-				fz_append_printf(ctx, buf, "%g %g l\n", c.x, c.y);
+				x += half;
 				up = !up;
 			}
 			fz_append_printf(ctx, buf, "S\n");

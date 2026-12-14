@@ -2638,6 +2638,39 @@ static void TocContextMenu(ContextMenuEvent* ev) {
 
 void OnTocCustomDraw(TreeView::CustomDrawEvent*);
 
+// EPUB nav marks every heading open. Inserting that whole tree (a 137-volume
+// set is thousands of rows) blocks the UI for about a second. Leave a large
+// outline collapsed unless the user already opened that node.
+static int CountTocNodes(TocItem* item) {
+    int n = 0;
+    while (item) {
+        n++;
+        n += CountTocNodes(item->child);
+        item = item->next;
+    }
+    return n;
+}
+
+static void CollapseLargeTocDefaults(TocItem* item) {
+    while (item) {
+        if (item->child) {
+            item->isOpenDefault = false;
+        }
+        CollapseLargeTocDefaults(item->child);
+        item = item->next;
+    }
+}
+
+static void MaybeCollapseLargeToc(TocItem* root) {
+    if (!root) {
+        return;
+    }
+    if (CountTocNodes(root) <= 400) {
+        return;
+    }
+    CollapseLargeTocDefaults(root);
+}
+
 // auto-expand root level ToC nodes if there are at most two
 static void AutoExpandTopLevelItems(TocItem* root) {
     if (!root) {
@@ -2702,6 +2735,9 @@ void LoadTocTree(MainWindow* win) {
     HWND hwnd = treeView->hwnd;
     HwndSetRtl(hwnd, isRTL);
 
+    // Collapse before restoring the user's open nodes. Saved ids then mean
+    // "opened", which matches isOpenDefault cleared above.
+    MaybeCollapseLargeToc(tocTree->root);
     SetInitialExpandState(tocTree->root, tab->tocState);
     AutoExpandTopLevelItems(tocTree->root->child);
 
@@ -2777,6 +2813,7 @@ void RestoreTocTreeForTab(MainWindow* win) {
     HWND hwnd = treeView->hwnd;
     HwndSetRtl(hwnd, isRTL);
 
+    MaybeCollapseLargeToc(tocTree->root);
     SetInitialExpandState(tocTree->root, tab->tocState);
     AutoExpandTopLevelItems(tocTree->root->child);
 

@@ -560,6 +560,14 @@ static int FzGetPageNo(fz_context* ctx, fz_document* doc, fz_link* link, fz_outl
 
 // EPUB NCX/nav outlines have page.chapter=-1; match URI (without #fragment) to spine
 // chapter index. epub_resolve_link does not layout HTML when there is no fragment.
+// One anthology nav repeats the same spine path on every heading. Remember the
+// chapter so GetToc does not resolve that path once per bookmark.
+struct TocUriChapterCache {
+    StrVec bases;
+    Vec<int> chapters;
+};
+static TocUriChapterCache* gTocUriChapterCache = nullptr;
+
 static int EpubUriChapterIndexNoLayout(fz_context* ctx, fz_document* doc, const char* uri) {
     if (!uri || !*uri) {
         return -1;
@@ -569,15 +577,29 @@ static int EpubUriChapterIndexNoLayout(fz_context* ctx, fz_document* doc, const 
     if (hash) {
         *hash = '\0';
     }
+    TocUriChapterCache* cache = gTocUriChapterCache;
+    if (cache) {
+        for (int i = 0; i < cache->bases.Size(); i++) {
+            if (str::EqI(cache->bases[i], base)) {
+                return cache->chapters[i];
+            }
+        }
+    }
+    // fz_resolve_link_dest can reuse the temp allocator and free base.
+    AutoFreeStr key = str::Dup(base);
     int chapter = -1;
     fz_var(chapter);
     fz_try(ctx) {
-        fz_link_dest dest = fz_resolve_link_dest(ctx, doc, base);
+        fz_link_dest dest = fz_resolve_link_dest(ctx, doc, key.Get());
         chapter = dest.loc.chapter;
     }
     fz_catch(ctx) {
         fz_report_error(ctx);
         chapter = -1;
+    }
+    if (cache) {
+        cache->bases.Append(key.Get());
+        cache->chapters.Append(chapter);
     }
     return chapter;
 }
@@ -8703,7 +8725,10 @@ int EngineMupdf::OutlinePageNoForItem(fz_link* link, fz_outline* ol, int outline
         bool hasFragment = uri && str::FindChar(uri, '#');
         bool metaCurrent = EpubMetaPageMapIsCurrent(this);
 
-        if (!loading && hasFragment && uri) {
+        // Building the sidebar tree must not lay out every #fragment. An anthology
+        // nav (书虫, 100+ volumes) does that once per heading and the UI stops
+        // painting, so the old page stays as a ghost in the sidebar.
+        if (!loading && !bulkBuildingToc && hasFragment && uri) {
             int livePage = ResolveMupdfLinkPageNo1(this, uri, nullptr);
             if (livePage > 0) {
                 return livePage;
@@ -9374,8 +9399,12 @@ TocTree* EngineMupdf::GetToc() {
     int outlineIdx = 0;
 
     bulkBuildingToc = true;
+    TocUriChapterCache uriChapterCache;
+    TocUriChapterCache* prevUriCache = gTocUriChapterCache;
+    gTocUriChapterCache = &uriChapterCache;
     defer {
         bulkBuildingToc = false;
+        gTocUriChapterCache = prevUriCache;
     };
 
     TocItem* root = nullptr;

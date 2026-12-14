@@ -154,9 +154,13 @@ TVITEMW* GetTVITEM(TreeView* tree, TreeItem ti) {
     return GetTVITEM(tree, hi);
 }
 
+static void PopulateTreeItem(TreeView* treeView, TreeItem item, HTREEITEM parent);
+static void EnsureTreeChildren(TreeView* treeView, HTREEITEM parent);
+
 // expand if collapse, collapse if expanded
 void TreeViewToggle(TreeView* tree, HTREEITEM hItem, bool recursive) {
     HWND hTree = tree->hwnd;
+    EnsureTreeChildren(tree, hItem);
     HTREEITEM child = TreeView_GetChild(hTree, hItem);
     if (!child) {
         // only applies to nodes with children
@@ -437,7 +441,7 @@ bool TreeView::UpdateItem(TreeItem ti) {
 
 // complicated because it inserts items backwards, as described in
 // https://devblogs.microsoft.com/oldnewthing/20111125-00/?p=9033
-void PopulateTreeItem(TreeView* treeView, TreeItem item, HTREEITEM parent) {
+static void PopulateTreeItem(TreeView* treeView, TreeItem item, HTREEITEM parent) {
     auto tm = treeView->treeModel;
     int n = tm->ChildCount(item);
     TreeItem* a = AllocArrayTemp<TreeItem>(n);
@@ -453,11 +457,38 @@ void PopulateTreeItem(TreeView* treeView, TreeItem item, HTREEITEM parent) {
         auto ti = a[i];
         HTREEITEM h = insertItemFront(treeView, ti, parent);
         tm->SetHandle(ti, h);
-        // avoid recursing if not needed because we use a lot of stack space
+        // A fully open anthology nav inserts every nested heading before the
+        // sidebar can paint. Collapsed nodes keep a button and fill in on expand.
         if (tm->ChildCount(ti) > 0) {
-            PopulateTreeItem(treeView, ti, h);
+            if (tm->IsExpanded(ti)) {
+                if (!TreeView_GetChild(treeView->hwnd, h)) {
+                    PopulateTreeItem(treeView, ti, h);
+                }
+            } else {
+                TVITEMEXW childMark{};
+                childMark.mask = TVIF_CHILDREN;
+                childMark.hItem = h;
+                childMark.cChildren = 1;
+                TreeView_SetItem(treeView->hwnd, &childMark);
+            }
         }
     }
+}
+
+static void EnsureTreeChildren(TreeView* treeView, HTREEITEM parent) {
+    if (!treeView || !parent || !treeView->treeModel) {
+        return;
+    }
+    if (TreeView_GetChild(treeView->hwnd, parent)) {
+        return;
+    }
+    TreeItem ti = treeView->GetTreeItemByHandle(parent);
+    if (ti == TreeModel::kNullItem || treeView->treeModel->ChildCount(ti) <= 0) {
+        return;
+    }
+    treeView->SuspendRedraw();
+    PopulateTreeItem(treeView, ti, parent);
+    treeView->ResumeRedraw();
 }
 
 static void PopulateTree(TreeView* treeView, TreeModel* tm) {
@@ -554,6 +585,9 @@ LRESULT TreeView::OnNotifyReflect(WPARAM wp, LPARAM lp) {
     LRESULT res;
 
     auto code = nmtv->hdr.code;
+    if ((code == TVN_ITEMEXPANDINGW || code == TVN_ITEMEXPANDINGA) && nmtv->action == TVE_EXPAND) {
+        EnsureTreeChildren(w, nmtv->itemNew.hItem);
+    }
     // https://docs.microsoft.com/en-us/windows/win32/controls/tvn-getinfotip
     if (code == TVN_GETINFOTIP) {
         if (!onGetTooltip.IsValid()) {

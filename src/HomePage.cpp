@@ -1675,8 +1675,10 @@ static void DrawHomeThumbFrosted(Gdiplus::Graphics& g, const Gdiplus::GraphicsPa
         fill = RGB(32, 32, 36);
         alpha = 214;
     } else {
-        fill = RGB(255, 255, 255);
-        alpha = 232;
+        // Cover hover used a hard-coded white chip. Follow the window paper
+        // so a warm theme does not leave a white capsule on the thumbnail.
+        fill = AccentColor(ThemeMainWindowBackgroundColor(), 8);
+        alpha = 255;
     }
     Gdiplus::SolidBrush br(HomeThumbGdip(fill, alpha));
     g.FillPath(&br, &path);
