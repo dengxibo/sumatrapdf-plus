@@ -1015,7 +1015,7 @@ static const FieldInfo gAnnotationsFields[] = {
     {offsetof(Annotations, squigglyColor), SettingType::Color, (intptr_t)"#ff00ff", "波浪线颜色"},
     {offsetof(Annotations, strikeOutColor), SettingType::Color, (intptr_t)"#ff0000", "删除线颜色"},
     {offsetof(Annotations, freeTextColor), SettingType::Color, (intptr_t)"#3f3a36", "文本批注文字色"},
-    {offsetof(Annotations, freeTextBackgroundColor), SettingType::Color, (intptr_t)"#f4efe6", "文本批注背景色"},
+    {offsetof(Annotations, freeTextBackgroundColor), SettingType::Color, (intptr_t)"", "文本批注背景色"},
     {offsetof(Annotations, freeTextOpacity), SettingType::Int, 100, "批注不透明度 0-100"},
     {offsetof(Annotations, freeTextSize), SettingType::Int, 14, "文本批注字号"},
     {offsetof(Annotations, freeTextBorderWidth), SettingType::Int, 0, "批注边框粗细"},

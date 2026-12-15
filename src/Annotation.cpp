@@ -269,8 +269,8 @@ void ResetFreeTextPreset() {
     a.freeTextOpacity = 100;
     str::ReplaceWithCopy(&a.freeTextColor, "#3f3a36");
     ParseColor(a.freeTextColorParsed, a.freeTextColor);
-    str::ReplaceWithCopy(&a.freeTextBackgroundColor, "#f4efe6");
-    ParseColor(a.freeTextBackgroundColorParsed, a.freeTextBackgroundColor);
+    str::ReplaceWithCopy(&a.freeTextBackgroundColor, "");
+    a.freeTextBackgroundColorParsed = {};
     ClearFreeTextDrawStyle();
 }
 
@@ -444,6 +444,8 @@ static PdfColor DrawPdfFromColorRef(COLORREF c) {
     return MkPdfColor(r, g, b, 0xff);
 }
 
+static void PersistDrawStyles();
+
 static void LoadDrawStyles() {
     if (gDrawStylesLoaded) {
         return;
@@ -550,6 +552,20 @@ static void LoadDrawStyles() {
         }
         if (style.flags) {
             gDrawStyles[idx] = style;
+        }
+    }
+    // Notes used to remember the factory cream card. That is no fill now.
+    int ft = (int)AnnotationType::FreeText;
+    if (ft >= 0 && ft < dimof(gDrawStyles) && gGlobalPrefs) {
+        AnnotDrawStyle& style = gDrawStyles[ft];
+        bool factoryPaper = (style.flags & kDrawStyleBackground) != 0 && !style.backgroundTransparent &&
+                            style.background == kFreeTextPresetPaper;
+        const char* pref = gGlobalPrefs->annotations.freeTextBackgroundColor;
+        bool prefUnset = str::IsEmpty(pref) || str::EqI(pref, "#f4efe6");
+        if (factoryPaper && prefUnset) {
+            style.backgroundTransparent = true;
+            style.background = 0;
+            PersistDrawStyles();
         }
     }
 }
@@ -3237,18 +3253,20 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                     pdf_array_push_real(ctx, border, rule[2]);
                     pdf_dict_puts_drop(ctx, pdf_annot_obj(ctx, annot), "SumatraBorder", border);
                 }
-                int boxW = gGlobalPrefs->annotations.freeTextWidth;
-                int boxH = gGlobalPrefs->annotations.freeTextHeight;
-                if (boxW >= 8 && boxH >= 8) {
+                {
+                    SizeF box = FreeTextClickBoxSize(fontSize);
                     fz_rect trect = pdf_annot_rect(ctx, annot);
-                    trect.x1 = trect.x0 + (float)boxW;
-                    trect.y1 = trect.y0 + (float)boxH;
+                    trect.x1 = trect.x0 + box.dx;
+                    trect.y1 = trect.y0 + box.dy;
                     pdf_set_annot_rect(ctx, annot, trect);
                 }
                 if (bgCol.parsedOk) {
                     float bgColor[3]{};
                     PdfColorToFloat(bgCol.pdfCol, bgColor);
                     pdf_set_annot_color(ctx, annot, 3, bgColor);
+                } else {
+                    float none[3] = {0, 0, 0};
+                    pdf_set_annot_color(ctx, annot, 0, none);
                 }
                 // 100 is fuly opaque, the default
                 if (args->opacity < 100) {

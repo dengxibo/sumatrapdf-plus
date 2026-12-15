@@ -34,6 +34,7 @@
 #include "WindowCompare.h"
 #include "MediaOverlayPlayer.h"
 #include "EbookAnnotations.h"
+#include "Canvas.h"
 
 void ResetFindUIForTabSwitch(MainWindow* win);
 #include "FindBar.h"
@@ -294,6 +295,7 @@ void TabsSelect(MainWindow* win, int tabIndex) {
         return;
     }
 
+    CloseMarkupNotePopup(true);
     bool isShowingPageInfo = (GetNotificationForGroup(win->hwndCanvas, kNotifPageInfo) != nullptr);
 
     // same work as in onSelectionChanging and onSelectionChanged

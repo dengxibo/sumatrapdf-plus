@@ -697,6 +697,11 @@ bool LoadSettings() {
     if (note.freeTextSize == 21 && note.freeTextBorderWidth == 1 && factoryInk && factoryPaper) {
         ResetFreeTextPreset();
     }
+    // The factory card was warm paper. An unset note is now ink with no fill.
+    if (str::EqI(note.freeTextBackgroundColor, "#f4efe6")) {
+        str::ReplaceWithCopy(&note.freeTextBackgroundColor, "");
+        note.freeTextBackgroundColorParsed = {};
+    }
     {
         float& fs = gprefs->eBookUI.fontSize;
         if (fs != 0.f && (fs < kEbookFontSizeMinPx || fs > kEbookFontSizeMaxPx)) {

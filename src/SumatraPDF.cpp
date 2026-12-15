@@ -3396,6 +3396,7 @@ void ApplyReadestEbookPage(MainWindow* win) {
         gRenderCache->FreeForDisplayModel(dm);
         EbookAnnotationsInvalidateLayoutCaches(tab);
         CloseEbookNotePopup();
+        CloseMarkupNotePopup(true);
     }
     if (modeChanged) {
         dm->SetDisplayMode(next, false);
@@ -16394,10 +16395,10 @@ static void HandleCaptionClick(MainWindow* win, int btnIdx) {
     }
 }
 
-// Pitch matches the PotPlayer cluster: icon centers about 2.6 glyph-widths apart,
-// with a small gap so the hover rects do not touch.
-constexpr int kCaptionButtonWidthDip = 22;
-constexpr int kCaptionButtonGapDip = 4;
+// Windows 11 caption buttons are 46px wide with a 10px Segoe Fluent glyph.
+// Height still fills this caption row. Buttons sit flush, the same as the system.
+constexpr int kCaptionButtonWidthDip = 46;
+constexpr int kCaptionButtonGapDip = 0;
 constexpr int kTabsButtonGapDip = 32;
 constexpr int kCaptionChromeGlyphDip = 10;
 
@@ -17081,6 +17082,16 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 
         case WM_NCLBUTTONDOWN:
             if (wp == HTMAXBUTTON) {
+                *callDef = false;
+                return 0;
+            }
+            break;
+
+        case WM_NCLBUTTONDBLCLK:
+            // Blank caption: maximized enters fullscreen, fullscreen leaves it.
+            // A restored window still uses the system double-click to maximize.
+            if (wp == HTCAPTION && !win->presentation && (win->isFullScreen || IsZoomed(hwnd))) {
+                ToggleFullScreen(win, false);
                 *callDef = false;
                 return 0;
             }

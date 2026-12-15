@@ -22,6 +22,22 @@
 #include "PalmDbReader.h"
 #include "MobiDoc.h"
 
+// Footnote text that lives on the reference itself (title / data-note) or is
+// only identifiable because the link's epub:type, role, or class says noteref.
+struct EbookNoteRefs {
+    StrVec keys;
+    StrVec titles;
+};
+
+using EbookNoteHrefResolve = bool (*)(void* ctx, const char* href, size_t hrefLen, StrBuilder& out);
+
+static void CollectHtmlNoteBodies(const char* html, size_t len, const char* docPath, StrVec& keys, StrVec& notes);
+static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPath, EbookNoteRefs& refs,
+                                EbookNoteHrefResolve resolve, void* ctx);
+static void CollectHtmlNoteRefBodies(const char* html, size_t len, const char* docPath, const EbookNoteRefs& refs,
+                                     StrVec& keys, StrVec& notes);
+static void ApplyHtmlNoteTitles(const EbookNoteRefs& refs, StrVec& keys, StrVec& notes);
+
 namespace {
 static void XmlText(StrBuilder& out, const char* s) {
     for (; s && *s; s++) {
@@ -197,64 +213,61 @@ struct Kf8Package : EbookTocVisitor {
         out.Append(start, end - start);
     }
 
-    // Index short previews while reading the XHTML. Hovering a link must
-    // never load another chapter or disturb the current navigation history.
-    static bool HasNoteToken(AttrInfo* attr) {
-        if (!attr) return false;
-        const char* p = attr->val;
-        const char* end = p + attr->valLen;
-        while (p < end) {
-            if (str::IsWs(*p)) {
-                p++;
-                continue;
-            }
-            auto start = p;
-            while (p < end && !str::IsWs(*p)) p++;
-            if (str::EqNIx(start, p - start, "fnote") || str::EqNIx(start, p - start, "footnote") ||
-                str::EqNIx(start, p - start, "endnote") || str::EqNIx(start, p - start, "doc-footnote") ||
-                str::EqNIx(start, p - start, "doc-endnote"))
-                return true;
+    // kindle:pos: and numeric filepos become cN.xhtml#id, matching the rebuilt link.
+    // Ordinary #fragment and relative hrefs stay with the default resolver.
+    bool ResolveNoteHref(const char* href, size_t n, StrBuilder& out) {
+        if (!href || !n) {
+            return false;
         }
-        return false;
+        const char* s = href;
+        const char* end = href + n;
+        while (s < end && str::IsWs(*s)) {
+            s++;
+        }
+        while (end > s && str::IsWs(end[-1])) {
+            end--;
+        }
+        if (s >= end || *s == '#') {
+            return false;
+        }
+        TempStr tmp = str::DupTemp(s, (size_t)(end - s));
+        int pos = -1;
+        if (str::StartsWith(tmp, "kindle:pos:")) {
+            pos = book.ResolveKindlePos(tmp);
+        } else if (tmp[0] >= '0' && tmp[0] <= '9') {
+            pos = atoi(tmp);
+        } else {
+            return false;
+        }
+        if (pos < 0) {
+            return false;
+        }
+        return Link(out, pos) && str::FindChar(out.Get(), '#');
     }
 
-    void CollectNote(int chapter, HtmlToken* t, const char* end) {
-        if (!t->IsStartTag() || (t->tag != Tag_P && t->tag != Tag_Li && t->tag != Tag_Div && !t->NameIs("aside")))
-            return;
-        auto cls = t->GetAttrByName("class");
-        if (!HasNoteToken(cls) && !HasNoteToken(t->GetAttrByName("epub:type")) &&
-            !HasNoteToken(t->GetAttrByName("role")))
-            return;
-        auto begin = t->GetReparsePoint();
-        HtmlPullParser parser(begin, begin + std::min<size_t>(end - begin, 4096));
-        StrBuilder text;
-        StrVec ids;
-        while (auto token = parser.Next()) {
-            if (token->IsError() || (token->IsEndTag() && token->tag == t->tag && token->nLen == t->nLen &&
-                                     str::EqNI(token->s, t->s, t->nLen)))
-                break;
-            if (token->IsStartTag() && (token->GetReparsePoint() == begin || token->tag == Tag_A)) {
-                auto id = token->GetAttrByName("id");
-                if (!id) id = token->GetAttrByName("aid");
-                if (id && id->valLen && ids.Size() < 4) ids.Append(id->val, (int)id->valLen);
-            }
-            if (!token->IsText()) continue;
-            const char* s = ResolveHtmlEntitiesTemp(token->s, token->sLen);
-            if (!s) continue;
-            for (; *s; s++) {
-                if (text.size() >= 600 && (*s & 0xc0) != 0x80) break;
-                text.AppendChar(str::IsWs(*s) ? ' ' : *s);
-            }
-            if (text.size() >= 600) {
-                text.Append("…");
-                break;
-            }
+    void CollectAllNotes() {
+        EbookNoteRefs refs;
+        auto resolve = [](void* ctx, const char* href, size_t n, StrBuilder& out) -> bool {
+            return static_cast<Kf8Package*>(ctx)->ResolveNoteHref(href, n, out);
+        };
+        const char* raw = (const char*)book.GetHtmlData().data();
+        int nCh = book.kf8ChapterStarts.Size();
+        for (int i = 0; i < nCh; i++) {
+            const char* begin = raw + book.kf8ChapterStarts[i];
+            size_t n = ChapterEnd((size_t)i) - book.kf8ChapterStarts[i];
+            char path[48];
+            snprintf(path, sizeof(path), "c%d.xhtml", i);
+            CollectHtmlNoteBodies(begin, n, path, noteKeys, notes);
+            CollectHtmlNoteRefs(begin, n, path, refs, resolve, this);
         }
-        if (text.IsEmpty()) return;
-        for (auto id : ids) {
-            noteKeys.Append(str::FormatTemp("c%d.xhtml#%s", chapter, id));
-            notes.Append(text.Get());
+        for (int i = 0; i < nCh; i++) {
+            const char* begin = raw + book.kf8ChapterStarts[i];
+            size_t n = ChapterEnd((size_t)i) - book.kf8ChapterStarts[i];
+            char path[48];
+            snprintf(path, sizeof(path), "c%d.xhtml", i);
+            CollectHtmlNoteRefBodies(begin, n, path, refs, noteKeys, notes);
         }
+        ApplyHtmlNoteTitles(refs, noteKeys, notes);
     }
 
     bool Chapter(int i) {
@@ -281,7 +294,6 @@ struct Kf8Package : EbookTocVisitor {
             }
             if (!t->IsStartTag() && !t->IsEmptyElementEndTag()) continue;
             const char* tag = t->GetReparsePoint();
-            CollectNote(i, t, end);
             text.Append(cursor, tag - cursor);
             cursor = t->s + t->sLen;
             if (t->tag == Tag_Body) {
@@ -463,6 +475,7 @@ struct Kf8Package : EbookTocVisitor {
                                svg ? "image/svg+xml" : "text/css");
             if (!Add(name, data)) return false;
         }
+        CollectAllNotes();
         for (int i = 0; i < book.kf8ChapterStarts.Size(); i++)
             if (!Chapter(i)) return false;
         StrBuilder title;
@@ -560,16 +573,16 @@ static int NoteAttrRole(AttrInfo* attr, bool allowBareNote) {
     return role;
 }
 
-static int NoteIdRole(AttrInfo* id) {
-    if (!id || !id->val || !id->valLen) {
+static int NoteIdRole(const char* val, size_t valLen) {
+    if (!val || !valLen) {
         return 0;
     }
-    if (NoteTextHas(id->val, id->valLen, "footnotes") || NoteTextHas(id->val, id->valLen, "endnotes") ||
-        NoteTextHas(id->val, id->valLen, "rearnotes")) {
+    if (NoteTextHas(val, valLen, "footnotes") || NoteTextHas(val, valLen, "endnotes") ||
+        NoteTextHas(val, valLen, "rearnotes")) {
         return 1;
     }
-    if (NoteTextHas(id->val, id->valLen, "footnote") || NoteTextHas(id->val, id->valLen, "endnote") ||
-        NoteTextHas(id->val, id->valLen, "rearnote")) {
+    if (NoteTextHas(val, valLen, "footnote") || NoteTextHas(val, valLen, "endnote") ||
+        NoteTextHas(val, valLen, "rearnote")) {
         return 2;
     }
     return 0;
@@ -580,6 +593,13 @@ static bool NoteHostTag(HtmlToken* t) {
         return true;
     }
     return t->NameIs("aside");
+}
+
+static bool NoteBlockTag(HtmlToken* t) {
+    if (NoteHostTag(t) || t->tag == Tag_Blockquote) {
+        return true;
+    }
+    return t->NameIs("article") || t->NameIs("footer") || t->NameIs("header") || t->NameIs("figcaption");
 }
 
 static bool NoteVoidTag(HtmlToken* t) {
@@ -595,12 +615,34 @@ static void AppendEpubNote(StrVec& keys, StrVec& notes, const char* path, HtmlTo
     HtmlPullParser parser(begin, begin + std::min<size_t>(fileEnd - begin, 8192));
     StrBuilder text;
     StrVec ids;
+    // GetAttrByName reuses one AttrInfo. Copy each value before the next lookup.
+    char idBuf[512];
+    char nameBuf[512];
+    char aidBuf[512];
+    size_t idLen = 0, nameLen = 0, aidLen = 0;
     auto id = t->GetAttrByName("id");
-    if (!id) {
-        id = t->GetAttrByName("name");
+    if (id && id->valLen && id->valLen < sizeof(idBuf)) {
+        memcpy(idBuf, id->val, id->valLen);
+        idLen = id->valLen;
     }
-    if (id && id->valLen) {
-        ids.Append(id->val, (int)id->valLen);
+    auto name = t->GetAttrByName("name");
+    if (name && name->valLen && name->valLen < sizeof(nameBuf)) {
+        memcpy(nameBuf, name->val, name->valLen);
+        nameLen = name->valLen;
+    }
+    auto aid = t->GetAttrByName("aid");
+    if (aid && aid->valLen && aid->valLen < sizeof(aidBuf)) {
+        memcpy(aidBuf, aid->val, aid->valLen);
+        aidLen = aid->valLen;
+    }
+    if (idLen) {
+        ids.Append(idBuf, (int)idLen);
+    }
+    if (nameLen && ids.Size() < 4) {
+        ids.Append(nameBuf, (int)nameLen);
+    }
+    if (aidLen && ids.Size() < 4) {
+        ids.Append(aidBuf, (int)aidLen);
     }
     int skipStyle = 0;
     bool first = true;
@@ -622,12 +664,29 @@ static void AppendEpubNote(StrVec& keys, StrVec& notes, const char* path, HtmlTo
             continue;
         }
         if (token->IsStartTag() && token->tag == Tag_A && ids.Size() < 4) {
+            char innerBuf[512];
+            size_t innerLen = 0;
             auto inner = token->GetAttrByName("id");
-            if (!inner) {
-                inner = token->GetAttrByName("name");
+            if (inner && inner->valLen && inner->valLen < sizeof(innerBuf)) {
+                memcpy(innerBuf, inner->val, inner->valLen);
+                innerLen = inner->valLen;
             }
-            if (inner && inner->valLen) {
-                ids.Append(inner->val, (int)inner->valLen);
+            if (!innerLen) {
+                inner = token->GetAttrByName("name");
+                if (inner && inner->valLen && inner->valLen < sizeof(innerBuf)) {
+                    memcpy(innerBuf, inner->val, inner->valLen);
+                    innerLen = inner->valLen;
+                }
+            }
+            if (!innerLen) {
+                inner = token->GetAttrByName("aid");
+                if (inner && inner->valLen && inner->valLen < sizeof(innerBuf)) {
+                    memcpy(innerBuf, inner->val, inner->valLen);
+                    innerLen = inner->valLen;
+                }
+            }
+            if (innerLen) {
+                ids.Append(innerBuf, (int)innerLen);
             }
         }
         if (!token->IsText()) {
@@ -661,6 +720,672 @@ static void AppendEpubNote(StrVec& keys, StrVec& notes, const char* path, HtmlTo
     }
 }
 
+static bool CopyAttrVal(AttrInfo* a, char* buf, size_t cap, size_t* outLen) {
+    *outLen = 0;
+    if (!a || !a->val || !a->valLen || a->valLen >= cap) {
+        return false;
+    }
+    memcpy(buf, a->val, a->valLen);
+    buf[a->valLen] = 0;
+    *outLen = a->valLen;
+    return true;
+}
+
+static void AppendNotePlain(StrBuilder& text, const char* s) {
+    if (!s) {
+        return;
+    }
+    bool sp = text.size() > 0 && text.Get()[text.size() - 1] == ' ';
+    for (; *s; s++) {
+        if (text.size() >= 600 && ((unsigned char)*s & 0xc0) != 0x80) {
+            text.Append("…");
+            return;
+        }
+        if (str::IsWs(*s)) {
+            if (!sp && text.size()) {
+                text.AppendChar(' ');
+                sp = true;
+            }
+            continue;
+        }
+        sp = false;
+        text.AppendChar(*s);
+    }
+}
+
+static void TrimNoteText(StrBuilder& text) {
+    while (text.size() && text.Get()[text.size() - 1] == ' ') {
+        text.RemoveLast();
+    }
+}
+
+static bool NoteTitleIsContent(const char* s, size_t n) {
+    if (!s || !n) {
+        return false;
+    }
+    size_t b = 0;
+    size_t e = n;
+    while (b < e && str::IsWs(s[b])) {
+        b++;
+    }
+    while (e > b && str::IsWs(s[e - 1])) {
+        e--;
+    }
+    if (e <= b) {
+        return false;
+    }
+    bool word = false;
+    for (size_t i = b; i < e; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x80 || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            word = true;
+            break;
+        }
+    }
+    if (!word) {
+        return false;
+    }
+    size_t len = e - b;
+    if ((len == 4 && str::EqNI(s + b, "note", 4)) || (len == 8 && str::EqNI(s + b, "footnote", 8)) ||
+        (len == 7 && str::EqNI(s + b, "endnote", 7))) {
+        return false;
+    }
+    if (len == 6 && (str::EqNI(s + b, "脚注", 6) || str::EqNI(s + b, "注释", 6) || str::EqNI(s + b, "尾注", 6))) {
+        return false;
+    }
+    return true;
+}
+
+static bool NoteTextIsOnlyMarker(const char* s) {
+    if (!s || !*s) {
+        return true;
+    }
+    int n = 0;
+    for (; *s; s++) {
+        if (str::IsWs(*s)) {
+            continue;
+        }
+        unsigned char c = (unsigned char)*s;
+        if (c >= 0x80 || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            return false;
+        }
+        if (c < '0' || (c > '9' && c != '[' && c != ']' && c != '(' && c != ')' && c != '{' && c != '}' && c != '<' &&
+                        c != '>' && c != '.' && c != '*' && c != '#')) {
+            return false;
+        }
+        n++;
+    }
+    return n < 16;
+}
+
+static bool NoteRefToken(const char* start, size_t n) {
+    if (!start || !n) {
+        return false;
+    }
+    if (NoteTextHas(start, n, "noteref") || NoteTextHas(start, n, "note-ref") ||
+        NoteTextHas(start, n, "footnote-ref") || NoteTextHas(start, n, "endnote-ref") ||
+        NoteTextHas(start, n, "footnote-link")) {
+        return true;
+    }
+    return str::EqNIx(start, n, "note") || str::EqNIx(start, n, "footnote") || str::EqNIx(start, n, "endnote") ||
+           str::EqNIx(start, n, "fnote") || str::EqNIx(start, n, "rearnote");
+}
+
+static bool AttrIsNoteRef(AttrInfo* attr) {
+    if (!attr || !attr->val || !attr->valLen) {
+        return false;
+    }
+    const char* p = attr->val;
+    const char* end = p + attr->valLen;
+    while (p < end) {
+        while (p < end && str::IsWs(*p)) {
+            p++;
+        }
+        const char* start = p;
+        while (p < end && !str::IsWs(*p)) {
+            p++;
+        }
+        if (start < p && NoteRefToken(start, (size_t)(p - start))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool AnchorIsNoteRef(HtmlToken* t) {
+    if (AttrIsNoteRef(t->GetAttrByName("epub:type")) || AttrIsNoteRef(t->GetAttrByName("role")) ||
+        AttrIsNoteRef(t->GetAttrByName("class"))) {
+        return true;
+    }
+    return t->tag == Tag_A && AttrIsNoteRef(t->GetAttrByName("type"));
+}
+
+static bool TakeDataNote(HtmlToken* t, StrBuilder& text) {
+    const char* names[] = {"data-note", "data-footnote", "data-endnote", "data-fn"};
+    for (auto name : names) {
+        auto a = t->GetAttrByName(name);
+        if (!a || !NoteTitleIsContent(a->val, a->valLen)) {
+            continue;
+        }
+        const char* plain = ResolveHtmlEntitiesTemp(a->val, a->valLen);
+        text.Reset();
+        AppendNotePlain(text, plain);
+        TrimNoteText(text);
+        if (!text.IsEmpty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int NoteHexVal(char c) {
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+static void AppendUrlDecoded(StrBuilder& out, const char* s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '%' && i + 2 < n) {
+            int hi = NoteHexVal(s[i + 1]);
+            int lo = NoteHexVal(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.AppendChar((char)((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.AppendChar(s[i]);
+    }
+}
+
+static void NotePushPath(StrVec& parts, const char* s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && s[i] == '/') {
+            i++;
+        }
+        size_t b = i;
+        while (i < n && s[i] != '/') {
+            i++;
+        }
+        size_t len = i - b;
+        if (!len || (len == 1 && s[b] == '.')) {
+            continue;
+        }
+        if (len == 2 && s[b] == '.' && s[b + 1] == '.') {
+            if (parts.Size()) {
+                parts.RemoveAt(parts.Size() - 1);
+            }
+            continue;
+        }
+        parts.Append(s + b, (int)len);
+    }
+}
+
+// Match MuPDF's link URI: directory of the content document, then the href, then cleanname.
+static TempStr NoteHrefKey(const char* docPath, const char* href, size_t hrefLen) {
+    const char* s = href;
+    const char* end = href + hrefLen;
+    while (s < end && str::IsWs(*s)) {
+        s++;
+    }
+    while (end > s && str::IsWs(end[-1])) {
+        end--;
+    }
+    if (s >= end) {
+        return nullptr;
+    }
+    for (const char* p = s; p < end && p < s + 24; p++) {
+        if (*p == '#' || *p == '/' || *p == '?' || *p == '.') {
+            break;
+        }
+        if (*p == ':') {
+            return nullptr;
+        }
+    }
+    const char* hash = nullptr;
+    for (const char* p = s; p < end; p++) {
+        if (*p == '#') {
+            hash = p;
+            break;
+        }
+    }
+    if (!hash || hash + 1 >= end) {
+        return nullptr;
+    }
+    const char* pathEnd = hash;
+    for (const char* p = s; p < hash; p++) {
+        if (*p == '?') {
+            pathEnd = p;
+            break;
+        }
+    }
+    StrBuilder pathDec;
+    AppendUrlDecoded(pathDec, s, (size_t)(pathEnd - s));
+    StrBuilder fragDec;
+    AppendUrlDecoded(fragDec, hash + 1, (size_t)(end - (hash + 1)));
+    TrimNoteText(fragDec);
+    if (fragDec.IsEmpty()) {
+        return nullptr;
+    }
+    StrBuilder joined;
+    if (pathDec.IsEmpty()) {
+        if (docPath) {
+            joined.Append(docPath);
+        }
+    } else {
+        if (docPath) {
+            const char* slash = str::FindCharLast(docPath, '/');
+            if (slash) {
+                joined.Append(docPath, (size_t)(slash - docPath + 1));
+            }
+        }
+        joined.Append(pathDec.Get());
+    }
+    StrVec parts;
+    NotePushPath(parts, joined.Get(), joined.size());
+    StrBuilder key;
+    for (int i = 0; i < parts.Size(); i++) {
+        if (i) {
+            key.AppendChar('/');
+        }
+        key.Append(parts[i]);
+    }
+    key.AppendChar('#');
+    key.Append(fragDec.Get());
+    return str::DupTemp(key.Get());
+}
+
+static bool NoteSameDoc(const char* key, const char* docPath) {
+    const char* hash = str::FindChar(key, '#');
+    if (!hash || !docPath) {
+        return false;
+    }
+    size_t kn = (size_t)(hash - key);
+    size_t dn = str::Len(docPath);
+    if (kn == dn && str::EqNI(key, docPath, kn)) {
+        return true;
+    }
+    if (kn > dn && key[kn - dn - 1] == '/' && str::EqNI(key + (kn - dn), docPath, dn)) {
+        return true;
+    }
+    if (dn > kn && docPath[dn - kn - 1] == '/' && str::EqNI(docPath + (dn - kn), key, kn)) {
+        return true;
+    }
+    return false;
+}
+
+static bool NoteKeyFragmentIs(const char* key, const char* id, size_t idLen) {
+    const char* hash = str::FindChar(key, '#');
+    if (!hash) {
+        return false;
+    }
+    return str::Len(hash + 1) == idLen && str::EqNI(hash + 1, id, idLen);
+}
+
+static bool ExtractNoteText(const char* begin, const char* fileEnd, StrBuilder& text) {
+    if (!begin || begin >= fileEnd) {
+        return false;
+    }
+    HtmlPullParser parser(begin, begin + std::min<size_t>(fileEnd - begin, 8192));
+    auto first = parser.Next();
+    if (!first || !first->IsStartTag()) {
+        return false;
+    }
+    HtmlTag tag = first->tag;
+    size_t nLen = first->nLen;
+    char name[64];
+    size_t nameLen = std::min(nLen, sizeof(name) - 1);
+    memcpy(name, first->s, nameLen);
+    name[nameLen] = 0;
+    int skipStyle = 0;
+    while (auto token = parser.Next()) {
+        if (token->IsError()) {
+            break;
+        }
+        if (token->IsEndTag() && token->tag == tag && token->nLen == nLen && str::EqNI(token->s, name, nameLen)) {
+            break;
+        }
+        if (token->IsTag() && (token->tag == Tag_Style || token->tag == Tag_Script)) {
+            if (token->IsStartTag()) {
+                skipStyle++;
+            } else if (token->IsEndTag() && skipStyle) {
+                skipStyle--;
+            }
+            continue;
+        }
+        if (skipStyle || !token->IsText()) {
+            continue;
+        }
+        AppendNotePlain(text, ResolveHtmlEntitiesTemp(token->s, token->sLen));
+        if (text.size() >= 600) {
+            break;
+        }
+    }
+    TrimNoteText(text);
+    return !text.IsEmpty() && !NoteTextIsOnlyMarker(text.Get());
+}
+
+static void AddNoteOnce(StrVec& keys, StrVec& notes, const char* key, const char* text) {
+    if (!key || !text || !*text || keys.Find(key) >= 0) {
+        return;
+    }
+    keys.Append(key);
+    notes.Append(text);
+}
+
+static void CollectHtmlNoteBodies(const char* html, size_t len, const char* docPath, StrVec& keys, StrVec& notes) {
+    if (!html || len < 32 || !docPath) {
+        return;
+    }
+    const char* fileEnd = html + len;
+    HtmlPullParser parser(html, fileEnd);
+    bool noteStack[64];
+    int sp = 0;
+    int overflow = 0;
+    int skipRaw = 0;
+    while (auto t = parser.Next()) {
+        if (t->IsError()) {
+            break;
+        }
+        if (skipRaw) {
+            if (t->IsEndTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
+                skipRaw--;
+            }
+            continue;
+        }
+        if (t->IsStartTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
+            skipRaw++;
+            continue;
+        }
+        if (t->IsEndTag()) {
+            if (overflow) {
+                overflow--;
+            } else if (sp) {
+                sp--;
+            }
+            continue;
+        }
+        if (!t->IsStartTag() || NoteVoidTag(t)) {
+            continue;
+        }
+        bool parent = sp > 0 && noteStack[sp - 1];
+        int role = 0;
+        bool item = t->tag == Tag_P || t->tag == Tag_Li || t->tag == Tag_Dd || t->NameIs("aside");
+        char idBuf[512];
+        size_t idLen = 0;
+        auto id = t->GetAttrByName("id");
+        if (!id) {
+            id = t->GetAttrByName("name");
+        }
+        if (!id) {
+            id = t->GetAttrByName("aid");
+        }
+        if (id && id->valLen && id->valLen < sizeof(idBuf)) {
+            memcpy(idBuf, id->val, id->valLen);
+            idLen = id->valLen;
+        }
+        role = std::max(role, NoteAttrRole(t->GetAttrByName("class"), false));
+        role = std::max(role, NoteAttrRole(t->GetAttrByName("epub:type"), true));
+        role = std::max(role, NoteAttrRole(t->GetAttrByName("role"), true));
+        role = std::max(role, NoteIdRole(idBuf, idLen));
+        if (NoteHostTag(t) && (role == 2 || (parent && item && idLen))) {
+            AppendEpubNote(keys, notes, docPath, t, fileEnd);
+        }
+        if (sp < 64) {
+            noteStack[sp++] = parent || role > 0;
+        } else {
+            overflow++;
+        }
+    }
+}
+
+static void RememberNoteRef(EbookNoteRefs& refs, const char* key, const StrBuilder& text) {
+    if (!key || !str::FindChar(key, '#')) {
+        return;
+    }
+    int at = refs.keys.Find(key);
+    if (at >= 0) {
+        if ((!refs.titles[at] || !refs.titles[at][0]) && !text.IsEmpty()) {
+            refs.titles.SetAt(at, text.Get());
+        }
+        return;
+    }
+    refs.keys.Append(key);
+    refs.titles.Append(text.IsEmpty() ? "" : text.Get());
+}
+
+static bool NoteFragmentLooksLikeNote(const char* frag, size_t n) {
+    if (!frag || n < 2) {
+        return false;
+    }
+    if (NoteTextHas(frag, n, "footnote") || NoteTextHas(frag, n, "endnote") || NoteTextHas(frag, n, "rearnote") ||
+        NoteTextHas(frag, n, "noteref")) {
+        return true;
+    }
+    if (n >= 3 && (frag[0] == 'f' || frag[0] == 'F') && (frag[1] == 'n' || frag[1] == 'N') &&
+        (frag[2] < 'A' || (frag[2] > 'Z' && frag[2] < 'a') || frag[2] > 'z')) {
+        return true;
+    }
+    if (n > 4 && str::StartsWithI(frag, "note")) {
+        unsigned char c = (unsigned char)frag[4];
+        if (c < 0x80 && (c < 'A' || (c > 'Z' && c < 'a') || c > 'z')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool HrefFragmentLooksLikeNote(const char* href, size_t n) {
+    const char* hash = nullptr;
+    for (size_t i = 0; i < n; i++) {
+        if (href[i] == '#') {
+            hash = href + i;
+            break;
+        }
+    }
+    if (!hash || hash + 1 >= href + n) {
+        return false;
+    }
+    return NoteFragmentLooksLikeNote(hash + 1, (size_t)((href + n) - (hash + 1)));
+}
+
+static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPath, EbookNoteRefs& refs,
+                                EbookNoteHrefResolve resolve, void* ctx) {
+    if (!html || !len || !docPath) {
+        return;
+    }
+    HtmlPullParser parser(html, html + len);
+    int skipRaw = 0;
+    int sup = 0;
+    while (auto t = parser.Next()) {
+        if (t->IsError()) {
+            break;
+        }
+        if (skipRaw) {
+            if (t->IsEndTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
+                skipRaw--;
+            }
+            continue;
+        }
+        if (t->IsStartTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
+            skipRaw++;
+            continue;
+        }
+        if (t->IsTag() && t->tag == Tag_Sup) {
+            if (t->IsStartTag()) {
+                sup++;
+            } else if (t->IsEndTag() && sup) {
+                sup--;
+            }
+            continue;
+        }
+        if (!t->IsStartTag() || t->tag != Tag_A) {
+            continue;
+        }
+        char href[2048];
+        char filepos[64];
+        size_t hrefLen = 0;
+        size_t fileposLen = 0;
+        CopyAttrVal(t->GetAttrByName("href"), href, sizeof(href), &hrefLen);
+        CopyAttrVal(t->GetAttrByName("filepos"), filepos, sizeof(filepos), &fileposLen);
+        StrBuilder inlineText;
+        bool hasData = TakeDataNote(t, inlineText);
+        bool isRef = AnchorIsNoteRef(t);
+        bool fragNote = hrefLen && HrefFragmentLooksLikeNote(href, hrefLen);
+        // A plain tooltip is not a footnote. A noteref, a superscript, or a note-shaped
+        // fragment plus a real title is the note text living on the link itself.
+        if (!hasData && (isRef || sup > 0 || fragNote)) {
+            auto title = t->GetAttrByName("title");
+            if (title && NoteTitleIsContent(title->val, title->valLen)) {
+                const char* plain = ResolveHtmlEntitiesTemp(title->val, title->valLen);
+                AppendNotePlain(inlineText, plain);
+                TrimNoteText(inlineText);
+            }
+        }
+        if (!isRef && inlineText.IsEmpty()) {
+            continue;
+        }
+        StrBuilder resolved;
+        TempStr key = nullptr;
+        if (hrefLen && resolve && resolve(ctx, href, hrefLen, resolved) && str::FindChar(resolved.Get(), '#')) {
+            key = str::DupTemp(resolved.Get());
+        } else if (hrefLen) {
+            key = NoteHrefKey(docPath, href, hrefLen);
+        }
+        if (!key && fileposLen) {
+            resolved.Reset();
+            if (resolve && resolve(ctx, filepos, fileposLen, resolved) && str::FindChar(resolved.Get(), '#')) {
+                key = str::DupTemp(resolved.Get());
+            }
+        }
+        RememberNoteRef(refs, key, inlineText);
+    }
+}
+
+struct NoteOpenBlock {
+    const char* begin = nullptr;
+    HtmlTag tag = Tag_NotFound;
+    size_t nLen = 0;
+    char name[48] = {};
+    bool list = false;
+};
+
+static void CollectHtmlNoteRefBodies(const char* html, size_t len, const char* docPath, const EbookNoteRefs& refs,
+                                     StrVec& keys, StrVec& notes) {
+    if (!html || !len || !docPath || refs.keys.IsEmpty()) {
+        return;
+    }
+    const char* fileEnd = html + len;
+    HtmlPullParser parser(html, fileEnd);
+    NoteOpenBlock blocks[64];
+    int sp = 0;
+    int skipRaw = 0;
+    while (auto t = parser.Next()) {
+        if (t->IsError()) {
+            break;
+        }
+        if (skipRaw) {
+            if (t->IsEndTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
+                skipRaw--;
+            }
+            continue;
+        }
+        if (t->IsStartTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
+            skipRaw++;
+            continue;
+        }
+        if (t->IsEndTag()) {
+            for (int i = sp - 1; i >= 0; i--) {
+                size_t cmp = std::min(t->nLen, sizeof(blocks[i].name) - 1);
+                if (blocks[i].tag == t->tag && blocks[i].nLen == t->nLen && str::EqNI(blocks[i].name, t->s, cmp)) {
+                    sp = i;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (!t->IsStartTag() || NoteVoidTag(t) || t->tag == Tag_Body || t->tag == Tag_Html || t->tag == Tag_Head) {
+            continue;
+        }
+        char idBuf[512];
+        char nameBuf[512];
+        char aidBuf[512];
+        size_t idLen = 0;
+        size_t nameLen = 0;
+        size_t aidLen = 0;
+        CopyAttrVal(t->GetAttrByName("id"), idBuf, sizeof(idBuf), &idLen);
+        CopyAttrVal(t->GetAttrByName("name"), nameBuf, sizeof(nameBuf), &nameLen);
+        CopyAttrVal(t->GetAttrByName("aid"), aidBuf, sizeof(aidBuf), &aidLen);
+        int role = 0;
+        role = std::max(role, NoteAttrRole(t->GetAttrByName("class"), false));
+        role = std::max(role, NoteAttrRole(t->GetAttrByName("epub:type"), true));
+        role = std::max(role, NoteAttrRole(t->GetAttrByName("role"), true));
+        role = std::max(role, NoteIdRole(idBuf, idLen));
+        const char* ids[3] = {idBuf, nameBuf, aidBuf};
+        size_t idLens[3] = {idLen, nameLen, aidLen};
+        for (int n = 0; n < 3; n++) {
+            if (!idLens[n]) {
+                continue;
+            }
+            for (int i = 0; i < refs.keys.Size(); i++) {
+                if (!NoteSameDoc(refs.keys[i], docPath) || !NoteKeyFragmentIs(refs.keys[i], ids[n], idLens[n])) {
+                    continue;
+                }
+                // The link already carries the note text. Don't replace it with the target element.
+                if ((refs.titles[i] && refs.titles[i][0]) || keys.Find(refs.keys[i]) >= 0) {
+                    continue;
+                }
+                const char* from = nullptr;
+                if (NoteBlockTag(t) && role != 1) {
+                    from = t->GetReparsePoint();
+                } else {
+                    for (int b = sp - 1; b >= 0; b--) {
+                        if (!blocks[b].list) {
+                            from = blocks[b].begin;
+                            break;
+                        }
+                    }
+                }
+                if (!from && role != 1) {
+                    from = t->GetReparsePoint();
+                }
+                StrBuilder text;
+                if (from && ExtractNoteText(from, fileEnd, text)) {
+                    AddNoteOnce(keys, notes, refs.keys[i], text.Get());
+                }
+            }
+        }
+        if (NoteBlockTag(t) && sp < 64) {
+            NoteOpenBlock& blk = blocks[sp++];
+            blk.begin = t->GetReparsePoint();
+            blk.tag = t->tag;
+            blk.nLen = t->nLen;
+            size_t copy = std::min(t->nLen, sizeof(blk.name) - 1);
+            memcpy(blk.name, t->s, copy);
+            blk.name[copy] = 0;
+            blk.list = role == 1;
+        }
+    }
+}
+
+static void ApplyHtmlNoteTitles(const EbookNoteRefs& refs, StrVec& keys, StrVec& notes) {
+    for (int i = 0; i < refs.keys.Size(); i++) {
+        if (!refs.titles[i] || !refs.titles[i][0]) {
+            continue;
+        }
+        AddNoteOnce(keys, notes, refs.keys[i], refs.titles[i]);
+    }
+}
+
 void EngineMupdfCollectEpubNotes(EngineBase* engine, const char* path) {
     if (!engine || str::IsEmpty(path) || !str::EndsWithI(path, ".epub")) {
         return;
@@ -675,6 +1400,9 @@ void EngineMupdfCollectEpubNotes(EngineBase* engine, const char* path) {
     };
     StrVec keys;
     StrVec notes;
+    EbookNoteRefs refs;
+    StrVec archNames;
+    StrVec docPaths;
     for (auto* fi : arch->GetFileInfos()) {
         if (!fi || !fi->name || fi->isDir) {
             continue;
@@ -695,63 +1423,19 @@ void EngineMupdfCollectEpubNotes(EngineBase* engine, const char* path) {
         while (*docPath == '/') {
             docPath++;
         }
-        const char* fileEnd = html->data + html->fileSizeUncompressed;
-        HtmlPullParser parser(html->data, fileEnd);
-        bool noteStack[64];
-        int sp = 0;
-        int overflow = 0;
-        int skipRaw = 0;
-        while (auto t = parser.Next()) {
-            if (t->IsError()) {
-                break;
-            }
-            if (skipRaw) {
-                if (t->IsEndTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
-                    skipRaw--;
-                }
-                continue;
-            }
-            if (t->IsStartTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
-                skipRaw++;
-                continue;
-            }
-            if (t->IsEndTag()) {
-                if (overflow) {
-                    overflow--;
-                } else if (sp) {
-                    sp--;
-                }
-                continue;
-            }
-            if (!t->IsStartTag() || NoteVoidTag(t)) {
-                continue;
-            }
-            bool parent = sp > 0 && noteStack[sp - 1];
-            int role = 0;
-            bool item = t->tag == Tag_P || t->tag == Tag_Li || t->tag == Tag_Dd || t->NameIs("aside");
-            if (NoteHostTag(t)) {
-                auto id = t->GetAttrByName("id");
-                if (!id) {
-                    id = t->GetAttrByName("name");
-                }
-                role = std::max(role, NoteAttrRole(t->GetAttrByName("class"), false));
-                role = std::max(role, NoteAttrRole(t->GetAttrByName("epub:type"), true));
-                role = std::max(role, NoteAttrRole(t->GetAttrByName("role"), true));
-                role = std::max(role, NoteIdRole(id));
-                bool hasId = id && id->valLen;
-                // A list such as epub:type="endnotes" only marks the region.
-                // The preview is the child that the link actually targets.
-                if (role == 2 || (parent && item && hasId)) {
-                    AppendEpubNote(keys, notes, docPath, t, fileEnd);
-                }
-            }
-            if (sp < 64) {
-                noteStack[sp++] = parent || role > 0;
-            } else {
-                overflow++;
-            }
-        }
+        archNames.Append(fi->name);
+        docPaths.Append(docPath);
+        CollectHtmlNoteBodies(html->data, html->fileSizeUncompressed, docPath, keys, notes);
+        CollectHtmlNoteRefs(html->data, html->fileSizeUncompressed, docPath, refs, nullptr, nullptr);
     }
+    for (int i = 0; i < archNames.Size(); i++) {
+        auto* html = arch->GetFileDataByName(archNames[i]);
+        if (!html || !html->data) {
+            continue;
+        }
+        CollectHtmlNoteRefBodies(html->data, html->fileSizeUncompressed, docPaths[i], refs, keys, notes);
+    }
+    ApplyHtmlNoteTitles(refs, keys, notes);
     if (!notes.IsEmpty()) {
         EngineMupdfSetNotePreviews(engine, keys, notes);
     }

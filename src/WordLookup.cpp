@@ -142,6 +142,7 @@ struct WordLookupWnd : Wnd {
     HFONT font = nullptr;
     HFONT headwordFont = nullptr;
     HFONT chineseHeadwordFont = nullptr;
+    HFONT chineseIndexFont = nullptr;
     HFONT englishFont = nullptr;
     HFONT senseNumberFont = nullptr;
     int dpi = 0;
@@ -285,18 +286,24 @@ static bool LookupSelectedFaceIs(HFONT font, const WCHAR* face, const WCHAR* alt
 }
 
 static HFONT CreateChineseHeadwordFont(HFONT sizeSource) {
-    // Bold serif at 126% crowded the strokes. A little larger keeps the cut readable.
+    // Bold (700) clogs a two-character headword. The variable Noto face only
+    // honors SemiBold when the named instance is requested; a weight of 600
+    // on "Noto Serif SC" still comes back as 700.
     constexpr int pct = 140;
     struct Face {
         const WCHAR* request;
         const WCHAR* alt;
+        int weight;
     };
     const Face faces[] = {
-        {L"Noto Serif SC", nullptr},      {L"Source Han Serif SC", L"思源宋体"}, {L"思源宋体", nullptr},
-        {L"Microsoft YaHei UI", nullptr}, {L"Microsoft YaHei", L"微软雅黑"},
+        {L"Noto Serif SC SemiBold", nullptr, FW_NORMAL},
+        {L"Source Han Serif SC", L"思源宋体", FW_SEMIBOLD},
+        {L"思源宋体", nullptr, FW_SEMIBOLD},
+        {L"Microsoft YaHei UI", nullptr, FW_SEMIBOLD},
+        {L"Microsoft YaHei", L"微软雅黑", FW_SEMIBOLD},
     };
     for (const Face& face : faces) {
-        HFONT font = CreateScaledFontFrom(sizeSource, pct, FW_BOLD, face.request);
+        HFONT font = CreateScaledFontFrom(sizeSource, pct, face.weight, face.request);
         if (font && LookupSelectedFaceIs(font, face.request, face.alt)) {
             return font;
         }
@@ -320,6 +327,9 @@ static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
     if (wnd->chineseHeadwordFont) {
         DeleteObject(wnd->chineseHeadwordFont);
     }
+    if (wnd->chineseIndexFont) {
+        DeleteObject(wnd->chineseIndexFont);
+    }
     if (wnd->englishFont) {
         DeleteObject(wnd->englishFont);
     }
@@ -339,6 +349,8 @@ static void ApplyLookupFonts(WordLookupWnd* wnd, int dpi) {
     }
     HFONT bigger = GetAppBiggerFontForDpi(dpi);
     wnd->chineseHeadwordFont = CreateChineseHeadwordFont(bigger);
+    // Homograph indexes (参1) stay in the UI face. The serif title has no matching digit.
+    wnd->chineseIndexFont = CreateScaledFontFrom(wnd->font, 62, FW_SEMIBOLD);
     wnd->headwordFont = CreateScaledFontFrom(bigger, 109, FW_SEMIBOLD);
     wnd->headwordFontOwned = wnd->headwordFont && wnd->headwordFont != bigger;
     if (!wnd->headwordFont) {
@@ -454,6 +466,9 @@ WordLookupWnd::~WordLookupWnd() {
     }
     if (chineseHeadwordFont) {
         DeleteObject(chineseHeadwordFont);
+    }
+    if (chineseIndexFont) {
+        DeleteObject(chineseIndexFont);
     }
     if (englishFont) {
         DeleteObject(englishFont);
@@ -1629,8 +1644,18 @@ static HFONT CreateLookupPlaneFont(HFONT titleFont, const WCHAR* face) {
     return font;
 }
 
+static bool LookupIsCjk(u32 cp) {
+    return (cp >= 0x3400 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) || cp >= 0x20000;
+}
+
+static bool LookupIsIndexDigit(u32 cp) {
+    return (cp >= '0' && cp <= '9') || (cp >= 0xFF10 && cp <= 0xFF19);
+}
+
 // advanceDx is the width the speaker icon should sit after.
-static int DrawLookupTitleText(HDC hdc, HFONT titleFont, const char* txt, RECT* r, COLORREF col, int* advanceDx) {
+// indexFont draws a homograph digit (参1) as a small UI superscript, not in the serif title.
+static int DrawLookupTitleText(HDC hdc, HFONT titleFont, const char* txt, RECT* r, COLORREF col, int* advanceDx,
+                               HFONT indexFont = nullptr) {
     if (advanceDx) {
         *advanceDx = 0;
     }
@@ -1640,15 +1665,26 @@ static int DrawLookupTitleText(HDC hdc, HFONT titleFont, const char* txt, RECT* 
     TempWStr w = ToWStrTemp(txt);
     int n = (int)str::Len(w);
     bool plane = false;
+    bool indexed = false;
+    u32 lastSolid = 0;
+    bool inIndex = false;
     for (int i = 0; i < n;) {
         int step = 1;
         u32 cp = LookupUtf16Cp(w, i, n, &step);
         if (LookupPlaneFallbackFace(cp)) {
             plane = true;
         }
+        bool asIndex = indexFont && LookupIsIndexDigit(cp) && (LookupIsCjk(lastSolid) || inIndex);
+        if (asIndex) {
+            indexed = true;
+            inIndex = true;
+        } else if (cp != ' ' && cp != '\t') {
+            inIndex = false;
+            lastSolid = cp;
+        }
         i += step;
     }
-    if (!plane) {
+    if (!plane && !indexed) {
         int dy = DrawLookupText(hdc, titleFont, txt, r, col, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         HFONT old = (HFONT)SelectObject(hdc, titleFont ? titleFont : GetAppFont());
         SIZE sz{};
@@ -1695,18 +1731,35 @@ static int DrawLookupTitleText(HDC hdc, HFONT titleFont, const char* txt, RECT* 
     int x = r->left;
     int right = r->right;
     int i = 0;
+    lastSolid = 0;
+    inIndex = false;
     while (i < n && x < right) {
         int step = 1;
         u32 cp = LookupUtf16Cp(w, i, n, &step);
-        HFONT runFont = faceFont(cp);
+        bool asIndex = indexFont && LookupIsIndexDigit(cp) && (LookupIsCjk(lastSolid) || inIndex);
+        HFONT runFont = asIndex ? indexFont : faceFont(cp);
         int runStart = i;
         int runLen = step;
+        if (asIndex) {
+            inIndex = true;
+        } else if (cp != ' ' && cp != '\t') {
+            inIndex = false;
+            lastSolid = cp;
+        }
         i += step;
         while (i < n) {
             int step2 = 1;
             u32 cp2 = LookupUtf16Cp(w, i, n, &step2);
-            if (faceFont(cp2) != runFont) {
+            bool asIndex2 = indexFont && LookupIsIndexDigit(cp2) && (LookupIsCjk(lastSolid) || inIndex);
+            HFONT font2 = asIndex2 ? indexFont : faceFont(cp2);
+            if (font2 != runFont) {
                 break;
+            }
+            if (asIndex2) {
+                inIndex = true;
+            } else if (cp2 != ' ' && cp2 != '\t') {
+                inIndex = false;
+                lastSolid = cp2;
             }
             runLen += step2;
             i += step2;
@@ -1726,7 +1779,12 @@ static int DrawLookupTitleText(HDC hdc, HFONT titleFont, const char* txt, RECT* 
         }
         TEXTMETRICW tm{};
         GetTextMetricsW(hdc, &tm);
-        ExtTextOutW(hdc, x, baseline - tm.tmAscent, ETO_CLIPPED, r, w + runStart, runLen, nullptr);
+        int drawY = baseline - tm.tmAscent;
+        if (asIndex) {
+            int titleTop = baseline - titleTm.tmAscent;
+            drawY = titleTop + (int)titleTm.tmAscent / 8;
+        }
+        ExtTextOutW(hdc, x, drawY, ETO_CLIPPED, r, w + runStart, runLen, nullptr);
         x += (int)sz.cx;
     }
     SelectObject(hdc, old);
@@ -2582,10 +2640,59 @@ bool WordLookupWnd::Create(MainWindow* winIn, const char* word, Point screenPos)
     return true;
 }
 
+// 现汉 writes 参¹ / 参² for split characters. This dictionary keeps one card per
+// glyph and only the first number, so "参 1" is not a pinyin index. Drop it.
+// "参 1 （參…）" stays "参（參…）".
+static const char* StripChineseHomographIndexTemp(const char* title) {
+    if (str::IsEmpty(title)) {
+        return title;
+    }
+    const char* p = title;
+    while (*p) {
+        if (*p != ' ' && *p != '\t') {
+            p++;
+            continue;
+        }
+        const char* q = p;
+        while (*q == ' ' || *q == '\t') {
+            q++;
+        }
+        if (*q < '1' || *q > '9') {
+            p++;
+            continue;
+        }
+        while (*q >= '0' && *q <= '9') {
+            q++;
+        }
+        while (*q == ' ' || *q == '\t') {
+            q++;
+        }
+        bool atEnd = (*q == 0);
+        bool paren = (*q == '(') || str::StartsWith(q, "\xEF\xBC\x88");
+        if (!atEnd && !paren) {
+            p++;
+            continue;
+        }
+        size_t headLen = (size_t)(p - title);
+        if (headLen == 0) {
+            return title;
+        }
+        if (atEnd) {
+            return str::DupTemp(title, headLen);
+        }
+        TempStr head = str::DupTemp(title, headLen);
+        return str::FormatTemp("%s%s", head, q);
+    }
+    return title;
+}
+
 // Dictionary English headwords are stored in lowercase. The popup shows the first letter in uppercase.
 static const char* LookupHeadwordTitleTemp(const char* title) {
-    if (str::IsEmpty(title) || IsChineseLookupWord(title)) {
+    if (str::IsEmpty(title)) {
         return title;
+    }
+    if (IsChineseLookupWord(title)) {
+        return StripChineseHomographIndexTemp(title);
     }
     unsigned char c = (unsigned char)title[0];
     if (c < 'a' || c > 'z') {
@@ -2645,7 +2752,8 @@ void WordLookupWnd::OnPaint(HDC hdc, PAINTSTRUCT* ps) {
     int titleRight = showSpeaker ? topRight - iconSz - LookupPx(hwnd, kLookupSpeakerGap + 2) : topRight;
     RECT titleR{x, y, titleRight, y + titleRowDy};
     int titleAdvance = 0;
-    int titleDy = DrawLookupTitleText(dc, titleFont, title, &titleR, LookupPopupText(), &titleAdvance);
+    HFONT indexFont = IsChineseLookupWord(queryWord) ? chineseIndexFont : nullptr;
+    int titleDy = DrawLookupTitleText(dc, titleFont, title, &titleR, LookupPopupText(), &titleAdvance, indexFont);
     int maxTitleDx = (int)(titleR.right - titleR.left);
     int titleDx = (int)titleR.left + std::min(titleAdvance, maxTitleDx);
     if (showSpeaker) {

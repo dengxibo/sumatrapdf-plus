@@ -333,7 +333,7 @@ const WCHAR* FreeTextWindowsFace(const char* font);
 void RememberFreeTextPreset(const char* font, int size, float width, float height);
 void ResetFreeTextPreset();
 
-// Margin note. Quiet type on a warm paper card, with no frame.
+// Margin note. Quiet dark type, no paper fill and no frame, until a style is chosen.
 constexpr const char* kFreeTextPresetFont = "Microsoft YaHei UI";
 constexpr const char* kFreeTextPresetFontFallback = "Microsoft YaHei";
 constexpr int kFreeTextPresetSize = 14;
@@ -341,4 +341,10 @@ constexpr int kFreeTextPresetBorderWidth = 0;
 constexpr COLORREF kFreeTextPresetInk = RGB(0x3F, 0x3A, 0x36);
 constexpr COLORREF kFreeTextPresetPaper = RGB(0xF4, 0xEF, 0xE6);
 constexpr COLORREF kFreeTextPresetRule = RGB(0xD9, 0xD0, 0xC3);
+
+// A click starts a caret-sized box. Typing grows it; a drag still sets its own rectangle.
+inline SizeF FreeTextClickBoxSize(int fontSize) {
+    float em = (float)(fontSize < 8 ? 8 : fontSize);
+    return {em * 2.4f, em * 1.85f};
+}
 SizeF GetDefaultStampSize();

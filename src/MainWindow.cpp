@@ -121,6 +121,7 @@ void CreateMovePatternLazy(MainWindow* win) {
 
 MainWindow::~MainWindow() {
     CloseEbookNotePopup();
+    CloseMarkupNotePopup(true);
     KillTimer(hwndCanvas, kSmoothScrollTimerID);
     KillTimer(hwndCanvas, kWheelZoomTimerID);
     FinishStressTest(this);

@@ -1454,7 +1454,8 @@ static HICON CreateMessageGlyph(const WCHAR* kind, int px, bool dark) {
     GraphicsPath mark;
     bool dot = false;
     if (kind == IDI_WARNING) {
-        ink = dark ? Color(255, 196, 92) : Color(164, 85, 6);
+        // A step redder than the old amber (164, 85, 6), still short of the error red.
+        ink = dark ? Color(255, 196, 92) : Color(174, 68, 22);
         outline.AddLine(13.6f, 5.4f, 2.9f, 24.1f);
         outline.AddBezier(2.9f, 24.1f, 1.8f, 26.0f, 3.1f, 28.2f, 5.3f, 28.2f);
         outline.AddLine(5.3f, 28.2f, 26.7f, 28.2f);
@@ -1949,7 +1950,7 @@ static LRESULT CALLBACK WarmMessageWindowProc(HWND hwnd, UINT msg, WPARAM wp, LP
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
     LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
-    if (ThemeUsesEyeCareChrome() && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+    if ((ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome()) && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
         RECT footer{};
         GetClientRect(hwnd, &footer);
         int firstButton = footer.bottom;
@@ -1988,7 +1989,7 @@ static void AppThemeNativeMessageWindow(HWND hwnd) {
     // the window instead of entering the UI thread's live-dialog registry.
     AppDialogUseStandardControls(hwnd, false);
     AppDialogApplyChrome(hwnd);
-    if (ThemeUsesEyeCareChrome()) {
+    if (ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome()) {
         int footerTop = ClientRect(hwnd).dy;
         for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
             WCHAR cls[32]{};
@@ -2120,9 +2121,8 @@ static int AppMessageBoxFallbackW(HWND owner, const WCHAR* text, const WCHAR* ca
     return MessageBoxW(owner, text, caption, flags);
 }
 
-// Classic MessageBox leaves a paper-white button strip under dark chrome and
-// clips long lines after we swap fonts. Task Dialog sizes to content and takes
-// the same AppTaskDialogIndirect theme path as the rest of the app.
+// Light themes still use a task dialog. Dark and warm use the classic message
+// box, which exposes real buttons and statics for the app chrome.
 static void AppMessageBoxFillTaskDialog(TASKDIALOGCONFIG* tdc, HWND owner, const WCHAR* text, const WCHAR* caption,
                                         UINT flags) {
     *tdc = {};
@@ -2225,9 +2225,10 @@ int AppMessageBoxW(HWND owner, const WCHAR* text, const WCHAR* caption, UINT fla
     if (!InterlockedCompareExchange(&gNativeDialogThemeReady, 0, 0)) {
         return MessageBoxW(owner, text, caption, flags);
     }
-    // DirectUI task-dialog text surfaces ignore warm CTLCOLOR brushes. The
-    // classic message box exposes real static/button windows to our theme hook.
-    if (ThemeUsesEyeCareChrome()) {
+    // DirectUI task dialogs keep the Windows accent button and stock icons.
+    // The classic message box exposes real static and button windows, so dark
+    // and warm can use the same chrome, glyphs, and push buttons as the app.
+    if (ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome()) {
         return AppMessageBoxFallbackW(owner, text, caption, flags);
     }
     // Custom button sets (Abort/Retry/Ignore, Cancel/Try/Continue) stay on the
@@ -2299,6 +2300,8 @@ static HRESULT CALLBACK AppTaskDialogCallback(HWND hwnd, UINT notification, WPAR
     return ctx->original ? ctx->original(hwnd, notification, wp, lp, ctx->originalData) : S_OK;
 }
 
+static bool ShowThemedTaskDialog(const TASKDIALOGCONFIG* config, int* button);
+
 HRESULT AppTaskDialogIndirect(const TASKDIALOGCONFIG* config, int* button, int* radio, BOOL* verification) {
     if (!config) return E_INVALIDARG;
     bool themeReady = InterlockedCompareExchange(&gNativeDialogThemeReady, 0, 0) != 0;
@@ -2322,6 +2325,8 @@ HRESULT AppTaskDialogIndirect(const TASKDIALOGCONFIG* config, int* button, int* 
     }
     // Startup and installer prompts precede the application palette.
     if (!themeReady) return TaskDialogIndirect(&themed, button, radio, verification);
+    // Dark and warm use the app dialog. The Windows task dialog keeps its accent button.
+    if (ShowThemedTaskDialog(config, button)) return S_OK;
     AppTaskDialogCallbackContext ctx{config->pfCallback, config->lpCallbackData};
     themed.pfCallback = AppTaskDialogCallback;
     themed.lpCallbackData = (LONG_PTR)&ctx;
@@ -2351,7 +2356,7 @@ static bool LayoutWarmWarning(HWND hwnd, const TASKDIALOGCONFIG& cfg) {
     int icon = stockIcon ? AppDialogMessageIconPx(dpi) : 0;
     int left = pad + (stockIcon ? icon + AppDialogMessageIconGap(dpi) : 0);
     int ids[4]{};
-    int count = (int)cfg.cButtons;
+    int count = 0;
     auto instance = GetModuleHandleW(nullptr);
     DWORD child = WS_CHILD | WS_VISIBLE;
     bool links = (cfg.dwFlags & TDF_ENABLE_HYPERLINKS) != 0;
@@ -2359,16 +2364,57 @@ static bool LayoutWarmWarning(HWND hwnd, const TASKDIALOGCONFIG& cfg) {
                                 child | (links ? WS_TABSTOP | LWS_TRANSPARENT | LWS_NOPREFIX : SS_NOPREFIX), 0, 0, 0, 0,
                                 hwnd, nullptr, instance, nullptr);
     if (!body) return false;
-    if (cfg.dwCommonButtons) count++;
+    struct WarnButton {
+        int id;
+        const WCHAR* label;
+    };
+    WarnButton made[6]{};
+    int nMade = 0;
+    for (UINT i = 0; i < cfg.cButtons && nMade < dimof(made); i++) {
+        made[nMade++] = {cfg.pButtons[i].nButtonID, cfg.pButtons[i].pszButtonText};
+    }
+    struct CommonButton {
+        DWORD flag;
+        int id;
+        const WCHAR* label;
+    };
+    CommonButton commons[] = {
+        {TDCBF_OK_BUTTON, IDOK, _TRW("OK")},
+        {TDCBF_YES_BUTTON, IDYES, _TRW("Yes")},
+        {TDCBF_NO_BUTTON, IDNO, _TRW("No")},
+        {TDCBF_RETRY_BUTTON, IDRETRY, _TRW("&Retry")},
+        {TDCBF_CANCEL_BUTTON, IDCANCEL, _TRW("Cancel")},
+        {TDCBF_CLOSE_BUTTON, IDCLOSE, _TRW("Close")},
+    };
+    for (const auto& common : commons) {
+        if (!(cfg.dwCommonButtons & common.flag) || nMade >= dimof(made)) {
+            continue;
+        }
+        bool exists = false;
+        for (int i = 0; i < nMade; i++) {
+            exists |= made[i].id == common.id;
+        }
+        if (!exists) {
+            made[nMade++] = {common.id, common.label};
+        }
+    }
+    if (nMade < 1 || nMade > 4) return false;
+    count = nMade;
+    int defaultId = made[0].id;
+    for (int i = 0; i < nMade; i++) {
+        if (made[i].id == cfg.nDefaultButton) {
+            defaultId = cfg.nDefaultButton;
+            break;
+        }
+    }
     for (int i = 0; i < count; i++) {
-        bool close = i == (int)cfg.cButtons;
-        ids[i] = close ? IDCLOSE : cfg.pButtons[i].nButtonID;
-        auto label = close ? _TRW("Close") : cfg.pButtons[i].pszButtonText;
-        DWORD style = child | WS_TABSTOP | (ids[i] == cfg.nDefaultButton ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
-        if (!CreateWindowExW(0, L"Button", label, style, 0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ids[i], instance, nullptr))
+        ids[i] = made[i].id;
+        DWORD style = child | WS_TABSTOP | (ids[i] == defaultId ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
+        if (!CreateWindowExW(0, L"Button", made[i].label, style, 0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ids[i], instance,
+                             nullptr))
             return false;
     }
-    HWND focus = GetDlgItem(hwnd, cfg.nDefaultButton);
+    HWND focus = GetDlgItem(hwnd, defaultId);
     if (!focus) return false;
     AppDialogUseStandardControls(hwnd, false);
     int buttonsWidth = (count - 1) * gap, buttonsHeight = 0;
@@ -2402,8 +2448,15 @@ static bool LayoutWarmWarning(HWND hwnd, const TASKDIALOGCONFIG& cfg) {
         SendMessageW(heading, WM_SETFONT, (WPARAM)bold, FALSE);
         y += h + gap;
     }
-    int h = links ? (int)SendMessageW(body, LM_GETIDEALHEIGHT, textWidth, 0) : measure(cfg.pszContent, font);
-    if (h <= 0) return false;
+    int h = 0;
+    if (cfg.pszContent && cfg.pszContent[0]) {
+        h = links ? (int)SendMessageW(body, LM_GETIDEALHEIGHT, textWidth, 0) : measure(cfg.pszContent, font);
+    }
+    if (h <= 0) {
+        if (!cfg.pszMainInstruction) return false;
+        ShowWindow(body, SW_HIDE);
+        h = 0;
+    }
     int maxH = work.dy - y - buttonsHeight - 8 * pad;
     if (maxH < icon) return false;
     if (h > maxH) {
@@ -2436,7 +2489,7 @@ static bool LayoutWarmWarning(HWND hwnd, const TASKDIALOGCONFIG& cfg) {
     AppDialogLayoutRightButtons(hwnd, ids, count);
     AppDialogUseRoundedButtons(hwnd);
     CenterDialog(hwnd, cfg.hwndParent);
-    SendMessageW(hwnd, DM_SETDEFID, cfg.nDefaultButton, 0);
+    SendMessageW(hwnd, DM_SETDEFID, defaultId, 0);
     SetFocus(focus);
     return true;
 }
@@ -2451,7 +2504,12 @@ static INT_PTR CALLBACK WarmWarningProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     if (!cfg) return FALSE;
     if (msg == WM_COMMAND && HIWORD(wp) == BN_CLICKED) {
         int id = LOWORD(wp);
-        bool valid = id == IDCANCEL || (id == IDCLOSE && cfg->dwCommonButtons);
+        bool valid = id == IDCANCEL;
+        if (cfg->dwCommonButtons & TDCBF_OK_BUTTON) valid |= id == IDOK;
+        if (cfg->dwCommonButtons & TDCBF_YES_BUTTON) valid |= id == IDYES;
+        if (cfg->dwCommonButtons & TDCBF_NO_BUTTON) valid |= id == IDNO;
+        if (cfg->dwCommonButtons & TDCBF_RETRY_BUTTON) valid |= id == IDRETRY;
+        if (cfg->dwCommonButtons & TDCBF_CLOSE_BUTTON) valid |= id == IDCLOSE;
         for (UINT i = 0; i < cfg->cButtons; i++) valid |= cfg->pButtons[i].nButtonID == id;
         if (valid) {
             EndDialog(hwnd, id);
@@ -2468,15 +2526,39 @@ static INT_PTR CALLBACK WarmWarningProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return FALSE;
 }
 
-HRESULT AppWarningDialog(const TASKDIALOGCONFIG* config, int* button) {
-    if (ThemeUsesEyeCareChrome() && config->cButtons > 0 && config->cButtons <= 3 &&
-        (!config->dwCommonButtons || config->dwCommonButtons == TDCBF_CLOSE_BUTTON)) {
-        INT_PTR result =
-            CreateAppDialogBox(IDD_DIALOG_APP_WARNING, config->hwndParent, WarmWarningProc, (LPARAM)config);
-        if (result > 0) {
-            *button = (int)result;
-            return S_OK;
+static bool AppTaskDialogUsesThemedWindow(const TASKDIALOGCONFIG* config) {
+    if (!config || config->cRadioButtons || config->pszVerificationText || config->pszFooter ||
+        config->pszExpandedInformation) {
+        return false;
+    }
+    int n = (int)config->cButtons;
+    DWORD common = config->dwCommonButtons;
+    DWORD flags[] = {TDCBF_OK_BUTTON,    TDCBF_YES_BUTTON,    TDCBF_NO_BUTTON,
+                     TDCBF_RETRY_BUTTON, TDCBF_CANCEL_BUTTON, TDCBF_CLOSE_BUTTON};
+    for (DWORD flag : flags) {
+        if (common & flag) {
+            n++;
         }
     }
+    return n >= 1 && n <= 4 && (config->pszContent || config->pszMainInstruction);
+}
+
+// Dark and warm share this window. A task dialog keeps the Windows accent
+// button and stock icons.
+static bool ShowThemedTaskDialog(const TASKDIALOGCONFIG* config, int* button) {
+    if (!(ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome()) || !AppTaskDialogUsesThemedWindow(config)) {
+        return false;
+    }
+    INT_PTR result = CreateAppDialogBox(IDD_DIALOG_APP_WARNING, config->hwndParent, WarmWarningProc, (LPARAM)config);
+    if (result <= 0) {
+        return false;
+    }
+    if (button) {
+        *button = (int)result;
+    }
+    return true;
+}
+
+HRESULT AppWarningDialog(const TASKDIALOGCONFIG* config, int* button) {
     return AppTaskDialogIndirect(config, button, nullptr, nullptr);
 }

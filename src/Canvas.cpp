@@ -20,6 +20,7 @@
 #include "wingui/UIModels.h"
 #include "wingui/Layout.h"
 #include "wingui/WinGui.h"
+#include "wingui/ImeCustom.h"
 
 #include "wingui/FrameRateWnd.h"
 
@@ -77,6 +78,7 @@
 #include "PdfPageAudio.h"
 #include "ImageSaveCropResize.h"
 #include "InlineTranslate.h"
+#include "FloatingPopupStyle.h"
 
 #include "utils/Log.h"
 
@@ -115,53 +117,447 @@ bool gNoFlickerRender = true;
 
 Kind kNotifAnnotation = "notifAnnotation";
 
-// Hover tip for an annotation. Color, opacity, border, and the rectangle are
-// already on the page, so the card is only the text the page does not show.
-static TempStr AnnotationMetaTipTemp(const char* note, const char* author, time_t date) {
-    StrBuilder s;
-    if (!str::IsEmptyOrWhiteSpace(note)) {
-        TempStr one = str::DupTemp(note);
-        if (one) {
-            for (char* p = one; *p; p++) {
-                if (*p == '\r' || *p == '\n' || *p == '\t') {
-                    *p = ' ';
-                }
-            }
-            s.AppendFmt("%s: %s", _TRA("Note"), ShortenStringUtf8Temp(one, 48));
+// Hover card for a note the page does not already print. Highlight, underline,
+// square, text, and the rest share this card. The note is the body. Author
+// and time sit on one quiet line.
+constexpr UINT_PTR kAnnotHoverTimerID = 0x4843;
+constexpr UINT kAnnotHoverDelayMs = 280;
+
+static COLORREF MarkupNoteSurface();
+static COLORREF MarkupNoteEdge();
+static bool MarkupNoteEditorIsOpen();
+
+struct AnnotHoverCard {
+    HWND hwnd = nullptr;
+    HFONT bodyFont = nullptr;
+    HFONT metaFont = nullptr;
+    char* note = nullptr;
+    char* meta = nullptr;
+    COLORREF accent = 0;
+    void* key = nullptr;
+    MainWindow* win = nullptr;
+};
+
+struct AnnotHoverPending {
+    MainWindow* win = nullptr;
+    void* key = nullptr;
+    char* note = nullptr;
+    char* meta = nullptr;
+    COLORREF accent = 0;
+    POINT cursor{};
+};
+
+static AnnotHoverCard* gAnnotHover = nullptr;
+static AnnotHoverPending gAnnotHoverPending{};
+
+static void CreateMessageAndCaptionFonts(HFONT* body, HFONT* caption) {
+    NONCLIENTMETRICSW metrics{};
+    metrics.cbSize = sizeof(metrics);
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
+    if (body) {
+        *body = CreateFontIndirectW(&metrics.lfMessageFont);
+    }
+    if (!caption) {
+        return;
+    }
+    LOGFONTW captionLf = metrics.lfMessageFont;
+    if (captionLf.lfHeight < 0) {
+        captionLf.lfHeight = (LONG)(captionLf.lfHeight * 0.86f);
+    } else if (captionLf.lfHeight > 0) {
+        captionLf.lfHeight = std::max(1L, (LONG)(captionLf.lfHeight * 0.86f));
+    }
+    *caption = CreateFontIndirectW(&captionLf);
+}
+
+static char* AnnotHoverNoteDup(const char* note) {
+    if (str::IsEmptyOrWhiteSpace(note)) {
+        return nullptr;
+    }
+    char* s = str::Dup(note);
+    bool any = false;
+    for (char* p = s; p && *p; p++) {
+        if (*p == '\r') {
+            *p = '\n';
+        } else if (*p == '\t') {
+            *p = ' ';
+        }
+        if (*p != ' ' && *p != '\n') {
+            any = true;
         }
     }
-    if (!str::IsEmptyOrWhiteSpace(author)) {
-        if (!s.IsEmpty()) {
-            s.Append("\n");
-        }
-        s.AppendFmt("%s %s", _TRA("Author:"), author);
+    if (!any) {
+        str::Free(s);
+        return nullptr;
     }
+    return s;
+}
+
+static char* AnnotHoverMetaDup(const char* author, time_t date) {
+    char when[64]{};
     if (date > 0) {
         struct tm tm{};
         gmtime_s(&tm, &date);
-        char buf[64];
-        if (strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M UTC", &tm) > 0) {
-            if (!s.IsEmpty()) {
-                s.Append("\n");
-            }
-            s.AppendFmt("%s %s", _TRA("Date:"), buf);
-        }
+        strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
     }
-    if (s.IsEmpty()) {
-        return nullptr;
+    bool hasAuthor = !str::IsEmptyOrWhiteSpace(author);
+    bool hasWhen = when[0] != 0;
+    if (hasAuthor && hasWhen) {
+        return str::Format("%s · %s", author, when);
     }
-    return str::DupTemp(s.Get());
+    if (hasAuthor) {
+        return str::Dup(author);
+    }
+    if (hasWhen) {
+        return str::Dup(when);
+    }
+    return nullptr;
 }
 
-static void ShowAnnotationMetaTip(MainWindow* win, DisplayModel* dm, const char* text, int pageNo, RectF pageRect) {
-    if (!win || str::IsEmpty(text) || !dm || !dm->ValidPageNo(pageNo)) {
-        if (win) {
-            win->DeleteToolTip();
+static void AnnotHoverClearPending() {
+    MainWindow* win = gAnnotHoverPending.win;
+    if (win && win->hwndCanvas) {
+        KillTimer(win->hwndCanvas, kAnnotHoverTimerID);
+    }
+    str::Free(gAnnotHoverPending.note);
+    str::Free(gAnnotHoverPending.meta);
+    gAnnotHoverPending = {};
+}
+
+static void AnnotHoverFree(AnnotHoverCard* card) {
+    if (!card) {
+        return;
+    }
+    str::Free(card->note);
+    str::Free(card->meta);
+    if (card->bodyFont) {
+        DeleteObject(card->bodyFont);
+    }
+    if (card->metaFont) {
+        DeleteObject(card->metaFont);
+    }
+    delete card;
+}
+
+static void DestroyAnnotHoverWindow() {
+    if (!gAnnotHover) {
+        return;
+    }
+    HWND hwnd = gAnnotHover->hwnd;
+    if (hwnd) {
+        DestroyWindow(hwnd);
+    } else {
+        AnnotHoverFree(gAnnotHover);
+        gAnnotHover = nullptr;
+    }
+}
+
+void HideAnnotHoverCard() {
+    AnnotHoverClearPending();
+    DestroyAnnotHoverWindow();
+}
+
+static void PlacePopupNearCursor(HWND canvas, int width, int height, POINT clientPt, int& left, int& top) {
+    POINT origin = clientPt;
+    ClientToScreen(canvas, &origin);
+    RECT work{};
+    HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(monitor, &info)) {
+        work = info.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
+    int gap = DpiScale(canvas, 16);
+    left = origin.x + gap;
+    top = origin.y + gap;
+    if (left + width > work.right) {
+        left = origin.x - width - DpiScale(canvas, 8);
+    }
+    if (top + height > work.bottom) {
+        top = origin.y - height - DpiScale(canvas, 8);
+    }
+    if (left < work.left) {
+        left = work.left;
+    }
+    if (top < work.top) {
+        top = work.top;
+    }
+}
+
+static void PaintAccentPip(HDC hdc, const Rect& rc, COLORREF color) {
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::SolidBrush dot(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
+    g.FillEllipse(&dot, rc.x, rc.y, rc.dx, rc.dy);
+}
+
+static void PaintCardClose(HDC hdc, const Rect& rc, COLORREF ink) {
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::Color xc;
+    xc.SetFromCOLORREF(ink);
+    Gdiplus::Pen pen(xc, 1.f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    float inset = (float)rc.dx * 0.28f;
+    float x0 = (float)rc.x + inset;
+    float y0 = (float)rc.y + inset;
+    float x1 = (float)rc.x + (float)rc.dx - inset;
+    float y1 = (float)rc.y + (float)rc.dy - inset;
+    g.DrawLine(&pen, x0, y0, x1, y1);
+    g.DrawLine(&pen, x1, y0, x0, y1);
+}
+
+static void PaintAnnotHoverCard(HWND hwnd, AnnotHoverCard* card, HDC hdcWnd) {
+    Rect bounds = ClientRect(hwnd);
+    DoubleBuffer buffer(hwnd, bounds);
+    HDC hdc = buffer.GetDC();
+    int radius = DpiScale(hwnd, 12);
+    COLORREF bg = MarkupNoteSurface();
+    FillFloatingPopupRoundedRect(hdc, bounds, radius, bg);
+    StrokeFloatingPopupRoundedRect(hdc, bounds, radius, MarkupNoteEdge());
+
+    int pad = DpiScale(hwnd, 14);
+    int headerH = DpiScale(hwnd, 32);
+    int gap = DpiScale(hwnd, 8);
+    int x = pad;
+    if (card && card->accent) {
+        int pip = DpiScale(hwnd, 6);
+        PaintAccentPip(hdc, Rect(x, (headerH - pip) / 2, pip, pip), card->accent);
+        x += pip + DpiScale(hwnd, 6);
+    }
+    SetBkMode(hdc, TRANSPARENT);
+    HFONT old = nullptr;
+    if (card && card->metaFont) {
+        old = (HFONT)SelectObject(hdc, card->metaFont);
+        RECT title{x, 0, bounds.dx - pad, headerH};
+        SetTextColor(hdc, FloatingPopupMutedTextColor());
+        DrawTextW(hdc, _TRW("Note"), -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    int textX = pad;
+    int textW = std::max(1, bounds.dx - pad * 2);
+    int y = headerH;
+    if (card && card->note && card->bodyFont) {
+        if (card->bodyFont) {
+            SelectObject(hdc, card->bodyFont);
+        }
+        TEXTMETRICW tm{};
+        GetTextMetricsW(hdc, &tm);
+        int lineH = std::max(1, (int)tm.tmHeight);
+        int noteH = lineH;
+        RECT measured{0, 0, textW, 0};
+        DrawTextW(hdc, ToWStrTemp(card->note), -1, &measured,
+                  DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+        noteH = (int)measured.bottom;
+        int cap = lineH * 4;
+        if (noteH > cap) {
+            noteH = cap;
+        }
+        RECT rc{textX, y, textX + textW, y + noteH};
+        SetTextColor(hdc, FloatingPopupTextColor());
+        DrawTextW(hdc, ToWStrTemp(card->note), -1, &rc,
+                  DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
+        y += noteH;
+    }
+    if (card && card->meta && card->metaFont) {
+        y += gap;
+        SelectObject(hdc, card->metaFont);
+        RECT rc{textX, y, textX + textW, bounds.dy - DpiScale(hwnd, 8)};
+        SetTextColor(hdc, FloatingPopupMutedTextColor());
+        DrawTextW(hdc, ToWStrTemp(card->meta), -1, &rc,
+                  DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+    if (old) {
+        SelectObject(hdc, old);
+    }
+    buffer.Flush(hdcWnd);
+}
+
+static LRESULT CALLBACK AnnotHoverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* card = (AnnotHoverCard*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto created = (CREATESTRUCTW*)lp;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)created->lpCreateParams);
+            return TRUE;
+        }
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            PaintAnnotHoverCard(hwnd, card, hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            HideAnnotHoverCard();
+            return 0;
+        case WM_DESTROY:
+            if (card) {
+                if (gAnnotHover == card) {
+                    gAnnotHover = nullptr;
+                }
+                card->hwnd = nullptr;
+                AnnotHoverFree(card);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void PresentAnnotHoverCard(MainWindow* win) {
+    if (!win || gAnnotHoverPending.win != win || !gAnnotHoverPending.note || !win->hwndCanvas) {
+        AnnotHoverClearPending();
+        return;
+    }
+    if (MarkupNoteEditorIsOpen()) {
+        AnnotHoverClearPending();
+        return;
+    }
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW cls{};
+        cls.cbSize = sizeof(cls);
+        cls.lpfnWndProc = AnnotHoverProc;
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        cls.lpszClassName = L"SumatraAnnotHover";
+        registered = RegisterClassExW(&cls) != 0;
+    }
+    if (!registered) {
+        AnnotHoverClearPending();
+        return;
+    }
+
+    auto* card = new AnnotHoverCard();
+    card->win = win;
+    card->key = gAnnotHoverPending.key;
+    card->note = gAnnotHoverPending.note;
+    card->meta = gAnnotHoverPending.meta;
+    card->accent = gAnnotHoverPending.accent;
+    POINT cursor = gAnnotHoverPending.cursor;
+    gAnnotHoverPending.note = nullptr;
+    gAnnotHoverPending.meta = nullptr;
+    AnnotHoverClearPending();
+    CreateMessageAndCaptionFonts(&card->bodyFont, &card->metaFont);
+
+    HDC dc = GetDC(win->hwndCanvas);
+    HFONT old = (HFONT)SelectObject(dc, card->bodyFont);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    int lineH = std::max(1, (int)tm.tmHeight);
+    int pad = DpiScale(win->hwndCanvas, 14);
+    int headerH = DpiScale(win->hwndCanvas, 32);
+    int gap = DpiScale(win->hwndCanvas, 8);
+    int maxW = DpiScale(win->hwndCanvas, 280);
+    int textLimit = std::max(1, maxW - pad * 2);
+    RECT noteRc{0, 0, textLimit, 0};
+    DrawTextW(dc, ToWStrTemp(card->note), -1, &noteRc, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+    int noteH = (int)noteRc.bottom;
+    int cap = lineH * 4;
+    if (noteH > cap) {
+        noteH = cap;
+    }
+    int noteW = std::min(textLimit, (int)noteRc.right);
+    SelectObject(dc, card->metaFont);
+    RECT captionRc{0, 0, textLimit, 0};
+    DrawTextW(dc, _TRW("Note"), -1, &captionRc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    int captionW = (int)captionRc.right;
+    if (card->accent) {
+        captionW += DpiScale(win->hwndCanvas, 6) + DpiScale(win->hwndCanvas, 6);
+    }
+    int metaW = 0;
+    int metaH = 0;
+    if (card->meta) {
+        RECT metaRc{0, 0, textLimit, 0};
+        DrawTextW(dc, ToWStrTemp(card->meta), -1, &metaRc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        metaW = std::min(textLimit, (int)metaRc.right);
+        metaH = std::max((int)captionRc.bottom, (int)metaRc.bottom);
+    }
+    SelectObject(dc, old);
+    ReleaseDC(win->hwndCanvas, dc);
+
+    int width = pad * 2 + std::max(noteW, std::max(metaW, captionW));
+    width = std::max(width, DpiScale(win->hwndCanvas, 220));
+    width = std::min(width, maxW);
+    int height = headerH + noteH + (metaH > 0 ? gap + metaH : 0) + pad;
+    int left = 0, top = 0;
+    PlacePopupNearCursor(win->hwndCanvas, width, height, cursor, left, top);
+
+    gAnnotHover = card;
+    card->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"SumatraAnnotHover", L"", WS_POPUP, left, top,
+                                 width, height, win->hwndFrame, nullptr, GetModuleHandleW(nullptr), card);
+    if (!card->hwnd) {
+        if (gAnnotHover == card) {
+            gAnnotHover = nullptr;
+            AnnotHoverFree(card);
         }
         return;
     }
-    Rect rc = dm->CvtToScreen(pageNo, pageRect);
-    win->ShowToolTip(text, rc, true);
+    UpdateFloatingPopupWindowRgn(card->hwnd, 12, false);
+    ShowWindow(card->hwnd, SW_SHOWNA);
+    TRACKMOUSEEVENT track{sizeof(track), TME_HOVER | TME_LEAVE, win->hwndCanvas, 85};
+    TrackMouseEvent(&track);
+}
+
+static void ShowAnnotationHover(MainWindow* win, void* key, const char* note, const char* author, time_t date,
+                                COLORREF accent) {
+    if (!win) {
+        return;
+    }
+    win->DeleteToolTip();
+    char* body = AnnotHoverNoteDup(note);
+    if (!body || MarkupNoteEditorIsOpen()) {
+        str::Free(body);
+        HideAnnotHoverCard();
+        return;
+    }
+    if ((gAnnotHover && gAnnotHover->key == key && gAnnotHover->hwnd) ||
+        (gAnnotHoverPending.key == key && gAnnotHoverPending.note)) {
+        str::Free(body);
+        return;
+    }
+    DestroyAnnotHoverWindow();
+    AnnotHoverClearPending();
+    gAnnotHoverPending.win = win;
+    gAnnotHoverPending.key = key;
+    gAnnotHoverPending.note = body;
+    gAnnotHoverPending.meta = AnnotHoverMetaDup(author, date);
+    gAnnotHoverPending.accent = accent;
+    gAnnotHoverPending.cursor = {HwndGetCursorPos(win->hwndCanvas).x, HwndGetCursorPos(win->hwndCanvas).y};
+    SetTimer(win->hwndCanvas, kAnnotHoverTimerID, kAnnotHoverDelayMs, nullptr);
+    TRACKMOUSEEVENT track{sizeof(track), TME_HOVER | TME_LEAVE, win->hwndCanvas, 85};
+    TrackMouseEvent(&track);
+}
+
+static void ShowPdfAnnotationHover(MainWindow* win, Annotation* annot) {
+    // The words are already on the page. A card that repeats them is noise.
+    if (!annot || annot->type == AnnotationType::FreeText) {
+        HideAnnotHoverCard();
+        return;
+    }
+    COLORREF accent = 0;
+    if (annot->engine && annot->pdfannot) {
+        accent = ColorRefFromPdfAnnotationColor(GetColor(annot));
+    }
+    ShowAnnotationHover(win, annot, Contents(annot), Author(annot), ModificationDate(annot), accent);
+}
+
+static void ShowEbookAnnotationHover(MainWindow* win, EbookAnnotation* annot) {
+    if (!annot || EbookAnnotationGetType(annot) == AnnotationType::FreeText) {
+        HideAnnotHoverCard();
+        return;
+    }
+    time_t when = EbookAnnotationGetModified(annot);
+    if (when <= 0) {
+        when = EbookAnnotationGetCreated(annot);
+    }
+    ShowAnnotationHover(win, annot, EbookAnnotationGetNote(annot), EbookAnnotationGetAuthor(annot), when,
+                        EbookAnnotationDisplayColor(EbookAnnotationGetColor(annot)));
 }
 
 // OLE drag-drop support for dragging selected text out of the window
@@ -2742,6 +3138,7 @@ static void FinishEbookAnnotCreateDrag(MainWindow* win, WindowTab* tab, DisplayM
         RefreshAnnotationOverlay(win);
         ReleaseAnnotCreateToolIfUnlocked(win);
         if (type == AnnotationType::FreeText) {
+            SetFreeTextCreateHugs(screenRect.dx < 4 && screenRect.dy < 4);
             StartEbookFreeTextInPlaceEdit(win, annotation);
         }
         return;
@@ -2958,6 +3355,7 @@ static void FinishAnnotCreateDrag(MainWindow* win, Point endCanvas) {
     ToolbarUpdateStateForWindow(win, true);
     ReleaseAnnotCreateToolIfUnlocked(win);
     if (type == AnnotationType::FreeText) {
+        SetFreeTextCreateHugs(screenRect.dx < 4 && screenRect.dy < 4);
         StartFreeTextInPlaceEdit(win, annot);
     }
 }
@@ -3008,7 +3406,14 @@ struct EbookNotePopup {
     char* uri = nullptr;
     char* note = nullptr;
     HFONT font = nullptr;
+    HFONT metaFont = nullptr;
     HBRUSH bg = nullptr;
+    Rect goRc;
+    Rect copyRc;
+    Rect closeRc;
+    int hot = 0;
+    bool canGo = false;
+    bool scrolls = false;
 };
 
 static EbookNotePopup* gEbookNote = nullptr;
@@ -3034,6 +3439,7 @@ static void EbookNoteFree(EbookNotePopup* note) {
     str::Free(note->uri);
     str::Free(note->note);
     if (note->font) DeleteObject(note->font);
+    if (note->metaFont) DeleteObject(note->metaFont);
     if (note->bg) DeleteObject(note->bg);
     delete note;
 }
@@ -3054,11 +3460,80 @@ static LRESULT CALLBACK EbookNoteEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         CloseEbookNotePopup();
         return 0;
     }
-    if (msg == WM_MOUSEWHEEL && gEbookNote && gEbookNote->win) {
+    if (msg == WM_MOUSEWHEEL && gEbookNote && gEbookNote->win && !gEbookNote->scrolls) {
         SendMessageW(gEbookNote->win->hwndCanvas, msg, wp, lp);
         return 0;
     }
     return CallWindowProcW(gEbookNoteEditProc, hwnd, msg, wp, lp);
+}
+
+static Rect EbookNoteHit(const Rect& rc) {
+    Rect hit = rc;
+    hit.Inflate(4, 4);
+    return hit;
+}
+
+static void PaintEbookNoteAction(HDC hdc, const Rect& rc, const WCHAR* label, bool hot, COLORREF bg) {
+    if (hot) {
+        Rect wash = EbookNoteHit(rc);
+        FillFloatingPopupRoundedRect(hdc, wash, wash.dy, FloatingPopupHoverBg(bg));
+    }
+    RECT text{rc.x, rc.y, rc.x + rc.dx, rc.y + rc.dy};
+    SetTextColor(hdc, hot ? FloatingPopupTextColor() : FloatingPopupMutedTextColor());
+    DrawTextW(hdc, label, -1, &text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+static void PaintEbookNoteCard(HWND hwnd, EbookNotePopup* note, HDC hdcWnd) {
+    Rect card = ClientRect(hwnd);
+    DoubleBuffer buffer(hwnd, card);
+    HDC hdc = buffer.GetDC();
+    COLORREF bg = MarkupNoteSurface();
+    int radius = DpiScale(hwnd, 12);
+    FillFloatingPopupRoundedRect(hdc, card, radius, bg);
+    StrokeFloatingPopupRoundedRect(hdc, card, radius, MarkupNoteEdge());
+    if (!note) {
+        buffer.Flush(hdcWnd);
+        return;
+    }
+    SetBkMode(hdc, TRANSPARENT);
+    HFONT old = note->metaFont ? (HFONT)SelectObject(hdc, note->metaFont) : nullptr;
+    int headerH = DpiScale(hwnd, 32);
+    int pad = DpiScale(hwnd, 14);
+    RECT title{pad, 0, note->closeRc.x - DpiScale(hwnd, 6), headerH};
+    SetTextColor(hdc, FloatingPopupMutedTextColor());
+    DrawTextW(hdc, _TRW("Note"), -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (note->canGo) {
+        PaintEbookNoteAction(hdc, note->goRc, _TRW("Go to page"), note->hot == 1, bg);
+    }
+    PaintEbookNoteAction(hdc, note->copyRc, _TRW("Copy"), note->hot == 2, bg);
+    if (old) {
+        SelectObject(hdc, old);
+    }
+    COLORREF ink = FloatingPopupTextColor();
+    if (note->hot != 3) {
+        ink = ThemeUsesDarkChrome() ? FloatingPopupMutedTextColor() : AccentColor(ink, -16);
+    }
+    if (note->hot == 3) {
+        FillFloatingPopupRoundedRect(hdc, note->closeRc, note->closeRc.dx, FloatingPopupCloseHoverBg(bg));
+    }
+    PaintCardClose(hdc, note->closeRc, ink);
+    buffer.Flush(hdcWnd);
+}
+
+static int EbookNoteHotAt(EbookNotePopup* note, Point pt) {
+    if (!note) {
+        return 0;
+    }
+    if (EbookNoteHit(note->closeRc).Contains(pt)) {
+        return 3;
+    }
+    if (note->canGo && EbookNoteHit(note->goRc).Contains(pt)) {
+        return 1;
+    }
+    if (EbookNoteHit(note->copyRc).Contains(pt)) {
+        return 2;
+    }
+    return 0;
 }
 
 static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -3069,50 +3544,64 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)created->lpCreateParams);
             return TRUE;
         }
-        case WM_ERASEBKGND: {
-            RECT rc;
-            GetClientRect(hwnd, &rc);
-            FillRect((HDC)wp, &rc, note && note->bg ? note->bg : (HBRUSH)GetStockObject(WHITE_BRUSH));
+        case WM_ERASEBKGND:
             return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            PaintEbookNoteCard(hwnd, note, hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
         }
-        case WM_CTLCOLORSTATIC:
         case WM_CTLCOLOREDIT: {
             HDC dc = (HDC)wp;
-            SetTextColor(dc, ThemeWindowTextColor());
-            SetBkColor(dc, ThemeWindowBackgroundColor());
+            SetTextColor(dc, FloatingPopupTextColor());
+            SetBkColor(dc, MarkupNoteSurface());
             return (LRESULT)(note && note->bg ? note->bg : GetStockObject(WHITE_BRUSH));
         }
-        case WM_DRAWITEM: {
-            auto dis = (DRAWITEMSTRUCT*)lp;
-            bool pressed = (dis->itemState & ODS_SELECTED) != 0;
-            COLORREF bg = pressed ? ThemeNotificationsHighlightColor() : ThemeWindowControlBackgroundColor();
-            COLORREF fg = pressed ? ThemeNotificationsHighlightTextColor() : ThemeWindowTextColor();
-            HBRUSH brush = CreateSolidBrush(bg);
-            FillRect(dis->hDC, &dis->rcItem, brush);
-            DeleteObject(brush);
-            SetBkMode(dis->hDC, TRANSPARENT);
-            SetTextColor(dis->hDC, fg);
-            WCHAR label[64];
-            GetWindowTextW(dis->hwndItem, label, dimof(label));
-            DrawTextW(dis->hDC, label, -1, (RECT*)&dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            return TRUE;
-        }
-        case WM_COMMAND:
-            if (!note) break;
-            if (LOWORD(wp) == 1001) {
-                EbookNoteNavigate(note);
-                DestroyWindow(hwnd);
-            } else if (LOWORD(wp) == 1002) {
-                if (note->note) CopyTextToClipboard(note->note);
-            } else if (LOWORD(wp) == 1003) {
-                DestroyWindow(hwnd);
+        case WM_MOUSEMOVE:
+            if (note) {
+                int hot = EbookNoteHotAt(note, Point{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)});
+                if (hot != note->hot) {
+                    note->hot = hot;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    if (hot) {
+                        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                        TrackMouseEvent(&tme);
+                    }
+                }
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            if (note && note->hot) {
+                note->hot = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (!note) {
+                return 0;
+            }
+            switch (EbookNoteHotAt(note, Point{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)})) {
+                case 1:
+                    EbookNoteNavigate(note);
+                    DestroyWindow(hwnd);
+                    break;
+                case 2:
+                    if (note->note) {
+                        CopyTextToClipboard(note->note);
+                    }
+                    break;
+                case 3:
+                    DestroyWindow(hwnd);
+                    break;
             }
             return 0;
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) DestroyWindow(hwnd);
             return 0;
         case WM_MOUSEWHEEL:
-            if (note && note->win) SendMessageW(note->win->hwndCanvas, msg, wp, lp);
+            if (note && note->win && !note->scrolls) SendMessageW(note->win->hwndCanvas, msg, wp, lp);
             return 0;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE && note && note->hwnd == hwnd) {
@@ -3135,6 +3624,7 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engine, int mobiPos, const char* uri,
                                const char* text, int x, int y) {
     CloseEbookNotePopup();
+    HideAnnotHoverCard();
     if (!win || !text || !*text) return;
     static bool registered = false;
     if (!registered) {
@@ -3155,62 +3645,83 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
     note->mobiPos = mobiPos;
     note->uri = uri ? str::Dup(uri) : nullptr;
     note->note = str::Dup(text);
-    note->bg = CreateSolidBrush(ThemeWindowBackgroundColor());
-    NONCLIENTMETRICSW metrics{};
-    metrics.cbSize = sizeof(metrics);
-    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
-    note->font = CreateFontIndirectW(&metrics.lfMessageFont);
+    note->canGo = mobiPos >= 0 || (uri && *uri);
+    note->bg = CreateSolidBrush(MarkupNoteSurface());
+    CreateMessageAndCaptionFonts(&note->font, &note->metaFont);
 
-    POINT origin{x, y};
-    ClientToScreen(win->hwndCanvas, &origin);
-    int pad = DpiScale(win->hwndCanvas, 12);
-    int width = DpiScale(win->hwndCanvas, 360);
-    int textH = DpiScale(win->hwndCanvas, 110);
-    int btnH = DpiScale(win->hwndCanvas, 28);
-    int height = pad * 3 + DpiScale(win->hwndCanvas, 18) + textH + btnH;
-    RECT work{};
-    HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO info{sizeof(info)};
-    if (GetMonitorInfoW(monitor, &info))
-        work = info.rcWork;
-    else
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int left = origin.x;
-    int top = origin.y + DpiScale(win->hwndCanvas, 16);
-    if (left + width > work.right) left = work.right - width;
-    if (top + height > work.bottom) top = origin.y - height - DpiScale(win->hwndCanvas, 8);
-    if (left < work.left) left = work.left;
-    if (top < work.top) top = work.top;
+    HWND canvas = win->hwndCanvas;
+    int pad = DpiScale(canvas, 14);
+    int close = DpiScale(canvas, 16);
+    int headerH = DpiScale(canvas, 32);
+    int gap = DpiScale(canvas, 8);
+    int maxW = DpiScale(canvas, 320);
+    int textLimit = std::max(1, maxW - pad * 2);
+    HDC dc = GetDC(canvas);
+    HFONT old = (HFONT)SelectObject(dc, note->font);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    RECT measured{0, 0, textLimit, 0};
+    DrawTextW(dc, ToWStrTemp(text), -1, &measured, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+    int lineH = std::max(1, (int)tm.tmHeight);
+    int cap = lineH * 8;
+    note->scrolls = measured.bottom > cap;
+    int textH = note->scrolls ? cap : std::max(lineH, (int)measured.bottom);
+    SelectObject(dc, note->metaFont);
+    auto wordW = [&](const WCHAR* s) {
+        SIZE sz{};
+        GetTextExtentPoint32W(dc, s, lstrlenW(s), &sz);
+        return (int)sz.cx;
+    };
+    int goW = note->canGo ? wordW(_TRW("Go to page")) : 0;
+    int copyW = wordW(_TRW("Copy"));
+    SelectObject(dc, old);
+    ReleaseDC(canvas, dc);
+
+    int actionGap = DpiScale(canvas, 16);
+    int actionsW = copyW + (note->canGo ? goW + actionGap : 0);
+    int textW = std::min(textLimit, std::max((int)measured.right, actionsW));
+    int width = std::max(DpiScale(canvas, 220), pad * 2 + textW);
+    width = std::min(width, maxW);
+    int actionH = std::max(lineH, DpiScale(canvas, 18));
+    int height = headerH + textH + gap + actionH + pad;
+    int left = 0, top = 0;
+    PlacePopupNearCursor(canvas, width, height, POINT{x, y}, left, top);
 
     gEbookNote = note;
-    note->hwnd =
-        CreateWindowExW(WS_EX_TOOLWINDOW, L"SumatraEbookNote", _TRW("Note"), WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
-                        left, top, width, height, win->hwndFrame, nullptr, GetModuleHandleW(nullptr), note);
+    note->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"SumatraEbookNote", _TRW("Note"), WS_POPUP | WS_CLIPCHILDREN, left,
+                                 top, width, height, win->hwndFrame, nullptr, GetModuleHandleW(nullptr), note);
     if (!note->hwnd) {
         gEbookNote = nullptr;
         EbookNoteFree(note);
         return;
     }
-    int titleH = DpiScale(win->hwndCanvas, 18);
-    HWND title = CreateWindowExW(0, L"STATIC", _TRW("Note"), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, pad, pad,
-                                 width - 2 * pad, titleH, note->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-    note->edit = CreateWindowExW(
-        0, L"EDIT", ToWStrTemp(text), WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
-        pad, pad + titleH, width - 2 * pad, textH, note->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-    int btnW = (width - pad * 4) / 3;
-    int btnY = pad + titleH + textH + pad;
-    const WCHAR* labels[] = {_TRW("Go to page"), _TRW("Copy"), _TRW("Close")};
-    for (int i = 0; i < 3; i++) {
-        CreateWindowExW(0, L"BUTTON", labels[i], WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, pad + i * (btnW + pad), btnY,
-                        btnW, btnH, note->hwnd, (HMENU)(INT_PTR)(1001 + i), GetModuleHandleW(nullptr), nullptr);
+    UpdateFloatingPopupWindowRgn(note->hwnd, 12, false);
+    Rect client = ClientRect(note->hwnd);
+    int editX = pad;
+    int editW = std::max(1, client.dx - pad * 2);
+    note->closeRc = Rect(client.dx - pad - close, (headerH - close) / 2, close, close);
+    int actionY = headerH + textH + gap;
+    int ax = pad;
+    if (note->canGo) {
+        note->goRc = Rect(ax, actionY, goW, actionH);
+        ax += goW + actionGap;
     }
-    for (HWND child = GetWindow(note->hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
-        SendMessageW(child, WM_SETFONT, (WPARAM)note->font, FALSE);
+    note->copyRc = Rect(ax, actionY, copyW, actionH);
+    DWORD scroll = note->scrolls ? WS_VSCROLL : 0;
+    note->edit = CreateWindowExW(0, L"EDIT", ToWStrTemp(text),
+                                 WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | scroll, editX,
+                                 headerH, editW, textH, note->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (note->edit) {
+        SetWindowTheme(note->edit, L"", L"");
+        SendMessageW(note->edit, WM_SETFONT, (WPARAM)note->font, FALSE);
+        RECT inner{0, 0, editW, textH};
+        SendMessageW(note->edit, EM_SETRECT, 0, (LPARAM)&inner);
+        gEbookNoteEditProc = (WNDPROC)SetWindowLongPtrW(note->edit, GWLP_WNDPROC, (LONG_PTR)EbookNoteEditProc);
     }
-    gEbookNoteEditProc = (WNDPROC)SetWindowLongPtrW(note->edit, GWLP_WNDPROC, (LONG_PTR)EbookNoteEditProc);
-    SendMessageW(title, WM_SETFONT, (WPARAM)note->font, FALSE);
     ShowWindow(note->hwnd, SW_SHOWNA);
-    SetFocus(note->edit);
+    if (note->edit) {
+        SetFocus(note->edit);
+    }
 }
 
 static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
@@ -3899,6 +4410,502 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
 
 bool gDisableInteractiveInverseSearch = false;
 
+struct MarkupNotePopup {
+    MainWindow* win = nullptr;
+    WindowTab* tab = nullptr;
+    Annotation* annot = nullptr;
+    EbookAnnotation* ebook = nullptr;
+    HWND hwnd = nullptr;
+    HWND edit = nullptr;
+    HFONT font = nullptr;
+    HFONT captionFont = nullptr;
+    HBRUSH editBrush = nullptr;
+    COLORREF accent = 0;
+    Rect closeRc;
+    bool closeHover = false;
+    WNDPROC editProc = nullptr;
+    char* text = nullptr;
+    bool accept = false;
+    bool closing = false;
+};
+
+static MarkupNotePopup* gMarkupNote = nullptr;
+
+static bool MarkupNoteEditorIsOpen() {
+    return gMarkupNote != nullptr;
+}
+
+static void MarkupNoteApply(MarkupNotePopup* note) {
+    if (!note || !note->accept) {
+        return;
+    }
+    const char* text = note->text ? note->text : "";
+    if (note->ebook && note->tab) {
+        EbookAnnotationSetNote(note->tab, note->ebook, text);
+        if (note->tab->editEbookAnnotsWindow) {
+            UpdateEbookAnnotationsList(note->tab->editEbookAnnotsWindow, note->ebook);
+        }
+        if (note->win && IsWindow(note->win->hwndCanvas)) {
+            InvalidateRect(note->win->hwndCanvas, nullptr, FALSE);
+        }
+        return;
+    }
+    Annotation* annot = note->annot;
+    if (!annot || !annot->pdfannot || !note->tab) {
+        return;
+    }
+    int pageNo = PageNo(annot);
+    bool changed = SetContents(annot, text);
+    NotifyAnnotationsChanged(note->tab->editAnnotsWindow);
+    RefreshAnnotationContentsIfSelected(note->tab, annot);
+    bool winOk = note->win && IsWindow(note->win->hwndCanvas) && note->win->CurrentTab() == note->tab;
+    if (changed && winOk) {
+        MainWindowRerenderAnnotationChange(note->win, pageNo, annot);
+        ToolbarUpdateStateForWindow(note->win, false);
+    } else if (winOk) {
+        InvalidateRect(note->win->hwndCanvas, nullptr, FALSE);
+    }
+}
+
+static void MarkupNoteFree(MarkupNotePopup* note) {
+    if (!note) {
+        return;
+    }
+    str::Free(note->text);
+    if (note->font) {
+        DeleteObject(note->font);
+    }
+    if (note->captionFont) {
+        DeleteObject(note->captionFont);
+    }
+    if (note->editBrush) {
+        DeleteObject(note->editBrush);
+    }
+    delete note;
+}
+
+void CloseMarkupNotePopup(bool accept) {
+    HideAnnotHoverCard();
+    MarkupNotePopup* note = gMarkupNote;
+    if (!note || note->closing || !note->hwnd) {
+        return;
+    }
+    note->closing = true;
+    note->accept = accept;
+    if (accept && note->edit && IsWindow(note->edit)) {
+        TempStr raw = str::DupTemp(HwndGetTextTemp(note->edit));
+        raw = str::ReplaceTemp(raw, "\r\n", "\n");
+        raw = str::ReplaceTemp(raw, "\r", "\n");
+        note->text = str::Dup(raw ? raw : "");
+    }
+    DestroyWindow(note->hwnd);
+}
+
+// Enter confirms an IME composition. That key must not also close the note.
+static bool MarkupNoteImeComposing(HWND hwnd) {
+    if (IsCustomImeComposing(hwnd)) {
+        return true;
+    }
+    using GetCtxFn = void*(WINAPI*)(HWND);
+    using ReleaseFn = BOOL(WINAPI*)(HWND, void*);
+    using GetStrFn = LONG(WINAPI*)(void*, DWORD, LPVOID, DWORD);
+    static GetCtxFn getCtx = nullptr;
+    static ReleaseFn releaseCtx = nullptr;
+    static GetStrFn getStr = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        HMODULE imm = LoadLibraryW(L"imm32.dll");
+        if (imm) {
+            getCtx = (GetCtxFn)GetProcAddress(imm, "ImmGetContext");
+            releaseCtx = (ReleaseFn)GetProcAddress(imm, "ImmReleaseContext");
+            getStr = (GetStrFn)GetProcAddress(imm, "ImmGetCompositionStringW");
+        }
+    }
+    if (!getCtx || !releaseCtx || !getStr) {
+        return false;
+    }
+    void* himc = getCtx(hwnd);
+    if (!himc) {
+        return false;
+    }
+    // GCS_COMPSTR
+    LONG n = getStr(himc, 0x0008, nullptr, 0);
+    releaseCtx(hwnd, himc);
+    return n > 0;
+}
+
+static LRESULT CALLBACK MarkupNoteEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    MarkupNotePopup* note = gMarkupNote;
+    if (note && note->edit == hwnd && !note->closing && !MarkupNoteImeComposing(hwnd)) {
+        if (msg == WM_KEYDOWN) {
+            if (wp == VK_ESCAPE) {
+                CloseMarkupNotePopup(false);
+                return 0;
+            }
+            // Hold Enter here. The character message below saves, so the edit
+            // never turns that key into a new line. Shift+Enter falls through.
+            if (wp == VK_RETURN && !IsShiftPressed()) {
+                return 0;
+            }
+        } else if (msg == WM_CHAR && !IsShiftPressed()) {
+            if (wp == VK_ESCAPE) {
+                return 0;
+            }
+            // Enter and Ctrl+Enter save and close. Shift+Enter is a line break.
+            if (wp == '\r' || wp == '\n') {
+                CloseMarkupNotePopup(true);
+                return 0;
+            }
+        }
+    }
+    WNDPROC next = note && note->edit == hwnd ? note->editProc : nullptr;
+    if (!next) {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    return CallWindowProcW(next, hwnd, msg, wp, lp);
+}
+
+struct MarkupNoteLayout {
+    int headerH = 0;
+    Rect closeRc;
+    Rect editRc;
+    Rect pipRc;
+    RECT titleRc{};
+    RECT hintRc{};
+};
+
+// Warm paper is already the floating-popup tint, so a card in that color
+// sinks into the page. Lift it toward cream and give it an edge that reads.
+static COLORREF MarkupNoteSurface() {
+    if (ThemeUsesDarkChrome() || ThemeUsesOriginalPageColors()) {
+        return FloatingPopupBg();
+    }
+    COLORREF page;
+    ThemePageRenderColors(page, true);
+    return BlendFloatingPopupColors(page, RGB(255, 250, 240), 0.62f);
+}
+
+static COLORREF MarkupNoteEdge() {
+    if (ThemeUsesDarkChrome() || ThemeUsesOriginalPageColors()) {
+        return FloatingPopupBorderColor();
+    }
+    return AccentColor(MarkupNoteSurface(), 20);
+}
+
+static MarkupNoteLayout LayoutMarkupNote(HWND hwnd, bool hasPip) {
+    Rect rc = ClientRect(hwnd);
+    MarkupNoteLayout lay;
+    int pad = DpiScale(hwnd, 12);
+    lay.headerH = DpiScale(hwnd, 26);
+    int close = DpiScale(hwnd, 16);
+    lay.closeRc = Rect(rc.dx - pad - close, (lay.headerH - close) / 2, close, close);
+    int x = pad;
+    if (hasPip) {
+        int pip = DpiScale(hwnd, 6);
+        lay.pipRc = Rect(x, (lay.headerH - pip) / 2, pip, pip);
+        x += pip + DpiScale(hwnd, 6);
+    }
+    lay.titleRc = {x, 0, lay.closeRc.x - DpiScale(hwnd, 4), lay.headerH};
+    int hintH = DpiScale(hwnd, 16);
+    int bottom = DpiScale(hwnd, 6);
+    lay.hintRc = {pad, rc.dy - bottom - hintH, rc.dx - pad, rc.dy - bottom};
+    int editY = lay.headerH + DpiScale(hwnd, 2);
+    lay.editRc = Rect(pad, editY, rc.dx - pad * 2, lay.hintRc.top - editY);
+    return lay;
+}
+
+static void PaintMarkupNoteCard(HWND hwnd, MarkupNotePopup* note, HDC hdcWnd) {
+    Rect card = ClientRect(hwnd);
+    DoubleBuffer buffer(hwnd, card);
+    HDC hdc = buffer.GetDC();
+    COLORREF bg = MarkupNoteSurface();
+    int radius = DpiScale(hwnd, 12);
+    FillFloatingPopupRoundedRect(hdc, card, radius, bg);
+    StrokeFloatingPopupRoundedRect(hdc, card, radius, MarkupNoteEdge());
+
+    bool hasPip = note && note->accent != 0;
+    MarkupNoteLayout lay = LayoutMarkupNote(hwnd, hasPip);
+    if (note) {
+        note->closeRc = lay.closeRc;
+    }
+
+    if (hasPip) {
+        Gdiplus::Graphics g(hdc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Color pigment(255, GetRValue(note->accent), GetGValue(note->accent), GetBValue(note->accent));
+        Gdiplus::SolidBrush dot(pigment);
+        g.FillEllipse(&dot, lay.pipRc.x, lay.pipRc.y, lay.pipRc.dx, lay.pipRc.dy);
+    }
+
+    SetBkMode(hdc, TRANSPARENT);
+    HFONT caption = note && note->captionFont ? note->captionFont : (note ? note->font : nullptr);
+    HFONT old = caption ? (HFONT)SelectObject(hdc, caption) : nullptr;
+    SetTextColor(hdc, FloatingPopupMutedTextColor());
+    DrawTextW(hdc, _TRW("Note"), -1, &lay.titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(hdc, _TRW("Enter closes, Shift+Enter for a new line"), -1, &lay.hintRc,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (old) {
+        SelectObject(hdc, old);
+    }
+
+    if (note) {
+        COLORREF ink = FloatingPopupTextColor();
+        if (!note->closeHover) {
+            ink = ThemeUsesDarkChrome() ? FloatingPopupMutedTextColor() : AccentColor(ink, -16);
+        }
+        if (note->closeHover) {
+            int hover = DpiScale(hwnd, 16);
+            Rect disc(lay.closeRc.x + (lay.closeRc.dx - hover) / 2, lay.closeRc.y + (lay.closeRc.dy - hover) / 2, hover,
+                      hover);
+            FillFloatingPopupRoundedRect(hdc, disc, hover, FloatingPopupCloseHoverBg(bg));
+        }
+        Gdiplus::Graphics g(hdc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Color xc;
+        xc.SetFromCOLORREF(ink);
+        Gdiplus::Pen pen(xc, 1.f);
+        pen.SetStartCap(Gdiplus::LineCapRound);
+        pen.SetEndCap(Gdiplus::LineCapRound);
+        float inset = (float)lay.closeRc.dx * 0.28f;
+        float x0 = (float)lay.closeRc.x + inset;
+        float y0 = (float)lay.closeRc.y + inset;
+        float x1 = (float)lay.closeRc.x + (float)lay.closeRc.dx - inset;
+        float y1 = (float)lay.closeRc.y + (float)lay.closeRc.dy - inset;
+        g.DrawLine(&pen, x0, y0, x1, y1);
+        g.DrawLine(&pen, x1, y0, x0, y1);
+    }
+    buffer.Flush(hdcWnd);
+}
+
+static LRESULT CALLBACK MarkupNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* note = (MarkupNotePopup*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto created = (CREATESTRUCTW*)lp;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)created->lpCreateParams);
+            return TRUE;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            PaintMarkupNoteCard(hwnd, note, hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CTLCOLOREDIT: {
+            HDC dc = (HDC)wp;
+            SetTextColor(dc, FloatingPopupTextColor());
+            SetBkColor(dc, MarkupNoteSurface());
+            return (LRESULT)(note && note->editBrush ? note->editBrush : GetStockObject(WHITE_BRUSH));
+        }
+        case WM_MOUSEMOVE:
+            if (note && !note->closing) {
+                Point pt{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)};
+                bool hot = note->closeRc.Contains(pt);
+                if (hot != note->closeHover) {
+                    note->closeHover = hot;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    if (hot) {
+                        TRACKMOUSEEVENT tme{};
+                        tme.cbSize = sizeof(tme);
+                        tme.dwFlags = TME_LEAVE;
+                        tme.hwndTrack = hwnd;
+                        TrackMouseEvent(&tme);
+                    }
+                }
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            if (note && note->closeHover) {
+                note->closeHover = false;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (note && !note->closing) {
+                Point pt{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)};
+                if (note->closeRc.Contains(pt)) {
+                    CloseMarkupNotePopup(true);
+                }
+            }
+            return 0;
+        case WM_ACTIVATE:
+            if (note && !note->closing && LOWORD(wp) == WA_INACTIVE) {
+                HWND other = (HWND)lp;
+                if (!other || (other != hwnd && !IsChild(hwnd, other))) {
+                    CloseMarkupNotePopup(true);
+                }
+            }
+            return 0;
+        case WM_DESTROY:
+            if (note) {
+                MarkupNoteApply(note);
+                if (gMarkupNote == note) {
+                    gMarkupNote = nullptr;
+                }
+                note->hwnd = nullptr;
+                MarkupNoteFree(note);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void ShowMarkupNotePopup(MainWindow* win, WindowTab* tab, Annotation* annot, EbookAnnotation* ebook, Point pt) {
+    CloseMarkupNotePopup(true);
+    if (!win || !tab || (!annot && !ebook)) {
+        return;
+    }
+    HideSelectionToolbar(win);
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW cls{};
+        cls.cbSize = sizeof(cls);
+        cls.lpfnWndProc = MarkupNoteProc;
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        cls.lpszClassName = L"SumatraMarkupNote";
+        registered = RegisterClassExW(&cls) != 0;
+    }
+    if (!registered) {
+        return;
+    }
+
+    COLORREF accent = 0;
+    const char* raw = "";
+    if (annot) {
+        accent = ColorRefFromPdfAnnotationColor(GetColor(annot));
+        TempStr contents = Contents(annot);
+        raw = contents ? contents : "";
+    } else {
+        accent = EbookAnnotationDisplayColor(EbookAnnotationGetColor(ebook));
+        const char* note = EbookAnnotationGetNote(ebook);
+        raw = note ? note : "";
+    }
+    TempStr shown = str::ReplaceTemp(raw, "\n", "\r\n");
+
+    auto* popup = new MarkupNotePopup();
+    popup->win = win;
+    popup->tab = tab;
+    popup->annot = annot;
+    popup->ebook = ebook;
+    popup->accent = accent;
+    popup->editBrush = CreateSolidBrush(MarkupNoteSurface());
+    NONCLIENTMETRICSW metrics{};
+    metrics.cbSize = sizeof(metrics);
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
+    popup->font = CreateFontIndirectW(&metrics.lfMessageFont);
+    LOGFONTW caption = metrics.lfMessageFont;
+    if (caption.lfHeight < 0) {
+        caption.lfHeight = (LONG)(caption.lfHeight * 0.86f);
+    } else if (caption.lfHeight > 0) {
+        caption.lfHeight = std::max(1L, (LONG)(caption.lfHeight * 0.86f));
+    }
+    popup->captionFont = CreateFontIndirectW(&caption);
+
+    POINT origin{pt.x, pt.y};
+    ClientToScreen(win->hwndCanvas, &origin);
+    int width = DpiScale(win->hwndCanvas, 268);
+    int height = DpiScale(win->hwndCanvas, 138);
+    RECT work{};
+    HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(monitor, &info)) {
+        work = info.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
+    int left = origin.x;
+    int top = origin.y + DpiScale(win->hwndCanvas, 18);
+    if (left + width > work.right) {
+        left = work.right - width;
+    }
+    if (top + height > work.bottom) {
+        top = origin.y - height - DpiScale(win->hwndCanvas, 8);
+    }
+    if (left < work.left) {
+        left = work.left;
+    }
+    if (top < work.top) {
+        top = work.top;
+    }
+
+    gMarkupNote = popup;
+    popup->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"SumatraMarkupNote", _TRW("Note"), WS_POPUP | WS_CLIPCHILDREN,
+                                  left, top, width, height, win->hwndFrame, nullptr, GetModuleHandleW(nullptr), popup);
+    if (!popup->hwnd) {
+        gMarkupNote = nullptr;
+        MarkupNoteFree(popup);
+        return;
+    }
+    UpdateFloatingPopupWindowRgn(popup->hwnd, 12, false);
+    MarkupNoteLayout lay = LayoutMarkupNote(popup->hwnd, accent != 0);
+    popup->closeRc = lay.closeRc;
+    popup->edit = CreateWindowExW(0, L"EDIT", ToWStrTemp(shown),
+                                  WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, lay.editRc.x,
+                                  lay.editRc.y, lay.editRc.dx, lay.editRc.dy, popup->hwnd, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
+    if (popup->edit) {
+        SetWindowTheme(popup->edit, L"", L"");
+        SendMessageW(popup->edit, WM_SETFONT, (WPARAM)popup->font, FALSE);
+        RECT inner{DpiScale(popup->hwnd, 8), DpiScale(popup->hwnd, 6), lay.editRc.dx - DpiScale(popup->hwnd, 4),
+                   lay.editRc.dy - DpiScale(popup->hwnd, 4)};
+        SendMessageW(popup->edit, EM_SETRECT, 0, (LPARAM)&inner);
+        popup->editProc = (WNDPROC)SetWindowLongPtrW(popup->edit, GWLP_WNDPROC, (LONG_PTR)MarkupNoteEditProc);
+        int len = GetWindowTextLengthW(popup->edit);
+        SendMessageW(popup->edit, EM_SETSEL, len, len);
+    }
+    ShowWindow(popup->hwnd, SW_SHOW);
+    if (popup->edit) {
+        SetFocus(popup->edit);
+    }
+}
+
+static void StopMarkupDoubleClickGesture(MainWindow* win) {
+    win->mouseAction = MouseAction::None;
+    win->dragStartPending = false;
+    win->textDragPending = false;
+    win->annotationBeingDragged = nullptr;
+    if (GetCapture() == win->hwndCanvas) {
+        ReleaseCapture();
+    }
+    DeleteOldSelectionInfo(win, true);
+}
+
+// Double-click writes a note. Text markup, shapes, ink, stamps, and comment
+// pins share one card. Free text keeps the in-place editor, which runs first.
+// A plain click still selects the words underneath a highlight.
+static bool OpenTextMarkupNoteOnDoubleClick(MainWindow* win, Point pt) {
+    DisplayModel* dm = win ? win->AsFixed() : nullptr;
+    WindowTab* tab = win ? win->CurrentTab() : nullptr;
+    if (!dm || !tab) {
+        return false;
+    }
+    if (EbookAnnotationsSupported(tab)) {
+        EbookAnnotation* ebook = EbookAnnotationsGetAt(tab, dm, pt);
+        AnnotationType ebookType = ebook ? EbookAnnotationGetType(ebook) : AnnotationType::Unknown;
+        if (ebook && ebookType != AnnotationType::FreeText && AnnotationTypeOpensNoteOnDoubleClick(ebookType)) {
+            StopMarkupDoubleClickGesture(win);
+            ShowMarkupNotePopup(win, tab, nullptr, ebook, pt);
+            return true;
+        }
+    }
+    Annotation* annot = PdfMarkupNoteBadgeAt(tab, dm, pt);
+    if (!annot) {
+        annot = dm->GetAnnotationAtPos(pt, nullptr);
+    }
+    if (!annot || annot->type == AnnotationType::FreeText || !AnnotationTypeOpensNoteOnDoubleClick(annot->type)) {
+        return false;
+    }
+    StopMarkupDoubleClickGesture(win);
+    ShowMarkupNotePopup(win, tab, annot, nullptr, pt);
+    return true;
+}
+
 static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
     if (PolyLineToolActive(win)) {
         win->mouseAction = MouseAction::None;
@@ -3921,6 +4928,9 @@ static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
         if (GetCapture() == win->hwndCanvas) {
             ReleaseCapture();
         }
+        return;
+    }
+    if (OpenTextMarkupNoteOnDoubleClick(win, Point{x, y})) {
         return;
     }
     // lf("Left button clicked on %d %d", x, y);
@@ -4810,18 +5820,22 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     Point pt = HwndGetCursorPos(hwnd);
     if (!dm || !GetCursor() || pt.IsEmpty()) {
         win->DeleteToolTip();
+        HideAnnotHoverCard();
         return FALSE;
     }
     if (PlaceIconTool(win->annotCreateToolCmd) || HandwrittenSignatureIsPlacing(win)) {
         // The painted stamp is the cursor. Hide the crosshair.
+        HideAnnotHoverCard();
         SetCursor((HCURSOR) nullptr);
         return TRUE;
     }
     if (win->annotCreateToolCmd != 0 || win->ocrRegionPending || win->imageRegionPending) {
+        HideAnnotHoverCard();
         SetCursorCached(IDC_CROSS);
         return TRUE;
     }
     if (GetNotificationForGroup(win->hwndCanvas, kNotifCursorPos)) {
+        HideAnnotHoverCard();
         SetCursorCached(IDC_CROSS);
         return TRUE;
     }
@@ -4832,31 +5846,14 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     ResizeHandle ebookHandle = GetEbookResizeHandleAt(win, pt, tab->selectedEbookAnnotation);
     if (ebookHandle != ResizeHandle::None) {
         win->DeleteToolTip();
+        HideAnnotHoverCard();
         SetCursorCached(GetCursorForResizeHandle(ebookHandle));
         return TRUE;
     }
 
     EbookAnnotation* ebookAnnot = EbookAnnotationsSupported(tab) ? EbookAnnotationsGetAt(tab, dm, pt) : nullptr;
     if (ebookAnnot) {
-        // The inspector already shows this once the annotation is selected.
-        if (ebookAnnot == tab->selectedEbookAnnotation) {
-            win->DeleteToolTip();
-        } else {
-            time_t when = EbookAnnotationGetModified(ebookAnnot);
-            if (when <= 0) {
-                when = EbookAnnotationGetCreated(ebookAnnot);
-            }
-            int pageNo = 0;
-            RectF bounds;
-            if (EbookAnnotationGetPageBounds(tab, dm, ebookAnnot, &pageNo, &bounds)) {
-                ShowAnnotationMetaTip(win, dm,
-                                      AnnotationMetaTipTemp(EbookAnnotationGetNote(ebookAnnot),
-                                                            EbookAnnotationGetAuthor(ebookAnnot), when),
-                                      pageNo, bounds);
-            } else {
-                win->DeleteToolTip();
-            }
-        }
+        ShowEbookAnnotationHover(win, ebookAnnot);
         if (IsCtrlPressed() || tab->editEbookAnnotsWindow || tab->selectedEbookAnnotation) {
             SetCursorCached(IDC_HAND);
             return TRUE;
@@ -4870,26 +5867,23 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
         ResizeHandle handle = GetResizeHandleAt(win, pt, selected);
         if (handle != ResizeHandle::None) {
             win->DeleteToolTip();
+            HideAnnotHoverCard();
             SetCursorCached(GetCursorForResizeHandle(handle));
             return TRUE;
         }
     }
     if (selected && AnnotationCanBeMoved(selected->type) && AnnotationFrameContains(win, pt, selected)) {
-        win->DeleteToolTip();
+        ShowPdfAnnotationHover(win, selected);
         SetCursorCached(IDC_HAND);
         return TRUE;
     }
 
     Annotation* annot = dm->GetAnnotationAtPos(pt, selected, false);
+    if (!annot) {
+        annot = PdfMarkupNoteBadgeAt(tab, dm, pt);
+    }
     if (annot) {
-        if (annot == selected) {
-            win->DeleteToolTip();
-        } else {
-            TempStr note = str::DupTemp(Contents(annot));
-            TempStr author = str::DupTemp(Author(annot));
-            ShowAnnotationMetaTip(win, dm, AnnotationMetaTipTemp(note, author, ModificationDate(annot)), PageNo(annot),
-                                  GetRect(annot));
-        }
+        ShowPdfAnnotationHover(win, annot);
         /* Media: click plays without Ctrl. Markup: hand only with Ctrl (or while editing). */
         if (AnnotationSupportsMediaPlayback(annot->type) || IsCtrlPressed() || selected || tab->editAnnotsWindow) {
             SetCursorCached(IDC_HAND);
@@ -4910,11 +5904,13 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     if (OcrTextOverridesImageLink(win, pt, pageEl)) {
         SetCursorCached(IDC_IBEAM);
         win->DeleteToolTip();
+        HideAnnotHoverCard();
         return TRUE;
     }
     if (!pageEl) {
         SetTextOrArrorCursor(dm, pt);
         win->DeleteToolTip();
+        HideAnnotHoverCard();
         return TRUE;
     }
     char* text = pageEl->GetValue();
@@ -4932,6 +5928,7 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
         note =
             engine->kind == kindEngineMobi ? EngineMobiNotePreview(engine, dest) : EngineMupdfNotePreview(engine, dest);
     }
+    HideAnnotHoverCard();
     win->ShowToolTip(note ? note : text, rc, true);
 
     bool isLink = pageEl->Is(kindPageElementDest);
@@ -4949,6 +5946,7 @@ static LRESULT OnSetCursor(MainWindow* win, HWND hwnd) {
     ReportIf(win->hwndCanvas != hwnd);
     if (win->mouseAction != MouseAction::None) {
         win->DeleteToolTip();
+        HideAnnotHoverCard();
     }
 
     switch (win->mouseAction) {
@@ -5163,6 +6161,32 @@ static void WheelFlipPage(MainWindow* win, short delta) {
     }
 }
 
+// The old native bar sat outside the canvas. The self-drawn bar is its own
+// window over the page, so a cursor on it is not past canvasRc.
+static bool CursorOverVerticalScrollbar(MainWindow* win) {
+    if (!win || !gGlobalPrefs->fastScrollOverScrollbar) {
+        return false;
+    }
+    POINT screen{};
+    if (!GetCursorPos(&screen)) {
+        return false;
+    }
+    OverlayScrollbar* bar = win->overlayScrollV;
+    if (bar && bar->hwnd && IsWindowVisible(bar->hwnd) && IsOverlayScrollbarActive(bar)) {
+        RECT rc{};
+        if (GetWindowRect(bar->hwnd, &rc) && PtInRect(&rc, screen)) {
+            return true;
+        }
+    }
+    if (IsCursorOverWindow(win->hwndCanvas)) {
+        Point pt = HwndGetCursorPos(win->hwndCanvas);
+        if (pt.x > win->canvasRc.dx) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM lp) {
     int wheelLines = ValidWheelScrollLines(gGlobalPrefs->wheelScrollLines);
     if (win->wheelScrollLinesSetting != wheelLines) {
@@ -5224,6 +6248,14 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
     }
 
     short delta = GET_WHEEL_DELTA_WPARAM(wp);
+
+    // Half a page per notch while the cursor is on the vertical bar. A page
+    // that already fits still turns with the normal wheel path below.
+    if (vScroll && dm && dm->NeedVScroll() && CursorOverVerticalScrollbar(win)) {
+        WPARAM code = (delta > 0) ? SB_HALF_PAGEUP : SB_HALF_PAGEDOWN;
+        SendMessageW(win->hwndCanvas, WM_VSCROLL, code, 0);
+        return 0;
+    }
 
     // fit content: always flip page on wheel, regardless of scrollbar state
     if (vScroll && dm && dm->GetZoomVirtual() == kZoomFitContent && IsSingle(dm->GetDisplayMode())) {
@@ -5345,18 +6377,6 @@ static LRESULT CanvasOnMouseWheel(MainWindow* win, UINT msg, WPARAM wp, LPARAM l
         wp = (delta > 0) ? SB_HALF_PAGEUP : SB_HALF_PAGEDOWN;
         SendMessageW(win->hwndCanvas, WM_VSCROLL, wp, 0);
         return 0;
-    }
-
-    if (gGlobalPrefs->fastScrollOverScrollbar) {
-        // scroll faster if the cursor is over the scroll bar
-        if (IsCursorOverWindow(win->hwndCanvas)) {
-            Point pt = HwndGetCursorPos(win->hwndCanvas);
-            if (pt.x > win->canvasRc.dx) {
-                wp = (delta > 0) ? SB_HALF_PAGEUP : SB_HALF_PAGEDOWN;
-                SendMessageW(win->hwndCanvas, WM_VSCROLL, wp, 0);
-                return 0;
-            }
-        }
     }
 
     if (dm && vScroll && isCont && (!gGlobalPrefs->smoothScroll || (delta % WHEEL_DELTA) != 0)) {
@@ -5766,6 +6786,13 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
 
         case WM_MOUSELEAVE:
             SetHoveredCover(win->CurrentTab(), nullptr);
+            if (gAnnotHover && gAnnotHover->hwnd) {
+                POINT screen;
+                if (GetCursorPos(&screen) && WindowFromPoint(screen) == gAnnotHover->hwnd) {
+                    return 0;
+                }
+            }
+            HideAnnotHoverCard();
             return 0;
 
         case WM_MOUSEHOVER:
@@ -6033,6 +7060,11 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
     }
 
     switch (timerId) {
+        case kAnnotHoverTimerID:
+            KillTimer(hwnd, kAnnotHoverTimerID);
+            PresentAnnotHoverCard(win);
+            return;
+
         case kCoverAnimationTimer: {
             WindowTab* tab = win->CurrentTab();
             if (!tab || GetTickCount64() >= tab->coverAnimationEnd) KillTimer(hwnd, kCoverAnimationTimer);

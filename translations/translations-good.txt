@@ -49685,3 +49685,6 @@ tw:粗細: %.2f 磅
 uk:Товщина: %.2f пт
 uz:Qalinlik: %.2f pt
 vn:Độ dày: %.2f pt
+:Enter closes, Shift+Enter for a new line
+cn:Enter关闭，Shift+Enter换行
+tw:Enter關閉，Shift+Enter換行

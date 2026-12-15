@@ -785,37 +785,239 @@ void PaintPdfDeletedAnnotCoversPage(WindowTab* tab, HDC hdc, DisplayModel* dm, i
     }
 }
 
-// Small Note pictogram (MuPDF-style bars) at the end of a markup line that has
-// written contents — so 摘抄 (highlight/underline) and 批注 (with a note) differ on page.
-static void PaintMarkupNoteBadge(HDC hdc, HWND hwndDpi, Rect lineRect, COLORREF color) {
-    if (lineRect.IsEmpty()) {
+// Folded note at the end of a markup line that has written contents, so a bare
+// highlight and one with a note can be told apart on the page.
+// The fill is the annotation color: the badge belongs to that mark. Ink flips
+// to white or near-black so a red line does not get dark bars on a dark fill.
+static bool MarkupNoteColorIsLight(COLORREF color) {
+    int r = GetRValue(color);
+    int g = GetGValue(color);
+    int b = GetBValue(color);
+    return r * 54 + g * 183 + b * 19 > 140 * 256;
+}
+
+Rect MarkupNoteBadgeRect(HWND hwndDpi, Rect lineRect) {
+    int floorH = DpiScale(hwndDpi, 15);
+    if (floorH < 12) {
+        floorH = 12;
+    }
+    // Portrait sheet, not a square tile. Height tracks the line; width stays
+    // narrower so the note reads as paper instead of a chubby stamp.
+    int h = lineRect.dy > 0 ? (lineRect.dy * 7) / 8 : 0;
+    if (h < floorH) {
+        h = floorH;
+    }
+    int w = (h * 68) / 100;
+    if (w < 8) {
+        w = 8;
+    }
+    int x = lineRect.x + lineRect.dx - (w * 5) / 8;
+    int y = lineRect.y - (h * 3) / 4;
+    return {x, y, w, h};
+}
+
+static void AddMarkupNotePath(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float fold) {
+    float r = w * 0.14f;
+    if (r < 1.1f) {
+        r = 1.1f;
+    }
+    if (fold < r + 1.f) {
+        fold = r + 1.f;
+    }
+    if (fold > w * 0.46f) {
+        fold = w * 0.46f;
+    }
+    path.StartFigure();
+    path.AddArc(x, y, r * 2.f, r * 2.f, 180.f, 90.f);
+    path.AddLine(x + r, y, x + w - fold, y);
+    path.AddLine(x + w - fold, y, x + w, y + fold);
+    path.AddLine(x + w, y + fold, x + w, y + h - r);
+    path.AddArc(x + w - r * 2.f, y + h - r * 2.f, r * 2.f, r * 2.f, 0.f, 90.f);
+    path.AddLine(x + w - r, y + h, x + r, y + h);
+    path.AddArc(x, y + h - r * 2.f, r * 2.f, r * 2.f, 90.f, 90.f);
+    path.AddLine(x, y + h - r, x, y + r);
+    path.CloseFigure();
+}
+
+void PaintMarkupNoteBadge(HDC hdc, HWND hwndDpi, Rect lineRect, COLORREF color) {
+    Rect rc = MarkupNoteBadgeRect(hwndDpi, lineRect);
+    if (lineRect.IsEmpty() || rc.IsEmpty()) {
         return;
     }
-    int size = DpiScale(hwndDpi, 11);
-    if (size < 9) {
-        size = 9;
-    }
-    int x = lineRect.x + lineRect.dx - size / 2;
-    int y = lineRect.y - size / 4;
-    if (y < lineRect.y - size / 2) {
-        y = lineRect.y - size / 2;
+    PaintMarkupNoteBadgeInRect(hdc, rc, color);
+}
+
+void PaintMarkupNoteBadgeInRect(HDC hdc, Rect rc, COLORREF color) {
+    if (rc.IsEmpty()) {
+        return;
     }
     u8 r, g, b;
     UnpackColor(color, r, g, b);
+    bool light = MarkupNoteColorIsLight(color);
+    int inkC = light ? 36 : 255;
+    int foldR = light ? r * 58 / 100 : 255;
+    int foldG = light ? g * 58 / 100 : 255;
+    int foldB = light ? b * 58 / 100 : 255;
     Gdiplus::Graphics graphics(hdc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::SolidBrush fill(Gdiplus::Color(230, r, g, b));
-    Gdiplus::Pen frame(Gdiplus::Color(200, 40, 40, 40), 1.f);
-    Gdiplus::SolidBrush glyph(Gdiplus::Color(220, 30, 30, 30));
-    Gdiplus::Rect bounds(x, y, size - 1, size - 1);
-    graphics.FillRectangle(&fill, bounds);
-    graphics.DrawRectangle(&frame, bounds);
-    float iconSize = (float)std::max(6, size / 2);
-    float iconX = (float)x + ((float)size - iconSize) / 2.f;
-    float iconY = (float)y + ((float)size - iconSize) / 2.f;
-    for (int row = 0; row < 8; row += 2) {
-        graphics.FillRectangle(&glyph, Gdiplus::RectF(iconX, iconY + row * iconSize / 8.f, iconSize, iconSize / 8.f));
+    graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    float x = (float)rc.x;
+    float y = (float)rc.y;
+    float w = (float)rc.dx;
+    float h = (float)rc.dy;
+    float fold = w * 0.36f;
+    float halo = std::max(0.75f, h * 0.035f);
+    Gdiplus::GraphicsPath haloPath;
+    AddMarkupNotePath(haloPath, x - halo, y - halo, w + halo * 2.f, h + halo * 2.f, fold + halo);
+    Gdiplus::SolidBrush haloBrush(Gdiplus::Color(210, 255, 255, 255));
+    graphics.FillPath(&haloBrush, &haloPath);
+    Gdiplus::GraphicsPath body;
+    AddMarkupNotePath(body, x, y, w, h, fold);
+    Gdiplus::SolidBrush fill(Gdiplus::Color(245, r, g, b));
+    graphics.FillPath(&fill, &body);
+    Gdiplus::SolidBrush foldBrush(Gdiplus::Color(220, (BYTE)foldR, (BYTE)foldG, (BYTE)foldB));
+    Gdiplus::PointF ear[3] = {{x + w - fold, y + 0.5f}, {x + w - 0.5f, y + fold}, {x + w - fold, y + fold}};
+    graphics.FillPolygon(&foldBrush, ear, 3);
+    Gdiplus::Pen edge(Gdiplus::Color(light ? 150 : 190, inkC, inkC, inkC), std::max(1.f, h * 0.028f));
+    graphics.DrawPath(&edge, &body);
+    Gdiplus::Pen crease(Gdiplus::Color(180, (BYTE)foldR, (BYTE)foldG, (BYTE)foldB), std::max(1.f, h * 0.025f));
+    graphics.DrawLine(&crease, x + w - fold, y + 0.5f, x + w - 0.5f, y + fold);
+    Gdiplus::SolidBrush ink(Gdiplus::Color(210, inkC, inkC, inkC));
+    float pad = w * 0.18f;
+    float bar = std::max(0.85f, h * 0.035f);
+    float gap = h * 0.12f;
+    float y0 = y + h * 0.50f;
+    float widths[3] = {0.62f, 0.44f, 0.28f};
+    for (int i = 0; i < 3; i++) {
+        graphics.FillRectangle(&ink, Gdiplus::RectF(x + pad, y0 + (float)i * gap, w * widths[i], bar));
     }
+}
+
+bool AnnotationTypeOpensNoteOnDoubleClick(AnnotationType type) {
+    switch (type) {
+        case AnnotationType::Text:
+        case AnnotationType::Square:
+        case AnnotationType::Circle:
+        case AnnotationType::Line:
+        case AnnotationType::PolyLine:
+        case AnnotationType::Ink:
+        case AnnotationType::Stamp:
+        case AnnotationType::Highlight:
+        case AnnotationType::Underline:
+        case AnnotationType::Squiggly:
+        case AnnotationType::StrikeOut:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool AnnotationTypeShowsNoteBadge(AnnotationType type) {
+    switch (type) {
+        case AnnotationType::Square:
+        case AnnotationType::Circle:
+        case AnnotationType::Line:
+        case AnnotationType::PolyLine:
+        case AnnotationType::Ink:
+        case AnnotationType::Stamp:
+            return true;
+        default:
+            return false;
+    }
+}
+
+Rect ShapeNoteBadgeRect(HWND hwndDpi, float zoom, Point anchor) {
+    if (zoom < 0.05f) {
+        zoom = 1.f;
+    }
+    // 12pt on the page. It grows with zoom, not with the shape around it.
+    constexpr float kHeightPt = 12.f;
+    int h = (int)(kHeightPt * zoom + 0.5f);
+    int floorH = DpiScale(hwndDpi, 11);
+    if (floorH < 9) {
+        floorH = 9;
+    }
+    if (h < floorH) {
+        h = floorH;
+    }
+    int w = (h * 68) / 100;
+    if (w < 7) {
+        w = 7;
+    }
+    // Clear of the corner handle, which sits a few pixels outside the box.
+    int clear = DpiScale(hwndDpi, 8);
+    if (clear < 6) {
+        clear = 6;
+    }
+    return {anchor.x + clear, anchor.y - h - clear, w, h};
+}
+
+static bool PdfShapeNoteBadgeRect(Annotation* annot, DisplayModel* dm, HWND hwndDpi, Rect* out) {
+    if (!annot || !dm || !AnnotationTypeShowsNoteBadge(annot->type)) {
+        return false;
+    }
+    int pageNo = PageNo(annot);
+    if (!dm->ValidPageNo(pageNo)) {
+        return false;
+    }
+    float zoom = dm->GetZoomReal(pageNo);
+    Point anchor{};
+    AnnotationType type = annot->type;
+    if (type == AnnotationType::Line) {
+        PointF a, b;
+        if (!GetLinePoints(annot, a, b)) {
+            return false;
+        }
+        anchor = dm->CvtToScreen(pageNo, b);
+    } else if (type == AnnotationType::PolyLine) {
+        Vec<PointF> pts;
+        GetPolyLineVertices(annot, pts);
+        if (pts.empty()) {
+            return false;
+        }
+        anchor = dm->CvtToScreen(pageNo, pts.Last());
+    } else if (type == AnnotationType::Ink) {
+        Vec<PointF> pts;
+        Vec<int> counts;
+        GetInkStrokes(annot, pts, counts);
+        if (pts.empty()) {
+            return false;
+        }
+        anchor = dm->CvtToScreen(pageNo, pts.Last());
+    } else {
+        Rect screen = dm->CvtToScreen(pageNo, GetRect(annot));
+        if (screen.IsEmpty()) {
+            return false;
+        }
+        anchor = Point(screen.x + screen.dx, screen.y);
+    }
+    *out = ShapeNoteBadgeRect(hwndDpi, zoom, anchor);
+    return !out->IsEmpty();
+}
+
+static bool PdfNoteBadgeRect(Annotation* annot, DisplayModel* dm, HWND hwndDpi, int pageNo, Rect* out) {
+    if (!annot || str::IsEmptyOrWhiteSpace(Contents(annot))) {
+        return false;
+    }
+    if (IsPdfTextMarkupAnnotation(annot)) {
+        Vec<RectF> pageRects = GetQuadPointsAsRect(annot);
+        if (pageRects.empty()) {
+            RectF r = GetRect(annot);
+            if (!r.IsEmpty()) {
+                pageRects.Append(r);
+            }
+        }
+        if (pageRects.empty()) {
+            return false;
+        }
+        Rect screenRect = dm->CvtToScreen(pageNo, pageRects.Last());
+        if (screenRect.IsEmpty()) {
+            return false;
+        }
+        *out = MarkupNoteBadgeRect(hwndDpi, screenRect);
+        return !out->IsEmpty();
+    }
+    return PdfShapeNoteBadgeRect(annot, dm, hwndDpi, out);
 }
 
 void PaintPdfMarkupNoteBadgesPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pageNo) {
@@ -832,30 +1034,38 @@ void PaintPdfMarkupNoteBadgesPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int
     }
     HWND hwndDpi = tab->win ? tab->win->hwndFrame : nullptr;
     for (Annotation* annot : pi->annotations) {
-        if (!IsPdfTextMarkupAnnotation(annot)) {
+        Rect badge;
+        if (!PdfNoteBadgeRect(annot, dm, hwndDpi, pageNo, &badge)) {
             continue;
         }
-        TempStr note = Contents(annot);
-        if (str::IsEmptyOrWhiteSpace(note)) {
-            continue;
-        }
-        Vec<RectF> pageRects = GetQuadPointsAsRect(annot);
-        if (pageRects.empty()) {
-            RectF r = GetRect(annot);
-            if (!r.IsEmpty()) {
-                pageRects.Append(r);
-            }
-        }
-        if (pageRects.empty()) {
-            continue;
-        }
-        RectF last = pageRects.Last();
-        Rect screenRect = dm->CvtToScreen(pageNo, last);
-        if (screenRect.IsEmpty()) {
-            continue;
-        }
-        PaintMarkupNoteBadge(hdc, hwndDpi, screenRect, ColorRefFromPdfColor(GetColor(annot)));
+        PaintMarkupNoteBadgeInRect(hdc, badge, ColorRefFromPdfColor(GetColor(annot)));
     }
+}
+
+Annotation* PdfMarkupNoteBadgeAt(WindowTab* tab, DisplayModel* dm, Point pt) {
+    if (!tab || !dm || pt.IsEmpty()) {
+        return nullptr;
+    }
+    int pageNo = dm->GetPageNoByPoint(pt);
+    if (!dm->ValidPageNo(pageNo)) {
+        return nullptr;
+    }
+    EngineMupdf* engine = AsEngineMupdf(dm->GetEngine());
+    if (!engine || !engine->pdfdoc) {
+        return nullptr;
+    }
+    FzPageInfo* pi = engine->GetFzPageInfoCanFail(pageNo);
+    if (!pi || pi->annotations.empty()) {
+        return nullptr;
+    }
+    HWND hwndDpi = tab->win ? tab->win->hwndFrame : nullptr;
+    for (Annotation* annot : pi->annotations) {
+        Rect badge;
+        if (PdfNoteBadgeRect(annot, dm, hwndDpi, pageNo, &badge) && badge.Contains(pt)) {
+            return annot;
+        }
+    }
+    return nullptr;
 }
 
 constexpr int borderWidthMin = 0;
@@ -1529,6 +1739,15 @@ void NotifyAnnotationsChanged(EditAnnotationsWindow* ew) {
     EnableSaveIfAnnotationsChanged(ew);
     CacheAnnotationExcerpts(ew);
     InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
+}
+
+static void DoContents(EditAnnotationsWindow* ew, Annotation* annot);
+
+void RefreshAnnotationContentsIfSelected(WindowTab* tab, Annotation* annot) {
+    if (!tab || !tab->editAnnotsWindow || !annot || tab->selectedAnnotation != annot) {
+        return;
+    }
+    DoContents(tab->editAnnotsWindow, annot);
 }
 
 static void GetEditAnnotationsThemeColors(COLORREF& textOut, COLORREF& bgOut) {
@@ -2716,6 +2935,8 @@ static void ButtonRestoreFreeTextDefaults(EditAnnotationsWindow* ew) {
     SetFreeTextBorderColor(annot, MkPdfColor(0xD9, 0xD0, 0xC3, 0xff));
     if (preset.freeTextBackgroundColorParsed.parsedOk) {
         SetColor(annot, preset.freeTextBackgroundColorParsed.pdfCol);
+    } else {
+        SetColor(annot, 0);
     }
     SetOpacity(annot, 255);
     SyncInPlaceFreeTextBorder(annot, (float)preset.freeTextBorderWidth);
@@ -4842,11 +5063,23 @@ struct FreeTextInPlaceEdit {
     COLORREF bgCol = RGB(255, 255, 255);
     HBRUSH bgBrush = nullptr;
     HBITMAP bgBitmap = nullptr;
+    // A click starts small and the box follows the text. A drag keeps its rectangle.
+    bool hugText = false;
+    bool boundsChanged = false;
+    RectF originalBounds;
 };
 
 static FreeTextInPlaceEdit gInPlace;
+static bool gFreeTextCreateHugs = false;
+static bool gFittingFreeText = false;
 static void UpdateFreeTextPropertyToolbar(MainWindow* win);
+static void CloseFreeTextStyleForSession();
 static void SizeInPlaceEditToText();
+static void FitFreeTextBoxToText();
+
+void SetFreeTextCreateHugs(bool hugs) {
+    gFreeTextCreateHugs = hugs;
+}
 
 static void SyncInPlaceFreeTextBorder(Annotation* annot, float borderWidth) {
     if (!gInPlace.hwnd || gInPlace.annot != annot) {
@@ -4887,11 +5120,10 @@ static void ThawInPlaceRedraw(HWND hwnd) {
     }
     if (--gInPlaceRedrawFreeze == 0) {
         SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
-        // Backspace and Delete scroll the existing pixels. Over a transparent
-        // box that leaves the previous glyphs in place, so the line shifts or
-        // piles up. One full erase paints the page, then the current text.
-        // Center and right do this on every character, including IME updates.
-        if (InPlaceAlignShifts()) {
+        // Backspace, Delete, and an IME update replace glyphs in place. A hollow
+        // brush leaves the previous ones on screen, so the line piles up.
+        // One full erase paints the page, then the current text.
+        if (gInPlace.bgTransparent || InPlaceAlignShifts()) {
             RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
         } else {
             InvalidateRect(hwnd, nullptr, TRUE);
@@ -4900,14 +5132,16 @@ static void ThawInPlaceRedraw(HWND hwnd) {
 }
 
 static bool InPlaceTextMutation(UINT msg, WPARAM wp) {
-    // Left-aligned input only appends, so the IME and an opaque fill can paint
-    // normally. Center and right shift the whole line and must erase it.
-    if (!InPlaceAlignShifts() && (gInPlace.composing || !gInPlace.bgTransparent)) {
-        return false;
-    }
+    // The composition string is replaced on every IME update. A hollow brush
+    // paints the new glyphs on top of the old ones.
     if (msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION || msg == WM_IME_CHAR ||
         msg == WM_IME_ENDCOMPOSITION) {
-        return InPlaceAlignShifts();
+        return gInPlace.bgTransparent || InPlaceAlignShifts();
+    }
+    // Left-aligned opaque input only appends. Center, right, and a transparent
+    // box shift or replace glyphs and must erase first.
+    if (!InPlaceAlignShifts() && !gInPlace.bgTransparent) {
+        return false;
     }
     if (msg == WM_KEYDOWN) {
         return wp == VK_BACK || wp == VK_DELETE;
@@ -4991,7 +5225,10 @@ static void SyncInPlaceNoteToSidebar() {
 // Sidebar font or size changed: the page editor uses that face and size now.
 static bool InPlacePageBounds(int* pageNo, RectF* bounds);
 
+static Rect gInPlaceBackdropScreen{};
+
 static void DiscardInPlaceBackdrop() {
+    gInPlaceBackdropScreen = {};
     if (gInPlace.bgBrush) {
         DeleteObject(gInPlace.bgBrush);
         gInPlace.bgBrush = nullptr;
@@ -5147,8 +5384,8 @@ bool FreeTextInPlaceEditMatches(Annotation* annot, EbookAnnotation* ebook) {
     return ebook && gInPlace.ebookAnnot == ebook;
 }
 
-// The persisted annotation rectangle is the only geometry authority. Native
-// multiline editing wraps within it and scrolls vertically for overflow.
+// The annotation rectangle is what gets saved. A new click-note grows with the
+// text; a box the user dragged stays that wide and only grows taller.
 static bool InPlacePageBounds(int* pageNo, RectF* bounds) {
     if (!gInPlace.tab) return false;
     if (gInPlace.ebookAnnot) {
@@ -5158,6 +5395,30 @@ static bool InPlacePageBounds(int* pageNo, RectF* bounds) {
     *pageNo = PageNo(gInPlace.annot);
     *bounds = GetRect(gInPlace.annot);
     return true;
+}
+
+// The transparent editor erases with a snapshot of the page. A stretched
+// snapshot of the old rectangle smears the line it just left.
+static void RefreshInPlaceBackdrop() {
+    if (!gInPlace.bgTransparent || !gInPlace.hwnd || !gInPlace.tab) {
+        return;
+    }
+    DisplayModel* dm = gInPlace.tab->AsFixed();
+    int pageNo = 0;
+    RectF bounds;
+    if (!dm || !InPlacePageBounds(&pageNo, &bounds)) {
+        return;
+    }
+    Rect screen = dm->CvtToScreen(pageNo, bounds);
+    if (gInPlace.bgBitmap && screen == gInPlaceBackdropScreen) {
+        return;
+    }
+    if (gInPlace.bgBitmap) {
+        DeleteObject(gInPlace.bgBitmap);
+        gInPlace.bgBitmap = nullptr;
+    }
+    gInPlace.bgBitmap = CaptureAnnotationBackdrop(dm, pageNo, screen);
+    gInPlaceBackdropScreen = screen;
 }
 
 static void SizeInPlaceEditToText() {
@@ -5171,7 +5432,16 @@ static void SizeInPlaceEditToText() {
     gInPlace.size = r.Size();
     int box = std::min(r.dx, r.dy);
     gInPlace.borderPx = FreeTextBorderPixels(gInPlace.borderWidth, gInPlace.scale, box);
+    Rect prev = ChildPosWithinParent(gInPlace.hwnd);
     SetWindowPos(gInPlace.hwnd, nullptr, r.x, r.y, r.dx, r.dy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    if (prev.x != r.x || prev.y != r.y || prev.dx != r.dx || prev.dy != r.dy) {
+        HWND canvas = GetParent(gInPlace.hwnd);
+        if (canvas) {
+            RECT leftBehind{prev.x, prev.y, prev.x + prev.dx, prev.y + prev.dy};
+            InvalidateRect(canvas, &leftBehind, FALSE);
+        }
+    }
+    RefreshInPlaceBackdrop();
     RECT content;
     GetClientRect(gInPlace.hwnd, &content);
     // The non-client border already occupies borderPx. The rest of the PDF inset is the font margin.
@@ -5181,8 +5451,175 @@ static void SizeInPlaceEditToText() {
     InflateRect(&content, -pad, -pad);
     SendMessageW(gInPlace.hwnd, EM_SETRECTNP, 0, (LPARAM)&content);
     // The border is painted in WM_NCPAINT, outside InvalidateRect's client area.
-    // Repaint after both the border metrics and the text inset have been updated.
-    RedrawWindow(gInPlace.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
+    // A key keeps redraw frozen until the box has grown, so the first paint is
+    // the new width and the character does not flash on the next line.
+    if (gInPlaceRedrawFreeze > 0) {
+        InvalidateRect(gInPlace.hwnd, nullptr, TRUE);
+    } else {
+        RedrawWindow(gInPlace.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
+    }
+}
+
+static int InPlaceChromePad() {
+    int total = (int)((gInPlace.borderWidth + gInPlace.textSize * 0.4f) * gInPlace.scale + 0.5f);
+    return std::max(0, total - gInPlace.borderPx);
+}
+
+static int EditLinePitch(HWND hwnd, int fontLine) {
+    int lines = (int)SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0);
+    if (lines < 2) {
+        return fontLine;
+    }
+    LRESULT first = SendMessageW(hwnd, EM_LINEINDEX, 0, 0);
+    LRESULT second = SendMessageW(hwnd, EM_LINEINDEX, 1, 0);
+    LRESULT top = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)first, 0);
+    LRESULT next = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)second, 0);
+    if (top == (LRESULT)-1 || next == (LRESULT)-1) {
+        return fontLine;
+    }
+    int pitch = (short)HIWORD(next) - (short)HIWORD(top);
+    if (pitch < fontLine / 2) {
+        return fontLine;
+    }
+    return pitch;
+}
+
+// Place the editor on `boxW` x `boxH` screen pixels. The caret stays on the
+// same corner the text grows away from.
+static void ApplyInPlaceBoxScreenSize(DisplayModel* dm, int pageNo, Rect screen, Rect page, int align, int boxW,
+                                      int boxH) {
+    int x = screen.x;
+    int y = screen.y;
+    if (align == 0) {
+        // The click stays the left edge, so a note in the middle of a line
+        // grows to the right. Slide left only when the page edge would leave
+        // a column narrower than a short phrase.
+        int pageLeft = page.x;
+        int pageRight = page.x + page.dx;
+        if (pageRight - pageLeft > 16) {
+            pageLeft += 4;
+            pageRight -= 4;
+        }
+        int room = pageRight - x;
+        int floorW = std::min(boxW, std::max(48, gInPlace.fontPx * 8));
+        if (room < floorW) {
+            x = std::max(pageLeft, pageRight - floorW);
+            room = pageRight - x;
+        }
+        if (room > 8 && boxW > room) {
+            boxW = room;
+        }
+        if (x < pageLeft) {
+            x = pageLeft;
+        }
+    } else if (align == 2) {
+        x = screen.x + screen.dx - boxW;
+    } else if (align == 1) {
+        x = screen.x + (screen.dx - boxW) / 2;
+    }
+    PointF tl = dm->CvtFromScreen(Point{x, y}, pageNo);
+    PointF br = dm->CvtFromScreen(Point{x + boxW, y + boxH}, pageNo);
+    RectF next = RectF::FromXY(tl, br);
+    if (next.dx < 1.f) {
+        next.dx = 1.f;
+    }
+    if (next.dy < 1.f) {
+        next.dy = 1.f;
+    }
+    if (gInPlace.annot) {
+        SetRect(gInPlace.annot, next, true);
+    } else if (gInPlace.ebookAnnot) {
+        EbookAnnotationSetPageBounds(gInPlace.tab, dm, gInPlace.ebookAnnot, pageNo, next, false);
+    }
+    gInPlace.boundsChanged = true;
+    SizeInPlaceEditToText();
+    if (gInPlace.win) {
+        UpdateFreeTextPropertyToolbar(gInPlace.win);
+    }
+}
+
+// Grow the box with the text. Width follows the longest line up to a reading
+// measure. Height follows the edit's own wrapping, including Chinese lines
+// that DrawText does not break. A box the user dragged wider is left wide.
+static void FitFreeTextBoxToText() {
+    if (gFittingFreeText || gInPlaceEnding || !gInPlace.hwnd || !gInPlace.tab) {
+        return;
+    }
+    DisplayModel* dm = gInPlace.tab->AsFixed();
+    if (!dm) {
+        return;
+    }
+    int pageNo = 0;
+    RectF bounds;
+    if (!InPlacePageBounds(&pageNo, &bounds) || !dm->ValidPageNo(pageNo)) {
+        return;
+    }
+    Rect screen = dm->CvtToScreen(pageNo, bounds);
+    if (screen.dx < 1 || screen.dy < 1) {
+        return;
+    }
+    const WCHAR* text = ToWStrTemp(HwndGetTextTemp(gInPlace.hwnd));
+    bool empty = !text || !text[0];
+    HDC hdc = GetDC(gInPlace.hwnd);
+    if (!hdc) {
+        return;
+    }
+    HFONT oldFont = (HFONT)SelectObject(hdc, gInPlace.font);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(hdc, &tm);
+    int lineH = std::max(1, (int)tm.tmHeight + (int)tm.tmExternalLeading);
+    int em = std::max(gInPlace.fontPx, 8);
+    int pad = InPlaceChromePad();
+    int chrome = pad * 2 + gInPlace.borderPx * 2;
+    Rect page = dm->GetPageInfo(pageNo)->pageOnScreen;
+    int pageRoom = std::max(em * 4, page.dx - DpiScale(gInPlace.hwnd, 24));
+    int cap = std::min(em * 22, pageRoom);
+    cap = std::max(cap, em * 4);
+    int contentW = em * 2;
+    if (!empty) {
+        RECT one{0, 0, 0, 0};
+        DrawTextW(hdc, text, -1, &one, DT_CALCRECT | DT_NOPREFIX | DT_LEFT | DT_EDITCONTROL);
+        // One extra glyph, so the next character fits on this line while it is
+        // still being chosen. Without that room it wraps, then jumps back up.
+        contentW = std::max(em, (int)one.right + em + 4);
+    } else if (gInPlace.hugText) {
+        SizeF box = FreeTextClickBoxSize(gInPlace.textSize);
+        float zoom = bounds.dx > 0.5f ? (float)screen.dx / bounds.dx : gInPlace.scale;
+        contentW = std::max(em, (int)(box.dx * zoom + 0.5f) - chrome);
+    }
+    SelectObject(hdc, oldFont);
+    ReleaseDC(gInPlace.hwnd, hdc);
+    contentW = std::min(contentW, cap);
+
+    int boxW = std::max(8, contentW + chrome);
+    // A dragged box stays at least as wide as the user left it. Typing a longer
+    // line still widens a narrow one, instead of wrapping into a clipped column.
+    if (!gInPlace.hugText) {
+        boxW = std::max(boxW, screen.dx);
+    }
+    int align = gInPlace.annot ? Quadding(gInPlace.annot) : EbookAnnotationGetFreeTextAlignment(gInPlace.ebookAnnot);
+    int keptH = screen.dy;
+    gFittingFreeText = true;
+    if (abs(boxW - screen.dx) >= 2) {
+        ApplyInPlaceBoxScreenSize(dm, pageNo, screen, page, align, boxW, std::max(keptH, lineH + chrome));
+        if (!InPlacePageBounds(&pageNo, &bounds)) {
+            gFittingFreeText = false;
+            return;
+        }
+        screen = dm->CvtToScreen(pageNo, bounds);
+    }
+    int lines = std::max(1, (int)SendMessageW(gInPlace.hwnd, EM_GETLINECOUNT, 0, 0));
+    int pitch = EditLinePitch(gInPlace.hwnd, lineH);
+    // The dashed edge is drawn inside the client. Leave a sliver under the last line.
+    int contentH = lines * pitch + std::max(2, pitch / 6);
+    int boxH = std::max(8, contentH + chrome);
+    if (!gInPlace.hugText) {
+        boxH = std::max(boxH, keptH);
+    }
+    if (abs(boxW - screen.dx) >= 2 || abs(boxH - screen.dy) >= 2) {
+        ApplyInPlaceBoxScreenSize(dm, pageNo, screen, page, align, boxW, boxH);
+    }
+    gFittingFreeText = false;
 }
 
 // Scrolling and zooming move the annotation out from under the box.
@@ -5299,6 +5736,26 @@ void EndFreeTextInPlaceEdit(bool accept) {
         text = str::ReplaceTemp(text, "\r\n", "\n");
         text = str::ReplaceTemp(text, "\r", "\n");
     }
+    if (gInPlace.boundsChanged && tab) {
+        DisplayModel* boundsDm = tab->AsFixed();
+        if (!accept) {
+            if (annot) {
+                SetRect(annot, gInPlace.originalBounds, true);
+            } else if (ebookAnnot && boundsDm) {
+                int pageNo = 0;
+                RectF now;
+                if (EbookAnnotationGetPageBounds(tab, boundsDm, ebookAnnot, &pageNo, &now)) {
+                    EbookAnnotationSetPageBounds(tab, boundsDm, ebookAnnot, pageNo, gInPlace.originalBounds, false);
+                }
+            }
+        } else if (ebookAnnot && boundsDm) {
+            int pageNo = 0;
+            RectF now;
+            if (EbookAnnotationGetPageBounds(tab, boundsDm, ebookAnnot, &pageNo, &now)) {
+                EbookAnnotationSetPageBounds(tab, boundsDm, ebookAnnot, pageNo, now, true);
+            }
+        }
+    }
     // clear the state and unsubclass before destroying, so the destroy-time
     // WM_KILLFOCUS doesn't come back through the commit path
     HBRUSH bgBrush = gInPlace.bgBrush;
@@ -5306,6 +5763,7 @@ void EndFreeTextInPlaceEdit(bool accept) {
     gInPlace.bgBrush = nullptr;
     gInPlace.bgBitmap = nullptr;
     gInPlace = {};
+    CloseFreeTextStyleForSession();
     gInPlaceRedrawFreeze = 0;
     if (bgBrush) {
         DeleteObject(bgBrush);
@@ -5624,9 +6082,6 @@ static LRESULT CALLBACK WndProcFreeTextInPlaceEdit(HWND hwnd, UINT msg, WPARAM w
         FreezeInPlaceRedraw(hwnd);
     }
     LRESULT res = CallWindowProcW(gInPlaceDefProc, hwnd, msg, wp, lp);
-    if (freezeRedraw) {
-        ThawInPlaceRedraw(hwnd);
-    }
     if (msg == WM_PAINT && gInPlace.hwnd == hwnd && gInPlace.borderPx <= 0) {
         HDC hdc = GetDC(hwnd);
         if (hdc) {
@@ -5645,6 +6100,7 @@ static LRESULT CALLBACK WndProcFreeTextInPlaceEdit(HWND hwnd, UINT msg, WPARAM w
     }
     switch (msg) {
         case WM_CHAR:
+        case WM_IME_ENDCOMPOSITION:
         case WM_KEYDOWN:
         case WM_PASTE:
         case WM_CUT:
@@ -5654,8 +6110,14 @@ static LRESULT CALLBACK WndProcFreeTextInPlaceEdit(HWND hwnd, UINT msg, WPARAM w
         case EM_REPLACESEL:
             if (!gInPlaceSyncing) {
                 SyncInPlaceNoteToSidebar();
+                FitFreeTextBoxToText();
             }
             break;
+    }
+    // Grow first, then paint. Thawing before the fit showed the new character
+    // on the next line, and the wider box pulled it back up a moment later.
+    if (freezeRedraw) {
+        ThawInPlaceRedraw(hwnd);
     }
     return res;
 }
@@ -5702,7 +6164,7 @@ static bool StartFreeTextEdit(MainWindow* win, Annotation* annot, EbookAnnotatio
         return false;
     }
 
-    // Keep the annotation width fixed; long text wraps and overflow scrolls.
+    // A click-note grows with the text. A dragged box keeps its width and scrolls.
     // no WS_BORDER: WM_NCPAINT draws the real border color at the PDF stroke width
     DWORD style = WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL;
     int align = (annot ? Quadding(annot) : EbookAnnotationGetFreeTextAlignment(ebookAnnot));
@@ -5739,6 +6201,14 @@ static bool StartFreeTextEdit(MainWindow* win, Annotation* annot, EbookAnnotatio
     gInPlace.ebookAnnot = ebookAnnot;
     gInPlace.size = rc.Size();
     gInPlace.minSize = rc.Size();
+    gInPlace.originalBounds = pageRect;
+    gInPlace.boundsChanged = false;
+    {
+        SizeF click = FreeTextClickBoxSize(textSize);
+        bool clickSized = fabsf(pageRect.dx - click.dx) < 3.f && fabsf(pageRect.dy - click.dy) < 3.f;
+        gInPlace.hugText = str::IsEmptyOrWhiteSpace(text) && (gFreeTextCreateHugs || clickSized);
+    }
+    gFreeTextCreateHugs = false;
     gInPlace.padding = pad;
     gInPlace.textSize = textSize;
     gInPlace.borderWidth = borderWidth;
@@ -5753,6 +6223,7 @@ static bool StartFreeTextEdit(MainWindow* win, Annotation* annot, EbookAnnotatio
     int end = (int)SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0);
     SendMessageW(hwnd, EM_SETSEL, end, end);
     SizeInPlaceEditToText();
+    FitFreeTextBoxToText();
     RepositionFreeTextInPlaceEdit(win);
     return true;
 }
@@ -5825,22 +6296,6 @@ bool IsFreeTextInPlaceEditFocused(HWND hwnd) {
     return gInPlace.hwnd && ((hwnd && hwnd == gInPlace.hwnd) || GetFocus() == gInPlace.hwnd);
 }
 
-// Same square for text, background, and border: one outer size, one hairline.
-// A pale border color is not drawn as a white box on warm paper.
-static Rect FreeTextSwatchSquare(HWND hwnd, Rect chip) {
-    int side = DpiScale(hwnd, 13);
-    int limit = std::min(chip.dx, chip.dy) - DpiScale(hwnd, 8);
-    if (limit > 4) {
-        side = std::min(side, limit);
-    }
-    Rect sw;
-    sw.dx = side;
-    sw.dy = side;
-    sw.x = chip.x + (chip.dx - side) / 2;
-    sw.y = chip.y + (chip.dy - side) / 2;
-    return sw;
-}
-
 static COLORREF FreeTextSwatchEdge(COLORREF popupBg) {
     return AccentColor(popupBg, ThemeUsesDarkChrome() ? 36 : 32);
 }
@@ -5859,56 +6314,22 @@ static COLORREF FreeTextBorderSwatchColor(COLORREF border, COLORREF popupBg) {
     return border;
 }
 
-static void FillSolidRect(HDC dc, Rect r, COLORREF col) {
-    ScopedGdiObj<HBRUSH> br(CreateSolidBrush(col));
-    RECT rc = ToRECT(r);
-    FillRect(dc, &rc, br);
-}
-
-static void DrawHollowFrame(HDC dc, Rect r, COLORREF col, int thick) {
-    thick = std::clamp(thick, 1, std::max(1, std::min(r.dx, r.dy) / 2));
-    FillSolidRect(dc, Rect(r.x, r.y, r.dx, thick), col);
-    FillSolidRect(dc, Rect(r.x, r.y + r.dy - thick, r.dx, thick), col);
-    FillSolidRect(dc, Rect(r.x, r.y, thick, r.dy), col);
-    FillSolidRect(dc, Rect(r.x + r.dx - thick, r.y, thick, r.dy), col);
-}
-
-static void DrawCheckerboard(HDC dc, Rect r, int cell) {
-    if (r.dx < 1 || r.dy < 1) {
-        return;
-    }
-    if (cell < 2) {
-        cell = 2;
-    }
-    FillSolidRect(dc, r, RGB(255, 255, 255));
-    for (int y = r.y; y < r.y + r.dy; y += cell) {
-        for (int x = r.x; x < r.x + r.dx; x += cell) {
-            if ((((x - r.x) / cell) + ((y - r.y) / cell)) % 2 == 0) {
-                continue;
-            }
-            int w = std::min(cell, r.x + r.dx - x);
-            int h = std::min(cell, r.y + r.dy - y);
-            FillSolidRect(dc, Rect(x, y, w, h), RGB(196, 196, 196));
-        }
-    }
-}
-
 // Three bars, shared edge on the alignment side. Lengths stay in the same
 // left / center / right pattern; thickness and spacing are even.
 static void DrawFreeTextAlignIcon(HDC dc, HWND hwnd, Rect chip, int align) {
     if (align < 0 || align > 2) {
         align = 0;
     }
-    int bar = std::max(1, DpiScale(hwnd, 1));
-    int pitch = std::max(bar + 2, DpiScale(hwnd, 4));
-    int iconW = DpiScale(hwnd, 13);
+    int bar = std::max(2, DpiScale(hwnd, 2));
+    int pitch = std::max(bar + 2, DpiScale(hwnd, 5));
+    int iconW = DpiScale(hwnd, 14);
     int groupH = bar + pitch * 2;
     int x0 = chip.x + (chip.dx - iconW) / 2;
     int y0 = chip.y + (chip.dy - groupH) / 2;
     const int eighths[3][3] = {
-        {8, 5, 7},
-        {6, 8, 6},
-        {7, 5, 8},
+        {8, 4, 6},
+        {4, 8, 4},
+        {6, 4, 8},
     };
     ScopedGdiObj<HBRUSH> br(CreateSolidBrush(FloatingPopupTextColor()));
     for (int line = 0; line < 3; line++) {
@@ -5935,6 +6356,10 @@ struct FreeTextPropertyToolbar : Wnd {
     int hot = -1;
     int pressed = -1;
     int focusChip = 0;
+    bool open = false;
+    Rect dotRc;
+    HBITMAP dotBackdrop = nullptr;
+    Rect dotBackdropAt{};
     WindowTab* fontTab = nullptr;
     Annotation* fontPdf = nullptr;
     EbookAnnotation* fontEbook = nullptr;
@@ -6142,12 +6567,88 @@ struct FreeTextPropertyToolbar : Wnd {
         }
         return ebook ? EbookAnnotationGetFreeTextBorderColor(ebook) : RGB(0, 0, 0);
     }
+    // One disc size for text, paper, and border. A ring is the stroke; a dashed
+    // ring is "no border". Transparent paper is a checker clipped to the disc.
+    void PaintRoundWell(HDC dc, Rect chip, COLORREF fill, bool transparent, bool ringOnly, bool dashed,
+                        COLORREF surface) {
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        float d = (float)std::min(chip.dx, chip.dy) - (float)DpiScale(hwnd, 12);
+        if (d < 8.f) {
+            d = (float)std::min(chip.dx, chip.dy) - 4.f;
+        }
+        if (d < 6.f) {
+            d = (float)std::min(chip.dx, chip.dy);
+        }
+        float x = chip.x + (chip.dx - d) * 0.5f;
+        float y = chip.y + (chip.dy - d) * 0.5f;
+        auto rgb = [](COLORREF c, BYTE a) { return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c)); };
+        if (transparent) {
+            Gdiplus::GraphicsPath clip;
+            clip.AddEllipse(x, y, d, d);
+            g.SetClip(&clip);
+            Gdiplus::SolidBrush light(rgb(RGB(255, 255, 255), 255));
+            Gdiplus::SolidBrush dark(rgb(RGB(196, 196, 196), 255));
+            g.FillEllipse(&light, x, y, d, d);
+            float cell = std::max(2.f, (float)DpiScale(hwnd, 3));
+            for (float cy = y; cy < y + d; cy += cell) {
+                for (float cx = x; cx < x + d; cx += cell) {
+                    int col = (int)((cx - x) / cell);
+                    int row = (int)((cy - y) / cell);
+                    if ((col + row) % 2 == 0) {
+                        continue;
+                    }
+                    g.FillRectangle(&dark, cx, cy, cell, cell);
+                }
+            }
+            g.ResetClip();
+        } else if (!ringOnly) {
+            Gdiplus::SolidBrush br(rgb(fill, 255));
+            g.FillEllipse(&br, x, y, d, d);
+        }
+        int luma = (GetRValue(fill) * 54 + GetGValue(fill) * 183 + GetBValue(fill) * 19) >> 8;
+        COLORREF hair = luma >= 170 ? RGB(0, 0, 0) : RGB(255, 255, 255);
+        BYTE hairA = ringOnly ? 0 : (luma >= 170 ? 50 : 70);
+        if (!ringOnly) {
+            Gdiplus::Pen edge(rgb(hair, hairA), 1.f);
+            g.DrawEllipse(&edge, x, y, d, d);
+        }
+        COLORREF ring = ringOnly ? fill : FreeTextSwatchEdge(surface);
+        if (ringOnly || transparent) {
+            Gdiplus::Pen pen(rgb(ring, 255), ringOnly ? 1.6f : 1.f);
+            if (dashed) {
+                pen.SetDashStyle(Gdiplus::DashStyleDash);
+            }
+            float inset = ringOnly ? 0.8f : 0.f;
+            g.DrawEllipse(&pen, x + inset, y + inset, d - inset * 2.f, d - inset * 2.f);
+        }
+    }
     void OnPaint(HDC dc, PAINTSTRUCT*) override {
         WindowTab* tab;
         Annotation* pdf;
         EbookAnnotation* ebook;
         if (!Live(&tab, &pdf, &ebook)) return;
         Rect client = ClientRect(hwnd);
+        if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) {
+            return;
+        }
+        if (!open) {
+            bool ignored = false;
+            COLORREF ink = ChipColor(pdf, ebook, 2, &ignored);
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            COLORREF paper = FloatingPopupBg();
+            float d = (float)std::min(client.dx, client.dy) - 4.f;
+            float x = (client.dx - d) * 0.5f;
+            float y = (client.dy - d) * 0.5f;
+            Gdiplus::SolidBrush face(Gdiplus::Color(255, GetRValue(paper), GetGValue(paper), GetBValue(paper)));
+            g.FillEllipse(&face, x, y, d, d);
+            float inkD = d * 0.42f;
+            Gdiplus::SolidBrush dot(Gdiplus::Color(255, GetRValue(ink), GetGValue(ink), GetBValue(ink)));
+            g.FillEllipse(&dot, x + (d - inkD) * 0.5f, y + (d - inkD) * 0.5f, inkD, inkD);
+            return;
+        }
         int radius = DpiScale(hwnd, 10);
         int btnRadius = DpiScale(hwnd, 6);
         COLORREF bgCol = FloatingPopupBg();
@@ -6162,10 +6663,18 @@ struct FreeTextPropertyToolbar : Wnd {
             str::FormatTemp("%d", pdf ? DefaultAppearanceTextSize(pdf) : EbookAnnotationGetFreeTextSize(ebook));
         int align = pdf ? Quadding(pdf) : EbookAnnotationGetFreeTextAlignment(ebook);
         int borderW = pdf ? BorderWidth(pdf) : EbookAnnotationGetFreeTextBorderWidth(ebook);
+        COLORREF sepCol = FloatingPopupSeparatorColor();
         for (int i = 0; i < 7; i++) {
             Rect chip = chips[i];
             if (chip.IsEmpty()) {
                 continue;
+            }
+            if ((i == 2 || i == 5) && chip.x > DpiScale(hwnd, 10)) {
+                int sepX = chip.x - DpiScale(hwnd, 5);
+                int top = DpiScale(hwnd, 8);
+                RECT line{sepX, top, sepX + 1, client.dy - top};
+                ScopedGdiObj<HBRUSH> sepBr(CreateSolidBrush(sepCol));
+                FillRect(dc, &line, sepBr);
             }
             if (i == pressed) {
                 FillFloatingPopupRoundedRect(dc, chip, btnRadius, FloatingToolButtonPressedBg());
@@ -6173,7 +6682,7 @@ struct FreeTextPropertyToolbar : Wnd {
                 FillFloatingPopupRoundedRect(dc, chip, btnRadius, FloatingPopupHoverBg(bgCol));
             }
             if (i == 0 || i == 1 || i == 5) {
-                SetTextColor(dc, FloatingPopupTextColor());
+                SetTextColor(dc, i == 1 || i == 5 ? FloatingPopupMutedTextColor() : FloatingPopupTextColor());
                 const char* label = face;
                 if (i == 1) {
                     label = sizeLabel;
@@ -6184,26 +6693,8 @@ struct FreeTextPropertyToolbar : Wnd {
             } else if (i == 2 || i == 3 || i == 4) {
                 bool transparent = false;
                 COLORREF col = ChipColor(pdf, ebook, i, &transparent);
-                Rect sw = FreeTextSwatchSquare(hwnd, chip);
-                int edge = std::max(1, DpiScale(hwnd, 1));
-                COLORREF edgeCol = FreeTextSwatchEdge(bgCol);
-                Rect inner = sw;
-                inner.x += edge;
-                inner.y += edge;
-                inner.dx -= edge * 2;
-                inner.dy -= edge * 2;
-                if (inner.dx < 2 || inner.dy < 2) {
-                    inner = sw;
-                }
-                if (i == 4) {
-                    DrawHollowFrame(dc, sw, FreeTextBorderSwatchColor(col, bgCol), edge);
-                } else if (i == 3 && transparent) {
-                    DrawCheckerboard(dc, inner, std::max(2, DpiScale(hwnd, 3)));
-                    DrawHollowFrame(dc, sw, edgeCol, edge);
-                } else {
-                    FillSolidRect(dc, inner, col);
-                    DrawHollowFrame(dc, sw, edgeCol, edge);
-                }
+                PaintRoundWell(dc, chip, i == 4 ? FreeTextBorderSwatchColor(col, bgCol) : col, i == 3 && transparent,
+                               i == 4, borderW <= 0 && i == 4, bgCol);
             } else {
                 DrawFreeTextAlignIcon(dc, hwnd, chip, align);
             }
@@ -6225,6 +6716,15 @@ struct FreeTextPropertyToolbar : Wnd {
         if (msg == WM_ERASEBKGND) return 1;
         if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) InvalidateRect(hwnd, nullptr, FALSE);
         if (msg == WM_KEYDOWN) {
+            if (!open) {
+                if (wp == VK_RETURN || wp == VK_SPACE) {
+                    open = true;
+                    UpdateFreeTextPropertyToolbar(win);
+                } else if (wp == VK_F6 || wp == VK_ESCAPE) {
+                    HwndSetFocus(gInPlace.hwnd ? gInPlace.hwnd : win->hwndCanvas);
+                }
+                return 0;
+            }
             if (wp == VK_LEFT || (wp == VK_TAB && IsShiftPressed()))
                 focusChip = (focusChip + 6) % 7;
             else if (wp == VK_RIGHT || wp == VK_TAB)
@@ -6235,9 +6735,9 @@ struct FreeTextPropertyToolbar : Wnd {
                 focusChip = 6;
             else if (wp == VK_RETURN || wp == VK_SPACE)
                 Pick(focusChip);
-            else if (wp == VK_F6 || wp == VK_ESCAPE)
+            else if (wp == VK_F6 || wp == VK_ESCAPE) {
                 HwndSetFocus(gInPlace.hwnd ? gInPlace.hwnd : win->hwndCanvas);
-            else
+            } else
                 return 0;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -6245,6 +6745,13 @@ struct FreeTextPropertyToolbar : Wnd {
         if (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) pressed = -1;
         if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {
             Point pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            if (!open) {
+                if (msg == WM_LBUTTONUP) {
+                    open = true;
+                    UpdateFreeTextPropertyToolbar(win);
+                }
+                return 0;
+            }
             int idx = -1;
             for (int i = 0; i < 7; i++)
                 if (chips[i].Contains(pt)) idx = i;
@@ -6312,12 +6819,93 @@ struct FreeTextPropertyToolbar : Wnd {
     }
 };
 static FreeTextPropertyToolbar gFreeTextProperties;
+
+static void CloseFreeTextStyleForSession() {
+    gFreeTextProperties.open = false;
+}
+
+// A paper disc with the ink color in the middle. Corners stay clear so the
+// button does not paint a square over the page or the box.
+static bool ShowFreeTextStyleButton(HWND hwnd, COLORREF ink) {
+    RECT wr{};
+    GetWindowRect(hwnd, &wr);
+    int w = wr.right - wr.left;
+    int h = wr.bottom - wr.top;
+    if (w < 4 || h < 4) {
+        return false;
+    }
+    Gdiplus::Bitmap bmp(w, h, PixelFormat32bppPARGB);
+    if (bmp.GetLastStatus() != Gdiplus::Ok) {
+        return false;
+    }
+    {
+        Gdiplus::Graphics g(&bmp);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.Clear(Gdiplus::Color(0, 0, 0, 0));
+        float d = (float)std::min(w, h) - 4.f;
+        float x = (w - d) * 0.5f;
+        float y = (h - d) * 0.5f + 0.5f;
+        Gdiplus::SolidBrush shadow(Gdiplus::Color(36, 0, 0, 0));
+        g.FillEllipse(&shadow, x, y + 0.75f, d, d);
+        COLORREF paper = FloatingPopupBg();
+        Gdiplus::SolidBrush face(Gdiplus::Color(255, GetRValue(paper), GetGValue(paper), GetBValue(paper)));
+        g.FillEllipse(&face, x, y, d, d);
+        COLORREF edge = FloatingPopupBorderColor();
+        Gdiplus::Pen rim(Gdiplus::Color(255, GetRValue(edge), GetGValue(edge), GetBValue(edge)), 1.f);
+        g.DrawEllipse(&rim, x + 0.5f, y + 0.5f, d - 1.f, d - 1.f);
+        float inkD = d * 0.42f;
+        Gdiplus::SolidBrush dot(Gdiplus::Color(255, GetRValue(ink), GetGValue(ink), GetBValue(ink)));
+        g.FillEllipse(&dot, x + (d - inkD) * 0.5f, y + (d - inkD) * 0.5f, inkD, inkD);
+    }
+    Gdiplus::Rect lockRc(0, 0, w, h);
+    Gdiplus::BitmapData data{};
+    if (bmp.LockBits(&lockRc, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
+        return false;
+    }
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    BOOL ok = FALSE;
+    if (dib && bits) {
+        int dstStride = w * 4;
+        for (int row = 0; row < h; row++) {
+            memcpy((BYTE*)bits + row * dstStride, (BYTE*)data.Scan0 + row * data.Stride, dstStride);
+        }
+        HGDIOBJ old = SelectObject(mem, dib);
+        POINT src{0, 0};
+        SIZE sz{w, h};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        ok = UpdateLayeredWindow(hwnd, nullptr, nullptr, &sz, mem, &src, 0, &blend, ULW_ALPHA);
+        SelectObject(mem, old);
+    }
+    bmp.UnlockBits(&data);
+    if (dib) {
+        DeleteObject(dib);
+    }
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    return ok == TRUE;
+}
+
 static void UpdateFreeTextPropertyToolbar(MainWindow* win) {
     auto tb = &gFreeTextProperties;
     if (tb->hwnd && (!IsWindow(tb->hwnd) || tb->win != win)) {
         if (tb->tip) {
             DestroyWindow(tb->tip);
             tb->tip = nullptr;
+        }
+        if (tb->dotBackdrop) {
+            DeleteObject(tb->dotBackdrop);
+            tb->dotBackdrop = nullptr;
         }
         if (IsWindow(tb->hwnd)) DestroyWindow(tb->hwnd);
         tb->hwnd = nullptr;
@@ -6347,52 +6935,112 @@ static void UpdateFreeTextPropertyToolbar(MainWindow* win) {
         if (!tb->CreateCustom(args)) return;
         gFreeTextToolbarHwnd = tb->hwnd;
     }
+    static Annotation* shownPdf = nullptr;
+    static EbookAnnotation* shownEbook = nullptr;
+    if (pdf != shownPdf || ebook != shownEbook) {
+        tb->open = false;
+        shownPdf = pdf;
+        shownEbook = ebook;
+    }
     Rect canvas = ClientRect(win->hwndCanvas);
     Rect annot = dm->CvtToScreen(pageNo, bounds);
+    if (!tb->open) {
+        for (int i = 0; i < 7; i++) {
+            tb->chips[i] = {};
+        }
+        // Sit on the box's top-right corner, not on the line above it.
+        int dot = DpiScale(tb->hwnd, 22);
+        int x = annot.x + annot.dx - DpiScale(tb->hwnd, 16);
+        int y = annot.y - DpiScale(tb->hwnd, 8);
+        x = std::clamp(x, 0, std::max(0, canvas.dx - dot));
+        y = std::clamp(y, 0, std::max(0, canvas.dy - dot));
+        tb->dotRc = {};
+        SetWindowRgn(tb->hwnd, nullptr, FALSE);
+        LONG_PTR ex = GetWindowLongPtrW(tb->hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_LAYERED) == 0) {
+            SetWindowLongPtrW(tb->hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+            SetWindowPos(tb->hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        Rect current = ChildPosWithinParent(tb->hwnd);
+        Rect wanted(x, y, dot, dot);
+        if (current != wanted) {
+            SetWindowPos(tb->hwnd, HWND_TOP, x, y, dot, dot, SWP_NOACTIVATE);
+        }
+        if (!IsWindowVisible(tb->hwnd)) {
+            ShowWindow(tb->hwnd, SW_SHOWNOACTIVATE);
+        }
+        bool inkTransparent = false;
+        if (!ShowFreeTextStyleButton(tb->hwnd, tb->ChipColor(pdf, ebook, 2, &inkTransparent))) {
+            LONG_PTR curEx = GetWindowLongPtrW(tb->hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(tb->hwnd, GWL_EXSTYLE, curEx & ~WS_EX_LAYERED);
+            InvalidateRect(tb->hwnd, nullptr, FALSE);
+        }
+        return;
+    }
+    if (tb->dotBackdrop) {
+        DeleteObject(tb->dotBackdrop);
+        tb->dotBackdrop = nullptr;
+    }
+    LONG_PTR expandedEx = GetWindowLongPtrW(tb->hwnd, GWL_EXSTYLE);
+    if (expandedEx & WS_EX_LAYERED) {
+        SetWindowLongPtrW(tb->hwnd, GWL_EXSTYLE, expandedEx & ~WS_EX_LAYERED);
+        SetWindowPos(tb->hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     int chipGap = DpiScale(tb->hwnd, 2);
-    int annotGap = DpiScale(tb->hwnd, 10);
-    int margin = DpiScale(tb->hwnd, 4);
+    int groupGap = DpiScale(tb->hwnd, 10);
+    int annotGap = DpiScale(tb->hwnd, 8);
+    int margin = DpiScale(tb->hwnd, 6);
     int h = DpiScale(tb->hwnd, 28);
     HFONT chipFont = GetAppFontForDpi(DpiGet(tb->hwnd));
     const char* face = FreeTextFontLabel(pdf ? DefaultAppearanceTextFont(pdf) : EbookAnnotationGetFreeTextFont(ebook));
     const char* sizeLabel =
         str::FormatTemp("%d", pdf ? DefaultAppearanceTextSize(pdf) : EbookAnnotationGetFreeTextSize(ebook));
-    int fontW = HwndMeasureText(tb->hwnd, face, chipFont).dx + DpiScale(tb->hwnd, 12);
-    fontW = std::clamp(fontW, DpiScale(tb->hwnd, 64), DpiScale(tb->hwnd, 160));
-    int sizeW = HwndMeasureText(tb->hwnd, sizeLabel, chipFont).dx + DpiScale(tb->hwnd, 10);
-    sizeW = std::max(sizeW, DpiScale(tb->hwnd, 26));
+    int fontW = HwndMeasureText(tb->hwnd, face, chipFont).dx + DpiScale(tb->hwnd, 16);
+    fontW = std::clamp(fontW, DpiScale(tb->hwnd, 72), DpiScale(tb->hwnd, 148));
+    int sizeW = HwndMeasureText(tb->hwnd, sizeLabel, chipFont).dx + DpiScale(tb->hwnd, 14);
+    sizeW = std::max(sizeW, DpiScale(tb->hwnd, 32));
     const char* borderLabel =
         str::FormatTemp("%d", pdf ? BorderWidth(pdf) : EbookAnnotationGetFreeTextBorderWidth(ebook));
-    int borderNumW = HwndMeasureText(tb->hwnd, borderLabel, chipFont).dx + DpiScale(tb->hwnd, 10);
-    borderNumW = std::max(borderNumW, sizeW);
-    int swatch = DpiScale(tb->hwnd, 20);
-    const int widths[] = {fontW, sizeW, swatch, swatch, swatch, borderNumW, swatch};
-    int x = margin, y = margin, rowW = 0, maxW = 0;
+    int borderNumW = HwndMeasureText(tb->hwnd, borderLabel, chipFont).dx + DpiScale(tb->hwnd, 14);
+    int slot = h;
+    borderNumW = std::max(borderNumW, slot);
+    const int widths[] = {fontW, sizeW, slot, slot, slot, borderNumW, slot};
+    tb->dotRc = {};
+    int x = margin, y = margin, maxRight = margin;
     for (int i = 0; i < 7; i++) {
         int w = std::min(widths[i], std::max(1, canvas.dx - 2 * margin));
-        if (x + w + margin > canvas.dx && x > margin) {
-            maxW = std::max(maxW, x);
+        if (x > margin && x + w + margin > canvas.dx) {
+            maxRight = std::max(maxRight, x - chipGap);
             x = margin;
             y += h + chipGap;
         }
+        if ((i == 2 || i == 5) && x > margin) {
+            x += groupGap - chipGap;
+        }
         tb->chips[i] = Rect(x, y, w, h);
         x += w + chipGap;
-        rowW = x;
+        maxRight = std::max(maxRight, x - chipGap);
     }
-    int width = std::max(maxW, rowW - chipGap) + margin;
+    int width = maxRight + margin;
     int height = y + h + margin;
     x = std::clamp(annot.x, 0, std::max(0, canvas.dx - width));
     int above = annot.y - annotGap - height;
     int below = annot.y + annot.dy + annotGap;
-    y = above >= 0 ? above : below;
-    if (y + height > canvas.dy) {
-        y = std::clamp(above >= 0 ? above : 0, 0, std::max(0, canvas.dy - height));
+    // Under the box. Above it, the bar sits on the line being read.
+    if (below + height <= canvas.dy) {
+        y = below;
+    } else if (above >= 0) {
+        y = above;
+    } else {
+        y = std::clamp(0, 0, std::max(0, canvas.dy - height));
     }
     Rect current = ChildPosWithinParent(tb->hwnd);
     Rect wanted(x, y, width, height);
     if (current != wanted) {
         SetWindowPos(tb->hwnd, HWND_TOP, x, y, width, height, SWP_NOACTIVATE);
-        UpdateFloatingPopupWindowRgn(tb->hwnd, DpiScale(tb->hwnd, 10));
+        UpdateFloatingPopupWindowRgn(tb->hwnd, 10);
     }
     if (!IsWindowVisible(tb->hwnd)) {
         ShowWindow(tb->hwnd, SW_SHOWNOACTIVATE);

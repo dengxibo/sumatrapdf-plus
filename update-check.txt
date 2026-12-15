@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.156
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.156/SumatraPDF-Plus.exe
-Notes: Squiggles are smooth waves, large ebook outlines open without freezing, and Home cover buttons follow the paper color.
-NotesZh: 波浪线改为圆滑波浪，大目录不再卡住窗口，首页封面按钮跟随纸色。
+Latest: 3.7.157
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.157/SumatraPDF-Plus.exe
+Notes: Title-bar buttons match Windows 11, double-click a highlight to write a note, and the wheel scrolls half a page over the scrollbar.
+NotesZh: 标题栏按钮改为 Windows 11 尺寸，双击高亮写备注，滚轮在滚动条上半页滚动。

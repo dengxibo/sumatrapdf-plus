@@ -2011,10 +2011,17 @@ LRESULT CALLBACK ReBarWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
     }
     if (WM_LBUTTONDBLCLK == uMsg) {
         auto win = FindMainWindowByHwnd(hWnd);
-        if (win && win->tabsInTitlebar) {
+        if (win && win->tabsInTitlebar && !win->presentation) {
             HWND hwndFrame = GetAncestor(hWnd, GA_ROOT);
-            WPARAM cmd = IsZoomed(hwndFrame) ? SC_RESTORE : SC_MAXIMIZE;
-            PostMessageW(hwndFrame, WM_SYSCOMMAND, cmd, 0);
+            if (win->isFullScreen || IsZoomed(hwndFrame)) {
+                ToggleFullScreen(win, false);
+            } else {
+                PostMessageW(hwndFrame, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+            }
+            return 0;
+        }
+        if (win && win->isFullScreen && !win->presentation) {
+            ToggleFullScreen(win, false);
             return 0;
         }
     }
@@ -2370,8 +2377,11 @@ static LRESULT CALLBACK WndProcToolbar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 if (!childAtPoint || childAtPoint == hwnd) {
                     HWND hwndFrame = GetAncestor(hwnd, GA_ROOT);
                     if (WM_LBUTTONDBLCLK == msg) {
-                        WPARAM cmd = IsZoomed(hwndFrame) ? SC_RESTORE : SC_MAXIMIZE;
-                        PostMessageW(hwndFrame, WM_SYSCOMMAND, cmd, 0);
+                        if (!win->presentation && (win->isFullScreen || IsZoomed(hwndFrame))) {
+                            ToggleFullScreen(win, false);
+                        } else if (!win->presentation) {
+                            PostMessageW(hwndFrame, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+                        }
                     } else {
                         ReleaseCapture();
                         SendMessageW(hwndFrame, WM_NCLBUTTONDOWN, HTCAPTION, 0);

@@ -139,12 +139,8 @@ static SizeF GetDefaultEbookPointAnnotationSize(AnnotationType type) {
         case AnnotationType::Text:
             return {kAnnotTextIconSidePt, kAnnotTextIconSidePt};
         case AnnotationType::FreeText: {
-            int w = gGlobalPrefs->annotations.freeTextWidth;
-            int h = gGlobalPrefs->annotations.freeTextHeight;
-            if (w >= 8 && h >= 8) {
-                return {(float)w, (float)h};
-            }
-            return {200, 100};
+            int size = gGlobalPrefs ? gGlobalPrefs->annotations.freeTextSize : kFreeTextPresetSize;
+            return FreeTextClickBoxSize(size);
         }
         case AnnotationType::Stamp:
             return GetDefaultStampSize();
@@ -1992,6 +1988,51 @@ bool EbookAnnotationSetPageBounds(WindowTab* tab, DisplayModel* dm, EbookAnnotat
     return SaveEbookAnnotations(annotations);
 }
 
+// Sheet outside the top-right corner, or up-right of a stroke end. Empty when
+// this mark has no note, or when the type is itself the icon (a text note).
+static bool EbookShapeNoteBadgeRect(WindowTab* tab, DisplayModel* dm, EbookAnnotation* annotation, int pageNo,
+                                    Point shift, Rect* out) {
+    if (!tab || !dm || !annotation || !out || !AnnotationTypeShowsNoteBadge(annotation->type)) {
+        return false;
+    }
+    if (str::IsEmptyOrWhiteSpace(EbookAnnotationGetNote(annotation))) {
+        return false;
+    }
+    EbookAnnotations* annotations = EnsureEbookAnnotations(tab);
+    if (!annotations) {
+        return false;
+    }
+    RectF bounds;
+    if (!GetPointAnnotationPageBounds(annotations, dm->GetEngine(), annotation, pageNo, &bounds)) {
+        return false;
+    }
+    float zoom = dm->GetZoomReal(pageNo);
+    Point anchor{};
+    AnnotationType type = annotation->type;
+    if (type == AnnotationType::Ink || type == AnnotationType::PolyLine) {
+        if (annotation->inkPoints.empty()) {
+            return false;
+        }
+        anchor = dm->CvtToScreen(pageNo, annotation->inkPoints.Last());
+    } else if (type == AnnotationType::Line && annotation->lineTLBR) {
+        Rect screen = dm->CvtToScreen(pageNo, bounds);
+        if (screen.IsEmpty()) {
+            return false;
+        }
+        anchor = Point(screen.x + screen.dx, screen.y + screen.dy);
+    } else {
+        Rect screen = dm->CvtToScreen(pageNo, bounds);
+        if (screen.IsEmpty()) {
+            return false;
+        }
+        anchor = Point(screen.x + screen.dx, screen.y);
+    }
+    anchor.x += shift.x;
+    anchor.y += shift.y;
+    *out = ShapeNoteBadgeRect(tab->win ? tab->win->hwndFrame : nullptr, zoom, anchor);
+    return !out->IsEmpty();
+}
+
 static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasPoint, bool coversOnly = false) {
     EbookAnnotations* annotations = EnsureEbookAnnotations(tab);
     if (!annotations || !dm) {
@@ -2009,6 +2050,11 @@ static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasP
             RectF bounds;
             if (GetPointAnnotationPageBounds(annotations, engine, annotation, pageNo, &bounds) &&
                 dm->CvtToScreen(pageNo, bounds).Contains(canvasPoint)) {
+                return i;
+            }
+            Rect badge;
+            if (EbookShapeNoteBadgeRect(tab, dm, annotation, pageNo, Point{0, 0}, &badge) &&
+                badge.Contains(canvasPoint)) {
                 return i;
             }
             continue;
@@ -2031,6 +2077,18 @@ static int FindEbookAnnotationAt(WindowTab* tab, DisplayModel* dm, Point canvasP
                 hitRect.Inflate(0, std::max(0, stroke / 2));
             }
             if (hitRect.Contains(canvasPoint)) {
+                return i;
+            }
+        }
+        if (IsMarkupLineAnnotation(annotation->type) && !rects.empty() &&
+            !str::IsEmptyOrWhiteSpace(EbookAnnotationGetNote(annotation))) {
+            RectF last = rects.Last();
+            if (annotation->type == AnnotationType::Highlight) {
+                last = HighlightVisualRect(last, annotation->highlightHeight);
+            }
+            Rect screen = dm->CvtToScreen(pageNo, last);
+            HWND hwndDpi = tab->win ? tab->win->hwndFrame : nullptr;
+            if (MarkupNoteBadgeRect(hwndDpi, screen).Contains(canvasPoint)) {
                 return i;
             }
         }
@@ -3473,31 +3531,8 @@ static void PaintEbookMarkup(WindowTab* tab, HDC hdc, Vec<Rect>& screenRects, Eb
                            annotation->waveHeight);
     if (!str::IsEmptyOrWhiteSpace(EbookAnnotationGetNote(annotation))) {
         HWND hwndDpi = tab->win ? tab->win->hwndFrame : nullptr;
-        int size = DpiScale(hwndDpi, 11);
-        if (size < 9) {
-            size = 9;
-        }
-        Rect lineRect = screenRects.Last();
-        int x = lineRect.x + lineRect.dx - size / 2;
-        int y = lineRect.y - size / 4;
-        COLORREF color = EbookAnnotationGetColor(annotation);
-        u8 r, g, b;
-        UnpackColor(color, r, g, b);
-        Gdiplus::Graphics graphics(hdc);
-        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        Gdiplus::SolidBrush fill(Gdiplus::Color(230, r, g, b));
-        Gdiplus::Pen frame(Gdiplus::Color(200, 40, 40, 40), 1.f);
-        Gdiplus::SolidBrush glyph(Gdiplus::Color(220, 30, 30, 30));
-        Gdiplus::Rect bounds(x, y, size - 1, size - 1);
-        graphics.FillRectangle(&fill, bounds);
-        graphics.DrawRectangle(&frame, bounds);
-        float iconSize = (float)std::max(6, size / 2);
-        float iconX = (float)x + ((float)size - iconSize) / 2.f;
-        float iconY = (float)y + ((float)size - iconSize) / 2.f;
-        for (int row = 0; row < 8; row += 2) {
-            graphics.FillRectangle(&glyph,
-                                   Gdiplus::RectF(iconX, iconY + row * iconSize / 8.f, iconSize, iconSize / 8.f));
-        }
+        PaintMarkupNoteBadge(hdc, hwndDpi, screenRects.Last(),
+                             EbookAnnotationDisplayColor(EbookAnnotationGetColor(annotation)));
     }
 }
 
@@ -3642,6 +3677,11 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
                     screenRect.y += shift.y;
                     PaintEbookPointAnnotationSelection(hdc, screenRect, annotation->type);
                 }
+                Rect inkBadge;
+                if (EbookShapeNoteBadgeRect(tab, dm, annotation, pageNo, shift, &inkBadge)) {
+                    PaintMarkupNoteBadgeInRect(hdc, inkBadge,
+                                               EbookAnnotationDisplayColor(EbookAnnotationGetColor(annotation)));
+                }
             }
             continue;
         }
@@ -3663,6 +3703,11 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
                     if (tab->editEbookAnnotsWindow && tab->selectedEbookAnnotation == annotation &&
                         !FreeTextInPlaceEditMatches(nullptr, annotation)) {
                         PaintEbookPointAnnotationSelection(hdc, screenRect, annotation->type);
+                    }
+                    Rect shapeBadge;
+                    if (EbookShapeNoteBadgeRect(tab, dm, annotation, pageNo, shift, &shapeBadge)) {
+                        PaintMarkupNoteBadgeInRect(hdc, shapeBadge,
+                                                   EbookAnnotationDisplayColor(EbookAnnotationGetColor(annotation)));
                     }
                 }
             }

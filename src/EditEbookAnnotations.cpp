@@ -1191,10 +1191,10 @@ static void RestoreEbookFreeTextDefaults(EbookAnnotationsWindow* window) {
                         EbookAnnotationSetFreeTextBorderWidth(window->tab, annotation, preset.freeTextBorderWidth));
     RecordEbookMutation(window, EbookAnnotationSetFreeTextBorderColor(window->tab, annotation, kFreeTextPresetRule));
     COLORREF ink = preset.freeTextColorParsed.parsedOk ? preset.freeTextColorParsed.col : kFreeTextPresetInk;
-    COLORREF paper =
-        preset.freeTextBackgroundColorParsed.parsedOk ? preset.freeTextBackgroundColorParsed.col : kFreeTextPresetPaper;
+    bool paper = preset.freeTextBackgroundColorParsed.parsedOk;
+    COLORREF paperCol = paper ? preset.freeTextBackgroundColorParsed.col : 0;
     RecordEbookMutation(window, EbookAnnotationSetColor(window->tab, annotation, ink));
-    RecordEbookMutation(window, EbookAnnotationSetFreeTextBackground(window->tab, annotation, false, paper));
+    RecordEbookMutation(window, EbookAnnotationSetFreeTextBackground(window->tab, annotation, !paper, paperCol));
     UpdateSelectedAnnotation(window, annotation, EditAnnotFocus::Default, false);
     RememberEbookDrawStyle(annotation);
     RefreshAnnotationOverlay(window->tab->win);

@@ -2320,6 +2320,7 @@ class EngineMobi : public EngineEbook {
     static void FinishFormatAsync(EngineMobi* e);
     bool ApplyReadestPage(const EbookReadestPageCss& page);
     bool HasReadestPage(const EbookReadestPageCss& page) const;
+    const char* NoteTitleForPos(int pos);
 
   protected:
     Vec<mui::DocumentFont*> documentFonts;
@@ -2332,6 +2333,11 @@ class EngineMobi : public EngineEbook {
     bool tocTreeBuilt = false;
 
     IPageDestination* GetNamedDestAtFilePos(int filePos);
+
+    StrVec noteTitleKeys;
+    StrVec noteTitleTexts;
+    bool noteTitlesBuilt = false;
+    void EnsureNoteTitles();
 
     bool Load(IStream* stream);
     bool FinishLoading();
@@ -2627,12 +2633,11 @@ int EngineEbookParseTocLinkFilePos(EngineBase* engine, IPageDestination* dest) {
 
 // Classic MOBI endnotes often begin with a numbered link back to the reference.
 // Read only that paragraph, even while later pages are still being formatted.
-TempStr EngineMobiNotePreview(EngineBase* engine, IPageDestination* dest) {
-    int pos = EngineEbookParseTocLinkFilePos(engine, dest);
-    if (pos < 0) return nullptr;
-    auto html = static_cast<EngineMobi*>(engine)->GetDocHtmlData();
-    if ((size_t)pos >= html.size()) return nullptr;
-    HtmlPullParser scan((const char*)html.data() + pos, std::min<size_t>(html.size() - pos, 8192));
+static TempStr MobiBacklinkNote(const char* html, size_t htmlLen, int pos) {
+    if (pos < 0 || !html || (size_t)pos >= htmlLen) {
+        return nullptr;
+    }
+    HtmlPullParser scan(html + pos, std::min<size_t>(htmlLen - (size_t)pos, 8192));
     StrBuilder text;
     bool backlink = false, label = false, body = false;
     while (auto t = scan.Next()) {
@@ -2676,6 +2681,368 @@ TempStr EngineMobiNotePreview(EngineBase* engine, IPageDestination* dest) {
     size_t n = 1200;
     while (n && ((u8)s[n] & 0xc0) == 0x80) n--;
     return str::JoinTemp(str::DupTemp(s, n), "…");
+}
+
+static bool MobiSpanHas(const char* s, size_t n, const char* needle) {
+    size_t m = str::Len(needle);
+    if (!s || n < m) {
+        return false;
+    }
+    for (size_t i = 0; i + m <= n; i++) {
+        if (str::EqNI(s + i, needle, m)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 2 = one note, 1 = a list of notes, 0 = neither.
+static int MobiAttrNoteRole(AttrInfo* attr, bool allowBareNote) {
+    if (!attr || !attr->val || !attr->valLen) {
+        return 0;
+    }
+    int role = 0;
+    const char* p = attr->val;
+    const char* end = p + attr->valLen;
+    while (p < end) {
+        while (p < end && str::IsWs(*p)) {
+            p++;
+        }
+        const char* start = p;
+        while (p < end && !str::IsWs(*p)) {
+            p++;
+        }
+        size_t n = (size_t)(p - start);
+        if (!n) {
+            continue;
+        }
+        int one = 0;
+        if (str::EqNIx(start, n, "footnotes") || str::EqNIx(start, n, "endnotes") ||
+            str::EqNIx(start, n, "rearnotes") || str::EqNIx(start, n, "doc-footnotes") ||
+            str::EqNIx(start, n, "doc-endnotes")) {
+            one = 1;
+        } else if (MobiSpanHas(start, n, "footnote") || MobiSpanHas(start, n, "endnote") ||
+                   MobiSpanHas(start, n, "rearnote") || MobiSpanHas(start, n, "fnote") ||
+                   MobiSpanHas(start, n, "noteref") || MobiSpanHas(start, n, "note-ref") ||
+                   MobiSpanHas(start, n, "footnote-ref") || MobiSpanHas(start, n, "footnote-link")) {
+            one = 2;
+        } else if (allowBareNote && n == 4 && str::EqNI(start, "note", 4)) {
+            one = 2;
+        }
+        role = std::max(role, one);
+    }
+    return role;
+}
+
+static int MobiIdNoteRole(const char* val, size_t n) {
+    if (!val || !n) {
+        return 0;
+    }
+    if (MobiSpanHas(val, n, "footnotes") || MobiSpanHas(val, n, "endnotes") || MobiSpanHas(val, n, "rearnotes")) {
+        return 1;
+    }
+    if (MobiSpanHas(val, n, "footnote") || MobiSpanHas(val, n, "endnote") || MobiSpanHas(val, n, "rearnote")) {
+        return 2;
+    }
+    return 0;
+}
+
+static bool MobiTitleIsContent(const char* s, size_t n) {
+    if (!s || n < 2) {
+        return false;
+    }
+    size_t b = 0;
+    size_t e = n;
+    while (b < e && str::IsWs(s[b])) {
+        b++;
+    }
+    while (e > b && str::IsWs(s[e - 1])) {
+        e--;
+    }
+    if (e < b + 2) {
+        return false;
+    }
+    bool word = false;
+    for (size_t i = b; i < e; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x80 || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            word = true;
+            break;
+        }
+    }
+    if (!word) {
+        return false;
+    }
+    size_t len = e - b;
+    if ((len == 4 && str::EqNI(s + b, "note", 4)) || (len == 8 && str::EqNI(s + b, "footnote", 8)) ||
+        (len == 7 && str::EqNI(s + b, "endnote", 7))) {
+        return false;
+    }
+    if (len == 6 && (str::EqNI(s + b, "脚注", 6) || str::EqNI(s + b, "注释", 6) || str::EqNI(s + b, "尾注", 6))) {
+        return false;
+    }
+    return true;
+}
+
+static bool MobiAnchorIsNoteRef(HtmlToken* t) {
+    if (MobiAttrNoteRole(t->GetAttrByName("epub:type"), true) == 2) {
+        return true;
+    }
+    if (MobiAttrNoteRole(t->GetAttrByName("role"), true) == 2) {
+        return true;
+    }
+    if (MobiAttrNoteRole(t->GetAttrByName("class"), false) == 2) {
+        return true;
+    }
+    return MobiAttrNoteRole(t->GetAttrByName("type"), true) == 2;
+}
+
+static TempStr MobiPlainAttr(const char* s, size_t n) {
+    auto plain = strconv::FromHtmlUtf8Temp(s, n);
+    if (!plain) {
+        return nullptr;
+    }
+    StrBuilder text;
+    bool sp = false;
+    for (auto p = plain; *p; p++) {
+        if (text.size() >= 600 && ((unsigned char)*p & 0xc0) != 0x80) {
+            text.Append("…");
+            break;
+        }
+        if (str::IsWs(*p)) {
+            if (!sp && text.size()) {
+                text.AppendChar(' ');
+                sp = true;
+            }
+            continue;
+        }
+        sp = false;
+        text.AppendChar(*p);
+    }
+    while (text.size() && text.LastChar() == ' ') {
+        text.RemoveLast();
+    }
+    if (text.IsEmpty() || !MobiTitleIsContent(text.Get(), text.size())) {
+        return nullptr;
+    }
+    return str::DupTemp(text.Get());
+}
+
+// The destination element is itself marked as one footnote, without the numbered backlink.
+static TempStr MobiMarkedNote(const char* html, size_t htmlLen, int pos) {
+    if (pos < 0 || !html || (size_t)pos >= htmlLen) {
+        return nullptr;
+    }
+    HtmlPullParser scan(html + pos, std::min<size_t>(htmlLen - (size_t)pos, 8192));
+    HtmlToken* first = nullptr;
+    while (auto t = scan.Next()) {
+        if (t->IsError()) {
+            return nullptr;
+        }
+        if (t->IsText() && IsSpaceOnly(t->s, t->s + t->sLen)) {
+            continue;
+        }
+        if (!t->IsStartTag()) {
+            return nullptr;
+        }
+        first = t;
+        break;
+    }
+    if (!first) {
+        return nullptr;
+    }
+    char idBuf[256];
+    size_t idLen = 0;
+    auto id = first->GetAttrByName("id");
+    if (!id) {
+        id = first->GetAttrByName("name");
+    }
+    if (id && id->valLen && id->valLen < sizeof(idBuf)) {
+        memcpy(idBuf, id->val, id->valLen);
+        idLen = id->valLen;
+    }
+    int role = std::max(MobiAttrNoteRole(first->GetAttrByName("class"), false),
+                        MobiAttrNoteRole(first->GetAttrByName("epub:type"), true));
+    role = std::max(role, MobiAttrNoteRole(first->GetAttrByName("role"), true));
+    role = std::max(role, MobiIdNoteRole(idBuf, idLen));
+    if (role != 2) {
+        return nullptr;
+    }
+    HtmlTag tag = first->tag;
+    size_t nLen = first->nLen;
+    char name[64];
+    size_t nameLen = std::min(nLen, sizeof(name) - 1);
+    memcpy(name, first->s, nameLen);
+    name[nameLen] = 0;
+    StrBuilder text;
+    while (auto t = scan.Next()) {
+        if (t->IsError()) {
+            break;
+        }
+        if (t->IsEndTag() && t->tag == tag && t->nLen == nLen && str::EqNI(t->s, name, nameLen)) {
+            break;
+        }
+        if (t->tag == Tag_Mbp_Pagebreak || t->tag == Tag_Br) {
+            break;
+        }
+        if (!t->IsText() || IsSpaceOnly(t->s, t->s + t->sLen)) {
+            continue;
+        }
+        auto s = strconv::FromHtmlUtf8Temp(t->s, t->sLen);
+        if (!s) {
+            continue;
+        }
+        if (text.size()) {
+            text.AppendChar(' ');
+        }
+        text.Append(s);
+        if (text.size() > 1200) {
+            break;
+        }
+    }
+    while (text.size() && text.LastChar() == ' ') {
+        text.RemoveLast();
+    }
+    if (!text.size()) {
+        return nullptr;
+    }
+    auto s = text.Get();
+    if (text.size() <= 1200) {
+        return str::DupTemp(s);
+    }
+    size_t n = 1200;
+    while (n && ((u8)s[n] & 0xc0) == 0x80) {
+        n--;
+    }
+    return str::JoinTemp(str::DupTemp(s, n), "…");
+}
+
+void EngineMobi::EnsureNoteTitles() {
+    if (noteTitlesBuilt) {
+        return;
+    }
+    noteTitlesBuilt = true;
+    ByteSlice html = GetDocHtmlData();
+    if (!html.data() || !html.size()) {
+        return;
+    }
+    HtmlPullParser parser((const char*)html.data(), (const char*)html.data() + html.size());
+    int sup = 0;
+    int skipRaw = 0;
+    while (auto t = parser.Next()) {
+        if (t->IsError()) {
+            break;
+        }
+        if (skipRaw) {
+            if (t->IsEndTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
+                skipRaw--;
+            }
+            continue;
+        }
+        if (t->IsStartTag() && (t->tag == Tag_Script || t->tag == Tag_Style)) {
+            skipRaw++;
+            continue;
+        }
+        if (t->IsTag() && t->tag == Tag_Sup) {
+            if (t->IsStartTag()) {
+                sup++;
+            } else if (t->IsEndTag() && sup) {
+                sup--;
+            }
+            continue;
+        }
+        if (!t->IsStartTag() || t->tag != Tag_A) {
+            continue;
+        }
+        char fp[64];
+        size_t fpLen = 0;
+        auto filepos = t->GetAttrByName("filepos");
+        if (filepos && filepos->valLen && filepos->valLen < sizeof(fp)) {
+            memcpy(fp, filepos->val, filepos->valLen);
+            fp[filepos->valLen] = 0;
+            fpLen = filepos->valLen;
+        }
+        char titleBuf[2048];
+        size_t titleLen = 0;
+        auto title = t->GetAttrByName("title");
+        if (title && title->valLen && title->valLen < sizeof(titleBuf)) {
+            memcpy(titleBuf, title->val, title->valLen);
+            titleLen = title->valLen;
+        }
+        bool isRef = MobiAnchorIsNoteRef(t);
+        TempStr dataText = nullptr;
+        const char* dataNames[] = {"data-note", "data-footnote", "data-endnote", "data-fn"};
+        for (auto dataName : dataNames) {
+            auto a = t->GetAttrByName(dataName);
+            if (!a || !a->valLen) {
+                continue;
+            }
+            dataText = MobiPlainAttr(a->val, a->valLen);
+            if (dataText) {
+                break;
+            }
+        }
+        if (!isRef && !dataText && !(sup && titleLen)) {
+            continue;
+        }
+        TempStr preview = dataText;
+        if (!preview && titleLen) {
+            preview = MobiPlainAttr(titleBuf, titleLen);
+        }
+        if (!preview) {
+            continue;
+        }
+        int pos = -1;
+        if (fpLen) {
+            str::Parse(fp, fpLen, "%d%$", &pos);
+        }
+        if (pos < 0) {
+            continue;
+        }
+        char key[32];
+        snprintf(key, sizeof(key), "%d", pos);
+        if (noteTitleKeys.Find(key) >= 0) {
+            continue;
+        }
+        noteTitleKeys.Append(key);
+        noteTitleTexts.Append(preview);
+    }
+}
+
+const char* EngineMobi::NoteTitleForPos(int pos) {
+    if (pos < 0) {
+        return nullptr;
+    }
+    EnsureNoteTitles();
+    char key[32];
+    snprintf(key, sizeof(key), "%d", pos);
+    int at = noteTitleKeys.Find(key);
+    if (at < 0) {
+        return nullptr;
+    }
+    return noteTitleTexts[at];
+}
+
+TempStr EngineMobiNotePreview(EngineBase* engine, IPageDestination* dest) {
+    int pos = EngineEbookParseTocLinkFilePos(engine, dest);
+    if (pos < 0 || !engine) {
+        return nullptr;
+    }
+    auto* mobi = static_cast<EngineMobi*>(engine);
+    ByteSlice html = mobi->GetDocHtmlData();
+    const char* bytes = (const char*)html.data();
+    TempStr body = MobiBacklinkNote(bytes, html.size(), pos);
+    if (!body) {
+        body = MobiMarkedNote(bytes, html.size(), pos);
+    }
+    if (body) {
+        return body;
+    }
+    const char* title = mobi->NoteTitleForPos(pos);
+    if (!title || !*title) {
+        return nullptr;
+    }
+    return str::DupTemp(title);
 }
 
 bool EngineEbookIsTocFilePosReachable(EngineBase* engine, int filePos) {

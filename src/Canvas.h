@@ -33,6 +33,8 @@ void ClearPdfAnnotationInteraction(WindowTab*);
 extern Kind kNotifAnnotation;
 
 void CloseEbookNotePopup();
+// accept saves the text. Esc and a discarded open pass false.
+void CloseMarkupNotePopup(bool accept);
 void RegisterCanvasDropTarget(HWND hwndCanvas);
 void RevokeCanvasDropTarget(HWND hwndCanvas);
 
