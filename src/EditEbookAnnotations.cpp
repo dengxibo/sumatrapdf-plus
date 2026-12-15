@@ -381,6 +381,23 @@ static void FillColorDropDown(EbookAnnotationsWindow* window, COLORREF color) {
     FillAnnotationColorDropDown(window->dropDownColor, color, window->currCustomColor);
 }
 
+void RefreshEbookAnnotationColorIfSelected(WindowTab* tab, EbookAnnotation* annotation) {
+    EbookAnnotationsWindow* window = tab ? tab->editEbookAnnotsWindow : nullptr;
+    if (!window || !annotation) {
+        return;
+    }
+    if (window->listBox && window->listBox->hwnd) {
+        InvalidateRect(window->listBox->hwnd, nullptr, FALSE);
+    }
+    if (window->selected != annotation || !window->dropDownColor) {
+        return;
+    }
+    bool was = window->updatingControls;
+    window->updatingControls = true;
+    FillColorDropDown(window, EbookAnnotationGetColor(annotation));
+    window->updatingControls = was;
+}
+
 static COLORREF GetSelectedColor(EbookAnnotationsWindow* window) {
     int idx = window->dropDownColor->GetCurrentSelection();
     if (idx < 0) {

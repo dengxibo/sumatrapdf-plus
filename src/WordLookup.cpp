@@ -1928,10 +1928,23 @@ static int LayoutLookupSense(WordLookupWnd* wnd, HDC dc, const DictSense* sense,
             line(sense->exampleEn, englishFont, ThemeUsesDarkChrome() ? text : usage);
             line(sense->exampleZh, bodyFont, muted);
             if (hits) {
-                RECT rail{railX, usageTop, railX + LookupPx(wnd->hwnd, 3), std::min(y, bottom)};
-                HBRUSH brush = CreateSolidBrush(BlendFloatingPopupColors(LookupPopupBg(), usage, 0.58f));
-                FillRect(dc, &rail, brush);
-                DeleteObject(brush);
+                // A rule in the paper's own tone. Mixing the example ink in
+                // here turned the bar a muddy second color.
+                int railW = std::max(1, LookupPx(wnd->hwnd, 2));
+                COLORREF rail = AccentColor(LookupPopupBg(), ThemeUsesDarkChrome() ? 34 : 20);
+                float x = (float)railX + railW * 0.5f;
+                float y0 = (float)usageTop + railW * 0.5f;
+                float y1 = (float)std::min(y, bottom) - railW * 0.5f;
+                if (y1 > y0) {
+                    Gdiplus::Graphics g(dc);
+                    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                    Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(rail), GetGValue(rail), GetBValue(rail)),
+                                     (float)railW);
+                    pen.SetStartCap(Gdiplus::LineCapRound);
+                    pen.SetEndCap(Gdiplus::LineCapRound);
+                    g.DrawLine(&pen, x, y0, x, y1);
+                }
             }
         }
     }
@@ -2020,20 +2033,15 @@ static void ClearLookupTabRects(WordLookupWnd* wnd) {
 }
 
 static COLORREF LookupTabBgColor(bool selected, bool hover) {
+    COLORREF bg = LookupPopupBg();
+    // Same paper, one step at a time. A link-colored edge read as a dirty shadow.
     if (selected) {
-        return BlendFloatingPopupColors(LookupPopupBg(), FloatingPopupAccentColor(), 0.16f);
+        return AccentColor(bg, ThemeUsesDarkChrome() ? 16 : 10);
     }
     if (hover) {
-        return FloatingPopupHoverBg(LookupPopupBg());
+        return AccentColor(bg, ThemeUsesDarkChrome() ? 10 : 6);
     }
-    return ThemeUsesDarkChrome() ? ThemeWindowBackgroundColor() : AccentColor(LookupPopupBg(), 4);
-}
-
-static COLORREF LookupTabBorderColor(bool selected) {
-    if (selected) {
-        return BlendFloatingPopupColors(LookupPopupBg(), FloatingPopupAccentColor(), 0.40f);
-    }
-    return FloatingPopupSeparatorColor();
+    return AccentColor(bg, ThemeUsesDarkChrome() ? 6 : 3);
 }
 
 static COLORREF LookupTabTextColor(bool selected) {
@@ -2077,16 +2085,11 @@ static int DrawLookupTabs(HWND hwnd, HDC dc, WordLookupWnd* wnd, const DictSense
         Rect tabRc(currX, y, tabDx, tabDy);
         bool selected = singleLabel || i == wnd->currTab;
         bool hover = !singleLabel && i == wnd->tabHover;
-        COLORREF bg = LookupTabBgColor(selected, hover);
-        FillFloatingPopupRoundedRect(dc, tabRc, radius, bg);
-        StrokeFloatingPopupRoundedRect(dc, tabRc, radius, LookupTabBorderColor(selected));
+        FillFloatingPopupRoundedRect(dc, tabRc, radius, LookupTabBgColor(selected, hover));
 
         RECT textR{tabRc.x + padX, tabRc.y, tabRc.x + tabRc.dx - padX, tabRc.y + tabRc.dy};
-        COLORREF textCol = LookupTabTextColor(selected);
-        if (singleLabel) {
-            textCol = BlendFloatingPopupColors(textCol, bg, 0.10f);
-        }
-        DrawLookupText(dc, wnd->font, label, &textR, textCol, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+        DrawLookupText(dc, wnd->font, label, &textR, LookupTabTextColor(selected),
+                       DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
 
         if (!singleLabel) {
             wnd->tabRects[i] = tabRc;

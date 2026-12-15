@@ -15,6 +15,7 @@ void SyncEbookAnnotationsSidebar(MainWindow* win, bool show);
 bool CloseAndDeleteEditEbookAnnotationsWindow(WindowTab* tab);
 void FlushEbookAnnotationEdits(WindowTab* tab);
 void UpdateEbookAnnotationsList(EbookAnnotationsWindow* window, EbookAnnotation* preferredSelection = nullptr);
+void RefreshEbookAnnotationColorIfSelected(WindowTab* tab, EbookAnnotation* annotation);
 void RefilterEbookAnnotationsSidebar(WindowTab* tab);
 void FocusEbookAnnotationsList(WindowTab* tab);
 bool GoToAdjacentEbookAnnotation(WindowTab* tab, int delta);

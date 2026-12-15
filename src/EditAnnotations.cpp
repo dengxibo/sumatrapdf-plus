@@ -3429,6 +3429,20 @@ static void DoColor(EditAnnotationsWindow* ew, Annotation* annot) {
     }
 }
 
+void RefreshAnnotationColorIfSelected(WindowTab* tab, Annotation* annot) {
+    if (!tab || !annot || tab->selectedAnnotation != annot || !tab->editAnnotsWindow) {
+        return;
+    }
+    EditAnnotationsWindow* ew = tab->editAnnotsWindow;
+    bool was = ew->updatingControls;
+    ew->updatingControls = true;
+    DoColor(ew, annot);
+    ew->updatingControls = was;
+    if (ew->listBox && ew->listBox->hwnd) {
+        InvalidateRect(ew->listBox->hwnd, nullptr, FALSE);
+    }
+}
+
 static bool PdfBatchSupportsColor(Annotation* annot) {
     return AnnotationSupportsColor(annot->type) &&
            !IsAnnotationTypeInArray(gAnnotsIsColorBackground, dimof(gAnnotsIsColorBackground), annot->type);

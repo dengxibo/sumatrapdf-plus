@@ -4421,8 +4421,24 @@ struct MarkupNotePopup {
     HFONT captionFont = nullptr;
     HBRUSH editBrush = nullptr;
     COLORREF accent = 0;
+    bool canColor = false;
+    bool colorsOpen = false;
+    bool pipHover = false;
+    bool pipPressed = false;
+    Rect pipHit;
     Rect closeRc;
     bool closeHover = false;
+    COLORREF swatch[6]{};
+    Rect swatchRc[6]{};
+    int nSwatches = 0;
+    int hotSwatch = -1;
+    int pressedSwatch = -1;
+    bool dragArm = false;
+    bool dragging = false;
+    bool movedWhileOpen = false;
+    int dragDx = 0;
+    int dragDy = 0;
+    int closedTop = -1;
     WNDPROC editProc = nullptr;
     char* text = nullptr;
     bool accept = false;
@@ -4568,22 +4584,27 @@ static LRESULT CALLBACK MarkupNoteEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
 
 struct MarkupNoteLayout {
     int headerH = 0;
+    int trayH = 0;
     Rect closeRc;
     Rect editRc;
     Rect pipRc;
+    Rect pipHit;
+    Rect trayRc;
+    Rect swatchRc[6];
     RECT titleRc{};
     RECT hintRc{};
 };
 
 // Warm paper is already the floating-popup tint, so a card in that color
-// sinks into the page. Lift it toward cream and give it an edge that reads.
+// sinks into the page. A short step toward cream is enough; more than that
+// and the card reads as a pale sticker on the page.
 static COLORREF MarkupNoteSurface() {
     if (ThemeUsesDarkChrome() || ThemeUsesOriginalPageColors()) {
         return FloatingPopupBg();
     }
     COLORREF page;
     ThemePageRenderColors(page, true);
-    return BlendFloatingPopupColors(page, RGB(255, 250, 240), 0.62f);
+    return BlendFloatingPopupColors(page, RGB(255, 248, 236), 0.34f);
 }
 
 static COLORREF MarkupNoteEdge() {
@@ -4593,26 +4614,288 @@ static COLORREF MarkupNoteEdge() {
     return AccentColor(MarkupNoteSurface(), 20);
 }
 
-static MarkupNoteLayout LayoutMarkupNote(HWND hwnd, bool hasPip) {
+static COLORREF MarkupNoteOpaque(COLORREF color) {
+    return color & 0x00FFFFFF;
+}
+
+static AnnotationType MarkupNoteType(MarkupNotePopup* note) {
+    if (!note) {
+        return AnnotationType::Unknown;
+    }
+    if (note->annot) {
+        return note->annot->type;
+    }
+    if (note->ebook) {
+        return EbookAnnotationGetType(note->ebook);
+    }
+    return AnnotationType::Unknown;
+}
+
+static COLORREF MarkupNotePipColor(MarkupNotePopup* note) {
+    if (!note) {
+        return 0;
+    }
+    if (note->ebook) {
+        return EbookAnnotationDisplayColor(note->accent);
+    }
+    return note->accent;
+}
+
+static void MarkupNoteAddSwatch(MarkupNotePopup* note, COLORREF color) {
+    color = MarkupNoteOpaque(color);
+    for (int i = 0; i < note->nSwatches; i++) {
+        if (note->swatch[i] == color) {
+            return;
+        }
+    }
+    if (note->nSwatches >= dimof(note->swatch)) {
+        return;
+    }
+    note->swatch[note->nSwatches++] = color;
+}
+
+// The same four pigments as the selection bar, then this mark's own color
+// when it is not already one of them.
+static void MarkupNoteBuildSwatches(MarkupNotePopup* note) {
+    if (!note) {
+        return;
+    }
+    note->nSwatches = 0;
+    if (!note->canColor) {
+        return;
+    }
+    MarkupNoteAddSwatch(note, RGB(255, 255, 0));
+    MarkupNoteAddSwatch(note, RGB(0, 255, 0));
+    MarkupNoteAddSwatch(note, RGB(0, 0, 255));
+    MarkupNoteAddSwatch(note, RGB(255, 0, 0));
+    if (note->accent != kColorUnset) {
+        MarkupNoteAddSwatch(note, note->accent);
+    }
+    AnnotationType type = MarkupNoteType(note);
+    if (type != AnnotationType::Unknown) {
+        MarkupNoteAddSwatch(note, MarkupColorOrDefault(type));
+    }
+}
+
+static MarkupNoteLayout LayoutMarkupNote(HWND hwnd, MarkupNotePopup* note) {
     Rect rc = ClientRect(hwnd);
     MarkupNoteLayout lay;
     int pad = DpiScale(hwnd, 12);
-    lay.headerH = DpiScale(hwnd, 26);
+    lay.headerH = DpiScale(hwnd, 30);
     int close = DpiScale(hwnd, 16);
     lay.closeRc = Rect(rc.dx - pad - close, (lay.headerH - close) / 2, close, close);
     int x = pad;
-    if (hasPip) {
-        int pip = DpiScale(hwnd, 6);
-        lay.pipRc = Rect(x, (lay.headerH - pip) / 2, pip, pip);
-        x += pip + DpiScale(hwnd, 6);
+    if (note && note->canColor) {
+        int disc = DpiScale(hwnd, 14);
+        int hit = DpiScale(hwnd, 24);
+        lay.pipRc = Rect(x, (lay.headerH - disc) / 2, disc, disc);
+        lay.pipHit = Rect(lay.pipRc.x + (disc - hit) / 2, (lay.headerH - hit) / 2, hit, hit);
+        x = lay.pipRc.x + disc + DpiScale(hwnd, 8);
     }
     lay.titleRc = {x, 0, lay.closeRc.x - DpiScale(hwnd, 4), lay.headerH};
     int hintH = DpiScale(hwnd, 16);
     int bottom = DpiScale(hwnd, 6);
     lay.hintRc = {pad, rc.dy - bottom - hintH, rc.dx - pad, rc.dy - bottom};
-    int editY = lay.headerH + DpiScale(hwnd, 2);
-    lay.editRc = Rect(pad, editY, rc.dx - pad * 2, lay.hintRc.top - editY);
+    lay.trayH = note && note->colorsOpen ? DpiScale(hwnd, 46) : 0;
+    if (lay.trayH > 0 && note) {
+        lay.trayRc = Rect(pad, lay.headerH, std::max(0, rc.dx - pad * 2), lay.trayH);
+        int n = std::min(note->nSwatches, (int)dimof(lay.swatchRc));
+        int slot = DpiScale(hwnd, 36);
+        int side = DpiScale(hwnd, 28);
+        int rowW = n * slot;
+        int x0 = lay.trayRc.x + std::max(0, (lay.trayRc.dx - rowW) / 2);
+        int y0 = lay.trayRc.y + (lay.trayRc.dy - side) / 2;
+        for (int i = 0; i < n; i++) {
+            lay.swatchRc[i] = Rect(x0 + i * slot + (slot - side) / 2, y0, side, side);
+        }
+    }
+    int editY = lay.headerH + lay.trayH + DpiScale(hwnd, 2);
+    int editH = lay.hintRc.top - editY;
+    if (editH < DpiScale(hwnd, 36)) {
+        editH = DpiScale(hwnd, 36);
+    }
+    lay.editRc = Rect(pad, editY, std::max(0, rc.dx - pad * 2), editH);
     return lay;
+}
+
+static void MarkupNoteRememberHits(MarkupNotePopup* note, const MarkupNoteLayout& lay) {
+    if (!note) {
+        return;
+    }
+    note->closeRc = lay.closeRc;
+    note->pipHit = lay.pipHit;
+    for (int i = 0; i < dimof(note->swatchRc); i++) {
+        note->swatchRc[i] = i < note->nSwatches ? lay.swatchRc[i] : Rect();
+    }
+}
+
+// Same disc as the selection-toolbar wells: pigment stays one size, the current
+// color wears a ring with a band of the card between them, and a hairline follows
+// the pigment so yellow still has an edge on cream paper.
+static void DrawMarkupNotePigment(Gdiplus::Graphics& g, const Rect& cell, float pigment, COLORREF fill, bool selected,
+                                  bool hot, bool pressed, COLORREF surface) {
+    float cx = cell.x + cell.dx * 0.5f;
+    float cy = cell.y + cell.dy * 0.5f;
+    float d = pigment;
+    if (pressed) {
+        d *= 0.94f;
+    } else if (hot && !selected) {
+        d *= 1.06f;
+    }
+    auto disc = [&](float diameter, COLORREF color) {
+        Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
+        g.FillEllipse(&brush, cx - diameter * 0.5f, cy - diameter * 0.5f, diameter, diameter);
+    };
+    if (!selected && (hot || pressed)) {
+        float halo = d * (pressed ? 1.28f : 1.36f);
+        float tone = pressed ? 0.22f : 0.13f;
+        disc(halo, BlendFloatingPopupColors(surface, FloatingPopupTextColor(), tone));
+    }
+    if (selected) {
+        float gap = d * 0.12f;
+        float ringW = d * 0.08f;
+        COLORREF ring = BlendFloatingPopupColors(surface, FloatingPopupTextColor(), 0.55f);
+        disc(d + (gap + ringW) * 2.f, ring);
+        disc(d + gap * 2.f, surface);
+    }
+    disc(d, fill);
+    int luma = (GetRValue(fill) * 54 + GetGValue(fill) * 183 + GetBValue(fill) * 19) >> 8;
+    Gdiplus::Color hair = luma >= 168 ? Gdiplus::Color(46, 0, 0, 0) : Gdiplus::Color(42, 255, 255, 255);
+    Gdiplus::Pen edge(hair, 1.f);
+    g.DrawEllipse(&edge, cx - d * 0.5f, cy - d * 0.5f, d, d);
+}
+
+static int MarkupNoteWindowHeight(HWND hwnd, bool colorsOpen) {
+    int height = DpiScale(hwnd, 144);
+    if (colorsOpen) {
+        height += DpiScale(hwnd, 46);
+    }
+    return height;
+}
+
+static RECT MarkupNoteWorkArea(HWND hwnd) {
+    RECT work{};
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(monitor, &info)) {
+        return info.rcWork;
+    }
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    return work;
+}
+
+static void MarkupNotePlaceEdit(MarkupNotePopup* note, const MarkupNoteLayout& lay) {
+    if (!note || !note->edit || !IsWindow(note->edit)) {
+        return;
+    }
+    SetWindowPos(note->edit, nullptr, lay.editRc.x, lay.editRc.y, lay.editRc.dx, lay.editRc.dy,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT inner{DpiScale(note->hwnd, 8), DpiScale(note->hwnd, 6), lay.editRc.dx - DpiScale(note->hwnd, 4),
+               lay.editRc.dy - DpiScale(note->hwnd, 4)};
+    SendMessageW(note->edit, EM_SETRECT, 0, (LPARAM)&inner);
+}
+
+static void MarkupNoteReflow(MarkupNotePopup* note, bool keepOnScreen) {
+    if (!note || !note->hwnd) {
+        return;
+    }
+    RECT wr{};
+    GetWindowRect(note->hwnd, &wr);
+    int width = wr.right - wr.left;
+    int height = MarkupNoteWindowHeight(note->hwnd, note->colorsOpen);
+    int left = wr.left;
+    int top = wr.top;
+    if (keepOnScreen) {
+        RECT work = MarkupNoteWorkArea(note->hwnd);
+        if (top + height > work.bottom) {
+            top = work.bottom - height;
+        }
+        if (top < work.top) {
+            top = work.top;
+        }
+        if (left + width > work.right) {
+            left = work.right - width;
+        }
+        if (left < work.left) {
+            left = work.left;
+        }
+    }
+    // Size first, then move the editor, then paint once. A paint in between
+    // would show the text field sitting on the color row.
+    SetWindowPos(note->hwnd, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    UpdateFloatingPopupWindowRgn(note->hwnd, 12, false);
+    MarkupNoteLayout lay = LayoutMarkupNote(note->hwnd, note);
+    MarkupNoteRememberHits(note, lay);
+    MarkupNotePlaceEdit(note, lay);
+    InvalidateRect(note->hwnd, nullptr, FALSE);
+}
+
+static void MarkupNoteApplyColor(MarkupNotePopup* note, COLORREF color) {
+    if (!note || !note->canColor || note->closing) {
+        return;
+    }
+    color = MarkupNoteOpaque(color);
+    if (MarkupNoteOpaque(note->accent) == color) {
+        return;
+    }
+    AnnotationType type = MarkupNoteType(note);
+    if (note->ebook && note->tab) {
+        if (!EbookAnnotationSetColor(note->tab, note->ebook, color)) {
+            return;
+        }
+        RememberEbookDrawStyle(note->ebook);
+        RefreshEbookAnnotationColorIfSelected(note->tab, note->ebook);
+        if (note->win && IsWindow(note->win->hwndCanvas)) {
+            InvalidateRect(note->win->hwndCanvas, nullptr, FALSE);
+        }
+    } else if (note->annot && note->annot->pdfannot && note->tab) {
+        if (!SetColor(note->annot, PdfAnnotationColorFromColorRef(color))) {
+            return;
+        }
+        RememberPdfDrawStyle(note->annot);
+        NotifyAnnotationsChanged(note->tab->editAnnotsWindow);
+        RefreshAnnotationColorIfSelected(note->tab, note->annot);
+        bool winOk = note->win && IsWindow(note->win->hwndCanvas) && note->win->CurrentTab() == note->tab;
+        if (winOk) {
+            MainWindowRerenderAnnotationChange(note->win, PageNo(note->annot),
+                                               IsPdfTextMarkupAnnotation(note->annot) ? note->annot : nullptr);
+            ToolbarUpdateStateForWindow(note->win, false);
+        }
+    } else {
+        return;
+    }
+    note->accent = color;
+    MarkupNoteBuildSwatches(note);
+    if (note->hwnd) {
+        InvalidateRect(note->hwnd, nullptr, FALSE);
+    }
+}
+
+static void MarkupNoteToggleColors(MarkupNotePopup* note) {
+    if (!note || !note->canColor || !note->hwnd || note->closing) {
+        return;
+    }
+    if (!note->colorsOpen) {
+        RECT wr{};
+        GetWindowRect(note->hwnd, &wr);
+        note->closedTop = wr.top;
+        note->movedWhileOpen = false;
+        note->colorsOpen = true;
+        MarkupNoteReflow(note, true);
+        return;
+    }
+    note->colorsOpen = false;
+    note->hotSwatch = -1;
+    note->pressedSwatch = -1;
+    int restoreTop = !note->movedWhileOpen ? note->closedTop : -1;
+    MarkupNoteReflow(note, false);
+    if (restoreTop >= 0) {
+        RECT wr{};
+        GetWindowRect(note->hwnd, &wr);
+        SetWindowPos(note->hwnd, nullptr, wr.left, restoreTop, wr.right - wr.left, wr.bottom - wr.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+        InvalidateRect(note->hwnd, nullptr, FALSE);
+    }
 }
 
 static void PaintMarkupNoteCard(HWND hwnd, MarkupNotePopup* note, HDC hdcWnd) {
@@ -4624,18 +4907,32 @@ static void PaintMarkupNoteCard(HWND hwnd, MarkupNotePopup* note, HDC hdcWnd) {
     FillFloatingPopupRoundedRect(hdc, card, radius, bg);
     StrokeFloatingPopupRoundedRect(hdc, card, radius, MarkupNoteEdge());
 
-    bool hasPip = note && note->accent != 0;
-    MarkupNoteLayout lay = LayoutMarkupNote(hwnd, hasPip);
-    if (note) {
-        note->closeRc = lay.closeRc;
+    MarkupNoteLayout lay = LayoutMarkupNote(hwnd, note);
+    MarkupNoteRememberHits(note, lay);
+
+    if (note && note->colorsOpen && lay.trayH > 0) {
+        RECT line{lay.trayRc.x, lay.headerH, lay.trayRc.x + lay.trayRc.dx, lay.headerH + 1};
+        ScopedGdiObj<HBRUSH> hair(CreateSolidBrush(FloatingPopupSeparatorColor()));
+        FillRect(hdc, &line, hair);
     }
 
-    if (hasPip) {
+    if (note && (note->canColor || note->colorsOpen)) {
         Gdiplus::Graphics g(hdc);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        Gdiplus::Color pigment(255, GetRValue(note->accent), GetGValue(note->accent), GetBValue(note->accent));
-        Gdiplus::SolidBrush dot(pigment);
-        g.FillEllipse(&dot, lay.pipRc.x, lay.pipRc.y, lay.pipRc.dx, lay.pipRc.dy);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        if (note->canColor) {
+            bool open = note->colorsOpen;
+            DrawMarkupNotePigment(g, lay.pipRc, (float)lay.pipRc.dx, MarkupNotePipColor(note), open, note->pipHover,
+                                  note->pipPressed, bg);
+        }
+        if (note->colorsOpen) {
+            float pigment = (float)DpiScale(hwnd, 16);
+            for (int i = 0; i < note->nSwatches; i++) {
+                bool marked = MarkupNoteOpaque(note->swatch[i]) == MarkupNoteOpaque(note->accent);
+                DrawMarkupNotePigment(g, lay.swatchRc[i], pigment, note->swatch[i], marked, i == note->hotSwatch,
+                                      i == note->pressedSwatch, bg);
+            }
+        }
     }
 
     SetBkMode(hdc, TRANSPARENT);
@@ -4704,11 +5001,45 @@ static LRESULT CALLBACK MarkupNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_MOUSEMOVE:
             if (note && !note->closing) {
                 Point pt{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)};
-                bool hot = note->closeRc.Contains(pt);
-                if (hot != note->closeHover) {
-                    note->closeHover = hot;
+                if (note->dragArm) {
+                    POINT cursor{};
+                    GetCursorPos(&cursor);
+                    RECT wr{};
+                    GetWindowRect(hwnd, &wr);
+                    int left = cursor.x - note->dragDx;
+                    int top = cursor.y - note->dragDy;
+                    int slack = DpiScale(hwnd, 4);
+                    if (!note->dragging && (std::abs(left - wr.left) >= slack || std::abs(top - wr.top) >= slack)) {
+                        note->dragging = true;
+                        if (note->colorsOpen) {
+                            note->movedWhileOpen = true;
+                        }
+                    }
+                    if (note->dragging) {
+                        SetWindowPos(hwnd, nullptr, left, top, wr.right - wr.left, wr.bottom - wr.top,
+                                     SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                    return 0;
+                }
+                MarkupNoteLayout lay = LayoutMarkupNote(hwnd, note);
+                MarkupNoteRememberHits(note, lay);
+                bool closeHot = note->closeRc.Contains(pt);
+                bool pipHot = note->canColor && note->pipHit.Contains(pt);
+                int hotSwatch = -1;
+                if (note->colorsOpen) {
+                    for (int i = 0; i < note->nSwatches; i++) {
+                        if (note->swatchRc[i].Contains(pt)) {
+                            hotSwatch = i;
+                            break;
+                        }
+                    }
+                }
+                if (closeHot != note->closeHover || pipHot != note->pipHover || hotSwatch != note->hotSwatch) {
+                    note->closeHover = closeHot;
+                    note->pipHover = pipHot;
+                    note->hotSwatch = hotSwatch;
                     InvalidateRect(hwnd, nullptr, FALSE);
-                    if (hot) {
+                    if (closeHot || pipHot || hotSwatch >= 0) {
                         TRACKMOUSEEVENT tme{};
                         tme.cbSize = sizeof(tme);
                         tme.dwFlags = TME_LEAVE;
@@ -4719,17 +5050,99 @@ static LRESULT CALLBACK MarkupNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         case WM_MOUSELEAVE:
-            if (note && note->closeHover) {
+            if (note && !note->dragging && (note->closeHover || note->pipHover || note->hotSwatch >= 0)) {
                 note->closeHover = false;
+                note->pipHover = false;
+                note->hotSwatch = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_MOUSEACTIVATE:
+            // Clicking the title, the color disc, or a swatch must not take the
+            // caret out of the note.
+            if (note && note->edit && GetFocus() == note->edit) {
+                return MA_NOACTIVATE;
+            }
+            return MA_ACTIVATE;
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+            if (note && !note->closing) {
+                if (note->edit && IsWindow(note->edit) && GetFocus() != note->edit) {
+                    SetFocus(note->edit);
+                }
+                Point pt{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)};
+                MarkupNoteLayout lay = LayoutMarkupNote(hwnd, note);
+                MarkupNoteRememberHits(note, lay);
+                if (note->canColor && note->pipHit.Contains(pt)) {
+                    note->pipPressed = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    SetCapture(hwnd);
+                    return 0;
+                }
+                if (note->colorsOpen) {
+                    for (int i = 0; i < note->nSwatches; i++) {
+                        if (note->swatchRc[i].Contains(pt)) {
+                            note->pressedSwatch = i;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            SetCapture(hwnd);
+                            return 0;
+                        }
+                    }
+                }
+                if (!note->closeRc.Contains(pt) && pt.y >= 0 && pt.y < lay.headerH) {
+                    RECT wr{};
+                    GetWindowRect(hwnd, &wr);
+                    POINT cursor{};
+                    GetCursorPos(&cursor);
+                    note->dragArm = true;
+                    note->dragging = false;
+                    note->dragDx = cursor.x - wr.left;
+                    note->dragDy = cursor.y - wr.top;
+                    SetCapture(hwnd);
+                }
             }
             return 0;
         case WM_LBUTTONUP:
             if (note && !note->closing) {
                 Point pt{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)};
+                bool pressedPip = note->pipPressed;
+                int pressedSwatch = note->pressedSwatch;
+                bool wasDrag = note->dragging;
+                note->pipPressed = false;
+                note->pressedSwatch = -1;
+                note->dragArm = false;
+                note->dragging = false;
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                MarkupNoteLayout lay = LayoutMarkupNote(hwnd, note);
+                MarkupNoteRememberHits(note, lay);
+                if (wasDrag) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (pressedPip && note->pipHit.Contains(pt)) {
+                    MarkupNoteToggleColors(note);
+                    return 0;
+                }
+                if (pressedSwatch >= 0 && pressedSwatch < note->nSwatches &&
+                    note->swatchRc[pressedSwatch].Contains(pt)) {
+                    MarkupNoteApplyColor(note, note->swatch[pressedSwatch]);
+                    return 0;
+                }
                 if (note->closeRc.Contains(pt)) {
                     CloseMarkupNotePopup(true);
+                } else {
+                    InvalidateRect(hwnd, nullptr, FALSE);
                 }
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (note && (HWND)lp != hwnd) {
+                note->dragArm = false;
+                note->dragging = false;
+                note->pipPressed = false;
+                note->pressedSwatch = -1;
             }
             return 0;
         case WM_ACTIVATE:
@@ -4775,6 +5188,7 @@ static void ShowMarkupNotePopup(MainWindow* win, WindowTab* tab, Annotation* ann
         return;
     }
 
+    AnnotationType noteType = annot ? annot->type : EbookAnnotationGetType(ebook);
     COLORREF accent = 0;
     const char* raw = "";
     if (annot) {
@@ -4782,7 +5196,10 @@ static void ShowMarkupNotePopup(MainWindow* win, WindowTab* tab, Annotation* ann
         TempStr contents = Contents(annot);
         raw = contents ? contents : "";
     } else {
-        accent = EbookAnnotationDisplayColor(EbookAnnotationGetColor(ebook));
+        accent = EbookAnnotationGetColor(ebook);
+        if (accent == kColorUnset) {
+            accent = MarkupColorOrDefault(noteType);
+        }
         const char* note = EbookAnnotationGetNote(ebook);
         raw = note ? note : "";
     }
@@ -4793,7 +5210,9 @@ static void ShowMarkupNotePopup(MainWindow* win, WindowTab* tab, Annotation* ann
     popup->tab = tab;
     popup->annot = annot;
     popup->ebook = ebook;
+    popup->canColor = AnnotationSupportsColor(noteType);
     popup->accent = accent;
+    MarkupNoteBuildSwatches(popup);
     popup->editBrush = CreateSolidBrush(MarkupNoteSurface());
     NONCLIENTMETRICSW metrics{};
     metrics.cbSize = sizeof(metrics);
@@ -4810,7 +5229,7 @@ static void ShowMarkupNotePopup(MainWindow* win, WindowTab* tab, Annotation* ann
     POINT origin{pt.x, pt.y};
     ClientToScreen(win->hwndCanvas, &origin);
     int width = DpiScale(win->hwndCanvas, 268);
-    int height = DpiScale(win->hwndCanvas, 138);
+    int height = DpiScale(win->hwndCanvas, 144);
     RECT work{};
     HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
     MONITORINFO info{sizeof(info)};
@@ -4843,8 +5262,8 @@ static void ShowMarkupNotePopup(MainWindow* win, WindowTab* tab, Annotation* ann
         return;
     }
     UpdateFloatingPopupWindowRgn(popup->hwnd, 12, false);
-    MarkupNoteLayout lay = LayoutMarkupNote(popup->hwnd, accent != 0);
-    popup->closeRc = lay.closeRc;
+    MarkupNoteLayout lay = LayoutMarkupNote(popup->hwnd, popup);
+    MarkupNoteRememberHits(popup, lay);
     popup->edit = CreateWindowExW(0, L"EDIT", ToWStrTemp(shown),
                                   WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, lay.editRc.x,
                                   lay.editRc.y, lay.editRc.dx, lay.editRc.dy, popup->hwnd, nullptr,

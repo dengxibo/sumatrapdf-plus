@@ -30,6 +30,9 @@ struct CustomTreeNode {
     LONG accessibleId = 0;
     int integral = 1;
     int depth = 0;
+    // Set before children are inserted. Collapsed PDF bookmarks keep this
+    // so the expander is visible and the first expand can fill them in.
+    int childCount = 0;
     int top = -1;
     bool alive = true;
     ~CustomTreeNode() { free(text); }
@@ -82,6 +85,9 @@ bool IsCustomTreeView(HWND hwnd) {
     return CustomTreeFor(hwnd) != nullptr;
 }
 
+static bool CustomTreeCanExpand(const CustomTreeNode* n) {
+    return n && (n->child || n->childCount > 0);
+}
 static HTREEITEM CustomTreeHandle(CustomTreeNode* n) {
     return (HTREEITEM)n;
 }
@@ -227,9 +233,9 @@ static CustomTreeNode* CustomTreeHit(CustomTree* t, TVHITTESTINFO* hit) {
             if (y < n->top + t->rowHeight * n->integral) {
                 int left = CustomTreeLabelLeft(t, n);
                 hit->hItem = CustomTreeHandle(n);
-                hit->flags = hit->pt.x >= left                           ? TVHT_ONITEMLABEL
-                             : n->child && hit->pt.x >= left - t->indent ? TVHT_ONITEMBUTTON
-                                                                         : TVHT_ONITEMINDENT;
+                hit->flags = hit->pt.x >= left                                         ? TVHT_ONITEMLABEL
+                             : CustomTreeCanExpand(n) && hit->pt.x >= left - t->indent ? TVHT_ONITEMBUTTON
+                                                                                       : TVHT_ONITEMINDENT;
                 return n;
             }
         }
@@ -288,13 +294,16 @@ static bool CustomTreeSelect(CustomTree* t, CustomTreeNode* n, UINT action) {
     return true;
 }
 static bool CustomTreeExpand(CustomTree* t, CustomTreeNode* n, UINT action) {
-    if (!n || !n->child) return false;
+    if (!CustomTreeCanExpand(n)) return false;
     bool expand = (action & TVE_TOGGLE) == TVE_TOGGLE ? !(n->state & TVIS_EXPANDED) : (action & TVE_EXPAND) != 0;
     if (expand == ((n->state & TVIS_EXPANDED) != 0)) return true;
     NMTREEVIEWW nm{};
     nm.action = expand ? TVE_EXPAND : TVE_COLLAPSE;
     nm.itemNew = CustomTreeNotifyItem(n);
+    // Expanding notifies first so a collapsed bookmark can insert its children
+    // before this node is marked open.
     if (CustomTreeNotify(t, &nm.hdr, TVN_ITEMEXPANDINGW)) return false;
+    if (expand && !n->child) return false;
     if (expand)
         n->state |= TVIS_EXPANDED | TVIS_EXPANDEDONCE;
     else
@@ -324,6 +333,7 @@ static void CustomTreeSetItem(CustomTree* t, CustomTreeNode* n, const TVITEMEXW*
         n->state = (n->state & ~item->stateMask) | (item->state & item->stateMask);
     }
     if (item->mask & TVIF_INTEGRAL) n->integral = std::max(1, item->iIntegral);
+    if (item->mask & TVIF_CHILDREN) n->childCount = item->cChildren;
     CustomTreeInvalidate(t, true);
 }
 static void CustomTreeDeleteNode(CustomTree* t, CustomTreeNode* n) {
@@ -475,7 +485,7 @@ static void CustomTreePaint(CustomTree* t, HDC dc, RECT client) {
             if (t->editing != n && !(flags & kCustomTreeDrawSkipText))
                 DrawTextW(dc, n->text ? n->text : L"", -1, &label,
                           DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-            if (n->child) {
+            if (CustomTreeCanExpand(n)) {
                 int right = CustomTreeLabelLeft(t, n);
                 RECT bounds{right - t->indent, row.top, std::min<LONG>(right, client.right), row.bottom};
                 DrawTreeExpandChevron(dc, t->hwnd, bounds, (n->state & TVIS_EXPANDED) != 0, cd.clrText);
@@ -855,7 +865,7 @@ static LRESULT CALLBACK CustomTreeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 lstrcpynW(item->pszText, node->text ? node->text : L"", item->cchTextMax);
             if (item->mask & TVIF_PARAM) item->lParam = node->param;
             if (item->mask & TVIF_STATE) item->state = node->state & item->stateMask;
-            if (item->mask & TVIF_CHILDREN) item->cChildren = node->child ? 1 : 0;
+            if (item->mask & TVIF_CHILDREN) item->cChildren = CustomTreeCanExpand(node) ? 1 : 0;
             if (item->mask & TVIF_IMAGE) item->iImage = 0;
             if (item->mask & TVIF_SELECTEDIMAGE) item->iSelectedImage = 0;
             if (item->mask & TVIF_INTEGRAL) item->iIntegral = node->integral;
@@ -1208,6 +1218,29 @@ bool TestCustomTreeView() {
         CustomTreeLayout(t);
         check(TreeView_GetCount(hwnd) == 0 && t->rows.IsEmpty() && t->scrollY == 0, "clear and reset layout");
         check(!(GetWindowLongPtrW(hwnd, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL)), "never creates native scrollbars");
+
+        insert.hParent = TVI_ROOT;
+        insert.hInsertAfter = TVI_LAST;
+        insert.item.mask = TVIF_TEXT;
+        insert.item.pszText = (WCHAR*)L"Closed";
+        insert.item.state = 0;
+        insert.item.stateMask = 0;
+        HTREEITEM closed = TreeView_InsertItem(hwnd, &insert);
+        TVITEMEXW pending{};
+        pending.mask = TVIF_CHILDREN;
+        pending.hItem = closed;
+        pending.cChildren = 1;
+        TreeView_SetItem(hwnd, &pending);
+        pending.cChildren = 0;
+        TreeView_GetItem(hwnd, &pending);
+        check(pending.cChildren == 1, "collapsed bookmark keeps a child mark");
+        RECT closedLabel{};
+        TreeView_GetItemRect(hwnd, closed, &closedLabel, TRUE);
+        TVHITTESTINFO pendingHit{};
+        pendingHit.pt = {closedLabel.left - t->indent / 2, (closedLabel.top + closedLabel.bottom) / 2};
+        check(TreeView_HitTest(hwnd, &pendingHit) == closed && (pendingHit.flags & TVHT_ONITEMBUTTON),
+              "collapsed bookmark expander is clickable");
+        tree.Clear();
 
         insert.hParent = TVI_ROOT;
         insert.item.pszText = (WCHAR*)L"Favorite";

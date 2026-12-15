@@ -38,6 +38,7 @@ void RefreshPdfCoverAnnotationsList(WindowTab* tab);
 void NotifyAnnotationsChanged(EditAnnotationsWindow*);
 // After a note is edited outside the sidebar, refresh the open contents box.
 void RefreshAnnotationContentsIfSelected(WindowTab* tab, Annotation* annot);
+void RefreshAnnotationColorIfSelected(WindowTab* tab, Annotation* annot);
 void RefreshEditAnnotationsWindowsTheme();
 void DockOpenEditAnnotationsWindows(MainWindow* win);
 void CloseEditAnnotationsWindowsForDpiMove(MainWindow* win);

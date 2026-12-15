@@ -3221,8 +3221,20 @@ static void GetTocItemRowRect(HWND hwnd, HTREEITEM hItem, NMCUSTOMDRAW* cd, RECT
     }
 }
 
+static bool TocRowHasExpander(HWND hwnd, HTREEITEM hItem) {
+    if (TreeView_GetChild(hwnd, hItem)) {
+        return true;
+    }
+    // Collapsed bookmarks are not inserted yet. The tree still marks them
+    // with cChildren so the chevron stays visible.
+    TVITEMEXW item{};
+    item.mask = TVIF_CHILDREN;
+    item.hItem = hItem;
+    return TreeView_GetItem(hwnd, &item) && item.cChildren > 0;
+}
+
 static void DrawTocExpandGlyph(HDC hdc, HWND hwnd, HTREEITEM hItem, const RECT& rcRow) {
-    if (!TreeView_GetChild(hwnd, hItem)) {
+    if (!TocRowHasExpander(hwnd, hItem)) {
         return;
     }
     RECT rcLabel{};

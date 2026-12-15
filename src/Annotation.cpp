@@ -2752,6 +2752,11 @@ static void SetBorderWidthFloatImpl(Annotation* annot, float newWidth) {
     } else if (newWidth < 0.15f) {
         newWidth = 0.15f;
     }
+    // MuPDF grows Rect and RD with the stroke. A rectangle the user already
+    // placed should keep that box; only the line gets thicker.
+    bool pinRect = annot->type == AnnotationType::Square || annot->type == AnnotationType::Circle;
+    RectF keep = annot->bounds;
+    pinRect = pinRect && keep.dx > 0.01f && keep.dy > 0.01f;
     EngineMupdf* e = annot->engine;
     auto a = annot->pdfannot;
     {
@@ -2767,6 +2772,9 @@ static void SetBorderWidthFloatImpl(Annotation* annot, float newWidth) {
         }
     }
     MarkNotificationAsModified(e, annot);
+    if (pinRect) {
+        SetRect(annot, keep, true);
+    }
 }
 
 void SetBorderWidth(Annotation* annot, int newWidth) {
