@@ -3267,7 +3267,28 @@ static bool TestChatStreaming() {
     RefreshStreamingChatView(&popup);
     bool emptyHidden = !TextScrollbarNeedsScrolling(chat);
     printf("AI chat scrollbar: short=%d, long=%d, cleared=%d\n", shortHidden, longShown, emptyHidden);
-    return ok && shortHidden && longShown && emptyHidden;
+    // A short measured height must not stop the wheel above the real last line.
+    str::ReplaceWithCopy(&popup.turns.Last().content, longReply.Get());
+    popup.chatFollowTail = false;
+    RefreshStreamingChatView(&popup);
+    ShowWindow(parent, SW_SHOWNA);
+    UpdateWindow(chat);
+    UpdateTextScrollbar(chat, 120, 240);
+    for (int i = 0; i < 400; i++) {
+        SendMessageW(chat, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
+    }
+    int lineCount = (int)SendMessageW(chat, EM_GETLINECOUNT, 0, 0);
+    int lastCp = (int)SendMessageW(chat, EM_LINEINDEX, (WPARAM)std::max(0, lineCount - 1), 0);
+    POINTL last{-1, -1};
+    SendMessageW(chat, EM_POSFROMCHAR, (WPARAM)&last, (LPARAM)lastCp);
+    RECT client{};
+    GetClientRect(chat, &client);
+    bool reached = last.y >= 0 && last.y < client.bottom;
+    POINT at{};
+    SendMessageW(chat, EM_GETSCROLLPOS, 0, (LPARAM)&at);
+    printf("AI chat wheel reach: scroll=%ld lastY=%ld lines=%d\n", at.y, last.y, lineCount);
+    ShowWindow(parent, SW_HIDE);
+    return ok && shortHidden && longShown && emptyHidden && reached;
 }
 
 bool TestAskAiChatLayout() {

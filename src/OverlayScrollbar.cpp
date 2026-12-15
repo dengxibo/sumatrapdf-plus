@@ -1761,6 +1761,66 @@ struct TextScrollbarState {
     int wheel = 0;
 };
 
+// MeasureRichHeight / EM_FORMATRANGE misses RichEdit's multiple line spacing,
+// list indents and the narrower rect reserved for this bar. The wheel then
+// stops while the caret can still move. The live line positions are the
+// height the control itself is using.
+static int RichEditDocumentHeight(HWND hwnd) {
+    GETTEXTLENGTHEX length{GTL_NUMCHARS | GTL_PRECISE, 1200};
+    int chars = (int)SendMessageW(hwnd, EM_GETTEXTLENGTHEX, (WPARAM)&length, 0);
+    if (chars <= 0) {
+        return 0;
+    }
+    int lines = (int)SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0);
+    if (lines < 1) {
+        return 0;
+    }
+    int last = lines - 1;
+    int cp = (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)last, 0);
+    if (cp < 0) {
+        cp = chars - 1;
+    }
+    // Off-screen lines are negative. A sentinel outside any client coordinate
+    // marks a position the control did not fill in.
+    constexpr LONG kMissing = LONG_MIN;
+    POINTL top{kMissing, kMissing};
+    SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)&top, (LPARAM)cp);
+    POINTL end{kMissing, kMissing};
+    SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)&end, (LPARAM)chars);
+    bool gotTop = top.y != kMissing;
+    bool gotEnd = end.y != kMissing;
+    if (!gotTop && !gotEnd) {
+        return 0;
+    }
+    HDC dc = GetDC(hwnd);
+    HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(dc, &metrics);
+    if (old) {
+        SelectObject(dc, old);
+    }
+    ReleaseDC(hwnd, dc);
+    int fontLine = std::max(1, (int)metrics.tmHeight + (int)metrics.tmExternalLeading);
+    int pitch = fontLine + fontLine / 6;
+    if (gotTop && last > 0) {
+        int prevCp = (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)(last - 1), 0);
+        POINTL prev{kMissing, kMissing};
+        SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)&prev, (LPARAM)prevCp);
+        int delta = top.y - prev.y;
+        if (prev.y != kMissing && delta > fontLine / 2 && delta < fontLine * 3) {
+            pitch = delta;
+        }
+    }
+    POINT scroll{};
+    SendMessageW(hwnd, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    int anchor = gotTop ? top.y : end.y;
+    if (gotEnd && end.y > anchor) {
+        anchor = end.y;
+    }
+    return std::max(0, (int)scroll.y + (int)anchor + pitch);
+}
+
 static void SyncTextScrollbar(TextScrollbarState* s) {
     if (s->updating) return;
     s->updating = true;
@@ -1791,6 +1851,10 @@ static void SyncTextScrollbar(TextScrollbarState* s) {
         POINT pos{};
         SendMessageW(s->hwnd, EM_GETSCROLLPOS, 0, (LPARAM)&pos);
         int total = s->contentHeight >= 0 ? s->contentHeight : lines * lineHeight;
+        int live = RichEditDocumentHeight(s->hwnd);
+        if (live > total) {
+            total = live;
+        }
         int page = s->viewportHeight >= 0 ? s->viewportHeight : client.dy;
         info.nMax = std::max(0, total - 1);
         info.nPage = std::max(1, page);
