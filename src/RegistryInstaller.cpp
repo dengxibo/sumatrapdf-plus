@@ -22,8 +22,14 @@ static SeqStrings gSupportedExts =
     ".djvu\0.chm\0.mobi\0.epub\0.azw\0.azw3\0.azw4\0" \
     ".fb2\0.fb2z\0.prc\0.tif\0.tiff\0.jp2\0.png\0" \
     ".jpg\0.jpeg\0.tga\0.gif\0.avif\0.heic\0.heif\0" \
-    ".jfif\0.webp\0.md\0.markdown\0.doc\0.docx\0.xlsx\0.pptx\0.hwpx\0";
+    ".jfif\0.webp\0.md\0.markdown\0.doc\0.docx\0.hwpx\0";
+// .xlsx and .pptx still open from the Open dialog. Their HTML layout is poor,
+// so they are not offered as Windows file associations. Copies that already
+// registered them drop those entries on startup.
+static SeqStrings gRetiredAssocExts = ".xlsx\0.pptx\0";
 // clang-format on
+
+static bool DropRetiredFileAssociations(HKEY hkey);
 
 // notifies Shell that file associations changed.
 // Invalidates the icon and thumbnail cache.
@@ -510,6 +516,8 @@ bool WriteExtendedFileExtensionInfo(HKEY hkey, const char* installedExePath) {
     key = "Software\\Classes\\MIME\\Database\\Content Type\\application/pdf";
     ok &= LoggedWriteRegStr(hkey, key, "Extension", ".pdf");
 
+    DropRetiredFileAssociations(hkey);
+
     if (!ok) {
         log("WriteExtendedFileExtensionInfo() failed\n");
     }
@@ -582,6 +590,91 @@ static bool DeleteEmptyRegKey(HKEY root, const char* keyName) {
 
     LoggedDeleteRegKey(root, keyName);
     return isEmpty;
+}
+
+static bool ProgIdIsOurs(const char* progId, const char* ext) {
+    if (str::IsEmpty(progId)) {
+        return false;
+    }
+    if (str::Eq(progId, kAppName)) {
+        return true;
+    }
+    TempStr ours = str::JoinTemp(kAppName, ext);
+    return str::Eq(progId, ours);
+}
+
+// Remove Open With / Default Apps entries for extensions we no longer associate.
+// Leaves the file openable from the Open dialog.
+static bool DropRetiredFileAssociations(HKEY hkey) {
+    bool changed = false;
+    auto exts = gRetiredAssocExts;
+    while (exts) {
+        const char* ext = exts;
+        TempStr progIDName = str::JoinTemp(kAppName, ext);
+        TempStr progIDKey = str::JoinTemp("Software\\Classes\\", progIDName);
+        if (RegKeyExists(hkey, progIDKey)) {
+            LoggedDeleteRegKey(hkey, progIDKey);
+            changed = true;
+        }
+
+        TempStr openWithKey = str::JoinTemp("Software\\Classes\\", ext, "\\OpenWithProgids");
+        if (HasRegistryValue(hkey, openWithKey, progIDName)) {
+            LoggedDeleteRegValue(hkey, openWithKey, progIDName);
+            changed = true;
+        }
+        if (HasRegistryValue(hkey, openWithKey, kAppName)) {
+            LoggedDeleteRegValue(hkey, openWithKey, kAppName);
+            changed = true;
+        }
+        DeleteEmptyRegKey(hkey, openWithKey);
+
+        TempStr openWithList = str::JoinTemp("Software\\Classes\\", ext, "\\OpenWithList\\", kExeName);
+        if (RegKeyExists(hkey, openWithList)) {
+            LoggedDeleteRegKey(hkey, openWithList);
+            changed = true;
+        }
+
+        TempStr classesExt = str::JoinTemp("Software\\Classes\\", ext);
+        char* defProg = ReadRegStrTemp(hkey, classesExt, nullptr);
+        if (ProgIdIsOurs(defProg, ext)) {
+            LoggedDeleteRegValue(hkey, classesExt, nullptr);
+            changed = true;
+        }
+
+        TempStr capKey = str::FormatTemp("SOFTWARE\\%s\\Capabilities\\FileAssociations", kAppName);
+        if (HasRegistryValue(hkey, capKey, ext)) {
+            LoggedDeleteRegValue(hkey, capKey, ext);
+            changed = true;
+        }
+
+        TempStr fileExts = str::JoinTemp("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\", ext);
+        char* application = ReadRegStrTemp(hkey, fileExts, "Application");
+        if (application && str::EqI(application, kExeName)) {
+            LoggedDeleteRegValue(hkey, fileExts, "Application");
+            changed = true;
+        }
+        char* progId = ReadRegStrTemp(hkey, fileExts, "ProgId");
+        if (ProgIdIsOurs(progId, ext)) {
+            LoggedDeleteRegValue(hkey, fileExts, "ProgId");
+            changed = true;
+        }
+
+        TempStr userChoice = str::JoinTemp(fileExts, "\\UserChoice");
+        char* choice = ReadRegStrTemp(hkey, userChoice, "ProgId");
+        if (ProgIdIsOurs(choice, ext)) {
+            LoggedDeleteRegKey(hkey, userChoice, true);
+            changed = true;
+        }
+        TempStr userChoiceLatest = str::JoinTemp(fileExts, "\\UserChoiceLatest");
+        char* latest = ReadRegStrTemp(hkey, userChoiceLatest, "ProgId");
+        if (ProgIdIsOurs(latest, ext)) {
+            LoggedDeleteRegKey(hkey, userChoiceLatest, true);
+            changed = true;
+        }
+
+        seqstrings::Next(exts);
+    }
+    return changed;
 }
 
 void RemoveInstallRegistryKeys(HKEY hkey) {
@@ -659,11 +752,18 @@ void RemoveInstallRegistryKeys(HKEY hkey) {
 // We only touch HKCU (always writable by the current user) and optionally HKLM
 // (for all-users installs; fails gracefully without admin rights).
 void ReRegisterFileAssociations() {
+    bool changed = DropRetiredFileAssociations(HKEY_CURRENT_USER);
     if (!IsOurExeInstalled()) {
+        if (changed) {
+            ShellNotifyAssociationsChanged();
+        }
         return;
     }
     TempStr exePath = GetSelfExePathTemp();
     if (str::IsEmpty(exePath)) {
+        if (changed) {
+            ShellNotifyAssociationsChanged();
+        }
         return;
     }
 
@@ -679,6 +779,7 @@ void ReRegisterFileAssociations() {
     // for all-users installs, also try to restore the HKLM entries (best effort)
     TempStr regPathUninst = GetRegPathUninstTemp(kAppName);
     if (HasRegistryValue(HKEY_LOCAL_MACHINE, regPathUninst, "InstallLocation")) {
+        changed = DropRetiredFileAssociations(HKEY_LOCAL_MACHINE) || changed;
         if (!HasOurOpenWithEntry(HKEY_LOCAL_MACHINE, ".pdf")) {
             RegisterForOpenWith(HKEY_LOCAL_MACHINE, exePath);
             if (IsWindows10OrGreater()) {
@@ -688,7 +789,7 @@ void ReRegisterFileAssociations() {
         }
     }
 
-    if (didRegister) {
+    if (didRegister || changed) {
         ShellNotifyAssociationsChanged();
     }
 }

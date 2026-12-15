@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.158
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.158/SumatraPDF-Plus.exe
-Notes: Collapsed bookmarks expand again, rectangle borders stay put, and a note card can be dragged and recolored.
-NotesZh: 收起的书签可以再展开，矩形改边线不再撑大外框，备注可以拖开并换颜色。
+Latest: 3.7.159
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.159/SumatraPDF-Plus.exe
+Notes: Excel and PowerPoint files are no longer registered as Windows file associations.
+NotesZh: Excel 和 PowerPoint 不再登记成系统打开方式。
