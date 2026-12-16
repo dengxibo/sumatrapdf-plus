@@ -96,16 +96,16 @@ static bool RabTraceOn() {
 
 static float gRabVolumeRestore = 1.f;
 
-static constexpr int kRabIconDip = 20;
-static constexpr int kRabButtonDip = 28;
+static constexpr int kRabIconDip = 16;
+static constexpr int kRabButtonDip = 22;
 static constexpr int kRabGapDip = 2;
 // Toolbar glyphs are thin strokes, so full text color reads heavier here.
 // This mix matches that brightness: less black on light themes, less white on dark.
 static constexpr float kRabInkMix = 0.65f;
-// The plate is paper, not glass. Text underneath should read, icons stay solid.
-static constexpr BYTE kRabPlateAlpha = 176;
-static constexpr BYTE kRabHoverAlpha = 208;
-static constexpr BYTE kRabEdgeAlpha = 96;
+// Dense paper. Text underneath is only a faint shadow; icons and labels stay solid.
+static constexpr BYTE kRabPlateAlpha = 236;
+static constexpr BYTE kRabHoverAlpha = 250;
+static constexpr BYTE kRabEdgeAlpha = 140;
 
 static const char* kRabSvgPrev =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5V19 M19 5L8 12L19 19Z"/></svg>)";
@@ -504,8 +504,8 @@ static Rect RabVolumeIconRect(RabBar* bar) {
 
 static Rect RabVolumeTrackRect(RabBar* bar) {
     Rect r = bar->btn[kRabBtnVolume];
-    int gap = DpiScale(bar->hwnd, 6);
-    int pad = DpiScale(bar->hwnd, 6);
+    int gap = DpiScale(bar->hwnd, 4);
+    int pad = DpiScale(bar->hwnd, 2);
     int x = r.x + r.dy + gap;
     int dx = r.dx - (x - r.x) - pad;
     if (dx < 1) {
@@ -567,7 +567,7 @@ static void RabEnsureFonts(RabBar* bar) {
     bar->font = GetAppFontForDpi(dpi);
     LOGFONTW rateLf{};
     if (GetObjectW(bar->font, sizeof(rateLf), &rateLf)) {
-        rateLf.lfHeight = -MulDiv(14, dpi, 96);
+        rateLf.lfHeight = -MulDiv(11, dpi, 96);
         rateLf.lfWeight = FW_NORMAL;
         bar->rateFont = CreateFontIndirectW(&rateLf);
     }
@@ -622,7 +622,7 @@ static int RabTextDx(RabBar* bar, HDC hdc, int i, const char* s) {
 static Size RabLayout(RabBar* bar, int maxDx) {
     RabEnsureFonts(bar);
     HDC hdc = GetDC(bar->hwnd);
-    int pad = RabPx(bar, 6);
+    int pad = RabPx(bar, 3);
     int btnDy = RabPx(bar, kRabButtonDip);
     int gap = RabPx(bar, kRabGapDip);
     int dxs[kRabBtnCount];
@@ -637,13 +637,13 @@ static Size RabLayout(RabBar* bar, int maxDx) {
         int dx = btnDy;
         if (!RabIsSvgBtn(i)) {
             const char* s = RabLabel(bar, i);
-            dx = RabTextDx(bar, hdc, i, s) + RabPx(bar, 16);
+            dx = RabTextDx(bar, hdc, i, s) + RabPx(bar, 8);
             if (i == kRabBtnTime) {
-                dx = RabTextDx(bar, hdc, i, "00:00:00 / 00:00:00") + RabPx(bar, 12);
+                dx = RabTextDx(bar, hdc, i, "00:00:00 / 00:00:00") + RabPx(bar, 6);
             } else if (i == kRabBtnRate) {
-                dx = RabTextDx(bar, hdc, i, "1.75x") + RabPx(bar, 16);
+                dx = RabTextDx(bar, hdc, i, "1.75x") + RabPx(bar, 8);
             } else if (i == kRabBtnVolume) {
-                dx = btnDy + RabPx(bar, 84);
+                dx = btnDy + RabPx(bar, 48);
             }
             dx = std::max(dx, btnDy);
         }
@@ -760,7 +760,7 @@ static void RabPaintVolume(RabBar* bar, Gdiplus::Graphics& g, COLORREF fg, COLOR
 
     Rect track = RabVolumeTrackRect(bar);
     float trackH = RabPxF(bar, 2.f);
-    float thumb = RabPxF(bar, 10.f);
+    float thumb = RabPxF(bar, 8.f);
     float borderW = RabPxF(bar, 1.2f);
     float cy = (float)slot.y + (float)slot.dy / 2.f;
     float grooveX = (float)track.x;
@@ -826,7 +826,7 @@ static void RabPresent(RabBar* bar) {
     COLORREF fg = FloatingPopupTextColor();
     COLORREF ink = RabIconInk(bg, fg);
     COLORREF muted = FloatingPopupMutedTextColor();
-    int radius = DpiScale(bar->hwnd, 8);
+    int radius = DpiScale(bar->hwnd, 6);
     int hoverRadius = DpiScale(bar->hwnd, 4);
     {
         Gdiplus::Graphics g(&bmp);
