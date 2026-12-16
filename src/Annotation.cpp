@@ -502,6 +502,11 @@ static void LoadDrawStyles() {
             } else if (str::Eq(key, "wave") && str::Parse(val, "%f", &style.waveHeight)) {
                 style.waveHeight = ValidWaveHeight(style.waveHeight);
                 style.flags |= kDrawStyleWave;
+            } else if (str::Eq(key, "ws")) {
+                int jagged = 0;
+                str::Parse(val, "%d", &jagged);
+                style.waveJagged = jagged != 0;
+                style.flags |= kDrawStyleWaveShape;
             } else if (str::Eq(key, "b")) {
                 float w = 0;
                 if (str::Parse(val, "%f", &w)) {
@@ -598,6 +603,7 @@ static void PersistDrawStyles() {
         }
         if (style.flags & kDrawStyleHighlightHeight) out.AppendFmt(",hh=%d", style.highlightHeight);
         if (style.flags & kDrawStyleWave) out.AppendFmt(",wave=%.2f", (double)style.waveHeight);
+        if (style.flags & kDrawStyleWaveShape) out.AppendFmt(",ws=%d", style.waveJagged ? 1 : 0);
         if (style.flags & kDrawStyleBorder) {
             out.AppendFmt(",b=%.3f", (double)style.border);
         }
@@ -716,6 +722,9 @@ void SaveAnnotDrawStyle(const AnnotDrawStyle& style) {
     float previousWave = saved.waveHeight;
     bool keepWave =
         style.type == AnnotationType::Squiggly && !(style.flags & kDrawStyleWave) && (saved.flags & kDrawStyleWave);
+    bool previousJagged = saved.waveJagged;
+    bool keepShape = style.type == AnnotationType::Squiggly && !(style.flags & kDrawStyleWaveShape) &&
+                     (saved.flags & kDrawStyleWaveShape);
     saved = style;
     if (keepHeight) {
         saved.highlightHeight = previousHeight;
@@ -724,6 +733,10 @@ void SaveAnnotDrawStyle(const AnnotDrawStyle& style) {
     if (keepWave) {
         saved.waveHeight = previousWave;
         saved.flags |= kDrawStyleWave;
+    }
+    if (keepShape) {
+        saved.waveJagged = previousJagged;
+        saved.flags |= kDrawStyleWaveShape;
     }
     PersistDrawStyles();
 }
@@ -875,6 +888,10 @@ void RememberPdfDrawStyle(Annotation* annot) {
             GetLineEndingStyles(annot, &style.lineStart, &style.lineEnd);
             style.flags |= kDrawStyleLineEnds;
         }
+        if (annot->type == AnnotationType::Squiggly) {
+            style.waveJagged = PdfWaveJagged(annot);
+            style.flags |= kDrawStyleWaveShape;
+        }
         if (annot->type == AnnotationType::Text || annot->type == AnnotationType::Stamp ||
             annot->type == AnnotationType::FileAttachment || annot->type == AnnotationType::Sound) {
             const char* icon = IconName(annot);
@@ -944,6 +961,8 @@ void ApplyRememberedPdfDrawStyle(Annotation* annot) {
         SetPdfHighlightHeight(annot, style.highlightHeight);
     if (annot->type == AnnotationType::Squiggly && (style.flags & kDrawStyleWave))
         SetPdfWaveHeight(annot, style.waveHeight);
+    if (annot->type == AnnotationType::Squiggly && (style.flags & kDrawStyleWaveShape))
+        SetPdfWaveShape(annot, style.waveJagged);
     if (IsMarkupLineAnnotation(annot->type) && (style.flags & kDrawStyleBorder) &&
         style.border + 0.001f >= kMarkupLinePtMin) {
         SetMarkupLineWidthPt(annot, style.border);
@@ -1092,6 +1111,25 @@ void RememberWaveHeight(float pt) {
     style.type = AnnotationType::Squiggly;
     style.flags |= kDrawStyleWave;
     style.waveHeight = ValidWaveHeight(pt);
+    SaveAnnotDrawStyle(style);
+}
+
+bool PdfWaveJagged(Annotation* annot) {
+    return ReadMarkupNumber(annot, "SumatraWaveJagged") >= 0.5f;
+}
+
+void SetPdfWaveShape(Annotation* annot, bool jagged) {
+    if (!annot || !annot->engine || !annot->pdfannot || annot->type != AnnotationType::Squiggly) return;
+    WriteMarkupNumber(annot, "SumatraWaveJagged", jagged ? 1.f : 0.f);
+    annot->bounds = GetBounds(annot);
+}
+
+void RememberWaveShape(bool jagged) {
+    AnnotDrawStyle style{};
+    FindAnnotDrawStyle(AnnotationType::Squiggly, &style);
+    style.type = AnnotationType::Squiggly;
+    style.waveJagged = jagged;
+    style.flags |= kDrawStyleWaveShape;
     SaveAnnotDrawStyle(style);
 }
 

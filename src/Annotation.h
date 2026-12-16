@@ -5,8 +5,9 @@
 // Annotation.cpp, EngineMupdf.cpp and EditAnnotations.cpp
 
 // Keep in sync with pdf_write_squiggly_appearance.
-// Peak-to-trough, in points. One wavelength is four of these, a smooth sine
-// rather than a sawtooth. The crest stays three points above the baseline.
+// Peak-to-trough, in points. The sine wavelength is four of these.
+// The sawtooth is the older 45° teeth, one slope as wide as it is tall.
+// The crest stays three points above the baseline.
 constexpr float kSquigglyStepPt = 3.f;
 constexpr float kSquigglyWavelengths = 4.f;
 inline float ValidWaveHeight(float pt) {
@@ -228,6 +229,7 @@ constexpr u32 kDrawStyleBackground = 1u << 10;
 
 constexpr u32 kDrawStyleWave = 1u << 11;
 constexpr u32 kDrawStyleHighlightHeight = 1u << 12;
+constexpr u32 kDrawStyleWaveShape = 1u << 13;
 
 inline int ValidHighlightHeight(int percent) {
     return percent >= 50 && percent <= 150 ? percent : 100;
@@ -243,6 +245,8 @@ inline RectF HighlightVisualRect(RectF r, int percent) {
 struct AnnotDrawStyle {
     int highlightHeight = 100;
     float waveHeight = kSquigglyStepPt;
+    // false: smooth sine. true: the sharp sawtooth used to match Foxit.
+    bool waveJagged = false;
     AnnotationType type = AnnotationType::Unknown;
     u32 flags = 0;
     COLORREF color = 0;
@@ -325,6 +329,9 @@ void RememberHighlightHeight(int percent);
 float PdfWaveHeight(Annotation* annot);
 void SetPdfWaveHeight(Annotation* annot, float pt);
 void RememberWaveHeight(float pt);
+bool PdfWaveJagged(Annotation* annot);
+void SetPdfWaveShape(Annotation* annot, bool jagged);
+void RememberWaveShape(bool jagged);
 void RememberMarkupLineWidth(AnnotationType type, float pt);
 // font is Helv/Cour/TiRo; size 0 leaves size; width and height below 8 leave the box size
 const char* FreeTextPresetFont();

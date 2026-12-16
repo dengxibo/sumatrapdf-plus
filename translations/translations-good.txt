@@ -49688,3 +49688,9 @@ vn:Độ dày: %.2f pt
 :Enter closes, Shift+Enter for a new line
 cn:Enter关闭，Shift+Enter换行
 tw:Enter關閉，Shift+Enter換行
+:Wave shape
+cn:波浪
+:Smooth
+cn:圆滑
+:Jagged
+cn:锯齿

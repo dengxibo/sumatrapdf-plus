@@ -120,6 +120,8 @@ struct EbookAnnotationsWindow : Wnd {
     bool heightIsHighlight = false;
     Static* staticMarkupHeight = nullptr;
     Trackbar* trackbarMarkupHeight = nullptr;
+    Static* staticWaveShape = nullptr;
+    DropDown* dropDownWaveShape = nullptr;
     Static* staticLineStart = nullptr;
     AnnotIconDropDown* dropDownLineStart = nullptr;
     Static* staticLineEnd = nullptr;
@@ -446,6 +448,12 @@ static void HideAnnotationControls(EbookAnnotationsWindow* window) {
     window->trackbarBorder->SetIsVisible(false);
     window->staticMarkupHeight->SetIsVisible(false);
     window->trackbarMarkupHeight->SetIsVisible(false);
+    if (window->staticWaveShape) {
+        window->staticWaveShape->SetIsVisible(false);
+    }
+    if (window->dropDownWaveShape) {
+        window->dropDownWaveShape->SetIsVisible(false);
+    }
     window->staticLineStart->SetIsVisible(false);
     window->dropDownLineStart->SetIsVisible(false);
     window->staticLineEnd->SetIsVisible(false);
@@ -561,9 +569,41 @@ static void ShowMarkupHeight(EbookAnnotationsWindow* window, EbookAnnotation* an
         window->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Wave height: %.2f pt"), height));
         window->trackbarMarkupHeight->SetRange(4, 24);
         window->trackbarMarkupHeight->SetValue((int)(height * 4 + 0.5f));
+        if (window->dropDownWaveShape) {
+            window->updatingControls = true;
+            window->dropDownWaveShape->SetCurrentSelection(EbookWaveJagged(annotation) ? 1 : 0);
+            window->updatingControls = false;
+            window->staticWaveShape->SetIsVisible(true);
+            window->dropDownWaveShape->SetIsVisible(true);
+        }
     }
     window->staticMarkupHeight->SetIsVisible(true);
     window->trackbarMarkupHeight->SetIsVisible(true);
+}
+
+static Vec<EbookAnnotation*> SelectedEbookAnnotations(EbookAnnotationsWindow* window);
+static void RefreshEbookBatchAppearance(EbookAnnotationsWindow* window);
+
+static void WaveShapeSelectionChanged(EbookAnnotationsWindow* window) {
+    if (window->updatingControls || !window->dropDownWaveShape) {
+        return;
+    }
+    bool jagged = window->dropDownWaveShape->GetCurrentSelection() == 1;
+    auto apply = [&](EbookAnnotation* annot) {
+        if (annot && EbookAnnotationGetType(annot) == AnnotationType::Squiggly) {
+            SetEbookWaveShape(window->tab, annot, jagged);
+        }
+    };
+    if (window->listBox->SelectionCount() > 1) {
+        for (auto annot : SelectedEbookAnnotations(window)) {
+            apply(annot);
+        }
+    } else {
+        apply(window->selected);
+    }
+    RememberWaveShape(jagged);
+    RefreshEbookBatchAppearance(window);
+    RefreshAnnotationOverlay(window->tab->win);
 }
 
 static void ShowEbookMarkupLineWidth(EbookAnnotationsWindow* window, EbookAnnotation* annotation);
@@ -1243,6 +1283,8 @@ static void RestoreEbookAppearance(EbookAnnotationsWindow* window) {
         if (type == AnnotationType::Squiggly) {
             RecordEbookMutation(window, SetEbookWaveHeight(window->tab, annotation, kSquigglyStepPt));
             RememberWaveHeight(kSquigglyStepPt);
+            RecordEbookMutation(window, SetEbookWaveShape(window->tab, annotation, false));
+            RememberWaveShape(false);
         }
     }
     if (type == AnnotationType::Line || type == AnnotationType::Square || type == AnnotationType::Circle ||
@@ -1923,6 +1965,26 @@ static void CreateMainLayout(EbookAnnotationsWindow* window) {
         wave->onPositionChanging = MkFunc1(MarkupHeightChanging, window);
         window->trackbarMarkupHeight = wave;
         vbox->AddChild(wave);
+    }
+    {
+        auto label = CreateStatic(parent, font, _TRA("Wave shape"));
+        label->SetInsetsPt(8, 0, 0, 0);
+        window->staticWaveShape = label;
+        vbox->AddChild(label);
+        DropDown::CreateArgs args;
+        args.parent = parent;
+        args.font = font;
+        args.isRtl = IsUIRtl();
+        auto shape = new DropDown();
+        shape->SetInsetsPt(4, 0, 0, 0);
+        shape->Create(args);
+        StrVec items;
+        items.Append(_TRA("Smooth"));
+        items.Append(_TRA("Jagged"));
+        shape->SetItems(items);
+        shape->onSelectionChanged = MkFunc0(WaveShapeSelectionChanged, window);
+        window->dropDownWaveShape = shape;
+        vbox->AddChild(shape);
     }
     auto colorProperty =
         AddAnnotationColorProperty(vbox, parent, font, IsUIRtl(), _TRA("Color"), GetPdfAnnotationColorNames(),

@@ -533,7 +533,8 @@ void PaintPdfMarkupOverlayPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
         PaintTextMarkupOverlay(
             hdc, tab->win->canvasRc, entry.annot->type, color, screenRects, opacity, false, lineWidthPx,
             dm->GetZoomReal(pageNo),
-            entry.annot->type == AnnotationType::Squiggly ? PdfWaveHeight(entry.annot) : kSquigglyStepPt);
+            entry.annot->type == AnnotationType::Squiggly ? PdfWaveHeight(entry.annot) : kSquigglyStepPt,
+            entry.annot->type == AnnotationType::Squiggly && PdfWaveJagged(entry.annot));
     }
 }
 
@@ -1280,6 +1281,8 @@ struct EditAnnotationsWindow : Wnd {
     bool heightIsHighlight = false;
     Static* staticMarkupHeight = nullptr;
     Trackbar* trackbarMarkupHeight = nullptr;
+    Static* staticWaveShape = nullptr;
+    DropDown* dropDownWaveShape = nullptr;
 
     Static* staticColor = nullptr;
     DropDown* dropDownColor = nullptr;
@@ -1638,6 +1641,12 @@ static void HidePerAnnotControls(EditAnnotationsWindow* ew) {
     ew->trackbarBorder->SetIsVisible(false);
     ew->staticMarkupHeight->SetIsVisible(false);
     ew->trackbarMarkupHeight->SetIsVisible(false);
+    if (ew->staticWaveShape) {
+        ew->staticWaveShape->SetIsVisible(false);
+    }
+    if (ew->dropDownWaveShape) {
+        ew->dropDownWaveShape->SetIsVisible(false);
+    }
     ew->staticColor->SetIsVisible(false);
     ew->dropDownColor->SetIsVisible(false);
     ew->staticInteriorColor->SetIsVisible(false);
@@ -2441,6 +2450,7 @@ static void AdvanceFocus(EditAnnotationsWindow* ew, bool forward) {
     addIfVisible(ew->dropDownIcon->hwnd);
     addIfVisible(ew->trackbarMarkupHeight->hwnd);
     addIfVisible(ew->staticMarkupHeight->hwnd);
+    addIfVisible(ew->dropDownWaveShape ? ew->dropDownWaveShape->hwnd : nullptr);
     addIfVisible(ew->trackbarBorder->hwnd);
     addIfVisible(ew->dropDownColor->hwnd);
     addIfVisible(ew->dropDownInteriorColor->hwnd);
@@ -2992,6 +3002,8 @@ static void ButtonRestoreAnnotationDefaults(EditAnnotationsWindow* ew) {
         if (type == AnnotationType::Squiggly) {
             SetPdfWaveHeight(annot, kSquigglyStepPt);
             RememberWaveHeight(kSquigglyStepPt);
+            SetPdfWaveShape(annot, false);
+            RememberWaveShape(false);
         }
     }
     if (AnnotationSupportsBorder(type)) {
@@ -3152,9 +3164,47 @@ static void ShowMarkupHeight(EditAnnotationsWindow* ew, Annotation* annot) {
         ew->staticMarkupHeight->SetText(str::FormatTemp(_TRA("Wave height: %.2f pt"), height));
         ew->trackbarMarkupHeight->SetRange(4, 24);
         ew->trackbarMarkupHeight->SetValue((int)(height * 4 + 0.5f));
+        if (ew->dropDownWaveShape) {
+            ew->updatingControls = true;
+            ew->dropDownWaveShape->SetCurrentSelection(PdfWaveJagged(annot) ? 1 : 0);
+            ew->updatingControls = false;
+            ew->staticWaveShape->SetIsVisible(true);
+            ew->dropDownWaveShape->SetIsVisible(true);
+        }
     }
     ew->staticMarkupHeight->SetIsVisible(true);
     ew->trackbarMarkupHeight->SetIsVisible(true);
+}
+
+static void WaveShapeSelectionChanged(EditAnnotationsWindow* ew) {
+    if (ew->updatingControls || !ew->dropDownWaveShape) {
+        return;
+    }
+    bool jagged = ew->dropDownWaveShape->GetCurrentSelection() == 1;
+    auto apply = [&](Annotation* annot) {
+        if (annot && annot->type == AnnotationType::Squiggly) {
+            SetPdfWaveShape(annot, jagged);
+        }
+    };
+    if (ew->listBox->SelectionCount() > 1) {
+        for (auto annot : SelectedPdfAnnotations(ew)) {
+            apply(annot);
+        }
+    } else {
+        apply(ew->tab ? ew->tab->selectedAnnotation : nullptr);
+    }
+    RememberWaveShape(jagged);
+    if (ew->listBox->SelectionCount() > 1) {
+        RefreshPdfBatchAppearance(ew);
+        return;
+    }
+    Annotation* annot = ew->tab ? ew->tab->selectedAnnotation : nullptr;
+    if (!annot) {
+        return;
+    }
+    EnableSaveIfAnnotationsChanged(ew);
+    MainWindowRerenderAnnotationChange(ew->tab->win, annot->pageNo, nullptr);
+    RefreshAnnotationOverlay(ew->tab->win);
 }
 
 static void DoMarkupLineWidth(EditAnnotationsWindow* ew, Annotation* annot) {
@@ -4471,6 +4521,28 @@ static void CreateMainLayout(EditAnnotationsWindow* ew) {
         wave->onPositionChanging = MkFunc1(MarkupHeightChanging, ew);
         ew->trackbarMarkupHeight = wave;
         box->AddChild(wave);
+    }
+    {
+        auto w = CreateStatic(parent, fnt, _TRA("Wave shape"));
+        w->SetInsetsPt(8, 0, 0, 0);
+        ew->staticWaveShape = w;
+        box->AddChild(w);
+    }
+    {
+        DropDown::CreateArgs args;
+        args.parent = parent;
+        args.font = fnt;
+        args.isRtl = IsUIRtl();
+        auto w = new DropDown();
+        w->SetInsetsPt(4, 0, 0, 0);
+        w->Create(args);
+        StrVec items;
+        items.Append(_TRA("Smooth"));
+        items.Append(_TRA("Jagged"));
+        w->SetItems(items);
+        w->onSelectionChanged = MkFunc0(WaveShapeSelectionChanged, ew);
+        ew->dropDownWaveShape = w;
+        box->AddChild(w);
     }
 
     {

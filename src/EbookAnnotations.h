@@ -88,6 +88,8 @@ int EbookHighlightHeight(EbookAnnotation* annotation);
 bool SetEbookHighlightHeight(WindowTab* tab, EbookAnnotation* annotation, int percent, bool preview = false);
 float EbookWaveHeight(EbookAnnotation* annotation);
 bool SetEbookWaveHeight(WindowTab* tab, EbookAnnotation* annotation, float pt, bool preview = false);
+bool EbookWaveJagged(EbookAnnotation* annotation);
+bool SetEbookWaveShape(WindowTab* tab, EbookAnnotation* annotation, bool jagged);
 float EbookAnnotationGetLineWidthPt(EbookAnnotation* annotation);
 bool EbookAnnotationSetLineWidthPt(WindowTab* tab, EbookAnnotation* annotation, float pt);
 // Text height / 16, for placing the slider when no point width is stored.
@@ -112,7 +114,7 @@ void EbookAnnotationsPaintPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pa
 void PaintEbookPlaceIcon(WindowTab* tab, HDC hdc, Rect screen, AnnotationType type, COLORREF color, const char* icon);
 void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORREF color, Vec<Rect>& screenRects,
                             int opacity = 100, bool underlineBelowText = false, float lineWidthPx = 0,
-                            float pixelsPerPoint = 1.f, float waveHeight = 3.f);
+                            float pixelsPerPoint = 1.f, float waveHeight = 3.f, bool waveJagged = false);
 // Drop cached page/anchor maps after reflow or theme changes.
 void EbookAnnotationsInvalidateLayoutCaches(WindowTab* tab);
 void EbookAnnotationsFree(EbookAnnotations* annotations);

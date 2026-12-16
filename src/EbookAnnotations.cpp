@@ -59,6 +59,7 @@ struct EbookAnnotation {
     float lineWidthPt = 0;
     int highlightHeight = 100;
     float waveHeight = kSquigglyStepPt;
+    bool waveJagged = false;
     int lineStart = 0;
     int lineEnd = 0;
     // true: top-left to bottom-right of bounds. false: top-right to bottom-left.
@@ -352,6 +353,10 @@ struct EbookAnnotationsJsonVisitor : json::ValueVisitor {
             } else if (str::Eq(property, "waveHeight")) {
                 str::Parse(value, "%f", &annotation->waveHeight);
                 annotation->waveHeight = ValidWaveHeight(annotation->waveHeight);
+            } else if (str::Eq(property, "waveJagged")) {
+                int jagged = 0;
+                str::Parse(value, "%d", &jagged);
+                annotation->waveJagged = jagged != 0;
             } else if (str::Eq(property, "lineWidth")) {
                 str::Parse(value, "%f", &annotation->lineWidthPt);
             } else if (str::Eq(property, "lineStart")) {
@@ -727,6 +732,9 @@ static void AppendEbookAnnotationsJson(StrBuilder& out, EbookAnnotations* annota
             out.AppendFmt(",\n      \"highlightHeight\": %d", annotation->highlightHeight);
         if (annotation->type == AnnotationType::Squiggly) {
             out.AppendFmt(",\n      \"waveHeight\": %.2f", (double)annotation->waveHeight);
+            if (annotation->waveJagged) {
+                out.Append(",\n      \"waveJagged\": 1");
+            }
         }
         if (IsMarkupLineAnnotation(annotation->type) && annotation->lineWidthPt + 0.001f >= kMarkupLinePtMin) {
             out.AppendFmt(",\n      \"lineWidth\": %.2f", (double)ClampMarkupLinePt(annotation->lineWidthPt));
@@ -1108,6 +1116,8 @@ void AdoptEbookDrawStyle(EbookAnnotation* annotation) {
     if (type == AnnotationType::Highlight && (style.flags & kDrawStyleHighlightHeight))
         annotation->highlightHeight = style.highlightHeight;
     if (type == AnnotationType::Squiggly && (style.flags & kDrawStyleWave)) annotation->waveHeight = style.waveHeight;
+    if (type == AnnotationType::Squiggly && (style.flags & kDrawStyleWaveShape))
+        annotation->waveJagged = style.waveJagged;
     if (style.flags & kDrawStyleBorder) {
         if (IsMarkupLineAnnotation(type)) {
             if (style.border + 0.001f >= kMarkupLinePtMin) {
@@ -1192,6 +1202,10 @@ void RememberEbookDrawStyle(EbookAnnotation* annotation) {
                 style.flags |= kDrawStyleBorder;
             }
         }
+    }
+    if (annotation->type == AnnotationType::Squiggly) {
+        style.waveJagged = annotation->waveJagged;
+        style.flags |= kDrawStyleWaveShape;
     }
     if (annotation->type == AnnotationType::Highlight || annotation->type == AnnotationType::FreeText ||
         annotation->type == AnnotationType::Square) {
@@ -2628,6 +2642,16 @@ bool SetEbookWaveHeight(WindowTab* tab, EbookAnnotation* annotation, float pt, b
     return preview || SaveEbookPointProperties(tab, annotation);
 }
 
+bool EbookWaveJagged(EbookAnnotation* annotation) {
+    return annotation && annotation->waveJagged;
+}
+
+bool SetEbookWaveShape(WindowTab* tab, EbookAnnotation* annotation, bool jagged) {
+    if (!annotation || annotation->type != AnnotationType::Squiggly) return false;
+    annotation->waveJagged = jagged;
+    return SaveEbookPointProperties(tab, annotation);
+}
+
 float EbookAnnotationGetLineWidthPt(EbookAnnotation* annotation) {
     if (!annotation || !IsMarkupLineAnnotation(annotation->type)) {
         return 0;
@@ -3528,7 +3552,7 @@ static void PaintEbookMarkup(WindowTab* tab, HDC hdc, Vec<Rect>& screenRects, Eb
     }
     PaintTextMarkupOverlay(hdc, tab->win->canvasRc, annotation->type, EbookAnnotationGetColor(annotation), screenRects,
                            EbookAnnotationGetOpacity(annotation), true, lineWidthPx, pixelsPerPoint,
-                           annotation->waveHeight);
+                           annotation->waveHeight, annotation->waveJagged);
     if (!str::IsEmptyOrWhiteSpace(EbookAnnotationGetNote(annotation))) {
         HWND hwndDpi = tab->win ? tab->win->hwndFrame : nullptr;
         PaintMarkupNoteBadge(hdc, hwndDpi, screenRects.Last(),
@@ -3562,11 +3586,12 @@ static void AppendSineHalf(Gdiplus::GraphicsPath& path, float x, float yStart, f
 // underline: line at 1/7 of height from bottom, thickness h/16 unless a point width is set
 // strike-out: EPUB at the rect center (callers place that on the x-height);
 // PDF at 3/7 of height from bottom
-// squiggly: smooth sine. EPUB sits below the glyphs; PDF crests three points
-// above the baseline and the rest of the wave hangs down.
+// squiggly: smooth sine, or a sharp sawtooth when waveJagged is set.
+// EPUB sits below the glyphs; PDF crests three points above the baseline
+// and the rest of the wave hangs down.
 void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORREF color, Vec<Rect>& screenRects,
                             int opacity, bool underlineBelowText, float lineWidthPx, float pixelsPerPoint,
-                            float waveHeight) {
+                            float waveHeight, bool waveJagged) {
     if (screenRects.empty()) {
         return;
     }
@@ -3582,7 +3607,37 @@ void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORRE
     Gdiplus::Graphics graphics(hdc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
-    for (Rect rect : screenRects) {
+    // A squiggle is one stroke per line. Word boxes restart the wave and leave
+    // a gap at each space, so join boxes that share a baseline.
+    Vec<Rect> waveRuns;
+    const Vec<Rect>* paintRects = &screenRects;
+    if (type == AnnotationType::Squiggly) {
+        for (Rect rect : screenRects) {
+            if (rect.dx <= 0 || rect.dy <= 0) {
+                continue;
+            }
+            bool joined = false;
+            for (Rect& run : waveRuns) {
+                int tol = std::max(2, std::max(run.dy, rect.dy) / 3);
+                int left = std::min(run.x, rect.x);
+                int right = std::max(run.BR().x, rect.BR().x);
+                int gap = (right - left) - run.dx - rect.dx;
+                int limit = std::max(run.dy, rect.dy);
+                if (abs(run.y - rect.y) <= tol && abs(run.dy - rect.dy) <= tol && gap >= -2 && gap <= limit) {
+                    run.x = left;
+                    run.dx = right - left;
+                    joined = true;
+                    break;
+                }
+            }
+            if (!joined) {
+                waveRuns.Append(rect);
+            }
+        }
+        paintRects = &waveRuns;
+    }
+
+    for (Rect rect : *paintRects) {
         if (rect.dx <= 0 || rect.dy <= 0) {
             continue;
         }
@@ -3613,15 +3668,32 @@ void PaintTextMarkupOverlay(HDC hdc, Rect canvasRc, AnnotationType type, COLORRE
         }
 
         // Keep the entire EPUB wave below the glyphs, including its stroke.
-        // The crest stays put; a taller wave hangs further down. A partial last
-        // hump follows the sine instead of jumping to the full height.
+        // The crest stays put; a taller wave hangs further down.
         float step = ValidWaveHeight(waveHeight) * pixelsPerPoint;
         if (!(step > 0)) continue;
         float waveBottom = underlineBelowText ? yBot + lineWidth * 0.5f + std::max(1.f, h * 0.04f) + step
                                               : yBot + step - kSquigglyStepPt * pixelsPerPoint;
-        float half = step * kSquigglyWavelengths * 0.5f;
         float width = x2 - x1;
         Gdiplus::GraphicsPath path;
+        if (waveJagged) {
+            // The older 45° sawtooth. Each slope is as wide as it is tall.
+            float leg = step;
+            pen.SetLineJoin(Gdiplus::LineJoinMiter);
+            float y = waveBottom;
+            bool up = true;
+            for (float x = 0; x < width; x += leg) {
+                float dx = std::min(leg, width - x);
+                float dy = step * (dx / leg);
+                float nextY = up ? y - dy : y + dy;
+                path.AddLine(x1 + x, y, x1 + x + dx, nextY);
+                y = nextY;
+                up = !up;
+            }
+            graphics.DrawPath(&pen, &path);
+            continue;
+        }
+        // A partial last hump follows the sine instead of jumping to the full height.
+        float half = step * kSquigglyWavelengths * 0.5f;
         float x = 0;
         float y = waveBottom;
         bool toPeak = true;
