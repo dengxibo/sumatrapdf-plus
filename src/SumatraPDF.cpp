@@ -2282,6 +2282,11 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
         win->ctrl->SetZoomVirtual(zoomVirtual, nullptr);
     }
 
+    // Annotation rows still point at prevCtrl. SetSidebarVisibility paints
+    // after that engine is gone (Ctrl+S save). Drop the rows first.
+    if (prevCtrl) {
+        ClearAnnotationSidebarForReload(tab);
+    }
     SafeDeleteDocController(win, prevCtrl);
 
 #if defined(ENABLE_REDRAW_ON_RELOAD)

@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.163
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.163/SumatraPDF-Plus.exe
-Notes: Squiggly underlines can be the earlier sawtooth or the smooth wave, and a line stays continuous.
-NotesZh: 波浪线可以选原来的锯齿或圆滑，同一行不再断开。
+Latest: 3.7.164
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.164/SumatraPDF-Plus.exe
+Notes: Saving annotations with Ctrl+S no longer crashes while the sidebar redraws.
+NotesZh: 加了标注后按 Ctrl+S 保存，不再崩溃。

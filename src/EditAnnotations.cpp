@@ -3841,6 +3841,22 @@ void SetSelectedAnnotation(WindowTab* tab, Annotation* annot, bool isNew, EditAn
     ToolbarUpdateStateForWindow(win, false);
 }
 
+void ClearAnnotationSidebarForReload(WindowTab* tab) {
+    EditAnnotationsWindow* ew = tab ? tab->editAnnotsWindow : nullptr;
+    if (!ew) {
+        return;
+    }
+    ew->annotations.Clear();
+    ew->listSource.Reset();
+    if (!ew->listBox) {
+        return;
+    }
+    bool wasUpdating = ew->updatingControls;
+    ew->updatingControls = true;
+    ew->listBox->SetModel(new ListBoxModelStrings());
+    ew->updatingControls = wasUpdating;
+}
+
 void UpdateAnnotationsList(EditAnnotationsWindow* ew) {
     if (!ew) {
         return;

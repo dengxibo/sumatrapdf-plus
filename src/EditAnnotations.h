@@ -27,6 +27,8 @@ void DeleteAnnotationAndUpdateUI(WindowTab*, Annotation*);
 void SetSelectedAnnotation(WindowTab*, Annotation*, bool isNew = false, EditAnnotFocus focus = EditAnnotFocus::Default,
                            bool repaintOnly = false);
 void UpdateAnnotationsList(EditAnnotationsWindow*);
+// Sidebar rows point into the engine. Call this before that engine is deleted.
+void ClearAnnotationSidebarForReload(WindowTab* tab);
 void RefilterAnnotationsSidebar(WindowTab* tab);
 void FocusEditAnnotationsList(WindowTab* tab);
 // delta +1 = next, -1 = previous. Uses the filtered sidebar list order.
