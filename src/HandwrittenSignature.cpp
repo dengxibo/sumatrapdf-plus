@@ -29,12 +29,12 @@
 #include "HandwrittenSignature.h"
 #include "EbookAnnotations.h"
 #include "EditEbookAnnotations.h"
-#include "ImageSaveCropResize.h"
 #include "Theme.h"
 #include "AppDialogTheme.h"
 
 #include <ole2.h>
 #include <shlobj.h>
+#include <cmath>
 
 using Gdiplus::Bitmap;
 
@@ -174,11 +174,29 @@ struct SigPad {
     HWND btnCancel = nullptr;
     HBRUSH bgBrush = nullptr;
     Bitmap* photoSrc = nullptr;
+    Bitmap* photoShow = nullptr;
     HBITMAP photoDib = nullptr;
     int photoW = 0;
     int photoH = 0;
     int threshold = 180;
     bool hasPhoto = false;
+    int inkX = 0;
+    int inkY = 0;
+    int inkW = 0;
+    int inkH = 0;
+    float photoZoom = 1.f;
+    float photoDeg = 0.f;
+    float photoPanX = 0.f;
+    float photoPanY = 0.f;
+    bool photoFitPending = false;
+    int photoDrag = 0;
+    int photoDragX = 0;
+    int photoDragY = 0;
+    float photoDragPanX = 0.f;
+    float photoDragPanY = 0.f;
+    RECT viewRc{};
+    RECT zoomRc{};
+    RECT rotRc{};
     IDropTarget* dropTarget = nullptr;
 
     ~SigPad();
@@ -606,6 +624,134 @@ static int PadButtonWidth(HWND btn, int minW) {
     return std::max(minW, ideal.dx);
 }
 
+constexpr int kAdjNone = 0;
+constexpr int kAdjPan = 1;
+constexpr int kAdjZoom = 2;
+constexpr int kAdjRot = 3;
+
+static float PhotoInkScale(const SigPad* pad) {
+    float bw = (float)std::max(1, pad->inkW);
+    float bh = (float)std::max(1, pad->inkH);
+    if (pad->padW < 2 || pad->padH < 2) {
+        return 1.f;
+    }
+    float sx = (float)pad->padW * 0.84f / bw;
+    float sy = (float)pad->padH * 0.80f / bh;
+    return std::min(sx, sy);
+}
+
+static float PhotoZoomMin(const SigPad* pad) {
+    if (!pad->photoSrc || pad->padW < 2 || pad->padH < 2) {
+        return 0.2f;
+    }
+    float rad = pad->photoDeg * 3.14159265f / 180.f;
+    float c = (float)std::fabs(std::cos(rad));
+    float s = (float)std::fabs(std::sin(rad));
+    float iw = (float)pad->photoSrc->GetWidth();
+    float ih = (float)pad->photoSrc->GetHeight();
+    float bw = iw * c + ih * s;
+    float bh = iw * s + ih * c;
+    if (bw < 1.f) {
+        bw = 1.f;
+    }
+    if (bh < 1.f) {
+        bh = 1.f;
+    }
+    float fit = std::min((float)pad->padW * 0.92f / bw, (float)pad->padH * 0.92f / bh);
+    float ink = PhotoInkScale(pad);
+    if (ink < 0.0001f) {
+        return 0.2f;
+    }
+    return std::max(0.05f, fit / ink);
+}
+
+static float PhotoZoomMax(const SigPad* pad) {
+    return std::max(4.f, PhotoZoomMin(pad) * 6.f);
+}
+
+static float PhotoZoomFromT(const SigPad* pad, float t) {
+    if (t < 0.f) {
+        t = 0.f;
+    }
+    if (t > 1.f) {
+        t = 1.f;
+    }
+    float zmin = PhotoZoomMin(pad);
+    float zmax = PhotoZoomMax(pad);
+    if (zmax <= zmin * 1.001f) {
+        return zmin;
+    }
+    return zmin * (float)std::pow(zmax / zmin, t);
+}
+
+static float PhotoTFromZoom(const SigPad* pad) {
+    float zmin = PhotoZoomMin(pad);
+    float zmax = PhotoZoomMax(pad);
+    if (zmax <= zmin * 1.001f) {
+        return 0.f;
+    }
+    float z = pad->photoZoom;
+    if (z < zmin) {
+        z = zmin;
+    }
+    if (z > zmax) {
+        z = zmax;
+    }
+    return (float)(std::log(z / zmin) / std::log(zmax / zmin));
+}
+
+static void CenterPhotoOnInk(SigPad* pad) {
+    if (!pad->photoSrc || pad->padW < 2 || pad->padH < 2) {
+        return;
+    }
+    float iw = (float)pad->photoSrc->GetWidth();
+    float ih = (float)pad->photoSrc->GetHeight();
+    float scale = pad->photoZoom * PhotoInkScale(pad);
+    float dx = (pad->inkX + pad->inkW * 0.5f) - iw * 0.5f;
+    float dy = (pad->inkY + pad->inkH * 0.5f) - ih * 0.5f;
+    float rad = pad->photoDeg * 3.14159265f / 180.f;
+    float c = (float)std::cos(rad);
+    float s = (float)std::sin(rad);
+    float rx = dx * c - dy * s;
+    float ry = dx * s + dy * c;
+    pad->photoPanX = -(rx * scale) / (float)pad->padW;
+    pad->photoPanY = -(ry * scale) / (float)pad->padH;
+}
+
+static void ApplyPhotoFit(SigPad* pad) {
+    pad->photoZoom = 1.f;
+    pad->photoDeg = 0.f;
+    pad->photoPanX = 0.f;
+    pad->photoPanY = 0.f;
+    CenterPhotoOnInk(pad);
+}
+
+static void ClampPhotoPan(SigPad* pad) {
+    if (!pad->photoSrc || pad->padW < 2 || pad->padH < 2) {
+        return;
+    }
+    float rad = pad->photoDeg * 3.14159265f / 180.f;
+    float c = (float)std::fabs(std::cos(rad));
+    float s = (float)std::fabs(std::sin(rad));
+    float iw = (float)pad->photoSrc->GetWidth();
+    float ih = (float)pad->photoSrc->GetHeight();
+    float scale = pad->photoZoom * PhotoInkScale(pad);
+    float maxX = (iw * c + ih * s) * scale * 0.5f / (float)pad->padW;
+    float maxY = (iw * s + ih * c) * scale * 0.5f / (float)pad->padH;
+    if (pad->photoPanX > maxX) {
+        pad->photoPanX = maxX;
+    }
+    if (pad->photoPanX < -maxX) {
+        pad->photoPanX = -maxX;
+    }
+    if (pad->photoPanY > maxY) {
+        pad->photoPanY = maxY;
+    }
+    if (pad->photoPanY < -maxY) {
+        pad->photoPanY = -maxY;
+    }
+}
+
 static void LayoutPad(HWND hwnd, SigPad* pad) {
     RECT rc{};
     GetClientRect(hwnd, &rc);
@@ -643,18 +789,52 @@ static void LayoutPad(HWND hwnd, SigPad* pad) {
             }
         }
     }
-    pad->padRc.left = margin;
-    pad->padRc.top = margin;
-    pad->padRc.right = rc.right - margin;
-    pad->padRc.bottom = btnY - margin;
-    if (pad->padRc.right < pad->padRc.left + 40) {
-        pad->padRc.right = pad->padRc.left + 40;
+    int sliderBlock = 0;
+    if (pad->hasPhoto) {
+        sliderBlock = DpiScale(hwnd, 8) + DpiScale(hwnd, 26);
     }
-    if (pad->padRc.bottom < pad->padRc.top + 40) {
-        pad->padRc.bottom = pad->padRc.top + 40;
+    int areaBottom = btnY - margin - sliderBlock;
+    if (areaBottom < margin + 40) {
+        areaBottom = margin + 40;
     }
+    pad->viewRc.left = margin;
+    pad->viewRc.top = margin;
+    pad->viewRc.right = std::max(margin + 40, (int)rc.right - margin);
+    pad->viewRc.bottom = areaBottom;
+    int inset = pad->hasPhoto ? DpiScale(hwnd, 18) : 0;
+    if (pad->viewRc.right - pad->viewRc.left < inset * 2 + 40) {
+        inset = 0;
+    }
+    if (pad->viewRc.bottom - pad->viewRc.top < inset * 2 + 40) {
+        inset = 0;
+    }
+    pad->padRc.left = pad->viewRc.left + inset;
+    pad->padRc.top = pad->viewRc.top + inset;
+    pad->padRc.right = pad->viewRc.right - inset;
+    pad->padRc.bottom = pad->viewRc.bottom - inset;
     pad->padW = pad->padRc.right - pad->padRc.left;
     pad->padH = pad->padRc.bottom - pad->padRc.top;
+    if (pad->hasPhoto) {
+        int sliderY = pad->viewRc.bottom + DpiScale(hwnd, 8);
+        int sliderH = DpiScale(hwnd, 26);
+        int sliderGap = DpiScale(hwnd, 18);
+        int mid = (pad->viewRc.left + pad->viewRc.right) / 2;
+        pad->zoomRc.left = pad->viewRc.left;
+        pad->zoomRc.top = sliderY;
+        pad->zoomRc.right = mid - sliderGap / 2;
+        pad->zoomRc.bottom = sliderY + sliderH;
+        pad->rotRc.left = mid + sliderGap / 2;
+        pad->rotRc.top = sliderY;
+        pad->rotRc.right = pad->viewRc.right;
+        pad->rotRc.bottom = sliderY + sliderH;
+    } else {
+        pad->zoomRc = {};
+        pad->rotRc = {};
+    }
+    if (pad->photoFitPending && pad->hasPhoto && pad->padW > 8 && pad->padH > 8) {
+        ApplyPhotoFit(pad);
+        pad->photoFitPending = false;
+    }
     int x = margin;
     if (pad->btnPhoto) {
         SetWindowPos(pad->btnPhoto, nullptr, x, btnY, photoW, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -799,10 +979,14 @@ static void FreePhotoDib(SigPad* pad) {
 }
 
 static void FreePhoto(SigPad* pad) {
+    delete pad->photoShow;
+    pad->photoShow = nullptr;
     delete pad->photoSrc;
     pad->photoSrc = nullptr;
     FreePhotoDib(pad);
     pad->hasPhoto = false;
+    pad->photoDrag = kAdjNone;
+    pad->photoFitPending = false;
 }
 
 SigPad::~SigPad() {
@@ -848,25 +1032,6 @@ static HBITMAP DibFromLocked(const Gdiplus::BitmapData& src, int w, int h, int t
     return hbmp;
 }
 
-static void RebuildPhotoPreview(SigPad* pad) {
-    FreePhotoDib(pad);
-    if (!pad->photoSrc) {
-        return;
-    }
-    Gdiplus::BitmapData data{};
-    if (!LockArgb(pad->photoSrc, data)) {
-        return;
-    }
-    int w = (int)pad->photoSrc->GetWidth();
-    int h = (int)pad->photoSrc->GetHeight();
-    pad->photoDib = DibFromLocked(data, w, h, pad->threshold, SignatureInkColor());
-    pad->photoSrc->UnlockBits(&data);
-    if (pad->photoDib) {
-        pad->photoW = w;
-        pad->photoH = h;
-    }
-}
-
 static Bitmap* ThresholdBitmap(Bitmap* src, int threshold) {
     if (!src) {
         return nullptr;
@@ -905,19 +1070,121 @@ static Bitmap* ThresholdBitmap(Bitmap* src, int threshold) {
     return dst;
 }
 
+static void FindSignatureInk(Bitmap* bmp, int& ox, int& oy, int& ow, int& oh) {
+    int iw = (int)bmp->GetWidth();
+    int ih = (int)bmp->GetHeight();
+    ox = 0;
+    oy = 0;
+    ow = iw;
+    oh = ih;
+    int threshold = PaperThreshold(bmp);
+    Gdiplus::BitmapData data{};
+    if (!LockArgb(bmp, data)) {
+        return;
+    }
+    int minX = iw;
+    int minY = ih;
+    int maxX = -1;
+    int maxY = -1;
+    int step = 1;
+    if ((i64)iw * ih > 2000000) {
+        step = 2;
+    }
+    if ((i64)iw * ih > 8000000) {
+        step = 4;
+    }
+    for (int y = 0; y < ih; y += step) {
+        const u8* row = ArgbRow(data, y);
+        for (int x = 0; x < iw; x += step) {
+            int lum = LumaOf(row + x * 4);
+            if (lum < 0 || lum >= threshold) {
+                continue;
+            }
+            if (x < minX) {
+                minX = x;
+            }
+            if (y < minY) {
+                minY = y;
+            }
+            if (x > maxX) {
+                maxX = x;
+            }
+            if (y > maxY) {
+                maxY = y;
+            }
+        }
+    }
+    bmp->UnlockBits(&data);
+    if (maxX < minX || maxY < minY) {
+        return;
+    }
+    minX = std::max(0, minX - step);
+    minY = std::max(0, minY - step);
+    maxX = std::min(iw - 1, maxX + step);
+    maxY = std::min(ih - 1, maxY + step);
+    int bw = maxX - minX + 1;
+    int bh = maxY - minY + 1;
+    if (bw < 8 || bh < 8) {
+        return;
+    }
+    if (bw * 10 > iw * 9 && bh * 10 > ih * 9) {
+        return;
+    }
+    ox = minX;
+    oy = minY;
+    ow = bw;
+    oh = bh;
+}
+
+static Bitmap* MakePhotoShow(Bitmap* src) {
+    int w = (int)src->GetWidth();
+    int h = (int)src->GetHeight();
+    int edge = std::max(w, h);
+    if (edge <= 1600) {
+        return nullptr;
+    }
+    float s = 1600.f / (float)edge;
+    int nw = std::max(1, (int)(w * s + 0.5f));
+    int nh = std::max(1, (int)(h * s + 0.5f));
+    Bitmap* dst = new Bitmap(nw, nh, PixelFormat32bppARGB);
+    if (!dst || dst->GetLastStatus() != Gdiplus::Ok) {
+        delete dst;
+        return nullptr;
+    }
+    Gdiplus::Graphics g(dst);
+    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    g.DrawImage(src, 0, 0, nw, nh);
+    return dst;
+}
+
 static void SetPhotoSource(SigPad* pad, Bitmap* src) {
     if (pad->photoSrc != src) {
         delete pad->photoSrc;
         pad->photoSrc = nullptr;
     }
+    delete pad->photoShow;
+    pad->photoShow = nullptr;
     FreePhotoDib(pad);
     pad->pts.Reset();
     pad->counts.Reset();
     pad->mapped = true;
     pad->photoSrc = src;
     pad->hasPhoto = src != nullptr;
+    pad->photoDrag = kAdjNone;
     pad->threshold = src ? PaperThreshold(src) : 180;
-    RebuildPhotoPreview(pad);
+    if (src) {
+        FindSignatureInk(src, pad->inkX, pad->inkY, pad->inkW, pad->inkH);
+        pad->photoShow = MakePhotoShow(src);
+        pad->photoZoom = 1.f;
+        pad->photoDeg = 0.f;
+        pad->photoPanX = 0.f;
+        pad->photoPanY = 0.f;
+        pad->photoFitPending = true;
+    } else {
+        pad->inkX = pad->inkY = pad->inkW = pad->inkH = 0;
+        pad->photoFitPending = false;
+    }
     if (pad->hwnd) {
         LayoutPad(pad->hwnd, pad);
         UpdateOkButton(pad);
@@ -984,8 +1251,6 @@ static void ApplyViewRotation(Bitmap* bmp, int rotation) {
     }
 }
 
-static void OnSignatureCropped(Bitmap* cropped, void* user);
-
 static void BeginPhotoBitmap(SigPad* pad, Bitmap* bmp) {
     if (!pad || !bmp || bmp->GetWidth() < 2 || bmp->GetHeight() < 2) {
         delete bmp;
@@ -994,14 +1259,7 @@ static void BeginPhotoBitmap(SigPad* pad, Bitmap* bmp) {
         }
         return;
     }
-    HWND crop = ShowImageCropForBitmap(pad->mainWin, bmp, OnSignatureCropped, pad);
-    delete bmp;
-    if (!crop) {
-        ShowCantRead(pad);
-        return;
-    }
-    SetWindowLongPtrW(crop, GWLP_HWNDPARENT, (LONG_PTR)pad->hwnd);
-    SetForegroundWindow(crop);
+    SetPhotoSource(pad, bmp);
 }
 
 static void BeginPhotoFromFile(SigPad* pad, const char* path) {
@@ -1020,21 +1278,6 @@ static void BeginPhotoFromFile(SigPad* pad, const char* path) {
     }
     ApplyViewRotation(bmp, ViewRotationForPath(pad->mainWin, path));
     BeginPhotoBitmap(pad, bmp);
-}
-
-static void OnSignatureCropped(Bitmap* cropped, void* user) {
-    SigPad* pad = (SigPad*)user;
-    if (!pad || !pad->hwnd || !cropped) {
-        delete cropped;
-        return;
-    }
-    Bitmap* argb = cropped->Clone(0, 0, cropped->GetWidth(), cropped->GetHeight(), PixelFormat32bppARGB);
-    delete cropped;
-    if (!argb) {
-        ShowCantRead(pad);
-        return;
-    }
-    SetPhotoSource(pad, argb);
 }
 
 static Bitmap* BitmapFromDibBytes(const void* dib, size_t size) {
@@ -1433,6 +1676,329 @@ static Bitmap* LoadSignaturePng() {
     return bmp;
 }
 
+static bool RcHas(const RECT& rc, int x, int y) {
+    return rc.right > rc.left && x >= rc.left && y >= rc.top && x < rc.right && y < rc.bottom;
+}
+
+static float TrackT(const RECT& rc, int x, int gutterL, int gutterR) {
+    int left = rc.left + gutterL;
+    int right = rc.right - gutterR;
+    if (right <= left + 1) {
+        return 0.f;
+    }
+    float t = (float)(x - left) / (float)(right - left);
+    if (t < 0.f) {
+        t = 0.f;
+    }
+    if (t > 1.f) {
+        t = 1.f;
+    }
+    return t;
+}
+
+struct PhotoPlace {
+    float cx = 0.f;
+    float cy = 0.f;
+    float panX = 0.f;
+    float panY = 0.f;
+    float deg = 0.f;
+    float scale = 1.f;
+};
+
+static PhotoPlace PhotoPlaceIn(const SigPad* pad, float ox, float oy, float dw, float dh) {
+    PhotoPlace t;
+    t.cx = ox + dw * 0.5f;
+    t.cy = oy + dh * 0.5f;
+    t.panX = pad->photoPanX * dw;
+    t.panY = pad->photoPanY * dh;
+    t.deg = pad->photoDeg;
+    float padW = (float)std::max(1, pad->padW);
+    t.scale = pad->photoZoom * PhotoInkScale(pad) * (dw / padW);
+    return t;
+}
+
+// GDI+ prepends each call, so the last transform is applied to the point first.
+static void DrawPlacedPhoto(Gdiplus::Graphics& g, Bitmap* bmp, float fullW, const PhotoPlace& t) {
+    float shown = (float)bmp->GetWidth();
+    float k = shown / std::max(1.f, fullW);
+    float sc = t.scale / std::max(0.0001f, k);
+    float iw = (float)bmp->GetWidth();
+    float ih = (float)bmp->GetHeight();
+    g.ResetTransform();
+    g.TranslateTransform(t.cx + t.panX, t.cy + t.panY);
+    g.RotateTransform(t.deg);
+    g.ScaleTransform(sc, sc);
+    g.TranslateTransform(-iw * 0.5f, -ih * 0.5f);
+    g.DrawImage(bmp, 0.f, 0.f, iw, ih);
+    g.ResetTransform();
+}
+
+static int AdjustGutter(HWND hwnd) {
+    return std::max(16, DpiScale(hwnd, 18));
+}
+
+static void SetZoomFromX(SigPad* pad, int x) {
+    int gutter = AdjustGutter(pad->hwnd);
+    pad->photoZoom = PhotoZoomFromT(pad, TrackT(pad->zoomRc, x, gutter, gutter));
+}
+
+static void SetRotFromX(SigPad* pad, int x) {
+    int gutter = AdjustGutter(pad->hwnd);
+    float deg = TrackT(pad->rotRc, x, gutter, gutter) * 360.f - 180.f;
+    if (deg > -2.f && deg < 2.f) {
+        deg = 0.f;
+    }
+    pad->photoDeg = deg;
+}
+
+static float AdjustDpi(HWND hwnd) {
+    float dpi = (float)DpiGet(hwnd) / 96.f;
+    return dpi < 1.f ? 1.f : dpi;
+}
+
+static void PaintZoomMark(HDC hdc, float cx, float cy, float arm, float stroke, bool plus, COLORREF ink) {
+    int saved = SaveDC(hdc);
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(ink), GetGValue(ink), GetBValue(ink)), stroke);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawLine(&pen, cx - arm, cy, cx + arm, cy);
+    if (plus) {
+        g.DrawLine(&pen, cx, cy - arm, cx, cy + arm);
+    }
+    RestoreDC(hdc, saved);
+}
+
+static void PaintTurnMark(HDC hdc, float cx, float cy, float radius, float stroke, bool clockwise, COLORREF ink) {
+    int saved = SaveDC(hdc);
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+    // One clockwise arrow around the origin. The other side is the mirror,
+    // so the pair is the same weight. The head sits on the arc end.
+    const float end = 300.f;
+    const float sweep = 248.f;
+    const float gap = 16.f;
+    float start = end - sweep;
+    Gdiplus::GraphicsPath arc;
+    arc.AddArc(-radius, -radius, radius * 2.f, radius * 2.f, start, sweep - gap);
+
+    float rad = end * 3.14159265f / 180.f;
+    float px = (float)std::cos(rad) * radius;
+    float py = (float)std::sin(rad) * radius;
+    float tx = -(float)std::sin(rad);
+    float ty = (float)std::cos(rad);
+    float nx = -ty;
+    float ny = tx;
+    float reach = radius * 0.58f;
+    float back = radius * 0.20f;
+    float half = radius * 0.40f;
+    Gdiplus::PointF tri[3] = {
+        {px + tx * reach, py + ty * reach},
+        {px - tx * back + nx * half, py - ty * back + ny * half},
+        {px - tx * back - nx * half, py - ty * back - ny * half},
+    };
+
+    if (!clockwise) {
+        Gdiplus::Matrix flip(-1.f, 0.f, 0.f, 1.f, 0.f, 0.f);
+        arc.Transform(&flip);
+        for (int i = 0; i < 3; i++) {
+            tri[i].X = -tri[i].X;
+        }
+    }
+
+    float minX = tri[0].X;
+    float minY = tri[0].Y;
+    float maxX = tri[0].X;
+    float maxY = tri[0].Y;
+    for (int i = 1; i < 3; i++) {
+        minX = std::min(minX, tri[i].X);
+        minY = std::min(minY, tri[i].Y);
+        maxX = std::max(maxX, tri[i].X);
+        maxY = std::max(maxY, tri[i].Y);
+    }
+    float a0 = start * 3.14159265f / 180.f;
+    float a1 = (start + sweep - gap) * 3.14159265f / 180.f;
+    if (!clockwise) {
+        a0 = 3.14159265f - a0;
+        a1 = 3.14159265f - a1;
+    }
+    int steps = 28;
+    for (int i = 0; i <= steps; i++) {
+        float a = a0 + (a1 - a0) * ((float)i / (float)steps);
+        float x = (float)std::cos(a) * radius;
+        float y = (float)std::sin(a) * radius;
+        minX = std::min(minX, x);
+        minY = std::min(minY, y);
+        maxX = std::max(maxX, x);
+        maxY = std::max(maxY, y);
+    }
+    float dx = cx - (minX + maxX) * 0.5f;
+    float dy = cy - (minY + maxY) * 0.5f;
+    Gdiplus::Matrix to(1.f, 0.f, 0.f, 1.f, dx, dy);
+    arc.Transform(&to);
+    for (int i = 0; i < 3; i++) {
+        tri[i].X += dx;
+        tri[i].Y += dy;
+    }
+
+    Gdiplus::Color col(255, GetRValue(ink), GetGValue(ink), GetBValue(ink));
+    Gdiplus::Pen pen(col, stroke);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    g.DrawPath(&pen, &arc);
+    Gdiplus::SolidBrush brush(col);
+    g.FillPolygon(&brush, tri, 3);
+    RestoreDC(hdc, saved);
+}
+
+static void PaintThumb(HDC hdc, int x, int y, int r, COLORREF fill, COLORREF edge) {
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, edge);
+    HGDIOBJ oldB = SelectObject(hdc, br);
+    HGDIOBJ oldP = SelectObject(hdc, pen);
+    Ellipse(hdc, x - r, y - r, x + r + 1, y + r + 1);
+    SelectObject(hdc, oldB);
+    SelectObject(hdc, oldP);
+    DeleteObject(br);
+    DeleteObject(pen);
+}
+
+static void PaintAdjustSliders(HDC hdc, SigPad* pad) {
+    COLORREF face = SignatureDialogFaceColor();
+    COLORREF ink = AccentColor(face, ThemeUsesDarkChrome() ? 62 : 48);
+    COLORREF track = AccentColor(face, ThemeUsesDarkChrome() ? 30 : 20);
+    COLORREF thumbFill = SignaturePaperColor();
+    int r = std::max(4, DpiScale(pad->hwnd, 5));
+    auto trackLine = [&](const RECT& rc, int gutterL, int gutterR, float t, bool centerTick) {
+        int midY = (rc.top + rc.bottom) / 2;
+        int left = rc.left + gutterL;
+        int right = rc.right - gutterR;
+        if (right <= left) {
+            return;
+        }
+        HPEN pen = CreatePen(PS_SOLID, 1, track);
+        HGDIOBJ old = SelectObject(hdc, pen);
+        MoveToEx(hdc, left, midY, nullptr);
+        LineTo(hdc, right, midY);
+        if (centerTick) {
+            SelectObject(hdc, old);
+            DeleteObject(pen);
+            pen = CreatePen(PS_SOLID, 1, ink);
+            old = SelectObject(hdc, pen);
+            int cx = (left + right) / 2;
+            int tick = std::max(3, r - 1);
+            MoveToEx(hdc, cx, midY - tick, nullptr);
+            LineTo(hdc, cx, midY + tick + 1);
+        }
+        SelectObject(hdc, old);
+        DeleteObject(pen);
+        int tx = left + (int)((float)(right - left) * t + 0.5f);
+        PaintThumb(hdc, tx, midY, r, thumbFill, ink);
+    };
+    int gutter = AdjustGutter(pad->hwnd);
+    float dpi = AdjustDpi(pad->hwnd);
+    float stroke = std::max(1.35f, 1.15f * dpi);
+    float arm = 5.6f * dpi;
+    float midY = (float)(pad->zoomRc.top + pad->zoomRc.bottom) * 0.5f;
+    PaintZoomMark(hdc, (float)pad->zoomRc.left + gutter * 0.5f, midY, arm, stroke, false, ink);
+    PaintZoomMark(hdc, (float)pad->zoomRc.right - gutter * 0.5f, midY, arm, stroke, true, ink);
+    float turnR = 4.7f * dpi;
+    float rotMidY = (float)(pad->rotRc.top + pad->rotRc.bottom) * 0.5f;
+    PaintTurnMark(hdc, (float)pad->rotRc.left + gutter * 0.5f, rotMidY, turnR, stroke, false, ink);
+    PaintTurnMark(hdc, (float)pad->rotRc.right - gutter * 0.5f, rotMidY, turnR, stroke, true, ink);
+    trackLine(pad->zoomRc, gutter, gutter, PhotoTFromZoom(pad), false);
+    float rotT = (pad->photoDeg + 180.f) / 360.f;
+    trackLine(pad->rotRc, gutter, gutter, rotT, true);
+}
+
+static void PaintPhotoAdjust(SigPad* pad, HDC hdc) {
+    HBRUSH paper = CreateSolidBrush(SignaturePaperColor());
+    FillRect(hdc, &pad->padRc, paper);
+    DeleteObject(paper);
+    Bitmap* draw = pad->photoShow ? pad->photoShow : pad->photoSrc;
+    if (draw && pad->photoSrc && pad->viewRc.right > pad->viewRc.left && pad->padW > 2) {
+        int saved = SaveDC(hdc);
+        {
+            Gdiplus::Graphics g(hdc);
+            g.SetClip(Gdiplus::Rect(pad->viewRc.left, pad->viewRc.top, pad->viewRc.right - pad->viewRc.left,
+                                    pad->viewRc.bottom - pad->viewRc.top));
+            g.SetInterpolationMode(pad->photoDrag ? Gdiplus::InterpolationModeBilinear
+                                                  : Gdiplus::InterpolationModeHighQualityBicubic);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            PhotoPlace place =
+                PhotoPlaceIn(pad, (float)pad->padRc.left, (float)pad->padRc.top, (float)pad->padW, (float)pad->padH);
+            DrawPlacedPhoto(g, draw, (float)pad->photoSrc->GetWidth(), place);
+            g.ResetTransform();
+            COLORREF face = SignatureDialogFaceColor();
+            Gdiplus::SolidBrush dim(Gdiplus::Color(140, GetRValue(face), GetGValue(face), GetBValue(face)));
+            auto band = [&](int x, int y, int w, int h) {
+                if (w > 0 && h > 0) {
+                    g.FillRectangle(&dim, x, y, w, h);
+                }
+            };
+            int vl = pad->viewRc.left;
+            int vt = pad->viewRc.top;
+            int vr = pad->viewRc.right;
+            int vb = pad->viewRc.bottom;
+            int pl = pad->padRc.left;
+            int pt = pad->padRc.top;
+            int pr = pad->padRc.right;
+            int pb = pad->padRc.bottom;
+            band(vl, vt, vr - vl, pt - vt);
+            band(vl, pb, vr - vl, vb - pb);
+            band(vl, pt, pl - vl, pb - pt);
+            band(pr, pt, vr - pr, pb - pt);
+        }
+        RestoreDC(hdc, saved);
+    }
+    PaintSunkenPadEdge(hdc, pad->hwnd, pad->padRc);
+    PaintAdjustSliders(hdc, pad);
+}
+
+static Bitmap* BakeSignaturePhoto(SigPad* pad) {
+    if (!pad->photoSrc || pad->padW < 2 || pad->padH < 2) {
+        return nullptr;
+    }
+    float screen = pad->photoZoom * PhotoInkScale(pad);
+    if (screen < 0.0001f) {
+        screen = 0.0001f;
+    }
+    float srcAcross = (float)pad->padW / screen;
+    int outW = (int)(srcAcross + 0.5f);
+    int outH = (int)(srcAcross * (float)pad->padH / (float)pad->padW + 0.5f);
+    if (outW < 32) {
+        outW = 32;
+    }
+    if (outH < 32) {
+        outH = 32;
+    }
+    if (outW > 1800) {
+        outH = std::max(32, outH * 1800 / outW);
+        outW = 1800;
+    }
+    if (outH > 1800) {
+        outW = std::max(32, outW * 1800 / outH);
+        outH = 1800;
+    }
+    Bitmap* dst = new Bitmap(outW, outH, PixelFormat32bppARGB);
+    if (!dst || dst->GetLastStatus() != Gdiplus::Ok) {
+        delete dst;
+        return nullptr;
+    }
+    Gdiplus::Graphics g(dst);
+    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    PhotoPlace place = PhotoPlaceIn(pad, 0.f, 0.f, (float)outW, (float)outH);
+    DrawPlacedPhoto(g, pad->photoSrc, (float)pad->photoSrc->GetWidth(), place);
+    return dst;
+}
+
 static void PaintPad(SigPad* pad, HDC hdc, const RECT& client) {
     HBRUSH face = pad->bgBrush;
     HBRUSH owned = nullptr;
@@ -1444,43 +2010,16 @@ static void PaintPad(SigPad* pad, HDC hdc, const RECT& client) {
     if (owned) {
         DeleteObject(owned);
     }
+    if (pad->hasPhoto && pad->photoSrc) {
+        PaintPhotoAdjust(pad, hdc);
+        return;
+    }
     HBRUSH paper = CreateSolidBrush(SignaturePaperColor());
     FillRect(hdc, &pad->padRc, paper);
     DeleteObject(paper);
     PaintSunkenPadEdge(hdc, pad->hwnd, pad->padRc);
     HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
     HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    if (pad->hasPhoto && pad->photoDib && pad->photoW > 0 && pad->photoH > 0) {
-        float aspect = (float)pad->photoH / (float)pad->photoW;
-        float dw = (float)pad->padW;
-        float dh = dw * aspect;
-        if (dh > (float)pad->padH) {
-            dh = (float)pad->padH;
-            dw = aspect > 0.01f ? dh / aspect : dw;
-        }
-        int dx = (int)(dw + 0.5f);
-        int dy = (int)(dh + 0.5f);
-        if (dx < 1) {
-            dx = 1;
-        }
-        if (dy < 1) {
-            dy = 1;
-        }
-        int x = pad->padRc.left + (pad->padW - dx) / 2;
-        int y = pad->padRc.top + (pad->padH - dy) / 2;
-        HDC mem = CreateCompatibleDC(hdc);
-        HGDIOBJ oldBmp = SelectObject(mem, pad->photoDib);
-        BLENDFUNCTION bf{};
-        bf.BlendOp = AC_SRC_OVER;
-        bf.SourceConstantAlpha = 255;
-        bf.AlphaFormat = AC_SRC_ALPHA;
-        AlphaBlend(hdc, x, y, dx, dy, mem, 0, 0, pad->photoW, pad->photoH, bf);
-        SelectObject(mem, oldBmp);
-        DeleteDC(mem);
-        SelectObject(hdc, oldBrush);
-        SelectObject(hdc, oldPen);
-        return;
-    }
     int baseY = pad->padRc.bottom - DpiScale(pad->hwnd, 36);
     if (baseY > pad->padRc.top + 8) {
         HPEN basePen = CreatePen(PS_SOLID, 1, SignatureGuideColor());
@@ -1733,11 +2272,34 @@ static LRESULT CALLBACK PadWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDOWN: {
             int x = GET_X_LPARAM(lp);
             int y = GET_Y_LPARAM(lp);
-            if (!InPad(pad, x, y)) {
+            if (pad->hasPhoto) {
+                if (RcHas(pad->zoomRc, x, y)) {
+                    pad->photoDrag = kAdjZoom;
+                    SetZoomFromX(pad, x);
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (RcHas(pad->rotRc, x, y)) {
+                    pad->photoDrag = kAdjRot;
+                    SetRotFromX(pad, x);
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (RcHas(pad->viewRc, x, y)) {
+                    pad->photoDrag = kAdjPan;
+                    pad->photoDragX = x;
+                    pad->photoDragY = y;
+                    pad->photoDragPanX = pad->photoPanX;
+                    pad->photoDragPanY = pad->photoPanY;
+                    SetCapture(hwnd);
+                    return 0;
+                }
                 return 0;
             }
-            if (pad->hasPhoto) {
-                ClearPhoto(pad);
+            if (!InPad(pad, x, y)) {
+                return 0;
             }
             if (pad->drawing) {
                 EndStroke(pad);
@@ -1751,6 +2313,27 @@ static LRESULT CALLBACK PadWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEMOVE:
+            if (pad->photoDrag == kAdjPan) {
+                int x = GET_X_LPARAM(lp);
+                int y = GET_Y_LPARAM(lp);
+                if (pad->padW > 0 && pad->padH > 0) {
+                    pad->photoPanX = pad->photoDragPanX + (float)(x - pad->photoDragX) / (float)pad->padW;
+                    pad->photoPanY = pad->photoDragPanY + (float)(y - pad->photoDragY) / (float)pad->padH;
+                    ClampPhotoPan(pad);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (pad->photoDrag == kAdjZoom) {
+                SetZoomFromX(pad, GET_X_LPARAM(lp));
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (pad->photoDrag == kAdjRot) {
+                SetRotFromX(pad, GET_X_LPARAM(lp));
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (pad->drawing && (wp & MK_LBUTTON)) {
                 PointF p = PadNormPoint(pad, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
                 if (pad->pts.Size() > 0) {
@@ -1767,20 +2350,82 @@ static LRESULT CALLBACK PadWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_LBUTTONUP:
+            if (pad->photoDrag) {
+                if (pad->photoDrag == kAdjRot && pad->photoDeg > -3.f && pad->photoDeg < 3.f) {
+                    pad->photoDeg = 0.f;
+                }
+                pad->photoDrag = kAdjNone;
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             EndStroke(pad);
             InvalidateRect(hwnd, &pad->padRc, FALSE);
             return 0;
+        case WM_LBUTTONDBLCLK: {
+            int x = GET_X_LPARAM(lp);
+            int y = GET_Y_LPARAM(lp);
+            if (pad->hasPhoto && RcHas(pad->viewRc, x, y)) {
+                pad->photoDrag = kAdjNone;
+                ApplyPhotoFit(pad);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            if (!pad->hasPhoto) {
+                break;
+            }
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd, &pt);
+            int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            float steps = (float)delta / (float)WHEEL_DELTA;
+            if (RcHas(pad->rotRc, pt.x, pt.y)) {
+                pad->photoDeg += steps * 2.f;
+                if (pad->photoDeg > 180.f) {
+                    pad->photoDeg -= 360.f;
+                }
+                if (pad->photoDeg < -180.f) {
+                    pad->photoDeg += 360.f;
+                }
+                if (pad->photoDeg > -1.5f && pad->photoDeg < 1.5f) {
+                    pad->photoDeg = 0.f;
+                }
+            } else {
+                float zmin = PhotoZoomMin(pad);
+                float zmax = PhotoZoomMax(pad);
+                pad->photoZoom *= (float)std::pow(1.07f, steps);
+                if (pad->photoZoom < zmin) {
+                    pad->photoZoom = zmin;
+                }
+                if (pad->photoZoom > zmax) {
+                    pad->photoZoom = zmax;
+                }
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         case WM_SETCURSOR: {
             POINT pt;
             GetCursorPos(&pt);
             ScreenToClient(hwnd, &pt);
+            if (pad->hasPhoto && (RcHas(pad->zoomRc, pt.x, pt.y) || RcHas(pad->rotRc, pt.x, pt.y))) {
+                SetCursor(LoadCursor(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            if (pad->hasPhoto && RcHas(pad->viewRc, pt.x, pt.y)) {
+                SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
+                return TRUE;
+            }
             SetCursor(LoadCursor(nullptr, InPad(pad, pt.x, pt.y) ? IDC_CROSS : IDC_ARROW));
             return TRUE;
         }
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mmi = (MINMAXINFO*)lp;
-            mmi->ptMinTrackSize.x = DpiScale(hwnd, 360);
-            mmi->ptMinTrackSize.y = DpiScale(hwnd, 220);
+            mmi->ptMinTrackSize.x = DpiScale(hwnd, 420);
+            mmi->ptMinTrackSize.y = DpiScale(hwnd, 320);
             return 0;
         }
         case WM_KEYDOWN:
@@ -1813,6 +2458,7 @@ static void RegisterPadClass() {
     }
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = PadWndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -1838,8 +2484,8 @@ static bool RunSignaturePad(HWND owner, MainWindow* mainWin, Vec<PointF>& pts, V
     } else {
         LoadSignatureFile(&pad);
     }
-    int width = DpiScale(owner, 580);
-    int height = DpiScale(owner, 280);
+    int width = DpiScale(owner, 640);
+    int height = DpiScale(owner, 430);
     RECT orc{};
     GetWindowRect(owner, &orc);
     int x = orc.left + ((orc.right - orc.left) - width) / 2;
@@ -1867,11 +2513,19 @@ static bool RunSignaturePad(HWND owner, MainWindow* mainWin, Vec<PointF>& pts, V
         }
         HWND focus = GetFocus();
         bool padFocus = focus == hwnd || IsChild(hwnd, focus);
+        if (msg.message == WM_MOUSEWHEEL) {
+            POINT pt{GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)};
+            RECT wr{};
+            GetWindowRect(hwnd, &wr);
+            if (PtInRect(&wr, pt)) {
+                SendMessageW(hwnd, msg.message, msg.wParam, msg.lParam);
+                continue;
+            }
+        }
         if (padFocus && msg.message == WM_KEYDOWN && msg.wParam == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
             SendMessageW(hwnd, WM_PASTE, 0, 0);
             continue;
-        }
-        if (padFocus && msg.message == WM_KEYDOWN && (msg.wParam == VK_ESCAPE || msg.wParam == VK_RETURN)) {
+        } else if (padFocus && msg.message == WM_KEYDOWN && (msg.wParam == VK_ESCAPE || msg.wParam == VK_RETURN)) {
             SendMessageW(hwnd, msg.message, msg.wParam, msg.lParam);
             continue;
         }
@@ -1887,7 +2541,12 @@ static bool RunSignaturePad(HWND owner, MainWindow* mainWin, Vec<PointF>& pts, V
         return false;
     }
     if (pad.hasPhoto && pad.photoSrc) {
-        Bitmap* out = ThresholdBitmap(pad.photoSrc, pad.threshold);
+        Bitmap* framed = BakeSignaturePhoto(&pad);
+        if (!framed) {
+            return false;
+        }
+        Bitmap* out = ThresholdBitmap(framed, PaperThreshold(framed));
+        delete framed;
         if (!out) {
             return false;
         }

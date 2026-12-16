@@ -102,6 +102,10 @@ static constexpr int kRabGapDip = 2;
 // Toolbar glyphs are thin strokes, so full text color reads heavier here.
 // This mix matches that brightness: less black on light themes, less white on dark.
 static constexpr float kRabInkMix = 0.65f;
+// The plate is paper, not glass. Text underneath should read, icons stay solid.
+static constexpr BYTE kRabPlateAlpha = 176;
+static constexpr BYTE kRabHoverAlpha = 208;
+static constexpr BYTE kRabEdgeAlpha = 96;
 
 static const char* kRabSvgPrev =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5V19 M19 5L8 12L19 19Z"/></svg>)";
@@ -594,11 +598,6 @@ bool TestReadAloudBarDpiFonts() {
     return ok;
 }
 
-static void RabDrawLabel(RabBar* bar, HDC hdc, int i) {
-    // DT_VCENTER already centers Han with Latin / MDL2 icons in this bar.
-    DrawCenteredText(hdc, bar->btn[i], RabLabel(bar, i));
-}
-
 static int RabPx(const RabBar* bar, int dip) {
     int dpi = bar->dpi > 0 ? bar->dpi : 96;
     return MulDiv(dip, dpi, 96);
@@ -675,6 +674,59 @@ static Size RabLayout(RabBar* bar, int maxDx) {
     return Size(x - gap + pad, btnDy + 2 * pad);
 }
 
+// Defined in Toolbar.cpp. GDI+ composite, so icon edges stay smooth on a translucent plate.
+void DrawSvgIconData(Gdiplus::Graphics& g, const Rect& dest, const char* svg, COLORREF color, BYTE alpha);
+
+static Gdiplus::Color RabArgb(COLORREF col, BYTE alpha) {
+    return Gdiplus::Color(alpha, GetRValue(col), GetGValue(col), GetBValue(col));
+}
+
+static void RabAddRound(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float radius) {
+    float d = radius * 2.f;
+    if (d > w) {
+        d = w;
+    }
+    if (d > h) {
+        d = h;
+    }
+    if (d < 1.f) {
+        path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+        return;
+    }
+    path.AddArc(x, y, d, d, 180.f, 90.f);
+    path.AddArc(x + w - d, y, d, d, 270.f, 90.f);
+    path.AddArc(x + w - d, y + h - d, d, d, 0.f, 90.f);
+    path.AddArc(x, y + h - d, d, d, 90.f, 90.f);
+    path.CloseFigure();
+}
+
+static void RabFillRound(Gdiplus::Graphics& g, const Rect& rc, float radius, Gdiplus::Color col) {
+    if (rc.dx < 2 || rc.dy < 2) {
+        return;
+    }
+    Gdiplus::GraphicsPath path;
+    RabAddRound(path, (float)rc.x, (float)rc.y, (float)rc.dx, (float)rc.dy, radius);
+    Gdiplus::SolidBrush br(col);
+    g.FillPath(&br, &path);
+}
+
+static void RabStrokeRound(Gdiplus::Graphics& g, const Rect& rc, float radius, Gdiplus::Color col) {
+    if (rc.dx < 2 || rc.dy < 2) {
+        return;
+    }
+    float x = (float)rc.x + 0.5f;
+    float y = (float)rc.y + 0.5f;
+    float w = (float)rc.dx - 1.f;
+    float h = (float)rc.dy - 1.f;
+    if (w < 1.f || h < 1.f) {
+        return;
+    }
+    Gdiplus::GraphicsPath path;
+    RabAddRound(path, x, y, w, h, radius);
+    Gdiplus::Pen pen(col, 1.f);
+    g.DrawPath(&pen, &path);
+}
+
 static void RabFillCapsule(Gdiplus::Graphics& g, float x, float y, float w, float h, COLORREF col) {
     if (w < 1.f || h < 1.f) {
         return;
@@ -701,15 +753,10 @@ static COLORREF RabIconInk(COLORREF bg, COLORREF fg) {
     return BlendFloatingPopupColors(bg, fg, kRabInkMix);
 }
 
-static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
+static void RabPaintVolume(RabBar* bar, Gdiplus::Graphics& g, COLORREF fg, COLORREF bg) {
     Rect slot = bar->btn[kRabBtnVolume];
-    Rect iconRc = RabVolumeIconRect(bar);
     bool hot = bar->hot == kRabBtnVolume || bar->pressed == kRabBtnVolume;
-    if (hot && !bar->volumeDragging) {
-        FillFloatingPopupRoundedRect(hdc, iconRc, DpiScale(bar->hwnd, 4), FloatingPopupHoverBg(bg));
-    }
     float v = RabVolume();
-    DrawSvgIconData(hdc, RabSvgDest(bar, iconRc), RabButtonSvg(bar, kRabBtnVolume), RabIconInk(bg, fg), 255);
 
     Rect track = RabVolumeTrackRect(bar);
     float trackH = RabPxF(bar, 2.f);
@@ -736,9 +783,6 @@ static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
         cx = maxX;
     }
 
-    Gdiplus::Graphics g(hdc);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     COLORREF trackColor = BlendFloatingPopupColors(bg, fg, 0.23f);
     COLORREF activeColor = BlendFloatingPopupColors(bg, fg, 0.55f);
     float ringMix = 0.75f;
@@ -754,69 +798,142 @@ static void RabPaintVolume(RabBar* bar, HDC hdc, COLORREF fg, COLORREF bg) {
     if (activeW > trackH) {
         RabFillCapsule(g, grooveX, grooveY, activeW, trackH, activeColor);
     }
-    // Opaque bar background under the ring, so the track does not cross the hole.
-    Gdiplus::SolidBrush knob(Gdiplus::Color(GetRValue(thumbFill), GetGValue(thumbFill), GetBValue(thumbFill)));
+    // Solid paper under the ring, so the track does not cross the hole.
+    Gdiplus::SolidBrush knob(RabArgb(thumbFill, 255));
     g.FillEllipse(&knob, cx - thumb / 2.f, cy - thumb / 2.f, thumb, thumb);
     float ringD = thumb - borderW;
     Gdiplus::Pen border(Gdiplus::Color(GetRValue(ring), GetGValue(ring), GetBValue(ring)), borderW);
     g.DrawEllipse(&border, cx - ringD / 2.f, cy - ringD / 2.f, ringD, ringD);
 }
 
-static void RabPaint(RabBar* bar) {
-    PAINTSTRUCT ps;
-    HDC hdcWin = BeginPaint(bar->hwnd, &ps);
-    if (!bar->src) {
-        EndPaint(bar->hwnd, &ps);
+static void RabPresent(RabBar* bar) {
+    if (!bar->hwnd || !bar->src) {
         return;
     }
     RabEnsureFonts(bar);
     Rect rc = ClientRect(bar->hwnd);
-    DoubleBuffer buffer(bar->hwnd, rc);
-    HDC hdc = buffer.GetDC();
+    int w = rc.dx;
+    int h = rc.dy;
+    if (w < 2 || h < 2) {
+        return;
+    }
+    Gdiplus::Bitmap bmp(w, h, PixelFormat32bppPARGB);
+    if (bmp.GetLastStatus() != Gdiplus::Ok) {
+        return;
+    }
 
     COLORREF bg = FloatingPopupBg();
     COLORREF fg = FloatingPopupTextColor();
     COLORREF ink = RabIconInk(bg, fg);
     COLORREF muted = FloatingPopupMutedTextColor();
     int radius = DpiScale(bar->hwnd, 8);
-    RECT fillRc = ToRECT(rc);
-    FillRect(hdc, &fillRc, AutoDeleteBrush(CreateSolidBrush(bg)));
-    Rect inner = rc;
-    inner.dx -= 1;
-    inner.dy -= 1;
-    StrokeFloatingPopupRoundedRect(hdc, inner, radius, FloatingPopupBorderColor());
+    int hoverRadius = DpiScale(bar->hwnd, 4);
+    {
+        Gdiplus::Graphics g(&bmp);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+        g.Clear(Gdiplus::Color(0, 0, 0, 0));
+        RabFillRound(g, rc, (float)radius, RabArgb(bg, kRabPlateAlpha));
+        RabStrokeRound(g, rc, (float)radius, RabArgb(FloatingPopupBorderColor(), kRabEdgeAlpha));
 
-    SetBkMode(hdc, TRANSPARENT);
-    for (int i = 0; i < kRabBtnCount; i++) {
-        if (!bar->visibleBtn[i]) {
-            continue;
+        for (int i = 0; i < kRabBtnCount; i++) {
+            if (!bar->visibleBtn[i]) {
+                continue;
+            }
+            bool followOn = i != kRabBtnFollow || bar->followEnabled;
+            bool clickable = i != kRabBtnTime && followOn;
+            bool hot = clickable && (bar->hot == i || bar->pressed == i);
+            if (i == kRabBtnVolume) {
+                hot = hot && !bar->volumeDragging;
+            }
+            if (hot) {
+                COLORREF hb = i == kRabBtnClose ? FloatingPopupCloseHoverBg(bg) : FloatingPopupHoverBg(bg);
+                Rect hr = i == kRabBtnVolume ? RabVolumeIconRect(bar) : bar->btn[i];
+                RabFillRound(g, hr, (float)hoverRadius, RabArgb(hb, kRabHoverAlpha));
+            }
         }
-        if (i == kRabBtnVolume) {
-            RabPaintVolume(bar, hdc, fg, bg);
-            continue;
+        if (bar->visibleBtn[kRabBtnVolume]) {
+            RabPaintVolume(bar, g, fg, bg);
         }
-        Rect r = bar->btn[i];
-        bool followOn = i != kRabBtnFollow || bar->followEnabled;
-        bool clickable = i != kRabBtnTime && followOn;
-        if (clickable && (bar->hot == i || bar->pressed == i)) {
-            COLORREF hb = i == kRabBtnClose ? FloatingPopupCloseHoverBg(bg) : FloatingPopupHoverBg(bg);
-            FillFloatingPopupRoundedRect(hdc, r, DpiScale(bar->hwnd, 4), hb);
+
+        HDC ref = GetDC(nullptr);
+        Gdiplus::Font labelFont(ref, bar->font);
+        Gdiplus::Font rateGdi(ref, bar->rateFont ? bar->rateFont : bar->font);
+        ReleaseDC(nullptr, ref);
+        Gdiplus::StringFormat fmt;
+        fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+        fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        for (int i = 0; i < kRabBtnCount; i++) {
+            if (!bar->visibleBtn[i] || RabButtonSvg(bar, i)) {
+                continue;
+            }
+            COLORREF col = i == kRabBtnTime ? muted : ink;
+            Gdiplus::SolidBrush br(RabArgb(col, 255));
+            Rect r = bar->btn[i];
+            Gdiplus::RectF box((float)r.x, (float)r.y, (float)r.dx, (float)r.dy);
+            WCHAR* text = ToWStrTemp(RabLabel(bar, i));
+            Gdiplus::Font* face = (i == kRabBtnRate && bar->rateFont) ? &rateGdi : &labelFont;
+            if (face->GetLastStatus() == Gdiplus::Ok) {
+                g.DrawString(text, -1, face, box, &fmt, &br);
+            }
         }
-        if (const char* svg = RabButtonSvg(bar, i)) {
+
+        for (int i = 0; i < kRabBtnCount; i++) {
+            const char* svg = bar->visibleBtn[i] ? RabButtonSvg(bar, i) : nullptr;
+            if (!svg) {
+                continue;
+            }
+            bool followOn = i != kRabBtnFollow || bar->followEnabled;
             // Disabled follow is the same ink at about 30% opacity. No per-icon colors.
             BYTE opacity = (i == kRabBtnFollow && !followOn) ? 77 : 255;
-            DrawSvgIconData(hdc, RabSvgDest(bar, r), svg, ink, opacity);
-            continue;
+            Rect host = i == kRabBtnVolume ? RabVolumeIconRect(bar) : bar->btn[i];
+            DrawSvgIconData(g, RabSvgDest(bar, host), svg, ink, opacity);
         }
-        COLORREF col = i == kRabBtnTime ? muted : ink;
-        SetTextColor(hdc, col);
-        HFONT textFont = (i == kRabBtnRate && bar->rateFont) ? bar->rateFont : bar->font;
-        HGDIOBJ prev = SelectObject(hdc, textFont);
-        RabDrawLabel(bar, hdc, i);
-        SelectObject(hdc, prev);
     }
-    buffer.Flush(hdcWin);
-    EndPaint(bar->hwnd, &ps);
+
+    Gdiplus::Rect lockRc(0, 0, w, h);
+    Gdiplus::BitmapData data{};
+    if (bmp.LockBits(&lockRc, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
+        return;
+    }
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (dib && bits) {
+        int dstStride = w * 4;
+        for (int row = 0; row < h; row++) {
+            memcpy((BYTE*)bits + (size_t)row * dstStride, (BYTE*)data.Scan0 + (size_t)row * data.Stride, dstStride);
+        }
+        HGDIOBJ old = SelectObject(mem, dib);
+        POINT src{0, 0};
+        SIZE sz{w, h};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(bar->hwnd, nullptr, nullptr, &sz, mem, &src, 0, &blend, ULW_ALPHA);
+        SelectObject(mem, old);
+    }
+    bmp.UnlockBits(&data);
+    if (dib) {
+        DeleteObject(dib);
+    }
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+}
+
+static void RabRedraw(RabBar* bar) {
+    if (bar) {
+        RabPresent(bar);
+    }
 }
 
 static int RabHitTest(RabBar* bar, int x, int y) {
@@ -892,7 +1009,7 @@ static void RabSetHot(RabBar* bar, int hot) {
         return;
     }
     bar->hot = hot;
-    InvalidateRect(bar->hwnd, nullptr, FALSE);
+    RabRedraw(bar);
 }
 
 static void RabUpdateTooltips(RabBar* bar) {
@@ -968,7 +1085,7 @@ static void RabSetVolume(float v, bool save) {
             continue;
         }
         RabUpdateTooltips(b);
-        InvalidateRect(b->hwnd, nullptr, FALSE);
+        RabRedraw(b);
     }
     if (save) {
         SaveSettings();
@@ -1039,9 +1156,13 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        case WM_PAINT:
-            RabPaint(bar);
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            RabPresent(bar);
             return 0;
+        }
         case WM_ERASEBKGND:
             return 1;
         case WM_SETCURSOR: {
@@ -1087,7 +1208,7 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     bar->dragging = true;
                     bar->pressed = -1;
                     RabSetHot(bar, -1);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RabRedraw(bar);
                 }
                 RabDragMove(bar, pt.x, pt.y);
                 SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
@@ -1125,7 +1246,7 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     RabSetVolumeFromX(bar, pt.x, false);
                 }
                 SetCapture(hwnd);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RabRedraw(bar);
                 return 0;
             }
             bar->pressed = hit;
@@ -1138,7 +1259,7 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             bar->dragOriginX = wr.left;
             bar->dragOriginY = wr.top;
             SetCapture(hwnd);
-            InvalidateRect(hwnd, nullptr, FALSE);
+            RabRedraw(bar);
             return 0;
         }
         case WM_LBUTTONUP: {
@@ -1155,7 +1276,7 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (GetCapture() == hwnd) {
                 ReleaseCapture();
             }
-            InvalidateRect(hwnd, nullptr, FALSE);
+            RabRedraw(bar);
             if (toggleMute) {
                 RabToggleVolumeMute();
             } else if (saveVolume) {
@@ -1174,7 +1295,7 @@ static LRESULT CALLBACK RabWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 bar->volumeDragging = false;
                 bar->volumePressIcon = false;
                 bar->pressed = -1;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RabRedraw(bar);
                 if (saveVolume) {
                     SaveSettings();
                 }
@@ -1229,7 +1350,8 @@ static RabBar* RabForWindow(MainWindow* win, bool create) {
     bar->win = win;
     gRabBars.Append(bar);
     DWORD style = WS_CHILD | WS_CLIPSIBLINGS;
-    bar->hwnd = CreateWindowExW(0, kRabClass, L"", style, 0, 0, 10, 10, win->hwndCanvas, nullptr,
+    DWORD exStyle = WS_EX_LAYERED | WS_EX_NOACTIVATE;
+    bar->hwnd = CreateWindowExW(exStyle, kRabClass, L"", style, 0, 0, 10, 10, win->hwndCanvas, nullptr,
                                 GetModuleHandleW(nullptr), nullptr);
     return bar;
 }
@@ -1342,7 +1464,7 @@ void ReadAloudBarUpdate(MainWindow* win) {
     bool canFollow = src->CanFollow(win);
     if (moved) {
         SetWindowPos(bar->hwnd, HWND_TOP, x, y, sz.dx, sz.dy, SWP_NOACTIVATE);
-        UpdateFloatingPopupWindowRgn(bar->hwnd, DpiScale(bar->hwnd, 8));
+        changed = true;
     }
     if (canFollow != bar->followEnabled) {
         bar->followEnabled = canFollow;
@@ -1365,7 +1487,7 @@ void ReadAloudBarUpdate(MainWindow* win) {
         changed = true;
     }
     if (changed) {
-        InvalidateRect(bar->hwnd, nullptr, FALSE);
+        RabRedraw(bar);
     }
 }
 

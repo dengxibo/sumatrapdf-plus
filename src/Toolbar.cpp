@@ -3527,29 +3527,33 @@ struct SvgDataCacheEntry {
 static SvgDataCacheEntry gSvgDataCache[32];
 static int gSvgDataCacheNext = 0;
 
+static HBITMAP CachedSvgIconBitmap(const char* svg, int size, COLORREF color) {
+    for (auto& e : gSvgDataCache) {
+        if (e.bmp && e.svg == svg && e.size == size && e.color == color) {
+            return e.bmp;
+        }
+    }
+    HBITMAP hbmp = CreateSvgIconAlphaBitmap(size, svg, color);
+    if (!hbmp) {
+        return nullptr;
+    }
+    auto& slot = gSvgDataCache[gSvgDataCacheNext];
+    gSvgDataCacheNext = (gSvgDataCacheNext + 1) % (int)dimof(gSvgDataCache);
+    if (slot.bmp) {
+        DeleteObject(slot.bmp);
+    }
+    slot = {svg, size, color, hbmp};
+    return hbmp;
+}
+
 void DrawSvgIconData(HDC hdc, const Rect& dest, const char* svg, COLORREF color, BYTE alpha) {
     if (!hdc || !svg || dest.dx <= 0 || dest.dy <= 0 || alpha == 0) {
         return;
     }
     int size = dest.dx < dest.dy ? dest.dx : dest.dy;
-    HBITMAP hbmp = nullptr;
-    for (auto& e : gSvgDataCache) {
-        if (e.bmp && e.svg == svg && e.size == size && e.color == color) {
-            hbmp = e.bmp;
-            break;
-        }
-    }
+    HBITMAP hbmp = CachedSvgIconBitmap(svg, size, color);
     if (!hbmp) {
-        hbmp = CreateSvgIconAlphaBitmap(size, svg, color);
-        if (!hbmp) {
-            return;
-        }
-        auto& slot = gSvgDataCache[gSvgDataCacheNext];
-        gSvgDataCacheNext = (gSvgDataCacheNext + 1) % (int)dimof(gSvgDataCache);
-        if (slot.bmp) {
-            DeleteObject(slot.bmp);
-        }
-        slot = {svg, size, color, hbmp};
+        return;
     }
     int x = dest.x + (dest.dx - size) / 2;
     int y = dest.y + (dest.dy - size) / 2;
@@ -3562,6 +3566,44 @@ void DrawSvgIconData(HDC hdc, const Rect& dest, const char* svg, COLORREF color,
     AlphaBlend(hdc, x, y, size, size, memDC, 0, 0, size, size, bf);
     SelectObject(memDC, prev);
     DeleteDC(memDC);
+}
+
+void DrawSvgIconData(Gdiplus::Graphics& g, const Rect& dest, const char* svg, COLORREF color, BYTE alpha) {
+    if (!svg || dest.dx <= 0 || dest.dy <= 0 || alpha == 0) {
+        return;
+    }
+    int size = dest.dx < dest.dy ? dest.dx : dest.dy;
+    HBITMAP hbmp = CachedSvgIconBitmap(svg, size, color);
+    if (!hbmp) {
+        return;
+    }
+    BITMAP bm{};
+    if (!GetObject(hbmp, sizeof(bm), &bm) || !bm.bmBits || bm.bmBitsPixel != 32) {
+        return;
+    }
+    // The cache stores premultiplied pixels. DrawImage keeps those edges smooth
+    // on a translucent plate. AlphaBlend through a GDI DC turns them into dots.
+    Gdiplus::Bitmap image(bm.bmWidth, bm.bmHeight, bm.bmWidthBytes, PixelFormat32bppPARGB, (BYTE*)bm.bmBits);
+    int x = dest.x + (dest.dx - size) / 2;
+    int y = dest.y + (dest.dy - size) / 2;
+    Gdiplus::InterpolationMode was = g.GetInterpolationMode();
+    g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+    if (alpha >= 255) {
+        g.DrawImage(&image, x, y, size, size);
+    } else {
+        float a = (float)alpha / 255.f;
+        Gdiplus::ColorMatrix matrix = {{
+            {a, 0, 0, 0, 0},
+            {0, a, 0, 0, 0},
+            {0, 0, a, 0, 0},
+            {0, 0, 0, a, 0},
+            {0, 0, 0, 0, 1},
+        }};
+        Gdiplus::ImageAttributes attr;
+        attr.SetColorMatrix(&matrix);
+        g.DrawImage(&image, Gdiplus::Rect(x, y, size, size), 0, 0, size, size, Gdiplus::UnitPixel, &attr);
+    }
+    g.SetInterpolationMode(was);
 }
 
 static HBITMAP RasterizeSvgIcon(TbIcon icon, int dx, int dy, COLORREF fgCol, COLORREF bgCol) {

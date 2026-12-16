@@ -156,7 +156,6 @@ static const char* gIconBookmark =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
   <rect x="3" y="3" width="18" height="18" rx="2" />
-  <path fill="currentColor" fill-opacity="0.32" stroke="none" d="M5 3H8V21H5Q3 21 3 19V5Q3 3 5 3Z"/>
   <path d="M8 3V21"/>
 </svg>)";
 

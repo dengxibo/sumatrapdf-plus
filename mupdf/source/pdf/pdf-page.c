@@ -802,6 +802,40 @@ pdf_page_group(fz_context *ctx, pdf_page *page)
 	return pdf_dict_get(ctx, page->obj, PDF_NAME(Group));
 }
 
+static fz_rect
+pdf_ordered_rect(fz_rect r)
+{
+	fz_rect o;
+	o.x0 = fz_min(r.x0, r.x1);
+	o.y0 = fz_min(r.y0, r.y1);
+	o.x1 = fz_max(r.x0, r.x1);
+	o.y1 = fz_max(r.y0, r.y1);
+	return o;
+}
+
+static int
+pdf_rect_is_usable(fz_rect r)
+{
+	r = pdf_ordered_rect(r);
+	return r.x1 - r.x0 >= 1 && r.y1 - r.y0 >= 1;
+}
+
+/* A CropBox of [0 0 0 0] shows up in some Illustrator / PDF-XChange files.
+ * It is not a real crop: clipping to it hides the page, and substituting
+ * US Letter changes the page size. Use the MediaBox when the chosen box
+ * has no area. Letter size remains the fallback when MediaBox is missing. */
+static fz_rect
+pdf_usable_page_box(fz_rect box, fz_rect mediabox)
+{
+	box = pdf_ordered_rect(box);
+	if (pdf_rect_is_usable(box))
+		return box;
+	mediabox = pdf_ordered_rect(mediabox);
+	if (pdf_rect_is_usable(mediabox))
+		return mediabox;
+	return fz_make_rect(0, 0, 612, 792);
+}
+
 void
 pdf_page_obj_transform_box(fz_context *ctx, pdf_obj *pageobj, fz_rect *outbox, fz_matrix *page_ctm, fz_box_type box)
 {
@@ -835,14 +869,7 @@ pdf_page_obj_transform_box(fz_context *ctx, pdf_obj *pageobj, fz_rect *outbox, f
 		usedbox = fz_intersect_rect(mediabox, pdf_to_rect(ctx, obj));
 	}
 
-	if (fz_is_empty_rect(usedbox))
-		usedbox = fz_make_rect(0, 0, 612, 792);
-	usedbox.x0 = fz_min(usedbox.x0, usedbox.x1);
-	usedbox.y0 = fz_min(usedbox.y0, usedbox.y1);
-	usedbox.x1 = fz_max(usedbox.x0, usedbox.x1);
-	usedbox.y1 = fz_max(usedbox.y0, usedbox.y1);
-	if (usedbox.x1 - usedbox.x0 < 1 || usedbox.y1 - usedbox.y0 < 1)
-		usedbox = fz_unit_rect;
+	usedbox = pdf_usable_page_box(usedbox, mediabox);
 
 	*outbox = usedbox;
 
@@ -870,15 +897,8 @@ pdf_page_obj_transform_box(fz_context *ctx, pdf_obj *pageobj, fz_rect *outbox, f
 	if (!pdf_is_array(ctx, obj))
 		obj = pdf_dict_get_inheritable(ctx, pageobj, PDF_NAME(MediaBox));
 	cropbox = pdf_to_rect(ctx, obj);
-	cropbox = fz_intersect_rect(cropbox, mediabox);
-	if (fz_is_empty_rect(cropbox))
-		cropbox = fz_make_rect(0, 0, 612, 792);
-	cropbox.x0 = fz_min(cropbox.x0, cropbox.x1);
-	cropbox.y0 = fz_min(cropbox.y0, cropbox.y1);
-	cropbox.x1 = fz_max(cropbox.x0, cropbox.x1);
-	cropbox.y1 = fz_max(cropbox.y0, cropbox.y1);
-	if (cropbox.x1 - cropbox.x0 < 1 || cropbox.y1 - cropbox.y0 < 1)
-		cropbox = fz_unit_rect;
+	cropbox = fz_intersect_rect(pdf_ordered_rect(cropbox), mediabox);
+	cropbox = pdf_usable_page_box(cropbox, mediabox);
 
 	/* Translate page origin of CropBox to 0,0 */
 	cropbox = fz_transform_rect(cropbox, *page_ctm);

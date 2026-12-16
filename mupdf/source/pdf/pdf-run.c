@@ -91,9 +91,20 @@ pdf_run_annot_with_usage(fz_context *ctx, pdf_document *doc, pdf_page *page, pdf
 static fz_rect pdf_page_cropbox(fz_context *ctx, pdf_page *page)
 {
 	pdf_obj *obj = pdf_dict_get_inheritable(ctx, page->obj, PDF_NAME(CropBox));
+	fz_rect mediabox = pdf_dict_get_inheritable_rect(ctx, page->obj, PDF_NAME(MediaBox));
+	fz_rect cropbox;
 	if (!obj)
-		obj = pdf_dict_get_inheritable(ctx, page->obj, PDF_NAME(MediaBox));
-	return pdf_to_rect(ctx, obj);
+		return mediabox;
+	cropbox = pdf_to_rect(ctx, obj);
+	cropbox.x0 = fz_min(cropbox.x0, cropbox.x1);
+	cropbox.y0 = fz_min(cropbox.y0, cropbox.y1);
+	cropbox.x1 = fz_max(cropbox.x0, cropbox.x1);
+	cropbox.y1 = fz_max(cropbox.y0, cropbox.y1);
+	cropbox = fz_intersect_rect(cropbox, mediabox);
+	/* [0 0 0 0] is not a crop. Clipping to it drops the whole page. */
+	if (fz_is_empty_rect(cropbox) || cropbox.x1 - cropbox.x0 < 1 || cropbox.y1 - cropbox.y0 < 1)
+		return mediabox;
+	return cropbox;
 }
 
 static fz_rect pdf_page_mediabox(fz_context *ctx, pdf_page *page)
