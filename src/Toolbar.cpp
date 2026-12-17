@@ -571,7 +571,8 @@ void UpdatePdfDocumentColorModeToolbarButton(MainWindow* win) {
     if (showForDoc) {
         PdfDocumentColorMode mode = GetPdfDocumentColorMode();
         bool original = mode == PdfDocumentColorMode::Light;
-        SetToolbarButtonCheckedState(win, CmdSetPdfDocumentColorModeBlack, original);
+        // Pressed (shadow) follows the theme. Released leaves the page at its own colors.
+        SetToolbarButtonCheckedState(win, CmdSetPdfDocumentColorModeBlack, !original);
 
         int buttons[4];
         int n = GetToolbarButtonsByID(CmdSetPdfDocumentColorModeBlack, buttons);

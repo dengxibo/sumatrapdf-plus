@@ -12,9 +12,11 @@ bool IsDarkThemeIndex(int index);
 
 COLORREF ThemeDocumentColors(COLORREF&);
 COLORREF ThemePageRenderColors(COLORREF&, bool respectPdfDocColorMode = true);
-// Custom FixedPageUI paper/text on a light palette: recolor ink and paper only.
-// Color figures stay as published. A light-on-dark custom palette still remaps everything.
+// Custom page color used to leave saturated pixels unchanged. It now scales the
+// whole page with that paper, the same way a custom theme tint does.
 bool ThemeCustomPaperKeepsArtwork();
+// True when saturated pixels stay as published. Custom paper and Original mode do not.
+bool ThemeRecolorKeepsChromatic();
 enum class SidebarSeparatorState {
     Normal,
     Hover,

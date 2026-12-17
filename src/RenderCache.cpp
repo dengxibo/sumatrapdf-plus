@@ -120,7 +120,7 @@ static void RecolorEnhancedOriginalForTheme(RenderedBitmap* bmp) {
     if (!bmp || !bmp->IsValid()) {
         return;
     }
-    // Document color mode "Original" keeps publisher colors.
+    // Released color button: publisher pixels, including when a page color is set.
     if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
         return;
     }
@@ -132,7 +132,7 @@ static void RecolorEnhancedOriginalForTheme(RenderedBitmap* bmp) {
         return;
     }
     // Dark chrome → theme paper/ink; Light-Warm → eye-care warm paper.
-    UpdateBitmapColors(bmp->GetBitmap(), text, bg, link, nullptr, ThemeCustomPaperKeepsArtwork());
+    UpdateBitmapColors(bmp->GetBitmap(), text, bg, link, nullptr, ThemeRecolorKeepsChromatic());
 }
 
 void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
@@ -154,13 +154,12 @@ void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pag
     if (!legacyPost) {
         return;
     }
-    bool customPaper = ThemeCustomPaperKeepsArtwork();
+    bool customPaper = ThemeRecolorKeepsChromatic();
     bool preserve = prof ? ShouldPreserveImagesInSmartMode(prof) : ShouldPreserveImagesLegacy(engine);
     if (customPaper) {
         preserve = true;
     }
-    // Light eye-care match theme: uniform gauze over text + photos (no skip rects).
-    // A custom page color substitutes paper; it is not that gauze.
+    // Light match theme, including a custom page color: one scale over text and photos.
     bool eyeCareGauze = ThemeUsesEyeCareChrome() && !ThemeUsesDarkChrome() && !customPaper;
     Vec<Rect> skipRects;
     Vec<Rect>* skipRectsPtr = nullptr;
@@ -201,7 +200,7 @@ static bool ShouldUpdateBitmapColorsLegacy(EngineBase* engine) {
         return false;
     }
     if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
-        return FixedPageUiUsesCustomRenderColors();
+        return false;
     }
     if (PdfDarkModeUsesObjectLevel() && GetPdfDocumentColorMode() == PdfDocumentColorMode::Auto) {
         return false;
@@ -1190,14 +1189,13 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
                     legacyPost = ShouldUpdateBitmapColorsLegacy(engine);
                 }
                 if (legacyPost) {
-                    bool customPaper = ThemeCustomPaperKeepsArtwork();
+                    bool customPaper = ThemeRecolorKeepsChromatic();
                     bool preserve =
                         profile ? ShouldPreserveImagesInSmartMode(profile) : ShouldPreserveImagesLegacy(engine);
                     if (customPaper) {
                         preserve = true;
                     }
-                    // Light eye-care match theme: uniform gauze over text + photos (no skip rects).
-                    // A custom page color substitutes paper; it is not that gauze.
+                    // Light match theme, including a custom page color: one scale over text and photos.
                     bool eyeCareGauze = ThemeUsesEyeCareChrome() && !ThemeUsesDarkChrome() && !customPaper;
                     Vec<Rect> skipRects;
                     Vec<Rect>* skipRectsPtr = nullptr;

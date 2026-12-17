@@ -870,21 +870,21 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
     return text;
 }
 
+bool ThemeRecolorKeepsChromatic() {
+    // Original mode and a custom page color both scale every pixel with the paper.
+    // Image strategies (automatic / smart invert / keep original) apply only while
+    // matching a dark theme.
+    if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
+        return false;
+    }
+    return ThemeCustomPaperKeepsArtwork();
+}
+
 bool ThemeCustomPaperKeepsArtwork() {
-    if (!gGlobalPrefs) {
-        return false;
-    }
-    ParsedColor* textCol = GetPrefsColor(gGlobalPrefs->fixedPageUI.textColor);
-    ParsedColor* bgCol = GetPrefsColor(gGlobalPrefs->fixedPageUI.backgroundColor);
-    bool customText = textCol && textCol->parsedOk && (textCol->col & 0xFFFFFF) != (kColBlack & 0xFFFFFF);
-    bool customBg = bgCol && bgCol->parsedOk && (bgCol->col & 0xFFFFFF) != (kColWhite & 0xFFFFFF);
-    if (!customText && !customBg) {
-        return false;
-    }
-    COLORREF bg = 0;
-    COLORREF text = ThemePageRenderColors(bg, true);
-    // Explicit light-on-dark still substitutes every channel, including figures.
-    return GetLightness(text) <= GetLightness(bg);
+    // BackgroundColor is an exact paper color, then the whole page — green type,
+    // edges, and pictures — is scaled together. Leaving saturated pixels alone
+    // made green type stay at its white-paper color and pick up a gray fringe.
+    return false;
 }
 
 void ThemeSidebarColors(COLORREF& bg, COLORREF& text) {

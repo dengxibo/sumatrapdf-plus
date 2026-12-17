@@ -177,6 +177,45 @@ void WinUtilTest() {
         utassert(GetRValue(gray) == 76 && GetGValue(gray) == 81 && GetBValue(gray) == 84);
     }
 
+    {
+        // Upstream channel scales saturated green with the paper instead of leaving it.
+        HBITMAP hbmp = CreateMemoryBitmap(Size(3, 1));
+        utassert(hbmp);
+        BitmapPixels* px = GetBitmapPixels(hbmp);
+        utassert(px && px->pixels && px->nBytesPerPixel == 4);
+        u8* p = px->pixels;
+        p[0] = 255;
+        p[1] = 255;
+        p[2] = 255;
+        p[3] = 255;
+        p[4] = 0;
+        p[5] = 0;
+        p[6] = 0;
+        p[7] = 255;
+        // RGB(0, 128, 64)
+        p[8] = 64;
+        p[9] = 128;
+        p[10] = 0;
+        p[11] = 255;
+        FinalizeBitmapPixels(px);
+
+        COLORREF text = RGB(0, 0, 0);
+        COLORREF bg = RGB(0xA2, 0xAC, 0xB1);
+        UpdateBitmapColors(hbmp, text, bg, 0, nullptr, false);
+
+        px = GetBitmapPixels(hbmp);
+        utassert(px);
+        COLORREF paper = GetPixel(px, 0, 0);
+        COLORREF ink = GetPixel(px, 1, 0);
+        COLORREF green = GetPixel(px, 2, 0);
+        FinalizeBitmapPixels(px);
+        DeleteObject(hbmp);
+
+        utassert(GetRValue(paper) == 0xA2 && GetGValue(paper) == 0xAC && GetBValue(paper) == 0xB1);
+        utassert(GetRValue(ink) == 0 && GetGValue(ink) == 0 && GetBValue(ink) == 0);
+        utassert(GetRValue(green) == 0 && GetGValue(green) == 86 && GetBValue(green) == 44);
+    }
+
     // TODO: moved AdjustLigthness() to Colors.[h|cpp] which is outside of utils directory
 #if 0
     {

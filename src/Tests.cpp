@@ -931,10 +931,10 @@ static bool TestResponsiveToolbar(const Flags& flags) {
         }
         return info.iImage == (int)TbIcon::DocColorOriginal && ((info.fsState & TBSTATE_CHECKED) != 0) == checked;
     };
-    bool followThemeOk = checkDocumentColorButton(PdfDocumentColorMode::Auto, false);
-    bool originalOk = checkDocumentColorButton(PdfDocumentColorMode::Light, true);
+    bool followThemeOk = checkDocumentColorButton(PdfDocumentColorMode::Auto, true);
+    bool originalOk = checkDocumentColorButton(PdfDocumentColorMode::Light, false);
     bool ok = followThemeOk && originalOk;
-    fprintf(report, "Document color button: follow theme released, original pressed: %s\n", ok ? "PASS" : "FAIL");
+    fprintf(report, "Document color button: follow theme pressed, original released: %s\n", ok ? "PASS" : "FAIL");
     SetPdfDocumentColorMode(savedColorMode);
     UpdatePdfDocumentColorModeToolbarButton(win);
     HWND findEdit = ToolbarFindEdit(win);

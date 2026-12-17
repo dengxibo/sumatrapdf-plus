@@ -31,6 +31,7 @@
 #include "AppTools.h"
 #include "SumatraDialogs.h"
 #include "Canvas.h"
+#include "MainWindow.h"
 #include "Translations.h"
 #include "Theme.h"
 #include "AppDialogTheme.h"
@@ -905,6 +906,11 @@ static const int gSettingsInterfaceControls[] = {IDC_GROUP_APPEARANCE,
                                                  IDC_LIGHT_WARM_RESET,
                                                  IDC_LIGHT_WARM_BRIGHTNESS_LABEL,
                                                  IDC_LIGHT_WARM_BRIGHTNESS,
+                                                 IDC_CUSTOM_BASE_COLOR,
+                                                 IDC_CUSTOM_PAGE_COLOR_LABEL,
+                                                 IDC_CUSTOM_PAGE_COLOR,
+                                                 IDC_CUSTOM_MARGIN_COLOR_LABEL,
+                                                 IDC_CUSTOM_MARGIN_COLOR,
                                                  IDC_DOCUMENT_COLOR_LABEL,
                                                  IDC_DOCUMENT_COLOR,
                                                  IDC_GROUP_TOOLBAR,
@@ -1097,7 +1103,12 @@ static void FitSettingsLabelColumn(HWND hDlg, const int* labelIds, int labelCoun
 
 static void FitSettingsInterfaceLabels(HWND hDlg) {
     static const int labelIds[] = {IDC_THEME_LABEL, IDC_DOCUMENT_COLOR_LABEL, IDC_SCROLLBARS_LABEL};
-    static const int fieldIds[] = {IDC_THEME, IDC_DOCUMENT_COLOR, IDC_SCROLLBARS};
+    static const int fieldIds[] = {IDC_THEME,
+                                   IDC_DOCUMENT_COLOR,
+                                   IDC_SCROLLBARS,
+                                   IDC_CUSTOM_BASE_COLOR,
+                                   IDC_CUSTOM_PAGE_COLOR,
+                                   IDC_CUSTOM_MARGIN_COLOR};
     FitSettingsLabelColumn(hDlg, labelIds, dimof(labelIds), fieldIds, dimof(fieldIds), IDC_THEME);
 }
 
@@ -2554,18 +2565,655 @@ static bool SettingsUsesCustomLight(HWND hDlg) {
     return index >= 0 && str::EqI(GetThemeName(index), "Light-Custom");
 }
 
+static TempStr ColorChipCaption(const char* stored, COLORREF rgb) {
+    char* s = (stored && stored[0] == '#') ? str::DupTemp(stored) : SerializeColorTemp(rgb & 0x00FFFFFF);
+    if (!s) {
+        return str::DupTemp("");
+    }
+    for (char* p = s; *p; p++) {
+        if (*p >= 'a' && *p <= 'f') {
+            *p = (char)(*p - 'a' + 'A');
+        }
+    }
+    return s;
+}
+
+static void SetColorChipCaption(HWND hDlg, int id, const char* stored, COLORREF rgb) {
+    HwndSetDlgItemText(hDlg, id, ColorChipCaption(stored, rgb));
+    InvalidateRect(GetDlgItem(hDlg, id), nullptr, FALSE);
+}
+
+static int ColorLuma(COLORREF c) {
+    u8 r, g, b;
+    UnpackColor(c, r, g, b);
+    return (r * 299 + g * 587 + b * 114) / 1000;
+}
+
+static COLORREF BlendColor(COLORREF a, COLORREF b, int aWeight, int bWeight) {
+    int den = aWeight + bWeight;
+    if (den <= 0) {
+        return a;
+    }
+    return RGB((GetRValue(a) * aWeight + GetRValue(b) * bWeight) / den,
+               (GetGValue(a) * aWeight + GetGValue(b) * bWeight) / den,
+               (GetBValue(a) * aWeight + GetBValue(b) * bWeight) / den);
+}
+
+// A rim that stays visible when the swatch is close to the field fill.
+static COLORREF ColorFieldSwatchEdge(COLORREF swatch, COLORREF fill) {
+    COLORREF ink = ColorLuma(fill) >= 140 ? RGB(0, 0, 0) : RGB(255, 255, 255);
+    return BlendColor(swatch, ink, 4, 1);
+}
+
+// Factory sentinels mean "use the custom theme", not a color of their own.
+// White paper is retinted from the base color; the default margin is ignored
+// and the theme window color is used instead.
+static bool PageColorFollowsTheme() {
+    const char* s = gGlobalPrefs ? gGlobalPrefs->fixedPageUI.backgroundColor : nullptr;
+    if (!s || !s[0]) {
+        return true;
+    }
+    return (ParseColor(s, RGB(255, 255, 255)) & 0x00FFFFFF) == RGB(255, 255, 255);
+}
+
+static bool MarginColorFollowsTheme() {
+    const char* s = gGlobalPrefs ? gGlobalPrefs->mainWindowBackground : nullptr;
+    if (!s || !s[0] || str::EqI(s, "#80fff200")) {
+        return true;
+    }
+    ParsedColor parsed;
+    ParseColor(parsed, s);
+    constexpr COLORREF kDefaultMargin = (RGB(0xff, 0xf2, 0) - 0x80000000);
+    return parsed.parsedOk && parsed.col == kDefaultMargin;
+}
+
+static COLORREF EffectivePageChipColor() {
+    if (PageColorFollowsTheme()) {
+        return ThemeWarmPageBackgroundColor() & 0x00FFFFFF;
+    }
+    return ParseColor(gGlobalPrefs->fixedPageUI.backgroundColor, RGB(255, 255, 255)) & 0x00FFFFFF;
+}
+
+static COLORREF EffectiveMarginChipColor() {
+    if (MarginColorFollowsTheme()) {
+        return ThemeWindowBackgroundColor() & 0x00FFFFFF;
+    }
+    return ParseColor(gGlobalPrefs->mainWindowBackground, 0) & 0x00FFFFFF;
+}
+
+// Pointer state for the three composite color fields. The source menu and the
+// subclass below share these so hover, press, and the open menu paint together.
+struct ColorFieldPointer {
+    HWND hwnd = nullptr;
+    int part = 0; // 1 = swatch and hex, 2 = source menu
+};
+static ColorFieldPointer gColorFieldHot;
+static ColorFieldPointer gColorFieldPress;
+static HWND gColorFieldMenuFor = nullptr;
+static int gColorFieldActivateX = -1;
+static int gColorFieldDownX = -1;
+static bool gColorSourceMenuOpen = false;
+
+static bool ColorFieldIsSplit(int id) {
+    return id == IDC_CUSTOM_PAGE_COLOR || id == IDC_CUSTOM_MARGIN_COLOR;
+}
+
+static bool ColorFieldFollows(int id) {
+    return id == IDC_CUSTOM_PAGE_COLOR ? PageColorFollowsTheme() : MarginColorFollowsTheme();
+}
+
+static COLORREF ColorFieldSwatch(int id) {
+    if (id == IDC_CUSTOM_BASE_COLOR) {
+        return (COLORREF)gGlobalPrefs->lightCustomColor & 0x00FFFFFF;
+    }
+    if (id == IDC_CUSTOM_PAGE_COLOR) {
+        return EffectivePageChipColor();
+    }
+    return EffectiveMarginChipColor();
+}
+
+// Right-hand source segment. Both split fields measure the same two labels,
+// so the divider lands on the same x.
+static int ColorSourcePaneWidth(HWND hwnd, HDC hdc = nullptr) {
+    bool ownDc = hdc == nullptr;
+    if (ownDc) {
+        hdc = GetDC(hwnd);
+    }
+    HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    HFONT old = font && hdc ? (HFONT)SelectObject(hdc, font) : nullptr;
+    int text = 0;
+    if (hdc) {
+        const char* keys[] = {"Follow the base color", "Custom color"};
+        for (const char* key : keys) {
+            TempWStr s = ToWStrTemp(_TRA(key));
+            RECT rc{};
+            DrawTextW(hdc, s, -1, &rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            text = std::max(text, (int)rc.right);
+        }
+    }
+    if (old) {
+        SelectObject(hdc, old);
+    }
+    if (ownDc && hdc) {
+        ReleaseDC(hwnd, hdc);
+    }
+    int pane = text + DpiScale(hwnd, 10) + DpiScale(hwnd, 22);
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    int total = client.right - client.left;
+    int minLeft = DpiScale(hwnd, 96);
+    if (total > minLeft && pane > total - minLeft) {
+        pane = std::max(DpiScale(hwnd, 64), total - minLeft);
+    }
+    return std::max(pane, DpiScale(hwnd, 64));
+}
+
+static int ColorFieldPartAt(HWND hwnd, int x, int id) {
+    if (!ColorFieldIsSplit(id)) {
+        return 1;
+    }
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    if (x >= rc.right - ColorSourcePaneWidth(hwnd)) {
+        return 2;
+    }
+    return 1;
+}
+
+// Same chevron box as the closed theme combo.
+static void DrawColorFieldChevron(HWND hwnd, HDC hdc, const RECT& box, COLORREF ink) {
+    int halfArrow = std::max(1, DpiScale(hwnd, 7) / 2);
+    int aw = halfArrow * 2;
+    int ax = box.right - DpiScale(hwnd, 10) - aw;
+    RECT arrow{ax - DpiScale(hwnd, 3), box.top, ax + aw + DpiScale(hwnd, 3), box.bottom};
+    HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    HFONT old = font ? (HFONT)SelectObject(hdc, font) : nullptr;
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, ink);
+    DrawTextW(hdc, L"\u02c5", -1, &arrow, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (old) {
+        SelectObject(hdc, old);
+    }
+}
+
+static bool DrawSettingsColorChip(DRAWITEMSTRUCT* dis) {
+    if (!dis || !gGlobalPrefs) {
+        return false;
+    }
+    int id = (int)dis->CtlID;
+    if (id != IDC_CUSTOM_BASE_COLOR && !ColorFieldIsSplit(id)) {
+        return false;
+    }
+    bool split = ColorFieldIsSplit(id);
+    bool locked = split && ColorFieldFollows(id);
+    COLORREF swatch = ColorFieldSwatch(id);
+    HWND hwnd = dis->hwndItem;
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+
+    // Same face as the theme combo: page behind the stroke, control fill, radius 8.
+    COLORREF page = ThemeUsesDarkChrome() ? AppDialogPanelBackgroundColor() : ThemeWindowControlBackgroundColor();
+    COLORREF fill = AppDialogEditBackgroundColor();
+    bool focused = (dis->itemState & ODS_FOCUS) != 0 || GetFocus() == hwnd;
+    bool dropped = gColorFieldMenuFor == hwnd;
+    bool hotVisual = gColorFieldHot.hwnd == hwnd && ThemeUsesDarkChrome();
+    int borderDelta = 32;
+    if (hotVisual || dropped) {
+        borderDelta = 48;
+    }
+    if (focused) {
+        borderDelta = 56;
+    }
+    COLORREF border = ThemeUsesDarkChrome()
+                          ? AccentColor(ThemeWindowLinkColor(), (hotVisual || dropped || focused) ? 0 : -20)
+                          : AccentColor(page, borderDelta);
+    {
+        ScopedGdiObj<HBRUSH> pageBr(CreateSolidBrush(page));
+        FillRect(hdc, &rc, pageBr);
+    }
+    RECT box = rc;
+    InflateRect(&box, -1, -1);
+    int rad = DpiScale(hwnd, 8);
+    int h = box.bottom - box.top;
+
+    int pressPart = 0;
+    if (gColorFieldPress.hwnd == hwnd) {
+        pressPart = gColorFieldPress.part;
+    } else if ((dis->itemState & ODS_SELECTED) != 0) {
+        pressPart = (split && locked) ? 2 : 1;
+    }
+    int hotPart = gColorFieldHot.hwnd == hwnd ? gColorFieldHot.part : 0;
+    if (split && locked && hotPart == 1) {
+        hotPart = 0;
+    }
+    if (split && locked && pressPart == 1) {
+        pressPart = 0;
+    }
+    COLORREF face = fill;
+    if (!split) {
+        if (pressPart) {
+            face = AccentColor(fill, 8);
+        } else if (hotPart && ThemeUsesDarkChrome()) {
+            face = AccentColor(fill, 0, 8);
+        }
+    }
+    {
+        ScopedGdiObj<HBRUSH> fillBr(CreateSolidBrush(face));
+        ScopedGdiObj<HPEN> pen(CreatePen(PS_SOLID, 1, border));
+        ScopedSelectObject sb(hdc, fillBr);
+        ScopedSelectObject sp(hdc, pen);
+        RoundRect(hdc, box.left, box.top, box.right, box.bottom, rad, rad);
+    }
+
+    int pane = split ? ColorSourcePaneWidth(hwnd, hdc) : 0;
+    int splitX = box.right - pane;
+    if (split && (hotPart || pressPart)) {
+        int part = pressPart ? pressPart : hotPart;
+        COLORREF seg = pressPart ? AccentColor(fill, 8) : AccentColor(fill, ThemeUsesDarkChrome() ? 0 : 6, 8);
+        RECT slice = box;
+        InflateRect(&slice, -1, -1);
+        if (part == 2) {
+            slice.left = splitX;
+        } else {
+            slice.right = splitX;
+        }
+        HRGN rgn = CreateRoundRectRgn(box.left, box.top, box.right + 1, box.bottom + 1, rad, rad);
+        if (rgn) {
+            SelectClipRgn(hdc, rgn);
+        }
+        ScopedGdiObj<HBRUSH> segBr(CreateSolidBrush(seg));
+        FillRect(hdc, &slice, segBr);
+        SelectClipRgn(hdc, nullptr);
+        DeleteObject(rgn);
+        ScopedGdiObj<HPEN> pen(CreatePen(PS_SOLID, 1, border));
+        ScopedSelectObject sp(hdc, pen);
+        ScopedSelectObject sb(hdc, GetStockObject(HOLLOW_BRUSH));
+        RoundRect(hdc, box.left, box.top, box.right, box.bottom, rad, rad);
+    }
+
+    int pad = DpiScale(hwnd, 8);
+    int sw = std::max(DpiScale(hwnd, 8), (int)(box.bottom - box.top) - DpiScale(hwnd, 10));
+    RECT chip{box.left + pad, (box.top + box.bottom - sw) / 2, 0, 0};
+    chip.right = chip.left + sw;
+    chip.bottom = chip.top + sw;
+    COLORREF edge = ColorFieldSwatchEdge(swatch, fill);
+    {
+        ScopedGdiObj<HBRUSH> swBr(CreateSolidBrush(swatch));
+        ScopedGdiObj<HPEN> swPen(CreatePen(PS_SOLID, 1, edge));
+        ScopedSelectObject sb(hdc, swBr);
+        ScopedSelectObject sp(hdc, swPen);
+        int chipRad = DpiScale(hwnd, 4);
+        RoundRect(hdc, chip.left, chip.top, chip.right, chip.bottom, chipRad, chipRad);
+    }
+
+    COLORREF ink = ThemeWindowTextColor();
+    COLORREF hexInk = locked ? ThemeInspectorSecondaryTextColor() : ink;
+    HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    HFONT old = font ? (HFONT)SelectObject(hdc, font) : nullptr;
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, hexInk);
+    TempWStr hex = ToWStrTemp(ColorChipCaption(nullptr, swatch));
+    RECT hexRc = box;
+    hexRc.left = chip.right + DpiScale(hwnd, 8);
+    hexRc.right = split ? splitX - DpiScale(hwnd, 6) : box.right - DpiScale(hwnd, 8);
+    DrawTextW(hdc, hex, -1, &hexRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+
+    if (split) {
+        ScopedGdiObj<HPEN> divPen(CreatePen(PS_SOLID, 1, border));
+        ScopedSelectObject sp(hdc, divPen);
+        int y0 = box.top + std::min(DpiScale(hwnd, 4), std::max(1, h / 5));
+        int y1 = box.bottom - std::min(DpiScale(hwnd, 4), std::max(1, h / 5));
+        MoveToEx(hdc, splitX, y0, nullptr);
+        LineTo(hdc, splitX, y1);
+        SetTextColor(hdc, ink);
+        const char* source = locked ? _TRA("Follow the base color") : _TRA("Custom color");
+        RECT src = box;
+        src.left = splitX + DpiScale(hwnd, 8);
+        src.right = box.right - DpiScale(hwnd, 16);
+        DrawTextW(hdc, ToWStrTemp(source), -1, &src,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        DrawColorFieldChevron(hwnd, hdc, box, ink);
+    }
+    if (old) {
+        SelectObject(hdc, old);
+    }
+    return true;
+}
+
+static void RefreshCustomThemeColorButtons(HWND hDlg) {
+    if (!gGlobalPrefs) {
+        return;
+    }
+    SetColorChipCaption(hDlg, IDC_CUSTOM_BASE_COLOR, nullptr, (COLORREF)gGlobalPrefs->lightCustomColor);
+    // Page and margin show the color actually in use. Defaults display the
+    // theme-derived color, not the sentinel values #ffffff and #80fff200.
+    SetColorChipCaption(hDlg, IDC_CUSTOM_PAGE_COLOR, nullptr, EffectivePageChipColor());
+    SetColorChipCaption(hDlg, IDC_CUSTOM_MARGIN_COLOR, nullptr, EffectiveMarginChipColor());
+}
+
+static void ApplyCustomThemeColorChange(bool pagePaper) {
+    if (pagePaper) {
+        UpdateDocumentColors(true);
+        return;
+    }
+    // A non-default margin color also tints light-theme chrome. Re-read it the
+    // same way startup does, then repaint the frame.
+    SetCurrentThemeFromSettings();
+    for (MainWindow* win : gWindows) {
+        win->RedrawAllIncludingNonClient();
+    }
+}
+
+// One picker for the three custom-theme chips. Confirming the same RGB is a
+// no-op, so the default margin color keeps its unused alpha (#80fff200).
+static bool ChooseRgbColor(HWND owner, COLORREF current, COLORREF* picked) {
+    COLORREF presets[16]{};
+    CHOOSECOLORW picker{sizeof(picker)};
+    picker.hwndOwner = owner;
+    picker.rgbResult = current & 0x00FFFFFF;
+    picker.lpCustColors = presets;
+    picker.Flags = CC_RGBINIT | CC_FULLOPEN;
+    if (!ChooseColorW(&picker)) {
+        return false;
+    }
+    COLORREF next = picker.rgbResult & 0x00FFFFFF;
+    if (next == (current & 0x00FFFFFF)) {
+        return false;
+    }
+    *picked = next;
+    return true;
+}
+
+static bool PickStoredColor(HWND hDlg, char** value, ParsedColor* parsed, COLORREF shown) {
+    COLORREF picked;
+    if (!ChooseRgbColor(hDlg, shown, &picked)) {
+        return false;
+    }
+    str::ReplaceWithCopy(value, SerializeColorTemp(picked));
+    if (parsed) {
+        parsed->wasParsed = false;
+    }
+    return true;
+}
+
+static void RestoreColorFollowsTheme(HWND hDlg, bool page) {
+    if (!gGlobalPrefs) {
+        return;
+    }
+    if (page) {
+        str::ReplaceWithCopy(&gGlobalPrefs->fixedPageUI.backgroundColor, "#ffffff");
+        gGlobalPrefs->fixedPageUI.backgroundColorParsed.wasParsed = false;
+    } else {
+        str::ReplaceWithCopy(&gGlobalPrefs->mainWindowBackground, "#80fff200");
+        gGlobalPrefs->mainWindowBackgroundParsed.wasParsed = false;
+    }
+    RefreshCustomThemeColorButtons(hDlg);
+    ApplyCustomThemeColorChange(page);
+}
+
+static void SetColorFollowSource(HWND hDlg, bool page, bool follow) {
+    if (!gGlobalPrefs) {
+        return;
+    }
+    bool now = page ? PageColorFollowsTheme() : MarginColorFollowsTheme();
+    if (now == follow) {
+        RefreshCustomThemeColorButtons(hDlg);
+        return;
+    }
+    if (follow) {
+        RestoreColorFollowsTheme(hDlg, page);
+        return;
+    }
+    // Leaving follow keeps the color on screen and makes it editable.
+    COLORREF frozen = page ? EffectivePageChipColor() : EffectiveMarginChipColor();
+    if (page) {
+        str::ReplaceWithCopy(&gGlobalPrefs->fixedPageUI.backgroundColor, SerializeColorTemp(frozen));
+        gGlobalPrefs->fixedPageUI.backgroundColorParsed.wasParsed = false;
+    } else {
+        str::ReplaceWithCopy(&gGlobalPrefs->mainWindowBackground, SerializeColorTemp(frozen));
+        gGlobalPrefs->mainWindowBackgroundParsed.wasParsed = false;
+    }
+    RefreshCustomThemeColorButtons(hDlg);
+    ApplyCustomThemeColorChange(page);
+}
+
+static constexpr UINT kColorSourceFollowId = 1;
+static constexpr UINT kColorSourceCustomId = 2;
+
+static void ShowColorSourceMenu(HWND hDlg, int id) {
+    if (!ColorFieldIsSplit(id) || gColorSourceMenuOpen) {
+        return;
+    }
+    HWND ctrl = GetDlgItem(hDlg, id);
+    if (!ctrl) {
+        return;
+    }
+    // The themed popup painter reads the menu string. An owner-drawn item
+    // with no label is only a check mark.
+    bool follows = ColorFieldFollows(id);
+    HMENU menu = CreatePopupMenu();
+    if (!menu) {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING | (follows ? MF_CHECKED : 0), kColorSourceFollowId,
+                ToWStrTemp(_TRA("Follow the base color")));
+    AppendMenuW(menu, MF_STRING | (follows ? 0 : MF_CHECKED), kColorSourceCustomId, ToWStrTemp(_TRA("Custom color")));
+
+    RECT rc{};
+    GetWindowRect(ctrl, &rc);
+    gColorSourceMenuOpen = true;
+    gColorFieldMenuFor = ctrl;
+    InvalidateRect(ctrl, nullptr, FALSE);
+    int cmd = (int)TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY | TPM_VERTICAL,
+                                  rc.right, rc.bottom, 0, hDlg, nullptr);
+    gColorSourceMenuOpen = false;
+    gColorFieldMenuFor = nullptr;
+    DestroyMenu(menu);
+    InvalidateRect(ctrl, nullptr, FALSE);
+    if (cmd == kColorSourceFollowId || cmd == kColorSourceCustomId) {
+        SetColorFollowSource(hDlg, id == IDC_CUSTOM_PAGE_COLOR, cmd == kColorSourceFollowId);
+    }
+}
+
+static void ActivateColorField(HWND hDlg, int id) {
+    HWND ctrl = GetDlgItem(hDlg, id);
+    if (!ctrl || !gGlobalPrefs) {
+        gColorFieldActivateX = -1;
+        return;
+    }
+    int x = gColorFieldActivateX;
+    gColorFieldActivateX = -1;
+    bool split = ColorFieldIsSplit(id);
+    bool source = false;
+    if (split && x >= 0) {
+        source = ColorFieldPartAt(ctrl, x, id) == 2;
+    } else if (split && x < 0 && ColorFieldFollows(id)) {
+        source = true;
+    }
+    if (source) {
+        ShowColorSourceMenu(hDlg, id);
+        return;
+    }
+    if (split && ColorFieldFollows(id)) {
+        return;
+    }
+    if (id == IDC_CUSTOM_BASE_COLOR) {
+        COLORREF picked;
+        if (ChooseRgbColor(hDlg, (COLORREF)gGlobalPrefs->lightCustomColor, &picked)) {
+            gGlobalPrefs->lightCustomColor = (int)picked;
+            SetTheme("Light-Custom");
+            RefreshCustomThemeColorButtons(hDlg);
+        }
+        return;
+    }
+    if (id == IDC_CUSTOM_PAGE_COLOR) {
+        if (PickStoredColor(hDlg, &gGlobalPrefs->fixedPageUI.backgroundColor,
+                            &gGlobalPrefs->fixedPageUI.backgroundColorParsed, EffectivePageChipColor())) {
+            RefreshCustomThemeColorButtons(hDlg);
+            ApplyCustomThemeColorChange(true);
+        }
+        return;
+    }
+    if (PickStoredColor(hDlg, &gGlobalPrefs->mainWindowBackground, &gGlobalPrefs->mainWindowBackgroundParsed,
+                        EffectiveMarginChipColor())) {
+        RefreshCustomThemeColorButtons(hDlg);
+        ApplyCustomThemeColorChange(false);
+    }
+}
+
+static constexpr UINT_PTR kColorFieldSubclassId = 0xC0C0;
+
+static LRESULT CALLBACK ColorFieldProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR subclassId, DWORD_PTR) {
+    int id = GetDlgCtrlID(hwnd);
+    switch (msg) {
+        case WM_MOUSEMOVE: {
+            int part = ColorFieldPartAt(hwnd, GET_X_LPARAM(lp), id);
+            if (gColorFieldHot.hwnd != hwnd || gColorFieldHot.part != part) {
+                gColorFieldHot.hwnd = hwnd;
+                gColorFieldHot.part = part;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+            break;
+        }
+        case WM_MOUSELEAVE:
+            if (gColorFieldHot.hwnd == hwnd) {
+                gColorFieldHot = {};
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            break;
+        case WM_LBUTTONDOWN:
+            gColorFieldDownX = GET_X_LPARAM(lp);
+            gColorFieldPress.hwnd = hwnd;
+            gColorFieldPress.part = ColorFieldPartAt(hwnd, gColorFieldDownX, id);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            break;
+        case WM_LBUTTONUP: {
+            gColorFieldActivateX = gColorFieldDownX >= 0 ? gColorFieldDownX : GET_X_LPARAM(lp);
+            gColorFieldDownX = -1;
+            if (gColorFieldPress.hwnd == hwnd) {
+                gColorFieldPress = {};
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+            gColorFieldActivateX = -1;
+            return result;
+        }
+        case WM_KEYUP:
+            if (wp == VK_SPACE) {
+                gColorFieldActivateX = -1;
+                LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+                gColorFieldActivateX = -1;
+                return result;
+            }
+            break;
+        case WM_KEYDOWN:
+            if (ColorFieldIsSplit(id) && (wp == VK_DOWN || wp == VK_F4)) {
+                ShowColorSourceMenu(GetParent(hwnd), id);
+                return 0;
+            }
+            break;
+        case WM_SYSKEYDOWN:
+            if (ColorFieldIsSplit(id) && wp == VK_DOWN) {
+                ShowColorSourceMenu(GetParent(hwnd), id);
+                return 0;
+            }
+            break;
+        case WM_GETDLGCODE:
+            if (ColorFieldIsSplit(id)) {
+                return DefSubclassProc(hwnd, msg, wp, lp) | DLGC_WANTARROWS;
+            }
+            break;
+        case WM_CAPTURECHANGED:
+            if (gColorFieldPress.hwnd == hwnd) {
+                gColorFieldPress = {};
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            break;
+        case WM_NCDESTROY:
+            if (gColorFieldHot.hwnd == hwnd) {
+                gColorFieldHot = {};
+            }
+            if (gColorFieldPress.hwnd == hwnd) {
+                gColorFieldPress = {};
+            }
+            RemoveWindowSubclass(hwnd, ColorFieldProc, subclassId);
+            break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static void InstallColorFieldSubclass(HWND hDlg) {
+    int ids[] = {IDC_CUSTOM_BASE_COLOR, IDC_CUSTOM_PAGE_COLOR, IDC_CUSTOM_MARGIN_COLOR};
+    for (int id : ids) {
+        HWND ctrl = GetDlgItem(hDlg, id);
+        if (!ctrl) {
+            continue;
+        }
+        RemoveWindowSubclass(ctrl, ColorFieldProc, kColorFieldSubclassId);
+        SetWindowSubclass(ctrl, ColorFieldProc, kColorFieldSubclassId, 0);
+    }
+}
+
+// Match the closed theme combo, so the three fields share its height and corner.
+static void SyncColorFieldHeight(HWND hDlg) {
+    HWND combo = GetDlgItem(hDlg, IDC_THEME);
+    if (!combo) {
+        return;
+    }
+    RECT face{};
+    AppDialogComboClosedFaceRect(combo, &face);
+    int faceH = face.bottom - face.top;
+    if (faceH < DpiScale(hDlg, 16)) {
+        return;
+    }
+    int ids[] = {IDC_CUSTOM_BASE_COLOR, IDC_CUSTOM_PAGE_COLOR, IDC_CUSTOM_MARGIN_COLOR};
+    RECT rects[3]{};
+    HWND hwnds[3]{};
+    for (int i = 0; i < 3; i++) {
+        hwnds[i] = GetDlgItem(hDlg, ids[i]);
+        if (!hwnds[i]) {
+            return;
+        }
+        GetWindowRect(hwnds[i], &rects[i]);
+        MapWindowPoints(HWND_DESKTOP, hDlg, (POINT*)&rects[i], 2);
+    }
+    int gap = DpiScale(hDlg, 2);
+    for (int i = 0; i < 3; i++) {
+        int h = faceH;
+        int limit = (i < 2) ? (int)rects[i + 1].top - gap : (int)rects[i].bottom + DpiScale(hDlg, 6);
+        if ((int)rects[i].top + h > limit) {
+            h = std::max((int)(rects[i].bottom - rects[i].top), limit - (int)rects[i].top);
+        }
+        if (h == (int)(rects[i].bottom - rects[i].top)) {
+            continue;
+        }
+        SetWindowPos(hwnds[i], nullptr, rects[i].left, rects[i].top, rects[i].right - rects[i].left, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 static void UpdateWarmIntensityAvailability(HWND hDlg) {
     int index = (int)SendDlgItemMessage(hDlg, IDC_THEME, CB_GETCURSEL, 0, 0);
     bool enabled = index >= 0 && str::EqI(GetThemeName(index), "Light-Warm");
     bool custom = SettingsUsesCustomLight(hDlg);
     HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL,
                        custom ? _TRA("Base color:") : _TRA("Light-Warm intensity:"));
-    HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_RESET, custom ? _TRA("Color...") : _TRA("Reset"));
+    HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_RESET, _TRA("Reset"));
+    HwndSetDlgItemText(hDlg, IDC_CUSTOM_PAGE_COLOR_LABEL, _TRA("Page color:"));
+    HwndSetDlgItemText(hDlg, IDC_CUSTOM_MARGIN_COLOR_LABEL, _TRA("Around the page:"));
+    RefreshCustomThemeColorButtons(hDlg);
     bool appearanceVisible = (GetWindowLongPtrW(GetDlgItem(hDlg, IDC_THEME), GWL_STYLE) & WS_VISIBLE) != 0;
     if (appearanceVisible) {
         ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled || custom ? SW_SHOWNA : SW_HIDE);
         ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), enabled ? SW_SHOWNA : SW_HIDE);
-        ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled || custom ? SW_SHOWNA : SW_HIDE);
+        ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled ? SW_SHOWNA : SW_HIDE);
+        int customColorIds[] = {IDC_CUSTOM_BASE_COLOR, IDC_CUSTOM_PAGE_COLOR_LABEL, IDC_CUSTOM_PAGE_COLOR,
+                                IDC_CUSTOM_MARGIN_COLOR_LABEL, IDC_CUSTOM_MARGIN_COLOR};
+        for (int id : customColorIds) {
+            ShowWindow(GetDlgItem(hDlg, id), custom ? SW_SHOWNA : SW_HIDE);
+        }
     }
     for (int id : {IDC_LIGHT_WARM_BRIGHTNESS_LABEL, IDC_LIGHT_WARM_BRIGHTNESS}) {
         HWND control = GetDlgItem(hDlg, id);
@@ -2574,7 +3222,12 @@ static void UpdateWarmIntensityAvailability(HWND hDlg) {
     }
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled || custom);
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), enabled);
-    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled || custom);
+    EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled);
+    // The third color row is inside the appearance group. Relayout so that
+    // row only takes space while Light-Custom is selected.
+    if (gSettingsScrollbar) {
+        LayoutSettingsViewport(hDlg, gSettingsScrollPos);
+    }
 }
 
 static void SyncSettingsThemeCombo(HWND hDlg) {
@@ -3240,6 +3893,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_RESET, _TRA("Reset"));
             HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL, _TRA("Light-Warm intensity:"));
             SetWindowSubclass(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), WarmSliderProc, 1, 0);
+            InstallColorFieldSubclass(hDlg);
             HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_BRIGHTNESS_LABEL, _TRA("Brightness:"));
             SetWindowSubclass(GetDlgItem(hDlg, IDC_LIGHT_WARM_BRIGHTNESS), WarmSliderProc, 1, 0);
             SendDlgItemMessageW(hDlg, IDC_LIGHT_WARM_BRIGHTNESS, TBM_SETRANGE, TRUE, MAKELPARAM(65, 100));
@@ -3404,6 +4058,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             ClearSettingsComboEditSelections(hDlg);
             ShowSettingsPage(hDlg, gSettingsInitialPage);
             UpdateSettingsDependencies(hDlg);
+            SyncColorFieldHeight(hDlg);
             InitSettingsViewport(hDlg);
             CenterDialog(hDlg);
             HwndSetFocus(category);
@@ -3536,6 +4191,9 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                 SettingsCategoryDrawItem(dis->hwndItem, dis);
                 return TRUE;
             }
+            if (DrawSettingsColorChip(dis)) {
+                return TRUE;
+            }
             if (ReadAloudSettingsPageDrawItem(dis)) {
                 return TRUE;
             }
@@ -3656,22 +4314,16 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     if (HIWORD(wp) == BN_CLICKED) RemoveShortcut(hDlg);
                     return TRUE;
                 case IDC_LIGHT_WARM_RESET:
-                    if (SettingsUsesCustomLight(hDlg)) {
-                        COLORREF presets[16]{};
-                        CHOOSECOLORW picker{sizeof(picker)};
-                        picker.hwndOwner = hDlg;
-                        picker.rgbResult = (COLORREF)gGlobalPrefs->lightCustomColor;
-                        picker.lpCustColors = presets;
-                        picker.Flags = CC_RGBINIT | CC_FULLOPEN;
-                        if (ChooseColorW(&picker) && picker.rgbResult != (COLORREF)gGlobalPrefs->lightCustomColor) {
-                            gGlobalPrefs->lightCustomColor = (int)picker.rgbResult;
-                            SetTheme("Light-Custom");
-                        }
-                        return TRUE;
-                    }
                     SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETPOS, TRUE, 20);
                     SendDlgItemMessageW(hDlg, IDC_LIGHT_WARM_BRIGHTNESS, TBM_SETPOS, TRUE, 100);
                     ApplyWarmSliderPreview(hDlg);
+                    return TRUE;
+                case IDC_CUSTOM_BASE_COLOR:
+                case IDC_CUSTOM_PAGE_COLOR:
+                case IDC_CUSTOM_MARGIN_COLOR:
+                    if (HIWORD(wp) == BN_CLICKED) {
+                        ActivateColorField(hDlg, LOWORD(wp));
+                    }
                     return TRUE;
                 case IDC_THEME:
                     if (HIWORD(wp) == CBN_SELCHANGE) {
@@ -4082,6 +4734,8 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
     int warmIntensityBefore = prefs->lightWarmIntensity;
     int warmBrightnessBefore = prefs->lightWarmBrightness;
     int customColorBefore = prefs->lightCustomColor;
+    char* pageColorBefore = str::Dup(prefs->fixedPageUI.backgroundColor);
+    char* marginColorBefore = str::Dup(prefs->mainWindowBackground);
     char* themeBefore = str::Dup(prefs->theme);
     char* lightBefore = str::Dup(prefs->lastLightTheme);
     char* darkBefore = str::Dup(prefs->lastDarkTheme);
@@ -4092,6 +4746,8 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
         str::Free(themeBefore);
         str::Free(lightBefore);
         str::Free(darkBefore);
+        str::Free(pageColorBefore);
+        str::Free(marginColorBefore);
     };
     gSettingsDialogResult = IDCANCEL;
     gSettingsShortcutsChanged = false;
@@ -4148,7 +4804,23 @@ INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage) {
         str::ReplaceWithCopy(&gGlobalPrefs->theme, themeBefore);
         str::ReplaceWithCopy(&gGlobalPrefs->lastLightTheme, lightBefore);
         str::ReplaceWithCopy(&gGlobalPrefs->lastDarkTheme, darkBefore);
-        if (changed) SetCurrentThemeFromSettings();
+        bool pageColorChanged = !str::Eq(gGlobalPrefs->fixedPageUI.backgroundColor, pageColorBefore);
+        bool marginColorChanged = !str::Eq(gGlobalPrefs->mainWindowBackground, marginColorBefore);
+        str::ReplaceWithCopy(&gGlobalPrefs->fixedPageUI.backgroundColor, pageColorBefore);
+        gGlobalPrefs->fixedPageUI.backgroundColorParsed.wasParsed = false;
+        str::ReplaceWithCopy(&gGlobalPrefs->mainWindowBackground, marginColorBefore);
+        gGlobalPrefs->mainWindowBackgroundParsed.wasParsed = false;
+        if (changed || marginColorChanged) {
+            SetCurrentThemeFromSettings();
+        }
+        if (pageColorChanged) {
+            UpdateDocumentColors(true);
+        }
+        if (marginColorChanged) {
+            for (MainWindow* win : gWindows) {
+                win->RedrawAllIncludingNonClient();
+            }
+        }
         // Resolving the restored theme also updates remembered light/dark names.
         str::ReplaceWithCopy(&gGlobalPrefs->lastLightTheme, lightBefore);
         str::ReplaceWithCopy(&gGlobalPrefs->lastDarkTheme, darkBefore);
