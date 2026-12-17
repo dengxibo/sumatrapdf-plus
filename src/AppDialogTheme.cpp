@@ -569,15 +569,40 @@ static bool DesiredComboEditRect(HWND combo, RECT* out) {
     if (!WarmComboFaceMetrics(combo, &face)) {
         return false;
     }
-    // Same closed face as a dropdown list. The edit fills only the text, and
-    // stops where that list's text stops, so it cannot cover the chevron.
-    // Keep the edit outside the rounded corner, including at fractional DPI.
-    int inset = std::max(2, DpiScale(combo, 2));
+    // A single-line edit draws its glyphs at the top of its window. Keep the
+    // window one text line tall and center it in the face, matching the
+    // dropdown list's DT_VCENTER. Stop at textRight so the edit cannot cover
+    // the chevron, including at fractional DPI.
+    int textH = 0;
+    HDC dc = GetDC(combo);
+    if (dc) {
+        TEXTMETRICW tm{};
+        HFONT font = (HFONT)SendMessageW(combo, WM_GETFONT, 0, 0);
+        HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+        if (GetTextMetricsW(dc, &tm)) {
+            textH = (int)tm.tmHeight;
+        }
+        if (old) {
+            SelectObject(dc, old);
+        }
+        ReleaseDC(combo, dc);
+    }
+    int faceBottom = (int)info.rcButton.bottom;
+    if (textH < 1 || textH > faceBottom - 2) {
+        textH = std::max(1, faceBottom - 2);
+    }
+    int y = (faceBottom - textH) / 2;
+    if (y < 1) {
+        y = 1;
+    }
+    if (y + textH > faceBottom - 1) {
+        y = std::max(1, faceBottom - 1 - textH);
+    }
     out->left = std::max(3, DpiScale(combo, 5));
-    out->top = inset;
+    out->top = y;
     out->right = face.textRight;
-    out->bottom = (int)info.rcButton.bottom - inset;
-    return out->right > out->left + DpiScale(combo, 12) && out->bottom > out->top + DpiScale(combo, 8);
+    out->bottom = y + textH;
+    return out->right > out->left + DpiScale(combo, 12) && out->bottom > out->top;
 }
 
 static LRESULT CALLBACK WarmComboEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
@@ -1116,6 +1141,168 @@ void AppDialogUseRoundedButtons(HWND hwnd) {
     AppDialogSyncWarmPushButtons(hwnd);
 }
 
+static bool DialogChildRect(HWND dialog, HWND child, RECT* out) {
+    if (!GetWindowRect(child, out)) {
+        return false;
+    }
+    MapWindowPoints(nullptr, dialog, (POINT*)out, 2);
+    return true;
+}
+
+static bool RowFieldRect(HWND dialog, HWND field, RECT* out) {
+    WCHAR cls[32]{};
+    if (GetClassNameW(field, cls, dimof(cls)) <= 0) {
+        return false;
+    }
+    if (str::EqI(cls, L"Edit")) {
+        if (GetWindowLongPtrW(field, GWL_STYLE) & ES_MULTILINE) {
+            return false;
+        }
+        HWND parent = GetParent(field);
+        WCHAR parentCls[32]{};
+        if (parent && GetClassNameW(parent, parentCls, dimof(parentCls)) > 0 && str::EqI(parentCls, L"SumatraCombo")) {
+            return false;
+        }
+        return DialogChildRect(dialog, field, out);
+    }
+    if (str::EqI(cls, L"SumatraCombo") || str::EqI(cls, L"ComboBox")) {
+        RECT face{};
+        AppDialogComboClosedFaceRect(field, &face);
+        int height = face.bottom - face.top;
+        if (height <= 0 || height > DpiScale(field, 48)) {
+            return false;
+        }
+        POINT origin{0, 0};
+        ClientToScreen(field, &origin);
+        RECT rc{origin.x + face.left, origin.y + face.top, origin.x + face.right, origin.y + face.bottom};
+        MapWindowPoints(nullptr, dialog, (POINT*)&rc, 2);
+        *out = rc;
+        return true;
+    }
+    if (str::EqI(cls, L"Button")) {
+        UINT type = (UINT)GetWindowLongPtrW(field, GWL_STYLE) & BS_TYPEMASK;
+        if (type == BS_GROUPBOX || type == BS_CHECKBOX || type == BS_AUTOCHECKBOX || type == BS_3STATE ||
+            type == BS_AUTO3STATE || type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON) {
+            return false;
+        }
+        if (!DialogChildRect(dialog, field, out)) {
+            return false;
+        }
+        int height = out->bottom - out->top;
+        return height >= DpiScale(field, 12) && height <= DpiScale(field, 48);
+    }
+    if (str::EqI(cls, L"msctls_trackbar32")) {
+        if (!DialogChildRect(dialog, field, out)) {
+            return false;
+        }
+        int height = out->bottom - out->top;
+        return height > 0 && height <= DpiScale(field, 48);
+    }
+    return false;
+}
+
+// Single-line labels are top-aligned in their resource rect, so they sit high
+// next to a centered edit or combo. Move each one onto the field beside it.
+void AppDialogAlignFieldLabels(HWND dialog) {
+    if (!dialog || !IsWindow(dialog)) {
+        return;
+    }
+    for (HWND label = GetWindow(dialog, GW_CHILD); label; label = GetWindow(label, GW_HWNDNEXT)) {
+        WCHAR cls[32]{};
+        if (GetClassNameW(label, cls, dimof(cls)) <= 0 || !str::EqI(cls, L"Static")) {
+            continue;
+        }
+        UINT type = (UINT)GetWindowLongPtrW(label, GWL_STYLE) & SS_TYPEMASK;
+        if (type != SS_LEFT && type != SS_CENTER && type != SS_RIGHT && type != SS_SIMPLE &&
+            type != SS_LEFTNOWORDWRAP) {
+            continue;
+        }
+        if (GetWindowTextLengthW(label) <= 0) {
+            continue;
+        }
+        HDC dc = GetDC(label);
+        if (!dc) {
+            continue;
+        }
+        TEXTMETRICW tm{};
+        HFONT font = (HFONT)SendMessageW(label, WM_GETFONT, 0, 0);
+        HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+        bool measured = GetTextMetricsW(dc, &tm) != FALSE;
+        if (old) {
+            SelectObject(dc, old);
+        }
+        ReleaseDC(label, dc);
+        if (!measured) {
+            continue;
+        }
+        int line = (int)tm.tmHeight + (int)tm.tmExternalLeading;
+        if (line < 1) {
+            continue;
+        }
+        RECT labelRc{};
+        if (!DialogChildRect(dialog, label, &labelRc)) {
+            continue;
+        }
+        int labelH = labelRc.bottom - labelRc.top;
+        // Wrapping hints and section text stay put.
+        if (labelH > line + line / 2 + DpiScale(dialog, 2)) {
+            continue;
+        }
+        int bestGap = INT_MAX;
+        RECT best{};
+        bool found = false;
+        int slop = DpiScale(dialog, 8);
+        int maxGap = DpiScale(dialog, 28);
+        for (HWND field = GetWindow(dialog, GW_CHILD); field; field = GetWindow(field, GW_HWNDNEXT)) {
+            if (field == label) {
+                continue;
+            }
+            RECT fieldRc{};
+            if (!RowFieldRect(dialog, field, &fieldRc)) {
+                continue;
+            }
+            int gapRight = fieldRc.left - labelRc.right;
+            int gapLeft = labelRc.left - fieldRc.right;
+            int gap = INT_MAX;
+            if (gapRight >= -slop) {
+                gap = gapRight;
+            }
+            if (gapLeft >= -slop && gapLeft < gap) {
+                gap = gapLeft;
+            }
+            if (gap > maxGap) {
+                continue;
+            }
+            int overlapTop = std::max(labelRc.top, fieldRc.top);
+            int overlapBot = std::min(labelRc.bottom, fieldRc.bottom);
+            int overlap = overlapBot - overlapTop;
+            int minH = std::min(labelH, (int)(fieldRc.bottom - fieldRc.top));
+            if (minH < 1 || overlap * 2 < minH) {
+                continue;
+            }
+            if (gap < bestGap) {
+                bestGap = gap;
+                best = fieldRc;
+                found = true;
+            }
+        }
+        if (!found) {
+            continue;
+        }
+        int top = ((best.top + best.bottom) / 2) - line / 2;
+        int width = labelRc.right - labelRc.left;
+        bool centered = (GetWindowLongPtrW(label, GWL_STYLE) & SS_CENTERIMAGE) != 0;
+        bool place = labelRc.top != top || labelH != line;
+        if (!centered) {
+            SetWindowLongPtrW(label, GWL_STYLE, GetWindowLongPtrW(label, GWL_STYLE) | SS_CENTERIMAGE);
+        }
+        if (!centered || place) {
+            SetWindowPos(label, nullptr, labelRc.left, top, width, line,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+}
+
 void AppDialogSyncWarmPushButtons(HWND hwnd) {
     if (!hwnd) {
         return;
@@ -1159,6 +1346,7 @@ void AppDialogSyncWarmPushButtons(HWND hwnd) {
             return TRUE;
         },
         0);
+    AppDialogAlignFieldLabels(hwnd);
 }
 
 void AppDialogFonts::CreateForHwnd(HWND hwnd) {

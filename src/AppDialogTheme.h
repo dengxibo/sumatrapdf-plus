@@ -47,6 +47,8 @@ COLORREF AppDialogEditBackgroundColor();
 void AppDialogPaintEditFrame(HWND hwnd, HDC dc, const RECT& rc, COLORREF page, bool enabled, bool focused);
 // Keep a CBS_DROPDOWN edit inside the rounded face so it does not cover the left stroke.
 void AppDialogInsetComboEdit(HWND combo);
+// Vertically center single-line labels on the edit, combo, slider, or button beside them.
+void AppDialogAlignFieldLabels(HWND dialog);
 void AppDialogComboClosedFaceRect(HWND combo, RECT* rect);
 
 // Theme only the vertical scrollbar (Ask AI / InlineTranslate pattern). Keeps a

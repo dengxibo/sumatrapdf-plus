@@ -185,6 +185,8 @@ static void ComboPopupOpen(ComboPopupState* s) {
     InvalidateRect(s->combo, nullptr, FALSE);
 }
 
+static void AppComboFocusEdit(HWND combo);
+
 static LRESULT CALLBACK CustomComboProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
     auto* s = (ComboPopupState*)data;
     KeepComboPopup keep(s);
@@ -212,6 +214,9 @@ static LRESULT CALLBACK CustomComboProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 ComboPopupOpen(s);
             return 0;
         }
+        // The text window is only one line, centered in the face. A click in
+        // the padding above or below it still belongs to that edit.
+        AppComboFocusEdit(hwnd);
     }
     if (msg == WM_LBUTTONUP) {
         COMBOBOXINFO info{sizeof(info)};
@@ -314,6 +319,12 @@ struct AppComboState {
 };
 static AppComboState* AppCombo(HWND hwnd) {
     return (AppComboState*)GetPropW(hwnd, L"SumatraComboData");
+}
+static void AppComboFocusEdit(HWND hwnd) {
+    auto* s = AppCombo(hwnd);
+    if (s && s->edit) {
+        SetFocus(s->edit);
+    }
 }
 bool GetAppComboBoxInfo(HWND hwnd, COMBOBOXINFO* info) {
     auto* s = AppCombo(hwnd);

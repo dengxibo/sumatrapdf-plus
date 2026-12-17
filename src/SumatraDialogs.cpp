@@ -1470,6 +1470,9 @@ static void EnsureSettingsFocusVisible(HWND hwnd) {
 }
 
 static void InitSettingsViewport(HWND hwnd) {
+    // Do this before the scroll regions are captured. Later layout restores
+    // those rects, so a label moved afterwards would jump back.
+    AppDialogAlignFieldLabels(hwnd);
     gSettingsLayoutDpi = DpiGet(hwnd);
     gSettingsScrollItems.Reset();
     gSettingsScrollPos = gSettingsScrollMax = gSettingsWheelRemainder = 0;
