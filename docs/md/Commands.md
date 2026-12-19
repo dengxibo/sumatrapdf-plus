@@ -106,6 +106,7 @@ CmdSetPdfDocumentColorModeBlack,,Set Document Color Mode: Match Theme,"Toolbar b
 CmdSetPdfDocumentColorModeLight,,Set Document Color Mode: Original,"Toolbar button; original document colors unchanged, ver 3.7+"
 CmdSetDocumentImageDarkAuto,,Images: Automatic,"Dark theme image menu; classify each picture, ver 3.7+"
 CmdSetDocumentImageDarkOriginal,,Images: Keep Original Colors,"Dark theme image menu; draw picture pixels unchanged, ver 3.7+"
+CmdSetDocumentImageDarkPaper,,Images: Original Colors Paper Background,"Dark theme image menu; keep picture colors and replace white paper with the theme page color"
 CmdSetDocumentImageDarkTone,,Images: Smart Invert,"Dark theme image menu; keep hue and reseat lightness onto the theme, ver 3.7+"
 CmdToggleDoubleClickWordLookup,,Toggle Double-Click Word Lookup,"Toolbar button and command palette; toggles EnableDoubleClickWordLookup advanced setting, ver 3.7+"
 CmdEbookFontSizeDecrease,,Ebook Font Size: Decrease,"Toolbar button and command palette; decreases reflowable ebook font size and reloads the document, ver 3.7+"

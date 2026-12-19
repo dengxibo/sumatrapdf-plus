@@ -115,6 +115,8 @@ static const char* PdfImageDarkStrategyToString(PdfImageDarkStrategy strategy) {
             return "original";
         case PdfImageDarkStrategy::Tone:
             return "tone";
+        case PdfImageDarkStrategy::Paper:
+            return "paper";
         case PdfImageDarkStrategy::Auto:
         default:
             return "auto";
@@ -139,6 +141,9 @@ PdfImageDarkStrategy GetPdfImageDarkStrategy() {
     }
     if (str::EqI(v, "tone")) {
         return PdfImageDarkStrategy::Tone;
+    }
+    if (str::EqI(v, "paper")) {
+        return PdfImageDarkStrategy::Paper;
     }
     return PdfImageDarkStrategy::Auto;
 }

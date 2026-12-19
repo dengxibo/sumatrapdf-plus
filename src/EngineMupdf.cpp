@@ -12066,7 +12066,8 @@ static bool FollowThemePageUsesBitmapRecolor(EngineMupdf* engine, fz_context* ct
     // Smart invert on a text scan is the same page binarize as Auto. Sending
     // that scan through fill_image decodes the native image and runs face
     // detection, which is why official-document PDFs open slowly.
-    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original) {
+    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original ||
+        GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Paper) {
         return false;
     }
     // Adobe Image Conversion picture books (RAZ-Z): per-image picture-book remap + photo-rect
@@ -12180,7 +12181,8 @@ static bool FollowThemePageUsesBitmapRecolor(EngineMupdf* engine, fz_context* ct
 // "Please wait - rendering...".
 static bool FollowThemePageShouldRasterizeThenRecolor(EngineMupdf* engine, fz_context* ctx, FzPageInfo* pageInfo,
                                                       fz_page* page) {
-    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original) {
+    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original ||
+        GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Paper) {
         return false;
     }
     if (FollowThemePageUsesBitmapRecolor(engine, ctx, pageInfo, page)) {
@@ -13165,7 +13167,8 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
         // recolor, so running it here held the render lock and froze the page
         // the user had just jumped to.
         bool paperScanBinarize = false;
-        if ((followDirect || followV2) && GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Original) {
+        if ((followDirect || followV2) && GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Original &&
+            GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Paper) {
             paperScanBinarize = FollowThemeWholeTileBitmapBlockedForPaperScan(ctx, this, pageInfo, page);
         }
         bool followBitmapRecolor = (followDirect || followV2) &&

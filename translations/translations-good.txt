@@ -49712,3 +49712,5 @@ tw:跟隨基色
 :Custom color
 cn:自定义颜色
 tw:自訂顏色
+:Images: Original Colors, Paper Background
+cn:图片：原色，白底换纸色

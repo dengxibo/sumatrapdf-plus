@@ -16079,12 +16079,15 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
         case CmdSetDocumentImageDarkAuto:
         case CmdSetDocumentImageDarkOriginal:
         case CmdSetDocumentImageDarkTone:
+        case CmdSetDocumentImageDarkPaper:
             if (NeedsDocumentColorModeUI(win) && ThemeUsesDarkChrome()) {
                 PdfImageDarkStrategy strategy = PdfImageDarkStrategy::Auto;
                 if (cmdId == CmdSetDocumentImageDarkOriginal) {
                     strategy = PdfImageDarkStrategy::Original;
                 } else if (cmdId == CmdSetDocumentImageDarkTone) {
                     strategy = PdfImageDarkStrategy::Tone;
+                } else if (cmdId == CmdSetDocumentImageDarkPaper) {
+                    strategy = PdfImageDarkStrategy::Paper;
                 }
                 SetPdfImageDarkStrategy(strategy);
                 if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
@@ -20323,6 +20326,9 @@ static PdfImageDarkStrategy SavedImageDarkStrategy() {
     if (str::EqI(v, "simple") || str::EqI(v, "tone")) {
         return PdfImageDarkStrategy::Tone;
     }
+    if (str::EqI(v, "paper")) {
+        return PdfImageDarkStrategy::Paper;
+    }
     return PdfImageDarkStrategy::Auto;
 }
 
@@ -20396,6 +20402,8 @@ static void ShowDocumentImageDarkMenu(MainWindow* win, NMTOOLBARW* nmtb) {
                         enabled);
     AppendImageDarkItem(menu, CmdSetDocumentImageDarkOriginal, "Images: Keep Original Colors",
                         PdfImageDarkStrategy::Original, current, enabled);
+    AppendImageDarkItem(menu, CmdSetDocumentImageDarkPaper, "Images: Original Colors, Paper Background",
+                        PdfImageDarkStrategy::Paper, current, enabled);
     SetForegroundWindow(win->hwndFrame);
     UINT selected = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, rc.left, rc.bottom, 0,
                                          win->hwndFrame, nullptr);
