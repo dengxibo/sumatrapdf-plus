@@ -1234,6 +1234,9 @@ struct SettingsScrollItem {
 };
 
 static Vec<SettingsScrollItem> gSettingsScrollItems;
+static Vec<Rect> gAppearanceSavedRects;
+static Vec<int> gAppearanceSavedHeights;
+static bool gAppearanceLayoutReady = false;
 static HWND gSettingsScrollbar = nullptr;
 static HWND gSettingsFooter = nullptr;
 static Rect gSettingsViewport;
@@ -1261,6 +1264,10 @@ static void ScaleSettingsLayout(int dpi) {
     for (auto& item : gSettingsScrollItems) {
         scaleRect(item.rect);
         item.resizeHeight = MulDiv(item.resizeHeight, dpi, oldDpi);
+    }
+    for (int i = 0; i < gAppearanceSavedRects.Size(); i++) {
+        scaleRect(gAppearanceSavedRects[i]);
+        gAppearanceSavedHeights[i] = MulDiv(gAppearanceSavedHeights[i], dpi, oldDpi);
     }
     scaleRect(gSettingsViewport);
     scaleRect(gSettingsCategoryRect);
@@ -1469,6 +1476,9 @@ static void EnsureSettingsFocusVisible(HWND hwnd) {
     }
 }
 
+static void SnapshotAppearanceLayout();
+static void UpdateWarmIntensityAvailability(HWND hDlg);
+
 static void InitSettingsViewport(HWND hwnd) {
     // Do this before the scroll regions are captured. Later layout restores
     // those rects, so a label moved afterwards would jump back.
@@ -1542,10 +1552,10 @@ static void InitSettingsViewport(HWND hwnd) {
     gSettingsFooter = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 0, 0, hwnd,
                                       nullptr, GetModuleHandleW(nullptr), nullptr);
     SetWindowPos(hwnd, nullptr, 0, 0, gSettingsWindowWidth, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SnapshotAppearanceLayout();
+    UpdateWarmIntensityAvailability(hwnd);
     LayoutSettingsViewport(hwnd, 0);
 }
-
-static void UpdateWarmIntensityAvailability(HWND hDlg);
 
 static void ShowSettingsPage(HWND hDlg, int page) {
     struct PageControls {
@@ -2632,14 +2642,18 @@ static bool MarginColorFollowsTheme() {
 
 static COLORREF EffectivePageChipColor() {
     if (PageColorFollowsTheme()) {
-        return ThemeWarmPageBackgroundColor() & 0x00FFFFFF;
+        COLORREF bg = 0;
+        ThemePageRenderColors(bg, true);
+        return bg & 0x00FFFFFF;
     }
     return ParseColor(gGlobalPrefs->fixedPageUI.backgroundColor, RGB(255, 255, 255)) & 0x00FFFFFF;
 }
 
 static COLORREF EffectiveMarginChipColor() {
     if (MarginColorFollowsTheme()) {
-        return ThemeWindowBackgroundColor() & 0x00FFFFFF;
+        COLORREF bg = 0;
+        ThemeDocumentColors(bg);
+        return bg & 0x00FFFFFF;
     }
     return ParseColor(gGlobalPrefs->mainWindowBackground, 0) & 0x00FFFFFF;
 }
@@ -2686,7 +2700,7 @@ static int ColorSourcePaneWidth(HWND hwnd, HDC hdc = nullptr) {
     HFONT old = font && hdc ? (HFONT)SelectObject(hdc, font) : nullptr;
     int text = 0;
     if (hdc) {
-        const char* keys[] = {"Follow the base color", "Custom color"};
+        const char* keys[] = {"Follow the base color", "Follow the theme", "Custom color"};
         for (const char* key : keys) {
             TempWStr s = ToWStrTemp(_TRA(key));
             RECT rc{};
@@ -2869,7 +2883,9 @@ static bool DrawSettingsColorChip(DRAWITEMSTRUCT* dis) {
         MoveToEx(hdc, splitX, y0, nullptr);
         LineTo(hdc, splitX, y1);
         SetTextColor(hdc, ink);
-        const char* source = locked ? _TRA("Follow the base color") : _TRA("Custom color");
+        const char* source =
+            locked ? _TRA(SettingsUsesCustomLight(GetParent(hwnd)) ? "Follow the base color" : "Follow the theme")
+                   : _TRA("Custom color");
         RECT src = box;
         src.left = splitX + DpiScale(hwnd, 8);
         src.right = box.right - DpiScale(hwnd, 16);
@@ -2998,8 +3014,8 @@ static void ShowColorSourceMenu(HWND hDlg, int id) {
     if (!menu) {
         return;
     }
-    AppendMenuW(menu, MF_STRING | (follows ? MF_CHECKED : 0), kColorSourceFollowId,
-                ToWStrTemp(_TRA("Follow the base color")));
+    const char* followLabel = SettingsUsesCustomLight(hDlg) ? "Follow the base color" : "Follow the theme";
+    AppendMenuW(menu, MF_STRING | (follows ? MF_CHECKED : 0), kColorSourceFollowId, ToWStrTemp(_TRA(followLabel)));
     AppendMenuW(menu, MF_STRING | (follows ? 0 : MF_CHECKED), kColorSourceCustomId, ToWStrTemp(_TRA("Custom color")));
 
     RECT rc{};
@@ -3197,10 +3213,180 @@ static void SyncColorFieldHeight(HWND hDlg) {
     }
 }
 
+static SettingsScrollItem* FindSettingsScrollItem(HWND hwnd) {
+    for (auto& item : gSettingsScrollItems) {
+        if (item.hwnd == hwnd) {
+            return &item;
+        }
+    }
+    return nullptr;
+}
+
+static void SnapshotAppearanceLayout() {
+    gAppearanceSavedRects.Reset();
+    gAppearanceSavedHeights.Reset();
+    for (auto& item : gSettingsScrollItems) {
+        gAppearanceSavedRects.Append(item.rect);
+        gAppearanceSavedHeights.Append(item.resizeHeight);
+    }
+    gAppearanceLayoutReady = gSettingsScrollItems.Size() > 0;
+}
+
+static void RestoreAppearanceLayoutRects() {
+    if (!gAppearanceLayoutReady || gAppearanceSavedRects.Size() != gSettingsScrollItems.Size()) {
+        return;
+    }
+    for (int i = 0; i < gSettingsScrollItems.Size(); i++) {
+        gSettingsScrollItems[i].rect = gAppearanceSavedRects[i];
+        gSettingsScrollItems[i].resizeHeight = gAppearanceSavedHeights[i];
+    }
+}
+
+static void SetSettingsItemY(HWND hDlg, int id, int y) {
+    HWND hwnd = GetDlgItem(hDlg, id);
+    SettingsScrollItem* item = FindSettingsScrollItem(hwnd);
+    if (!item) {
+        return;
+    }
+    item->rect.y = y;
+    item->layoutRect.y = y;
+    Rect r = MapRectToWindow(WindowRect(hwnd), HWND_DESKTOP, hDlg);
+    int windowY = y - gSettingsScrollPos;
+    if (r.y != windowY) {
+        SetWindowPos(hwnd, nullptr, r.x, windowY, r.dx, r.dy, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+static int SettingsItemSavedY(HWND hDlg, int id) {
+    HWND hwnd = GetDlgItem(hDlg, id);
+    if (gAppearanceLayoutReady && gAppearanceSavedRects.Size() == gSettingsScrollItems.Size()) {
+        for (int i = 0; i < gSettingsScrollItems.Size(); i++) {
+            if (gSettingsScrollItems[i].hwnd == hwnd) {
+                return gAppearanceSavedRects[i].y;
+            }
+        }
+    }
+    SettingsScrollItem* item = FindSettingsScrollItem(hwnd);
+    return item ? item->rect.y : 0;
+}
+
+static int SettingsItemHeight(HWND hDlg, int id) {
+    SettingsScrollItem* item = FindSettingsScrollItem(GetDlgItem(hDlg, id));
+    if (!item) {
+        return DpiScale(hDlg, 22);
+    }
+    return item->resizeHeight > 0 ? item->resizeHeight : item->rect.dy;
+}
+
+static void PlaceAppearanceLabel(HWND hDlg, int labelId, int fieldId) {
+    SettingsScrollItem* field = FindSettingsScrollItem(GetDlgItem(hDlg, fieldId));
+    SettingsScrollItem* label = FindSettingsScrollItem(GetDlgItem(hDlg, labelId));
+    if (!field || !label) {
+        return;
+    }
+    int fieldY = field->rect.y;
+    int fieldH = field->resizeHeight > 0 ? field->resizeHeight : field->rect.dy;
+    int labelH = label->rect.dy;
+    SetSettingsItemY(hDlg, labelId, fieldY + (fieldH - labelH) / 2);
+}
+
+// Page and margin rows sit under the rows this theme actually shows. Warm keeps
+// its two sliders, so those two color rows go below brightness and the group grows.
+static void PlaceAppearanceColorRows(HWND hDlg, bool custom, bool warm, bool dark) {
+    if (!gAppearanceLayoutReady) {
+        return;
+    }
+    RestoreAppearanceLayoutRects();
+
+    int themeY = SettingsItemSavedY(hDlg, IDC_THEME);
+    int docY = SettingsItemSavedY(hDlg, IDC_DOCUMENT_COLOR);
+    int pitch = docY - themeY;
+    if (pitch < DpiScale(hDlg, 20)) {
+        pitch = DpiScale(hDlg, 32);
+    }
+    int baseFieldY = SettingsItemSavedY(hDlg, IDC_CUSTOM_BASE_COLOR);
+    int pageFieldY = baseFieldY;
+    int marginFieldY = baseFieldY + pitch;
+    if (custom) {
+        pageFieldY = baseFieldY + pitch;
+        marginFieldY = pageFieldY + pitch;
+    } else if (warm) {
+        int brightY = SettingsItemSavedY(hDlg, IDC_LIGHT_WARM_BRIGHTNESS);
+        int brightH = SettingsItemHeight(hDlg, IDC_LIGHT_WARM_BRIGHTNESS);
+        pageFieldY = brightY + brightH + DpiScale(hDlg, 6);
+        marginFieldY = pageFieldY + pitch;
+    } else if (dark || !warm) {
+        pageFieldY = baseFieldY;
+        marginFieldY = baseFieldY + pitch;
+    }
+    SetSettingsItemY(hDlg, IDC_CUSTOM_PAGE_COLOR, pageFieldY);
+    SetSettingsItemY(hDlg, IDC_CUSTOM_MARGIN_COLOR, marginFieldY);
+    PlaceAppearanceLabel(hDlg, IDC_CUSTOM_PAGE_COLOR_LABEL, IDC_CUSTOM_PAGE_COLOR);
+    PlaceAppearanceLabel(hDlg, IDC_CUSTOM_MARGIN_COLOR_LABEL, IDC_CUSTOM_MARGIN_COLOR);
+
+    SyncColorFieldHeight(hDlg);
+    int colorIds[] = {IDC_CUSTOM_BASE_COLOR, IDC_CUSTOM_PAGE_COLOR, IDC_CUSTOM_MARGIN_COLOR};
+    for (int id : colorIds) {
+        SettingsScrollItem* item = FindSettingsScrollItem(GetDlgItem(hDlg, id));
+        if (!item) {
+            continue;
+        }
+        Rect r = MapRectToWindow(WindowRect(item->hwnd), HWND_DESKTOP, hDlg);
+        item->rect.dy = r.dy;
+        item->resizeHeight = r.dy;
+    }
+    PlaceAppearanceLabel(hDlg, IDC_CUSTOM_PAGE_COLOR_LABEL, IDC_CUSTOM_PAGE_COLOR);
+    PlaceAppearanceLabel(hDlg, IDC_CUSTOM_MARGIN_COLOR_LABEL, IDC_CUSTOM_MARGIN_COLOR);
+
+    SettingsScrollItem* group = FindSettingsScrollItem(GetDlgItem(hDlg, IDC_GROUP_APPEARANCE));
+    if (!group) {
+        return;
+    }
+    int pad = DpiScale(hDlg, 10);
+    int needBottom = group->rect.y;
+    int appearanceIds[] = {IDC_THEME,
+                           IDC_DOCUMENT_COLOR,
+                           IDC_LIGHT_WARM_INTENSITY_LABEL,
+                           IDC_LIGHT_WARM_INTENSITY,
+                           IDC_LIGHT_WARM_RESET,
+                           IDC_LIGHT_WARM_BRIGHTNESS_LABEL,
+                           IDC_LIGHT_WARM_BRIGHTNESS,
+                           IDC_CUSTOM_BASE_COLOR,
+                           IDC_CUSTOM_PAGE_COLOR_LABEL,
+                           IDC_CUSTOM_PAGE_COLOR,
+                           IDC_CUSTOM_MARGIN_COLOR_LABEL,
+                           IDC_CUSTOM_MARGIN_COLOR};
+    for (int id : appearanceIds) {
+        HWND hwnd = GetDlgItem(hDlg, id);
+        if (!hwnd || !IsWindowVisible(hwnd)) {
+            continue;
+        }
+        SettingsScrollItem* item = FindSettingsScrollItem(hwnd);
+        if (!item) {
+            continue;
+        }
+        // Combo resizeHeight is the dropped list. The closed face is rect.dy.
+        needBottom = std::max(needBottom, item->rect.Bottom());
+    }
+    int oldBottom = group->rect.Bottom();
+    int newBottom = needBottom + pad;
+    if (newBottom > oldBottom) {
+        int extra = newBottom - oldBottom;
+        group->rect.dy += extra;
+        for (int i = 0; i < gSettingsScrollItems.Size(); i++) {
+            if (gAppearanceSavedRects[i].y >= oldBottom) {
+                gSettingsScrollItems[i].rect.y += extra;
+            }
+        }
+    }
+}
+
 static void UpdateWarmIntensityAvailability(HWND hDlg) {
     int index = (int)SendDlgItemMessage(hDlg, IDC_THEME, CB_GETCURSEL, 0, 0);
     bool enabled = index >= 0 && str::EqI(GetThemeName(index), "Light-Warm");
     bool custom = SettingsUsesCustomLight(hDlg);
+    bool dark = index >= 0 && IsDarkThemeIndex(index);
+    bool pageColors = index >= 0;
     HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL,
                        custom ? _TRA("Base color:") : _TRA("Light-Warm intensity:"));
     HwndSetDlgItemText(hDlg, IDC_LIGHT_WARM_RESET, _TRA("Reset"));
@@ -3212,10 +3398,11 @@ static void UpdateWarmIntensityAvailability(HWND hDlg) {
         ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled || custom ? SW_SHOWNA : SW_HIDE);
         ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), enabled ? SW_SHOWNA : SW_HIDE);
         ShowWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled ? SW_SHOWNA : SW_HIDE);
-        int customColorIds[] = {IDC_CUSTOM_BASE_COLOR, IDC_CUSTOM_PAGE_COLOR_LABEL, IDC_CUSTOM_PAGE_COLOR,
-                                IDC_CUSTOM_MARGIN_COLOR_LABEL, IDC_CUSTOM_MARGIN_COLOR};
-        for (int id : customColorIds) {
-            ShowWindow(GetDlgItem(hDlg, id), custom ? SW_SHOWNA : SW_HIDE);
+        ShowWindow(GetDlgItem(hDlg, IDC_CUSTOM_BASE_COLOR), custom ? SW_SHOWNA : SW_HIDE);
+        int pageColorIds[] = {IDC_CUSTOM_PAGE_COLOR_LABEL, IDC_CUSTOM_PAGE_COLOR, IDC_CUSTOM_MARGIN_COLOR_LABEL,
+                              IDC_CUSTOM_MARGIN_COLOR};
+        for (int id : pageColorIds) {
+            ShowWindow(GetDlgItem(hDlg, id), pageColors ? SW_SHOWNA : SW_HIDE);
         }
     }
     for (int id : {IDC_LIGHT_WARM_BRIGHTNESS_LABEL, IDC_LIGHT_WARM_BRIGHTNESS}) {
@@ -3223,11 +3410,13 @@ static void UpdateWarmIntensityAvailability(HWND hDlg) {
         if (appearanceVisible) ShowWindow(control, enabled ? SW_SHOWNA : SW_HIDE);
         EnableWindow(control, enabled);
     }
+    if (gAppearanceLayoutReady) {
+        PlaceAppearanceColorRows(hDlg, custom, enabled, dark);
+    }
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled || custom);
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), enabled);
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_RESET), enabled);
-    // The third color row is inside the appearance group. Relayout so that
-    // row only takes space while Light-Custom is selected.
+    // Color rows move with the theme, and Warm needs the appearance group to grow.
     if (gSettingsScrollbar) {
         LayoutSettingsViewport(hDlg, gSettingsScrollPos);
     }
@@ -4241,6 +4430,9 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             gSettingsScrollbar = nullptr;
             gSettingsFooter = nullptr;
             gSettingsScrollItems.Reset();
+            gAppearanceSavedRects.Reset();
+            gAppearanceSavedHeights.Reset();
+            gAppearanceLayoutReady = false;
             ReadAloudSettingsPageDestroy();
             delete (ShortcutSettingsState*)RemovePropW(hDlg, kShortcutSettingsState);
             delete GetAiTocSettingsState(hDlg);

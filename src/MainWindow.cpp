@@ -417,7 +417,7 @@ void PaintSplitDragPreview(HDC hdc, DoubleBuffer* frame, Size dest) {
     }
     HGDIOBJ old = SelectObject(mem, bmp);
     RECT client{0, 0, dest.dx, dest.dy};
-    ScopedGdiObj<HBRUSH> bg(CreateSolidBrush(ThemeMainWindowBackgroundColor()));
+    ScopedGdiObj<HBRUSH> bg(CreateSolidBrush(ThemeCanvasBackgroundColor()));
     FillRect(mem, &client, bg);
     if (frame && frame->HasBitmap() && frame->rect.dx > 0 && frame->rect.dy > 0) {
         // Fit-width zoom follows the pane width. Scale both axes by that ratio so
@@ -494,7 +494,7 @@ void MainWindow::UpdateCanvasSize() {
     if (buffer && !canvasRc.IsEmpty()) {
         HDC bufDC = buffer->GetDC();
         if (bufDC) {
-            FillRect(bufDC, canvasRc, ThemeMainWindowBackgroundColor());
+            FillRect(bufDC, canvasRc, ThemeCanvasBackgroundColor());
             if (oldBuffer && oldBuffer->HasBitmap() && !oldBuffer->rect.IsEmpty()) {
                 int dx = canvasRc.dx - oldBuffer->rect.dx;
                 // Sidebar drag: the canvas's right edge stays put.

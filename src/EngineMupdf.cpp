@@ -415,9 +415,6 @@ bool EngineSupportsSmartDarkMode(EngineBase* engine) {
     if (!engine || engine->kind != kindEngineMupdf) {
         return false;
     }
-    if (!str::EqI(engine->defaultExt, ".pdf")) {
-        return false;
-    }
     EngineMupdf* epdf = AsEngineMupdf(engine);
     return epdf && epdf->pdfdoc;
 }
@@ -5409,7 +5406,7 @@ static bool IsEpubReflowNameHint(const char* nameHint) {
 // Palette only: background, text, and link colors. No margins, line-height, page-break, or
 // width/height rules — theme and PdfDocumentColorMode must not change pagination.
 static TempStr BuildMupdfReflowPaletteCss(bool isEpub) {
-    bool darkTheme = IsDarkThemeSelected();
+    bool darkTheme = ThemePageUsesDarkPaper();
     PdfDocumentColorMode docMode = GetPdfDocumentColorMode();
     bool injectThemeColors = docMode != PdfDocumentColorMode::Light;
     bool reflowThemeBitmapRecolor = ReflowEbookUsesThemeBitmapRecolor();
@@ -5621,7 +5618,7 @@ static TempStr BuildMarkdownUserCss(const char* nameHint, const char* filePath, 
     (void)lfontDy;
     (void)ldy;
 
-    bool darkTheme = IsDarkThemeSelected();
+    bool darkTheme = ThemePageUsesDarkPaper();
     PdfDocumentColorMode docMode = GetPdfDocumentColorMode();
     bool injectThemeColors = docMode != PdfDocumentColorMode::Light;
     bool reflowThemeBitmapRecolor = ReflowEbookUsesThemeBitmapRecolor();
@@ -11445,7 +11442,7 @@ void EngineMupdf::GetBitmapRecolorSkipRects(int pageNo, float zoom, int rotation
     bool preserveAllImageColors = PdfFollowThemePreservesEmbeddedImageColors();
     bool customPaperArtwork = ThemeCustomPaperKeepsArtwork();
     if ((PdfShouldCollectContentImages() || preserveAllImageColors || customPaperArtwork ||
-         (PdfSmartModePreservesEmbeddedImages() && !ThemeUsesDarkChrome())) &&
+         (PdfSmartModePreservesEmbeddedImages() && !ThemePageUsesDarkPaper())) &&
         !pageInfo->contentImagesCollected) {
         fz_context* ctx = Ctx();
         FzCollectImagesFromPageContent(ctx, pageNo, pageInfo, pageInfo->page, nullptr);
@@ -12087,8 +12084,7 @@ static bool FollowThemePageUsesBitmapRecolor(EngineMupdf* engine, fz_context* ct
     // Smart invert on a text scan is the same page binarize as Auto. Sending
     // that scan through fill_image decodes the native image and runs face
     // detection, which is why official-document PDFs open slowly.
-    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original ||
-        GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Paper) {
+    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original) {
         return false;
     }
     // Adobe Image Conversion picture books (RAZ-Z): per-image picture-book remap + photo-rect
@@ -12202,8 +12198,7 @@ static bool FollowThemePageUsesBitmapRecolor(EngineMupdf* engine, fz_context* ct
 // "Please wait - rendering...".
 static bool FollowThemePageShouldRasterizeThenRecolor(EngineMupdf* engine, fz_context* ctx, FzPageInfo* pageInfo,
                                                       fz_page* page) {
-    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original ||
-        GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Paper) {
+    if (GetPdfImageDarkStrategy() == PdfImageDarkStrategy::Original) {
         return false;
     }
     if (FollowThemePageUsesBitmapRecolor(engine, ctx, pageInfo, page)) {
@@ -13188,8 +13183,7 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
         // recolor, so running it here held the render lock and froze the page
         // the user had just jumped to.
         bool paperScanBinarize = false;
-        if ((followDirect || followV2) && GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Original &&
-            GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Paper) {
+        if ((followDirect || followV2) && GetPdfImageDarkStrategy() != PdfImageDarkStrategy::Original) {
             paperScanBinarize = FollowThemeWholeTileBitmapBlockedForPaperScan(ctx, this, pageInfo, page);
         }
         bool followBitmapRecolor = (followDirect || followV2) &&
@@ -16466,6 +16460,18 @@ static bool EngineMupdfSaveWordToc(EngineMupdf* epdf, const char* path, const Sh
 bool EngineMupdfIsOfficeViewingPdf(EngineBase* engine) {
     auto* e = AsEngineMupdf(engine);
     return e && e->convertedOfficeTempPath && str::EqI(path::GetExtTemp(e->convertedOfficeTempPath), ".pdf");
+}
+
+bool EngineMupdfIsFixedPageDocument(EngineBase* engine) {
+    if (!engine || engine->kind != kindEngineMupdf || engine->IsImageCollection()) {
+        return false;
+    }
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (e && e->pdfdoc) {
+        return true;
+    }
+    const char* ext = engine->defaultExt;
+    return ext && (str::EqI(ext, ".pdf") || str::EqI(ext, ".xps") || str::EqI(ext, ".oxps"));
 }
 
 bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErrorCb& showErrorFunc,

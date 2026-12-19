@@ -4220,7 +4220,7 @@ static bool IsReflowableEbookEngine(EngineBase* engine) {
         return false;
     }
     if (engine->kind == kindEngineMupdf) {
-        return !str::EqI(engine->defaultExt, ".pdf");
+        return !EngineMupdfIsFixedPageDocument(engine);
     }
     return engine->kind == kindEngineMobi || engine->kind == kindEngineEpub || engine->kind == kindEngineFb2 ||
            engine->kind == kindEnginePdb || engine->kind == kindEngineHtml || engine->kind == kindEngineTxt;
@@ -4256,7 +4256,7 @@ static bool ShouldReloadForThemeChange(WindowTab* tab) {
 }
 
 static bool IsReflowableMupdfForTheme(EngineBase* engine) {
-    return engine && engine->kind == kindEngineMupdf && !str::EqI(engine->defaultExt, ".pdf");
+    return engine && engine->kind == kindEngineMupdf && !EngineMupdfIsFixedPageDocument(engine);
 }
 
 constexpr int kDocumentColorRerenderUiMinPages = 200;
@@ -4324,8 +4324,7 @@ static bool AnyLargePdfTabForColorRerenderUi() {
                 continue;
             }
             EngineBase* engine = tab->GetEngine();
-            if (engine && engine->kind == kindEngineMupdf && str::EqI(engine->defaultExt, ".pdf") &&
-                engine->PageCount() >= kDocumentColorRerenderUiMinPages) {
+            if (EngineMupdfIsFixedPageDocument(engine) && engine->PageCount() >= kDocumentColorRerenderUiMinPages) {
                 return true;
             }
         }
@@ -4408,7 +4407,7 @@ static void ReloadTocUiAfterReflowReparse(MainWindow* win, WindowTab* tab, bool 
 }
 
 static bool IsReflowMupdfEpubEngine(EngineBase* engine) {
-    return engine && engine->kind == kindEngineMupdf && !str::EqI(engine->defaultExt, ".pdf");
+    return engine && engine->kind == kindEngineMupdf && !EngineMupdfIsFixedPageDocument(engine);
 }
 
 // Reflow EPUB CSS/theme updates relayout in ApplyThemeChangeToTab before the main
@@ -6980,7 +6979,7 @@ static void RequestEbookFontSizeReset(MainWindow* win) {
 void UpdateDocumentColors(bool rerender, bool updateReflowDocuments) {
     COLORREF bg;
     COLORREF text = ThemePageRenderColors(bg, true);
-    COLORREF link = ThemeUsesDarkChrome() ? ThemeWindowLinkColor() : 0;
+    COLORREF link = ThemePageLinkColor();
     static bool s_lastPreservePdfImagesInDarkMode = false;
     static int s_lastPreservePdfImagesMinSize = -1;
     static int s_lastPdfDarkModeRenderer = -1;
@@ -7004,6 +7003,7 @@ void UpdateDocumentColors(bool rerender, bool updateReflowDocuments) {
         themeUsesOriginalPageColors == s_lastThemeUsesOriginalPageColors) {
         return; // colors didn't change
     }
+    bool documentColorModeChanged = pdfDocumentColorMode != s_lastPdfDocumentColorMode;
     s_lastPreservePdfImagesInDarkMode = preservePdfImages;
     s_lastPreservePdfImagesMinSize = preserveMinSize;
     s_lastPdfDarkModeRenderer = pdfDarkModeRenderer;
@@ -7052,6 +7052,18 @@ void UpdateDocumentColors(bool rerender, bool updateReflowDocuments) {
     }
     for (MainWindow* win : gWindows) {
         SidebarThumbsOnThemeChanged(win);
+    }
+    // Original document colors drop a chosen margin color, including Warm chrome.
+    if (documentColorModeChanged) {
+        for (MainWindow* win : gWindows) {
+            DeleteObject(win->brControlBgColor);
+            win->brControlBgColor = CreateSolidBrush(ThemeChromeBackgroundColor());
+            UpdateToolbarAfterThemeChange(win);
+            UpdateControlsColors(win);
+            dwm::SetWindowCaptionColors(win->hwndFrame, ThemeChromeBackgroundColor(), ThemeWindowTextColor());
+            UpdateWindowFrameBorderColor(win);
+            RedrawWindow(win->hwndFrame, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
     }
 }
 
@@ -10499,7 +10511,7 @@ static LRESULT CALLBACK PdfSplitWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             DoubleBuffer* buffer = split->paintBuffer;
             HDC dc = buffer && buffer->HasBitmap() ? buffer->GetDC() : target;
             RECT client = ToRECT(screen);
-            ScopedGdiObj<HBRUSH> bg(CreateSolidBrush(ThemeMainWindowBackgroundColor()));
+            ScopedGdiObj<HBRUSH> bg(CreateSolidBrush(ThemeCanvasBackgroundColor()));
             FillRect(dc, &client, bg);
             bool complete = true;
             bool drewPage = false;
@@ -11286,7 +11298,7 @@ static void OnMenuChangeBackgroundColor(MainWindow* win) {
     auto* engine = tab->GetEngine();
     bool isImage = engine && engine->IsImageCollection();
     bool isCbx = engine && engine->kind == kindEngineComicBooks;
-    bool isEbook = engine && engine->kind == kindEngineMupdf && !str::EqI(engine->defaultExt, ".pdf");
+    bool isEbook = engine && engine->kind == kindEngineMupdf && !EngineMupdfIsFixedPageDocument(engine);
 
     COLORREF curColor = tab->bgColor;
     bool isCur = (curColor != kColorUnset);
@@ -16101,15 +16113,12 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
         case CmdSetDocumentImageDarkAuto:
         case CmdSetDocumentImageDarkOriginal:
         case CmdSetDocumentImageDarkTone:
-        case CmdSetDocumentImageDarkPaper:
-            if (NeedsDocumentColorModeUI(win) && ThemeUsesDarkChrome()) {
+            if (NeedsDocumentColorModeUI(win) && ThemePageUsesDarkPaper()) {
                 PdfImageDarkStrategy strategy = PdfImageDarkStrategy::Auto;
                 if (cmdId == CmdSetDocumentImageDarkOriginal) {
                     strategy = PdfImageDarkStrategy::Original;
                 } else if (cmdId == CmdSetDocumentImageDarkTone) {
                     strategy = PdfImageDarkStrategy::Tone;
-                } else if (cmdId == CmdSetDocumentImageDarkPaper) {
-                    strategy = PdfImageDarkStrategy::Paper;
                 }
                 SetPdfImageDarkStrategy(strategy);
                 if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
@@ -20342,14 +20351,11 @@ static void ShowTtsVoiceMenu(MainWindow* win, NMTOOLBARW* nmtb) {
 
 static PdfImageDarkStrategy SavedImageDarkStrategy() {
     const char* v = gGlobalPrefs ? gGlobalPrefs->documentImageDarkStrategy : nullptr;
-    if (str::EqI(v, "original")) {
+    if (str::EqI(v, "original") || str::EqI(v, "paper")) {
         return PdfImageDarkStrategy::Original;
     }
     if (str::EqI(v, "simple") || str::EqI(v, "tone")) {
         return PdfImageDarkStrategy::Tone;
-    }
-    if (str::EqI(v, "paper")) {
-        return PdfImageDarkStrategy::Paper;
     }
     return PdfImageDarkStrategy::Auto;
 }
@@ -20416,7 +20422,7 @@ static void ShowDocumentImageDarkMenu(MainWindow* win, NMTOOLBARW* nmtb) {
     }
     // Image strategy applies in a dark theme while document colors follow it.
     bool followTheme = GetPdfDocumentColorMode() != PdfDocumentColorMode::Light;
-    bool enabled = ThemeUsesDarkChrome() && NeedsDocumentColorModeUI(win) && followTheme;
+    bool enabled = ThemePageUsesDarkPaper() && NeedsDocumentColorModeUI(win) && followTheme;
     PdfImageDarkStrategy current = SavedImageDarkStrategy();
     AppendImageDarkItem(menu, CmdSetDocumentImageDarkAuto, "Images: Automatic", PdfImageDarkStrategy::Auto, current,
                         enabled);
@@ -20424,8 +20430,6 @@ static void ShowDocumentImageDarkMenu(MainWindow* win, NMTOOLBARW* nmtb) {
                         enabled);
     AppendImageDarkItem(menu, CmdSetDocumentImageDarkOriginal, "Images: Keep Original Colors",
                         PdfImageDarkStrategy::Original, current, enabled);
-    AppendImageDarkItem(menu, CmdSetDocumentImageDarkPaper, "Images: Original Colors, Paper Background",
-                        PdfImageDarkStrategy::Paper, current, enabled);
     SetForegroundWindow(win->hwndFrame);
     UINT selected = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, rc.left, rc.bottom, 0,
                                          win->hwndFrame, nullptr);

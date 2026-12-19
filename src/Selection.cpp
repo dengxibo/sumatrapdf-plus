@@ -483,10 +483,7 @@ void PaintTransparentRectangles(HDC hdc, Rect screenRc, Vec<Rect>& rects, COLORR
 }
 
 static bool FindMatchPageUsesLightText() {
-    if (!ThemeUsesDarkChrome()) {
-        return false;
-    }
-    return GetPdfDocumentColorMode() != PdfDocumentColorMode::Light;
+    return ThemePageUsesDarkPaper();
 }
 
 static float PixelLuminance01(u8 r, u8 g, u8 b) {
@@ -602,7 +599,7 @@ void PaintFindMatchHighlightRectangles(HDC hdc, Rect screenRc, Vec<Rect>& rects,
         return;
     }
     u8 a = alpha > 0 ? alpha : kSelectionDefaultAlpha;
-    if (ThemeUsesDarkChrome()) {
+    if (ThemePageUsesDarkPaper()) {
         // Match the search-results list: yellow marker band with dark text for contrast.
         int opacity = (int)a * 100 / 255;
         opacity = std::clamp(opacity, 80, 100);

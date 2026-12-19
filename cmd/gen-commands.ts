@@ -317,7 +317,6 @@ export const commands = [
     "CmdDisplayFilterStrong", "Enhance Display: Strong",
     "CmdGoToPrevAnnotation", "Previous Annotation",
     "CmdGoToNextAnnotation", "Next Annotation",
-    "CmdSetDocumentImageDarkPaper", "Images: Original Colors, Paper Background",
     "CmdNone", "Do nothing",
 ];
 

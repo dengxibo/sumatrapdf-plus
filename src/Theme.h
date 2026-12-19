@@ -67,6 +67,13 @@ COLORREF ThemeNotificationsHighlightTextColor();
 COLORREF ThemeNotificationsProgressColor();
 bool ThemeColorizeControls();
 bool ThemeUsesDarkChrome();
+// Explicit light page color, such as #A2ACB1. Default white still follows the theme.
+bool ThemeUsesCustomLightPaper();
+// True when the rendered page is dark paper with light text.
+bool ThemePageUsesDarkPaper();
+// Canvas around the pages. A chosen margin color applies on dark themes too.
+COLORREF ThemeCanvasBackgroundColor();
+COLORREF ThemePageLinkColor();
 // monotonically increasing counter, bumped on every resolved theme change;
 // lets transient UI (e.g. the AI TOC dialog) detect stale themed assets.
 int ThemeEpoch();

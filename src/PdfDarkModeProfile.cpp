@@ -43,7 +43,7 @@ static DarkModePalette BuildPaletteFromColors(COLORREF textCol, COLORREF bgCol, 
 DarkModePalette PdfDarkModeThemePalette() {
     COLORREF bgCol = 0;
     COLORREF textCol = ThemePageRenderColors(bgCol, true);
-    COLORREF linkCol = ThemeUsesDarkChrome() ? ThemeWindowLinkColor() : 0;
+    COLORREF linkCol = ThemePageLinkColor();
     return BuildPaletteFromColors(textCol, bgCol, linkCol);
 }
 
@@ -103,10 +103,7 @@ u32 PdfDarkModeComputeProfileHash(const DarkModeProfile* profile) {
 }
 
 static bool IsFixedPageMupdfEngine(EngineBase* engine) {
-    if (!engine || engine->kind != kindEngineMupdf || engine->IsImageCollection()) {
-        return false;
-    }
-    return str::EqI(engine->defaultExt, ".pdf") || str::EqI(engine->defaultExt, ".xps");
+    return EngineMupdfIsFixedPageDocument(engine);
 }
 
 static bool IsFixedPageDjVuEngine(EngineBase* engine) {
@@ -117,7 +114,7 @@ static bool IsReflowableMupdfEbookEngine(EngineBase* engine) {
     if (!engine || engine->kind != kindEngineMupdf || engine->IsImageCollection()) {
         return false;
     }
-    return !str::EqI(engine->defaultExt, ".pdf") && !str::EqI(engine->defaultExt, ".xps");
+    return !EngineMupdfIsFixedPageDocument(engine);
 }
 
 bool ReflowEbookUsesThemeBitmapRecolor() {
@@ -125,7 +122,7 @@ bool ReflowEbookUsesThemeBitmapRecolor() {
         return false;
     }
     // Dark follow theme uses reflow CSS; bitmap recolor would invert images too.
-    return ThemeUsesEyeCareChrome();
+    return ThemeUsesEyeCareChrome() || ThemeUsesCustomLightPaper();
 }
 
 static void ApplyDocumentColorModeToReflowMupdfProfile(DarkModeProfile* profile, PdfDocumentColorMode mode) {
@@ -169,7 +166,7 @@ static void ApplyDocumentColorModeToFixedPageProfile(EngineBase* engine, DarkMod
             if (EngineSupportsSmartDarkMode(engine) && PdfDarkModeUsesObjectLevel()) {
                 if (PdfFollowThemePreservesEmbeddedImageColors()) {
                     profile->mode = PageColorMode::FollowThemeV2;
-                } else if (!ThemeUsesDarkChrome()) {
+                } else if (!ThemePageUsesDarkPaper()) {
                     // Light match theme: eye-care page tint via legacy post-process only;
                     // SmartDark remaps photos (highlight crush, picture-book paths).
                     profile->mode = profile->preservePdfImages ? PageColorMode::PreserveImages : PageColorMode::Normal;
@@ -178,7 +175,7 @@ static void ApplyDocumentColorModeToFixedPageProfile(EngineBase* engine, DarkMod
                 }
             } else if (profile->preservePdfImages || PdfFollowThemePreservesEmbeddedImageColors()) {
                 profile->mode = PageColorMode::PreserveImages;
-            } else if (ThemeUsesDarkChrome()) {
+            } else if (ThemePageUsesDarkPaper()) {
                 profile->mode = PageColorMode::LegacyInvert;
             } else {
                 // Light-White Smart: original page pixels; Light-Warm uses PreserveImages when enabled.
@@ -199,7 +196,7 @@ void BuildViewDarkModeProfile(EngineBase* engine, DarkModeProfile* profile) {
     COLORREF textCol = ThemePageRenderColors(bgCol, true);
     profile->foreground = textCol;
     profile->pageBackground = bgCol;
-    profile->linkColor = ThemeUsesDarkChrome() ? ThemeWindowLinkColor() : 0;
+    profile->linkColor = ThemePageLinkColor();
     profile->strength = 1.f;
     profile->preservePdfImages = PdfSmartModePreservesEmbeddedImages();
     profile->preservePdfImagesMinSize = GetPreservePdfImagesMinSize();
@@ -212,7 +209,7 @@ void BuildViewDarkModeProfile(EngineBase* engine, DarkModeProfile* profile) {
         profile->mode = PageColorMode::LegacyInvert;
     } else if (IsReflowableMupdfEbookEngine(engine)) {
         ApplyDocumentColorModeToReflowMupdfProfile(profile, GetPdfDocumentColorMode());
-        if (EngineMupdfTxtUsesRenderPalette(engine) && ThemeUsesDarkChrome() &&
+        if (EngineMupdfTxtUsesRenderPalette(engine) && ThemePageUsesDarkPaper() &&
             GetPdfDocumentColorMode() != PdfDocumentColorMode::Light) {
             profile->mode = PageColorMode::LegacyInvert;
         }

@@ -13,6 +13,7 @@
 #include "FileHistory.h"
 #include "DocController.h"
 #include "EngineBase.h"
+#include "EngineAll.h"
 #include "MainWindow.h"
 #include "WindowTab.h"
 #include "Commands.h"
@@ -136,8 +137,7 @@ static bool IsNativeTextBookEngine(EngineBase* engine) {
     if (engine->kind != kindEngineMupdf) {
         return false;
     }
-    const char* ext = engine->defaultExt;
-    if (!ext || str::EqI(ext, ".pdf") || str::EqI(ext, ".xps") || str::EqI(ext, ".oxps")) {
+    if (EngineMupdfIsFixedPageDocument(engine)) {
         return false;
     }
     return true;
@@ -148,8 +148,7 @@ bool DisplayFilterSupportedForEngine(EngineBase* engine) {
         return false;
     }
     if (engine->kind == kindEngineMupdf) {
-        const char* ext = engine->defaultExt;
-        if (ext && (str::EqI(ext, ".pdf") || str::EqI(ext, ".xps") || str::EqI(ext, ".oxps"))) {
+        if (EngineMupdfIsFixedPageDocument(engine)) {
             return true;
         }
     }
@@ -336,7 +335,7 @@ static bool ThemedBookPageIsDark() {
     if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
         return false;
     }
-    return IsDarkThemeSelected() || ThemeUsesDarkChrome();
+    return ThemePageUsesDarkPaper();
 }
 
 static void RunDisplayEnhancement(BYTE* bits, int width, int height, int stride, const DisplayFilterParams& p) {

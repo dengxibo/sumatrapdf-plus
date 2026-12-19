@@ -77,17 +77,17 @@ bool PdfSmartModePreservesEmbeddedImages() {
     if (GetPdfDocumentColorMode() != PdfDocumentColorMode::Auto) {
         return false;
     }
-    if (ThemeUsesEyeCareChrome()) {
+    if (ThemeUsesEyeCareChrome() || ThemeUsesCustomLightPaper()) {
         return true;
     }
     if (PdfFollowThemePreservesEmbeddedImageColors()) {
         return true;
     }
-    return GetPreservePdfImagesInDarkMode() && ThemeUsesDarkChrome();
+    return GetPreservePdfImagesInDarkMode() && ThemePageUsesDarkPaper();
 }
 
 bool PdfFollowThemePreservesEmbeddedImageColors() {
-    return GetPdfDocumentColorMode() == PdfDocumentColorMode::Auto && ThemeUsesDarkChrome();
+    return GetPdfDocumentColorMode() == PdfDocumentColorMode::Auto && ThemePageUsesDarkPaper();
 }
 
 void SetPreservePdfImagesInDarkMode(bool preserve) {
@@ -115,8 +115,6 @@ static const char* PdfImageDarkStrategyToString(PdfImageDarkStrategy strategy) {
             return "original";
         case PdfImageDarkStrategy::Tone:
             return "tone";
-        case PdfImageDarkStrategy::Paper:
-            return "paper";
         case PdfImageDarkStrategy::Auto:
         default:
             return "auto";
@@ -124,7 +122,7 @@ static const char* PdfImageDarkStrategyToString(PdfImageDarkStrategy strategy) {
 }
 
 PdfImageDarkStrategy GetPdfImageDarkStrategy() {
-    if (!ThemeUsesDarkChrome() || GetPdfDocumentColorMode() != PdfDocumentColorMode::Auto) {
+    if (!ThemePageUsesDarkPaper() || GetPdfDocumentColorMode() != PdfDocumentColorMode::Auto) {
         return PdfImageDarkStrategy::Auto;
     }
     if (!gGlobalPrefs || !gGlobalPrefs->documentImageDarkStrategy) {
@@ -142,8 +140,10 @@ PdfImageDarkStrategy GetPdfImageDarkStrategy() {
     if (str::EqI(v, "tone")) {
         return PdfImageDarkStrategy::Tone;
     }
+    // Retired 3.7.167 paper-background strategy. Keep original pixels.
     if (str::EqI(v, "paper")) {
-        return PdfImageDarkStrategy::Paper;
+        str::ReplaceWithCopy(&gGlobalPrefs->documentImageDarkStrategy, "original");
+        return PdfImageDarkStrategy::Original;
     }
     return PdfImageDarkStrategy::Auto;
 }
@@ -186,7 +186,7 @@ const char* PdfDocumentColorModeDescription(PdfDocumentColorMode mode) {
 }
 
 bool PdfDarkModeUsesObjectLevel() {
-    if (!ThemeUsesDarkChrome()) {
+    if (!ThemePageUsesDarkPaper()) {
         return false;
     }
     if (GetPdfDocumentColorMode() != PdfDocumentColorMode::Auto) {

@@ -644,7 +644,7 @@ RenderedBitmap* EngineEbook::RenderPage(RenderPageArgs& args) {
     }
 
     bool exporting = args.target == RenderTarget::Export;
-    bool darkTheme = !exporting && IsDarkThemeSelected();
+    bool darkTheme = !exporting && ThemePageUsesDarkPaper();
     // Like reflowable EPUB, render original pixels for the whole-page eye-care tint.
     bool recolorBitmap = kind == kindEngineMobi && args.target == RenderTarget::View &&
                          DarkModeProfileUsesLegacyPostProcess(args.darkProfile);
@@ -655,7 +655,7 @@ RenderedBitmap* EngineEbook::RenderPage(RenderPageArgs& args) {
     if (docMode == PdfDocumentColorMode::Light) {
         bgCol = RgbToCOLORREF(0xFFFFFF);
         textCol = RgbToCOLORREF(0x000000);
-    } else if (ThemeUsesEyeCareChrome()) {
+    } else if (ThemeUsesEyeCareChrome() || ThemeUsesCustomLightPaper()) {
         textCol = ThemePageRenderColors(bgCol, true);
     } else if (readerStyleMobi && darkTheme) {
         ThemePageRenderColors(bgCol, true);

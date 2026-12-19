@@ -287,9 +287,7 @@ Gdiplus::Bitmap* BitmapFromDataForDarkEbook(const ByteSlice& data, PdfImageDarkS
         buffer = fz_new_buffer_from_shared_data(ctx, data.data(), data.size());
         image = fz_new_image_from_buffer(ctx, buffer);
         if (image->w >= 8 && image->h >= 8) {
-            if (strategy == PdfImageDarkStrategy::Paper) {
-                processed = PdfDarkModePaperKeepColorsImage(ctx, image, palette, nullptr, 0);
-            } else if (strategy == PdfImageDarkStrategy::Tone) {
+            if (strategy == PdfImageDarkStrategy::Tone) {
                 processed = PdfDarkModeRecolorImage(ctx, image, palette);
             } else {
                 processed = PdfDarkModeAutoProcessImage(ctx, image, palette);

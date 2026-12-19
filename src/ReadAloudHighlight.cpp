@@ -1589,7 +1589,7 @@ COLORREF ReadAloudResolveHighlightColor(bool hasBookColor, COLORREF bookColor) {
         col = bookColor;
     }
     // dark themes draw the band as a marker under dark text: a dark colour would hide it
-    if (ThemeUsesDarkChrome()) {
+    if (ThemePageUsesDarkPaper()) {
         col = ReadAloudLightenColor(col, kDarkThemeMinLum);
     }
     return col;

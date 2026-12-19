@@ -1251,21 +1251,13 @@ static bool v2_fill_image_with_strategy(fz_context* ctx, pdf_dark_mode_v2_device
     // bright cyan while the rest of the photo stayed put.
     // An 8-bit soft mask still has to be resolved against white. Otherwise a
     // photo grid composites onto the dark page and the colors shift.
-    if (strategy == PdfImageDarkStrategy::Original || strategy == PdfImageDarkStrategy::Paper) {
+    if (strategy == PdfImageDarkStrategy::Original) {
         fz_image* flat = PdfDarkModeFlattenSoftMaskOverWhite(ctx, image, color_params, d->engineCache, d->profileHash);
-        fz_image* src = flat ? flat : image;
-        fz_image* paper = nullptr;
-        if (strategy == PdfImageDarkStrategy::Paper && d->palette) {
-            paper = PdfDarkModePaperKeepColorsImage(ctx, src, *d->palette, d->engineCache, d->profileHash);
-        }
-        fz_image* draw = paper ? paper : src;
+        fz_image* draw = flat ? flat : image;
         fz_try(ctx) {
             fz_fill_image(ctx, d->inner, draw, ctm, alpha, color_params);
         }
         fz_always(ctx) {
-            if (paper) {
-                fz_drop_image(ctx, paper);
-            }
             if (flat) {
                 fz_drop_image(ctx, flat);
             }

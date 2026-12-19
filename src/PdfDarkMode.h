@@ -74,12 +74,10 @@ enum class PdfDocumentColorMode {
 // Manual image choice while a dark theme is on and document color mode is Match theme.
 // Auto is the existing per-image classifier. Original leaves pixels unchanged.
 // Tone reseats lightness onto the theme in OKLab and keeps hue.
-// Paper keeps picture colors and replaces white paper with the theme page color.
 enum class PdfImageDarkStrategy {
     Auto = 0,
     Original,
     Tone,
-    Paper,
 };
 
 // Per-render dark mode path (View target only for Smart/Legacy PDF paths).
@@ -187,10 +185,6 @@ DarkModePalette PdfDarkModeThemePalette();
 fz_image* PdfDarkModeRecolorImage(fz_context* ctx, fz_image* src, const DarkModePalette& palette, int preferMaxDim = 0);
 // FollowThemeV2 automatic image treatment, without a page matrix. Null means draw the source unchanged.
 fz_image* PdfDarkModeAutoProcessImage(fz_context* ctx, fz_image* src, const DarkModePalette& palette);
-// Keep picture colors. White paper becomes the theme page color. A text scan also
-// maps gray ink onto the theme text color so the page stays readable. Kept image, or null.
-fz_image* PdfDarkModePaperKeepColorsImage(fz_context* ctx, fz_image* src, const DarkModePalette& palette,
-                                          DarkModeEngineCache* engineCache, u32 profileHash);
 const char* PdfDocumentColorModeDescription(PdfDocumentColorMode mode);
 // Reflow EPUB/MOBI (MuPDF): Match-theme mode recolors the rendered page bitmap (including images).
 bool ReflowEbookUsesThemeBitmapRecolor();

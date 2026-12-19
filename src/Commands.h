@@ -322,8 +322,7 @@ enum {
     CmdDisplayFilterStrong = 511,
     CmdGoToPrevAnnotation = 512,
     CmdGoToNextAnnotation = 513,
-    CmdSetDocumentImageDarkPaper = 514,
-    CmdNone = 515,
+    CmdNone = 514,
 
     /* range for file history */
     CmdFileHistoryFirst,

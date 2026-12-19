@@ -437,6 +437,41 @@ bool ThemeUsesEyeCareChrome() {
     return !ThemeUsesDarkChrome() && !ThemeUsesOriginalPageColors();
 }
 
+bool ThemeUsesCustomLightPaper() {
+    if (!gGlobalPrefs || GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
+        return false;
+    }
+    COLORREF text = kColBlack;
+    COLORREF bg = kColWhite;
+    ParsedColor* parsed = GetPrefsColor(gGlobalPrefs->fixedPageUI.textColor);
+    if (parsed && parsed->parsedOk) {
+        text = parsed->col;
+    }
+    parsed = GetPrefsColor(gGlobalPrefs->fixedPageUI.backgroundColor);
+    if (parsed && parsed->parsedOk) {
+        bg = parsed->col;
+    }
+    if ((bg & 0x00FFFFFF) == (kColWhite & 0x00FFFFFF)) {
+        return false;
+    }
+    // Light text on dark paper is the existing light-on-dark palette.
+    return GetLightness(bg) >= 0.55f && GetLightness(bg) > GetLightness(text);
+}
+
+bool ThemePageUsesDarkPaper() {
+    if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
+        return false;
+    }
+    if (ThemeUsesCustomLightPaper()) {
+        return false;
+    }
+    return ThemeUsesDarkChrome();
+}
+
+COLORREF ThemePageLinkColor() {
+    return ThemePageUsesDarkPaper() ? ThemeWindowLinkColor() : 0;
+}
+
 void UpdateWindowCaptionTheme(HWND hwnd) {
     if (!hwnd) {
         return;
@@ -730,6 +765,34 @@ static bool IsDefaultMainWinColor(ParsedColor* col) {
     return col->parsedOk && col->col == kMainWinBgColDefault;
 }
 
+static bool ThemeMarginColorIsCustom() {
+    if (!gGlobalPrefs) {
+        return false;
+    }
+    const char* s = gGlobalPrefs->mainWindowBackground;
+    if (!s || !s[0] || str::EqI(s, "#80fff200")) {
+        return false;
+    }
+    ParsedColor parsed;
+    ParseColor(parsed, s);
+    return parsed.parsedOk && !IsDefaultMainWinColor(&parsed);
+}
+
+// Paper colors apply only while the document follows the theme.
+static bool DocumentPaperFollowsTheme() {
+    return GetPdfDocumentColorMode() != PdfDocumentColorMode::Light;
+}
+
+COLORREF ThemeCanvasBackgroundColor() {
+    if (DocumentPaperFollowsTheme() && ThemeUsesDarkChrome() && ThemeMarginColorIsCustom()) {
+        ParsedColor* parsed = GetPrefsColor(gGlobalPrefs->mainWindowBackground);
+        if (parsed && parsed->parsedOk) {
+            return parsed->col;
+        }
+    }
+    return ThemeMainWindowBackgroundColor();
+}
+
 void SetTheme(const char* name) {
     int idx = GetThemeByName(name);
     if (idx < 0) {
@@ -777,7 +840,8 @@ COLORREF AccentColor(COLORREF col, int light, int dark) {
 COLORREF ThemeDocumentColors(COLORREF& bg) {
     PdfDocumentColorMode docMode = GetPdfDocumentColorMode();
     if (docMode == PdfDocumentColorMode::Light) {
-        bg = ThemeMainWindowBackgroundColor();
+        // Original document colors ignore both paper settings.
+        bg = ThemeCanvasBackgroundColor();
         if (ThemeUsesDarkChrome()) {
             // Dark-Black: subtle near-black workspace (#0D0D0D) matching the
             // ChatGPT-style dark UI; Dracula keeps AccentColor(bg, 8) which
@@ -788,7 +852,15 @@ COLORREF ThemeDocumentColors(COLORREF& bg) {
         return ThemeUsesDarkChrome() ? ThemeReadingTextColor() : ThemeWindowTextColor();
     }
     if (ThemeUsesDarkChrome()) {
-        return ThemePageRenderColors(bg, true);
+        COLORREF pageBg = 0;
+        COLORREF text = ThemePageRenderColors(pageBg, true);
+        // A light page on dark chrome sits on the canvas color, not on the paper.
+        if (ThemeUsesCustomLightPaper() || ThemeMarginColorIsCustom()) {
+            bg = ThemeCanvasBackgroundColor();
+        } else {
+            bg = pageBg;
+        }
+        return text;
     }
 
     bg = ThemeMainWindowBackgroundColor();
@@ -816,11 +888,11 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
                 break;
             case PdfDocumentColorMode::Auto:
             default:
-                invertColors = ThemeUsesDarkChrome();
+                invertColors = ThemePageUsesDarkPaper();
                 break;
         }
     } else {
-        invertColors = gGlobalPrefs->fixedPageUI.invertColors || ThemeUsesDarkChrome();
+        invertColors = gGlobalPrefs->fixedPageUI.invertColors || ThemePageUsesDarkPaper();
     }
 
     ParsedColor* parsedCol;
@@ -845,17 +917,19 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
         return text;
     }
 
-    // Advanced settings can name an explicit light-on-dark palette. A light paper
-    // tint (black text on #98a2a7 and similar) is for light reading only. Dark
-    // match-theme still uses the theme paper and ink; swapping that tint used to
-    // leave the page publisher-white or solid black instead of the theme.
+    // Advanced settings can name an explicit light-on-dark palette. A chosen
+    // light paper stays light on dark chrome too, so the page matches the
+    // light-theme paper while the title bar and sidebar stay dark.
     bool userDidChange = text != kColBlack || bg != kColWhite;
     if (userDidChange && GetLightness(text) > GetLightness(bg)) {
         return text;
     }
+    if (ThemeUsesCustomLightPaper()) {
+        return text;
+    }
 
     // default colors
-    if (!ThemeUsesDarkChrome()) {
+    if (!ThemePageUsesDarkPaper()) {
         text = ThemeUsesEyeCareChrome() ? WarmColor(kColEyeCareText, kColEyeCareText) : kColEyeCareText;
         bg = ThemeWarmPageBackgroundColor();
         return text;
@@ -986,8 +1060,8 @@ COLORREF ThemeThumbnailBorderColor() {
 
 COLORREF ThemeMainWindowBackgroundColor() {
     COLORREF bgColor = ThemeWindowBackgroundColor();
-    if (!ThemeUsesDarkChrome()) {
-        // Special behavior for light theme.
+    if (!ThemeUsesDarkChrome() && DocumentPaperFollowsTheme()) {
+        // Light themes use a chosen margin color for the window and the canvas.
         ParsedColor* bgParsed = GetPrefsColor(gGlobalPrefs->mainWindowBackground);
         if (!IsDefaultMainWinColor(bgParsed)) {
             bgColor = bgParsed->col;
@@ -1050,7 +1124,9 @@ COLORREF ThemeReadingTextDisabledColor() {
 COLORREF ThemeWindowControlBackgroundColor() {
     if (GetResolvedThemeIndex() == kThemeIdxLightCustom) return CustomLightTint(33, 252);
     Theme* theme = GetResolvedTheme();
-    if (theme == gThemeLight && IsDefaultMainWinColor(GetPrefsColor(gGlobalPrefs->mainWindowBackground))) {
+    bool marginFollowsTheme =
+        DocumentPaperFollowsTheme() && !IsDefaultMainWinColor(GetPrefsColor(gGlobalPrefs->mainWindowBackground));
+    if (theme == gThemeLight && !marginFollowsTheme) {
         return WarmSurfaceBrightness(WarmColor(kColEyeCareControlBg, RGB(245, 239, 212)));
     }
     auto col = GetThemeCol(theme->controlBackgroundColor, kRedColor);
@@ -1167,6 +1243,11 @@ COLORREF ThemeNotificationsProgressColor() {
 }
 
 bool ThemeColorizeControls() {
+    // A chosen margin color colorizes Warm controls only while the document follows the theme.
+    if (GetResolvedTheme() == gThemeLight && !DocumentPaperFollowsTheme() &&
+        !IsDefaultMainWinColor(GetPrefsColor(gGlobalPrefs->mainWindowBackground))) {
+        return !IsMenuFontSizeDefault();
+    }
     if (GetResolvedTheme()->colorizeControls) {
         return true;
     }

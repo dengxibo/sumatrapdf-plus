@@ -12,6 +12,7 @@ void fz_html_set_recolor_image_fn(fz_html_recolor_image_fn fn);
 #include "EpubFlattenedCutout.h"
 #include "PdfDarkMode.h"
 #include "SumatraConfig.h"
+#include "Theme.h"
 
 static constexpr int kCacheCap = 64;
 
@@ -46,7 +47,7 @@ static void UnlockCutoutCache() {
 }
 
 bool EpubFlattenedCutoutWanted() {
-    if (!IsDarkThemeSelected()) {
+    if (!ThemePageUsesDarkPaper()) {
         return false;
     }
     if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {

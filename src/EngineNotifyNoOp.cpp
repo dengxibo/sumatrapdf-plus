@@ -45,3 +45,19 @@ bool ThemeUsesEyeCareChrome() {
 bool ThemeUsesOriginalPageColors() {
     return false;
 }
+
+bool ThemeUsesCustomLightPaper() {
+    return false;
+}
+
+bool ThemePageUsesDarkPaper() {
+    return false;
+}
+
+COLORREF ThemeCanvasBackgroundColor() {
+    return WIN_COL_WHITE;
+}
+
+COLORREF ThemePageLinkColor() {
+    return 0;
+}

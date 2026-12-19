@@ -4599,7 +4599,7 @@ struct MarkupNoteLayout {
 // sinks into the page. A short step toward cream is enough; more than that
 // and the card reads as a pale sticker on the page.
 static COLORREF MarkupNoteSurface() {
-    if (ThemeUsesDarkChrome() || ThemeUsesOriginalPageColors()) {
+    if (ThemePageUsesDarkPaper() || ThemeUsesOriginalPageColors()) {
         return FloatingPopupBg();
     }
     COLORREF page;
@@ -4608,7 +4608,7 @@ static COLORREF MarkupNoteSurface() {
 }
 
 static COLORREF MarkupNoteEdge() {
-    if (ThemeUsesDarkChrome() || ThemeUsesOriginalPageColors()) {
+    if (ThemePageUsesDarkPaper() || ThemeUsesOriginalPageColors()) {
         return FloatingPopupBorderColor();
     }
     return AccentColor(MarkupNoteSurface(), 20);
@@ -5579,7 +5579,7 @@ static void PaintPageFrameAndShadow(HDC hdc, Rect& bounds, Rect& pageRect, bool 
 
     // Draw frame
     ScopedGdiObj<HPEN> pe(CreatePen(PS_SOLID, 1, presentation ? TRANSPARENT : COL_PAGE_FRAME));
-    AutoDeleteBrush brush = CreateSolidBrush(ThemeMainWindowBackgroundColor());
+    AutoDeleteBrush brush = CreateSolidBrush(ThemeCanvasBackgroundColor());
     SelectObject(hdc, pe);
     SelectObject(hdc, brush);
     Rectangle(hdc, frame.x, frame.y, frame.x + frame.dx, frame.y + frame.dy);
@@ -5774,12 +5774,11 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
     // draw comic books and single images on a black background
     // (without frame and shadow)
     bool paintOnBlackWithoutShadow = win->presentation || isImage;
-    bool isEbook = engine->kind == kindEngineMupdf && !str::EqI(engine->defaultExt, ".pdf");
+    bool isEbook = engine->kind == kindEngineMupdf && !EngineMupdfIsFixedPageDocument(engine);
     bool isReflowableEbook = isEbook || engine->kind == kindEngineMobi || engine->kind == kindEngineEpub ||
                              engine->kind == kindEngineFb2 || engine->kind == kindEnginePdb ||
                              engine->kind == kindEngineHtml || engine->kind == kindEngineTxt;
-    bool isPdf =
-        (engine->kind == kindEngineMupdf && str::EqI(engine->defaultExt, ".pdf")) || engine->kind == kindEngineDjVu;
+    bool isPdf = EngineMupdfIsFixedPageDocument(engine) || engine->kind == kindEngineDjVu;
     COLORREF colDocBg;
     COLORREF colDocTxt = ThemeDocumentColors(colDocBg);
     if (isImage) {
@@ -5801,7 +5800,7 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
             PdfDocumentColorMode docMode = GetPdfDocumentColorMode();
             if (docMode == PdfDocumentColorMode::Light) {
                 colDocBg = RgbToCOLORREF(0xFFFFFF);
-            } else if (IsDarkThemeSelected() || ThemeUsesEyeCareChrome()) {
+            } else if (ThemePageUsesDarkPaper() || ThemeUsesEyeCareChrome() || ThemeUsesCustomLightPaper()) {
                 ThemePageRenderColors(colDocBg, true);
             } else {
                 colDocBg = RgbToCOLORREF(0xFFFFFF);
@@ -5813,10 +5812,10 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
                 colDocBg = bgOverride->col;
             } else if (docMode == PdfDocumentColorMode::Light) {
                 colDocBg = RgbToCOLORREF(0xFFFFFF);
-            } else if (IsDarkThemeSelected()) {
+            } else if (ThemePageUsesDarkPaper()) {
                 ThemePageRenderColors(colDocBg, true);
             } else if (!ThemeUsesOriginalPageColors()) {
-                colDocBg = ThemeMainWindowBackgroundColor();
+                colDocBg = ThemeCanvasBackgroundColor();
             } else {
                 colDocBg = RgbToCOLORREF(0xFFFFFF);
             }
@@ -6167,7 +6166,7 @@ static void OnPaintDocument(MainWindow* win) {
         if (win->buffer && win->buffer->HasBitmap()) {
             win->buffer->Flush(hdc, &ps.rcPaint);
         } else {
-            AutoDeleteBrush bg = CreateSolidBrush(ThemeMainWindowBackgroundColor());
+            AutoDeleteBrush bg = CreateSolidBrush(ThemeCanvasBackgroundColor());
             FillRect(hdc, &ps.rcPaint, bg);
         }
         EndPaint(win->hwndCanvas, &ps);
@@ -6318,7 +6317,7 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     // can block scrolling for hundreds of milliseconds on scanned pages.
     // Click/context-menu hit tests still load the complete elements on demand.
     EngineBase* engine = dm->GetEngine();
-    bool isPdf = engine->kind == kindEngineMupdf && str::EqI(engine->defaultExt, ".pdf");
+    bool isPdf = EngineMupdfIsFixedPageDocument(engine);
     IPageElement* pageEl = dm->GetElementAtPos(pt, &pageNo, !isPdf);
     if (OcrTextOverridesImageLink(win, pt, pageEl)) {
         SetCursorCached(IDC_IBEAM);
@@ -7408,7 +7407,7 @@ static void OnPaintError(MainWindow* win) {
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(win->hwndCanvas, &ps);
 
-    auto bgCol = ThemeMainWindowBackgroundColor();
+    auto bgCol = ThemeCanvasBackgroundColor();
     AutoDeleteBrush bgBrush = CreateSolidBrush(bgCol);
     FillRect(hdc, &ps.rcPaint, bgBrush);
     // Loading / error status is shown by the top-left notification banner.

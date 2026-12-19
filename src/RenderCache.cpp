@@ -63,7 +63,7 @@ static bool FixedPageEngineNeedsBitmapRecolor(EngineBase* engine) {
         return FixedPageUiUsesCustomRenderColors();
     }
     // Follow theme (smart): recolor when dark, or custom fixed-page UI colors on light themes.
-    if (ThemeUsesDarkChrome()) {
+    if (ThemePageUsesDarkPaper() || ThemeUsesCustomLightPaper()) {
         return true;
     }
     if (ThemeUsesOriginalPageColors()) {
@@ -80,10 +80,7 @@ static bool IsFixedPageRecolorEngine(EngineBase* engine) {
     if (engine->kind == kindEngineDjVu) {
         return true;
     }
-    if (engine->kind != kindEngineMupdf) {
-        return false;
-    }
-    return str::EqI(engine->defaultExt, ".pdf") || str::EqI(engine->defaultExt, ".xps");
+    return EngineMupdfIsFixedPageDocument(engine);
 }
 
 static bool ShouldUpdateBitmapColors(EngineBase* engine, const DarkModeProfile* profile) {
@@ -126,7 +123,7 @@ static void RecolorEnhancedOriginalForTheme(RenderedBitmap* bmp) {
     }
     COLORREF bg = 0;
     COLORREF text = ThemePageRenderColors(bg, true);
-    COLORREF link = ThemeUsesDarkChrome() ? ThemeWindowLinkColor() : 0;
+    COLORREF link = ThemePageLinkColor();
     // Light-White / unchanged black-on-white: nothing to remapping.
     if ((text & 0xFFFFFF) == (WIN_COL_BLACK & 0xFFFFFF) && (bg & 0xFFFFFF) == (WIN_COL_WHITE & 0xFFFFFF)) {
         return;
@@ -142,7 +139,7 @@ void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pag
     }
     const DarkModeProfile* prof = profile;
     bool legacyPost = false;
-    if (engine->kind == kindEngineDjVu && ThemeUsesDarkChrome() &&
+    if (engine->kind == kindEngineDjVu && ThemePageUsesDarkPaper() &&
         GetPdfDocumentColorMode() != PdfDocumentColorMode::Light) {
         legacyPost = true;
         prof = nullptr;
@@ -160,7 +157,8 @@ void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pag
         preserve = true;
     }
     // Light match theme, including a custom page color: one scale over text and photos.
-    bool eyeCareGauze = ThemeUsesEyeCareChrome() && !ThemeUsesDarkChrome() && !customPaper;
+    bool eyeCareGauze =
+        (ThemeUsesEyeCareChrome() || ThemeUsesCustomLightPaper()) && !ThemePageUsesDarkPaper() && !customPaper;
     Vec<Rect> skipRects;
     Vec<Rect>* skipRectsPtr = nullptr;
     if (preserve && !eyeCareGauze) {
@@ -186,7 +184,7 @@ void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pag
     } else {
         textCol = ThemePageRenderColors(bgCol, true);
     }
-    COLORREF linkCol = prof ? prof->linkColor : (ThemeUsesDarkChrome() ? ThemeWindowLinkColor() : 0);
+    COLORREF linkCol = prof ? prof->linkColor : ThemePageLinkColor();
     UpdateBitmapColors(bmp->GetBitmap(), textCol, bgCol, linkCol, skipRectsPtr, customPaper);
 }
 
@@ -1179,7 +1177,7 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
             if (!renderOriginal && !appliedLegacyPdfColors) {
                 const DarkModeProfile* profile = args.darkProfile;
                 bool legacyPost = false;
-                if (engine->kind == kindEngineDjVu && ThemeUsesDarkChrome() &&
+                if (engine->kind == kindEngineDjVu && ThemePageUsesDarkPaper() &&
                     GetPdfDocumentColorMode() != PdfDocumentColorMode::Light) {
                     legacyPost = true;
                     profile = nullptr;
@@ -1196,7 +1194,8 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
                         preserve = true;
                     }
                     // Light match theme, including a custom page color: one scale over text and photos.
-                    bool eyeCareGauze = ThemeUsesEyeCareChrome() && !ThemeUsesDarkChrome() && !customPaper;
+                    bool eyeCareGauze = (ThemeUsesEyeCareChrome() || ThemeUsesCustomLightPaper()) &&
+                                        !ThemePageUsesDarkPaper() && !customPaper;
                     Vec<Rect> skipRects;
                     Vec<Rect>* skipRectsPtr = nullptr;
                     if (preserve && !eyeCareGauze) {

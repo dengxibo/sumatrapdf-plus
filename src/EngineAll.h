@@ -192,6 +192,9 @@ const char* EngineMupdfGetPassword(EngineBase* engine);
 // for the caller to replace-and-reload (same pattern as OCR save). Caller frees
 // with str::Free.
 bool EngineMupdfIsOfficeViewingPdf(EngineBase* engine);
+// PDF pages (including Office files viewed through a converted PDF) and XPS/OXPS.
+// Those files keep the original extension, so defaultExt alone is not enough.
+bool EngineMupdfIsFixedPageDocument(EngineBase* engine);
 bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErrorCb& showErrorFunc,
                             char** overwriteTempOut = nullptr);
 bool EngineMupdfSaveSearchablePdf(EngineBase* engine, const char* path, char** errOut);

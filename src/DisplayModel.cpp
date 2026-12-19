@@ -275,7 +275,7 @@ static bool IsReflowContinuousSingleColumn(DisplayModel* dm) {
     if (!dm || !dm->engine || dm->engine->kind != kindEngineMupdf) {
         return false;
     }
-    if (str::EqI(dm->engine->defaultExt, ".pdf")) {
+    if (EngineMupdfIsFixedPageDocument(dm->engine)) {
         return false;
     }
     DisplayMode mode = dm->GetDisplayMode();
@@ -819,7 +819,8 @@ void DisplayModel::RenderFinished(PageRenderRequest* req) {
             }
             // for reflowable ebooks a failure can also be transient (stale chapter
             // layout, store eviction mid-render): retry a few times before latching
-            bool isReflowableEbook = engine && engine->kind == kindEngineMupdf && !str::EqI(engine->defaultExt, ".pdf");
+            bool isReflowableEbook =
+                engine && engine->kind == kindEngineMupdf && !EngineMupdfIsFixedPageDocument(engine);
             if (isReflowableEbook && pageInfo->renderFailCount < 3) {
                 pageInfo->renderFailCount++;
                 if (IsDisplayModelCurrentTab(this)) {
