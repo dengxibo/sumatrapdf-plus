@@ -1282,6 +1282,27 @@ static inline int WcharsPerRune(int rune) {
     return rune > 0xFFFF ? 2 : 1;
 }
 
+// Ligature tails and other no-glyph characters have no advance, and MuPDF
+// still gives them the font ascender/descender box. line->bbox unions that
+// box, so the selection band grows past the painted glyphs and, once capped
+// to the font size, sits too high and leaves descenders uncovered.
+static Rect HorizontalLineInkRect(fz_stext_line* line) {
+    fz_rect ink = fz_empty_rect;
+    bool any = false;
+    for (fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
+        fz_rect box = fz_rect_from_quad(ch->quad);
+        if (box.x1 - box.x0 <= 0.01f || box.y1 - box.y0 <= 0.01f) {
+            continue;
+        }
+        ink = any ? fz_union_rect(ink, box) : box;
+        any = true;
+    }
+    if (!any) {
+        return ToRectF(line->bbox).Round();
+    }
+    return ToRectF(ink).Round();
+}
+
 static Rect SelectionRectFromChar(fz_stext_line* line, fz_stext_char* c, bool glyphBounds) {
     fz_rect bbox = fz_rect_from_quad(c->quad);
     Rect r = ToRectF(bbox).Round();
@@ -1289,7 +1310,7 @@ static Rect SelectionRectFromChar(fz_stext_line* line, fz_stext_char* c, bool gl
     // the same band as their line, so empty space outlines cannot inflate the
     // selection and short punctuation cannot split it into separate rows.
     if (line && line->wmode == 0) {
-        Rect ink = ToRectF(line->bbox).Round();
+        Rect ink = HorizontalLineInkRect(line);
         if (ink.dy > 0) {
             r.y = ink.y;
             r.dy = ink.dy;
