@@ -31,14 +31,15 @@ struct SelectionOnPage {
 // Highlight band height relative to the engine's glyph band.
 constexpr float kHighlightBandBaseRatio = 1.0f;
 // Native text follows glyph ink. OCR retains extra room for tight text boxes.
-// Selection, find, and read-aloud share the same page-specific ratio.
+// Selection and find share the same page-specific ratio. Read-aloud adds a little room.
 constexpr float kSelectionHighlightBandRatio = 1.0f;
 constexpr float kOcrSelectionHighlightBandRatio = 1.35f;
-constexpr float kReadAloudHighlightBandRatio = 1.0f;
+// Spoken text keeps a little room past the glyph ink. Selection and find stay
+// on the shared setting.
+constexpr float kReadAloudHighlightBandRatio = 1.15f;
 constexpr float kFindHighlightBandRatio = 1.0f;
 // Preserve the hit area for existing ebook annotations, independently of paint.
 constexpr float kEbookAnnotationHitBandRatio = 1.35f;
-static_assert(kSelectionHighlightBandRatio == kReadAloudHighlightBandRatio);
 static_assert(kSelectionHighlightBandRatio == kFindHighlightBandRatio);
 // OCR cells tend to sit slightly above the visible glyph baseline. Shift the
 // common band down so most of the extra breathing room is below the glyph.
@@ -58,6 +59,8 @@ RectF ScaleHighlightBandRect(RectF r, float bandRatio);
 // Use the independent OCR ratio for cached OCR and scanned PDF text layers.
 // Both settings accept 0.5–1.5; invalid values use their respective defaults.
 float HighlightBandRatio(EngineBase* engine, int pageNo);
+// Read-aloud uses the shared ratio, then the extra spoken-band room on native text.
+float ReadAloudHighlightBandRatio(EngineBase* engine, int pageNo);
 
 // Raw PDF text selection -> final highlight quads. Apply only before creating
 // a new highlight; saved annotation quads are already in their final geometry.

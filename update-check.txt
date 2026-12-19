@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.168
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.168/SumatraPDF-Plus.exe
-Notes: Read-aloud, find, and selection highlights now cover descenders on ebook lines that contain an fi ligature.
-NotesZh: 电子书里带 fi 连字的行，朗读、查找和选中高亮会盖住 g、p 的下伸笔画。
+Latest: 3.7.169
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.169/SumatraPDF-Plus.exe
+Notes: When a normal window covers the taskbar, the read-aloud bar stays above the taskbar. The read-aloud highlight is a little taller than the glyph ink. Opening the table of contents, including the first open that restores the last reading position, moves to the chapter for the current page.
+NotesZh: 窗口盖住任务栏时，朗读工具条停在任务栏上方。朗读高亮比字形墨迹略高一点。打开目录侧栏时会定位到当前页对应的章节，首次打开并恢复上次阅读位置时也会定位。

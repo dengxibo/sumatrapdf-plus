@@ -1045,8 +1045,42 @@ static bool RabTooltipsChanged(RabBar* bar) {
     return false;
 }
 
+// A normal window can be as tall as the monitor and cover the taskbar. The
+// canvas then extends under the taskbar, and a bar placed on the canvas
+// bottom is hidden. Fullscreen keeps the taskbar behind the page.
+static Rect RabVisibleCanvasRect(MainWindow* win) {
+    Rect crc = ClientRect(win->hwndCanvas);
+    if (!win || win->isFullScreen || win->presentation) {
+        return crc;
+    }
+    RECT canvas{};
+    if (!GetWindowRect(win->hwndCanvas, &canvas)) {
+        return crc;
+    }
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    HMONITOR mon = MonitorFromWindow(win->hwndCanvas, MONITOR_DEFAULTTONEAREST);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) {
+        return crc;
+    }
+    RECT vis{};
+    if (!IntersectRect(&vis, &canvas, &mi.rcWork)) {
+        return crc;
+    }
+    POINT tl{vis.left, vis.top};
+    POINT br{vis.right, vis.bottom};
+    ScreenToClient(win->hwndCanvas, &tl);
+    ScreenToClient(win->hwndCanvas, &br);
+    Rect visible(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+    visible = visible.Intersect(crc);
+    if (visible.dx <= 0 || visible.dy <= 0) {
+        return crc;
+    }
+    return visible;
+}
+
 static Point RabDefaultPos(RabBar* bar, int w, int h) {
-    Rect crc = ClientRect(bar->win->hwndCanvas);
+    Rect crc = RabVisibleCanvasRect(bar->win);
     int margin = DpiScale(bar->hwnd, 12);
     int x = crc.x + (crc.dx - w) / 2;
     int y = crc.y + crc.dy - h - margin;
@@ -1054,7 +1088,7 @@ static Point RabDefaultPos(RabBar* bar, int w, int h) {
 }
 
 static Point RabClampPos(RabBar* bar, int x, int y, int w, int h) {
-    Rect crc = ClientRect(bar->win->hwndCanvas);
+    Rect crc = RabVisibleCanvasRect(bar->win);
     if (crc.dx > w) {
         x = limitValue(x, crc.x, crc.x + crc.dx - w);
     } else {
@@ -1445,7 +1479,7 @@ void ReadAloudBarUpdate(MainWindow* win) {
             changed = true;
         }
     }
-    Rect crc = ClientRect(win->hwndCanvas);
+    Rect crc = RabVisibleCanvasRect(win);
     int margin = DpiScale(bar->hwnd, 12);
     Size sz = RabLayout(bar, crc.dx - 2 * margin);
     // A freshly shown bar always starts at the bottom center. A drag lasts

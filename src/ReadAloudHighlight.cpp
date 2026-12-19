@@ -1091,7 +1091,7 @@ static bool ReadAloudCollectWordHighlightScreenRects(MainWindow* win, WindowTab*
 
         Vec<RectF> lineRects;
         ReadAloudAppendWordLineRects(lineRects, wordGlyphs, pageLines, dm->GetEngine()->HasCachedOcrText(pageNo),
-                                     HighlightBandRatio(dm->GetEngine(), pageNo));
+                                     ReadAloudHighlightBandRatio(dm->GetEngine(), pageNo));
 
         for (RectF& u : lineRects) {
             Rect sr = dm->CvtToScreen(pageNo, u);
@@ -1233,7 +1233,7 @@ static bool ReadAloudCollectAnchorPageRect(WindowTab* tab, int wordStartAbs, int
     DisplayModel* dm = tab->AsFixed();
     bool cachedOcr = dm && dm->GetEngine()->HasCachedOcrText(pageNo);
     ReadAloudAppendWordLineRects(lineRects, wordGlyphs, pageLines, cachedOcr,
-                                 HighlightBandRatio(dm ? dm->GetEngine() : nullptr, pageNo));
+                                 ReadAloudHighlightBandRatio(dm ? dm->GetEngine() : nullptr, pageNo));
 
     if (lineRects.size() == 0) {
         return false;

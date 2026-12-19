@@ -723,6 +723,12 @@ static void EbookPagesProgressUI(EbookPagesProgressTask* task) {
         return;
     }
     dm->TryApplyPendingRestoreScroll();
+    // Restore skips TOC sync while the saved page is still pending. Once that
+    // page is showing, select it; the tree may already have loaded at page 1.
+    if (!dm->hasPendingRestoreScroll && tab->win && tab->win->CurrentTab() == tab && tab->win->tocVisible &&
+        tab->win->tocLoaded && tab->win->ctrl) {
+        UpdateTocSelection(tab->win, tab->win->ctrl->CurrentPageNo());
+    }
     if (tab->fontReloadProgressPending && tab->holdPaintForFontReload && tab->fontReloadChapter >= 0) {
         int counted = EngineMupdfGetReflowChaptersCounted(dm->engine);
         int percent =
@@ -2400,6 +2406,11 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
     // restore scroll state after the canvas size has been restored
     if ((args->showWin || ss.page != 1) && win->AsFixed()) {
         win->AsFixed()->SetScrollState(ss);
+    }
+    // SetScrollState suppresses nothing, but the TOC tree is often still
+    // deferred. If it is already loaded, follow the restored page now.
+    if (win->tocVisible && win->tocLoaded && win->ctrl && win->AsFixed() && !win->AsFixed()->hasPendingRestoreScroll) {
+        UpdateTocSelection(win, win->ctrl->CurrentPageNo());
     }
 
     TabsOnChangedDoc(win);
@@ -13233,6 +13244,11 @@ static void MaybeRunTocDragBench(MainWindow* win) {
 static void DeferredReloadTocTree(MainWindow* win) {
     if (!IsMainWindowValid(win) || win->isBeingClosed || !win->ctrl || !win->tocVisible) return;
     LoadTocTree(win);
+    // Chapter counting and font reload rebuild the tree from the top. Put the
+    // current chapter back in view; LoadTocTree clears the last synced page.
+    if (win->tocLoaded && win->ctrl) {
+        UpdateTocSelection(win, win->ctrl->CurrentPageNo());
+    }
 }
 
 static void DeferredLoadTocTree(MainWindow* win) {
@@ -13306,6 +13322,7 @@ void SetSidebarVisibility(MainWindow* win, bool tocVisible, bool showFavorites, 
     }
 
     bool bookmarksOn = column && tab && (SidebarView)tab->sidebarView == SidebarView::Bookmarks;
+    bool sidebarWasVisible = win->tocVisible;
     if (bookmarksOn && !win->tocLoaded) {
         // Defer TreeView population so the first page can paint before a large
         // bookmark list is inserted. GetToc() is preferably pre-warmed on the
@@ -13323,6 +13340,11 @@ void SetSidebarVisibility(MainWindow* win, bool tocVisible, bool showFavorites, 
         tab->showTocPresentation = column;
     }
     win->tocVisible = column;
+    // Opening the bookmark sidebar should land on the current chapter, even if
+    // the tree stayed loaded and the page did not change while it was hidden.
+    if (bookmarksOn && !sidebarWasVisible) {
+        win->tocLastSyncedPageNo = 0;
+    }
     if (column) {
         SyncSidebarColumnWidth(win);
     }

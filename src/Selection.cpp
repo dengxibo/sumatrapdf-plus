@@ -63,6 +63,18 @@ float HighlightBandRatio(EngineBase* engine, int pageNo) {
     return ratio;
 }
 
+float ReadAloudHighlightBandRatio(EngineBase* engine, int pageNo) {
+    float ratio = HighlightBandRatio(engine, pageNo);
+    if (EngineMupdfPageUsesOcrText(engine, pageNo)) {
+        return ratio;
+    }
+    ratio *= kReadAloudHighlightBandRatio / kSelectionHighlightBandRatio;
+    if (ratio > 1.5f) {
+        return 1.5f;
+    }
+    return ratio;
+}
+
 RectF ScaleHighlightBandRect(RectF r, float bandRatio) {
     if (r.IsEmpty() || bandRatio <= 0) {
         return r;
