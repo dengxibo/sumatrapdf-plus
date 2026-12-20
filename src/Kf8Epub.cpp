@@ -1184,6 +1184,99 @@ static bool NoteFragmentLooksLikeNote(const char* frag, size_t n) {
     return false;
 }
 
+// "注12", optionally with spaces. Not a bare "12" and not "注" without a number.
+static bool SuperscriptTextIsZhuNote(const char* s) {
+    if (!s) {
+        return false;
+    }
+    while (*s == ' ') {
+        s++;
+    }
+    if (!str::StartsWith(s, "注")) {
+        return false;
+    }
+    s += str::Len("注");
+    while (*s == ' ') {
+        s++;
+    }
+    if (!str::IsDigit(*s)) {
+        return false;
+    }
+    while (str::IsDigit(*s)) {
+        s++;
+    }
+    while (*s == ' ') {
+        s++;
+    }
+    return !*s;
+}
+
+// <a><sup>注3</sup></a>, or <sup><a>注3</a></sup> when already inside a superscript.
+// A plain <a>注3</a> is the note page's link back to the citation, so it stays a jump.
+static bool AnchorIsSuperscriptZhuNote(const char* tagStart, const char* fileEnd, bool outerSup) {
+    if (!tagStart || !fileEnd || tagStart >= fileEnd) {
+        return false;
+    }
+    size_t remain = (size_t)(fileEnd - tagStart);
+    if (remain > 2048) {
+        remain = 2048;
+    }
+    HtmlPullParser parser(tagStart, tagStart + remain);
+    auto open = parser.Next();
+    if (!open || !open->IsStartTag() || open->tag != Tag_A) {
+        return false;
+    }
+    int sup = outerSup ? 1 : 0;
+    int depth = 1;
+    bool outside = false;
+    StrBuilder inside;
+    int steps = 0;
+    while (auto tok = parser.Next()) {
+        if (tok->IsError() || ++steps > 24) {
+            break;
+        }
+        if (tok->IsStartTag() && tok->tag == Tag_A) {
+            depth++;
+        } else if (tok->IsEndTag() && tok->tag == Tag_A) {
+            if (--depth == 0) {
+                break;
+            }
+        }
+        if (tok->IsTag() && tok->tag == Tag_Sup) {
+            if (tok->IsStartTag()) {
+                sup++;
+            } else if (tok->IsEndTag() && sup) {
+                sup--;
+            }
+            continue;
+        }
+        if (!tok->IsText()) {
+            continue;
+        }
+        const char* plain = ResolveHtmlEntitiesTemp(tok->s, tok->sLen);
+        if (!plain) {
+            continue;
+        }
+        bool any = false;
+        for (const char* p = plain; *p; p++) {
+            if (!str::IsWs(*p)) {
+                any = true;
+                break;
+            }
+        }
+        if (!any) {
+            continue;
+        }
+        if (sup <= 0) {
+            outside = true;
+            break;
+        }
+        AppendNotePlain(inside, plain);
+    }
+    TrimNoteText(inside);
+    return !outside && SuperscriptTextIsZhuNote(inside.Get());
+}
+
 static bool HrefFragmentLooksLikeNote(const char* href, size_t n) {
     const char* hash = nullptr;
     for (size_t i = 0; i < n; i++) {
@@ -1251,7 +1344,12 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
                 TrimNoteText(inlineText);
             }
         }
+        // Superscript 注N points at the note. A plain 注N link is the way back.
+        bool zhuSup = false;
         if (!isRef && inlineText.IsEmpty()) {
+            zhuSup = AnchorIsSuperscriptZhuNote(t->GetReparsePoint(), html + len, sup > 0);
+        }
+        if (!isRef && !zhuSup && inlineText.IsEmpty()) {
             continue;
         }
         StrBuilder resolved;
@@ -1441,6 +1539,8 @@ void EngineMupdfCollectEpubNotes(EngineBase* engine, const char* path) {
     }
 }
 
+void NotifyEngineDisplayReady(EngineBase* engine);
+
 static EngineBase* OpenKf8(const char* path, int dpi, FILE* report) {
     auto book = MobiDoc::CreateFromFile(path, true);
     if (!book) return nullptr;
@@ -1460,6 +1560,8 @@ static EngineBase* OpenKf8(const char* path, int dpi, FILE* report) {
                 package.unresolved);
     auto engine = CreateEngineMupdfFromStream(stream, "book.epub", nullptr, path, dpi, CreateEngineKf8FromFile);
     if (engine && !package.notes.IsEmpty()) EngineMupdfSetNotePreviews(engine, package.noteKeys, package.notes);
+    // Load() holds the first paint until the note index is attached.
+    if (engine) NotifyEngineDisplayReady(engine);
     return engine;
 }
 

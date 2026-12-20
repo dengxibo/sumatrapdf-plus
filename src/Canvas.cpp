@@ -3411,13 +3411,21 @@ struct EbookNotePopup {
     Rect goRc;
     Rect copyRc;
     Rect closeRc;
+    Rect anchor; // screen rect of the note link, so hover can reach the card
+    int sepY = 0;
     int hot = 0;
+    DWORD hoverOutsideTick = 0;
     bool canGo = false;
     bool scrolls = false;
+    bool pinned = false;
+    bool hover = false;
 };
 
 static EbookNotePopup* gEbookNote = nullptr;
 static WNDPROC gEbookNoteEditProc = nullptr;
+static void EbookNoteScheduleHoverClose(EbookNotePopup* note);
+static void EbookNoteCancelHoverClose(EbookNotePopup* note);
+static void EbookNotePin(EbookNotePopup* note);
 
 static void EbookNoteNavigate(EbookNotePopup* note) {
     if (!note || !IsMainWindowValid(note->win) || note->win->CurrentTab() != note->tab) return;
@@ -3464,6 +3472,18 @@ static LRESULT CALLBACK EbookNoteEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         SendMessageW(gEbookNote->win->hwndCanvas, msg, wp, lp);
         return 0;
     }
+    if (msg == WM_LBUTTONDOWN && gEbookNote && gEbookNote->edit == hwnd) {
+        EbookNotePin(gEbookNote);
+    }
+    if ((msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE) && gEbookNote && gEbookNote->edit == hwnd) {
+        if (msg == WM_MOUSEMOVE) {
+            EbookNoteCancelHoverClose(gEbookNote);
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+        } else {
+            EbookNoteScheduleHoverClose(gEbookNote);
+        }
+    }
     return CallWindowProcW(gEbookNoteEditProc, hwnd, msg, wp, lp);
 }
 
@@ -3502,6 +3522,14 @@ static void PaintEbookNoteCard(HWND hwnd, EbookNotePopup* note, HDC hdcWnd) {
     RECT title{pad, 0, note->closeRc.x - DpiScale(hwnd, 6), headerH};
     SetTextColor(hdc, FloatingPopupMutedTextColor());
     DrawTextW(hdc, _TRW("Note"), -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (note->sepY > 0) {
+        // Quiet, but far enough from the card fill that the rule still reads.
+        float hairMix = ThemeUsesDarkChrome() ? 0.17f : 0.12f;
+        COLORREF hairCol = BlendFloatingPopupColors(bg, FloatingPopupTextColor(), hairMix);
+        RECT line{pad, note->sepY, card.dx - pad, note->sepY + 1};
+        ScopedGdiObj<HBRUSH> hair(CreateSolidBrush(hairCol));
+        FillRect(hdc, &line, hair);
+    }
     if (note->canGo) {
         PaintEbookNoteAction(hdc, note->goRc, _TRW("Go to page"), note->hot == 1, bg);
     }
@@ -3536,6 +3564,66 @@ static int EbookNoteHotAt(EbookNotePopup* note, Point pt) {
     return 0;
 }
 
+static constexpr UINT kEbookNoteHoverTimer = 1;
+
+static bool EbookNoteCursorOverCard(EbookNotePopup* note) {
+    if (!note || !note->hwnd) {
+        return false;
+    }
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        return false;
+    }
+    HWND hit = WindowFromPoint(pt);
+    return hit == note->hwnd || (hit && IsChild(note->hwnd, hit));
+}
+
+static bool EbookNoteCursorOverAnchor(EbookNotePopup* note) {
+    if (!note || note->anchor.IsEmpty()) {
+        return false;
+    }
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        return false;
+    }
+    Rect hit = note->anchor;
+    hit.Inflate(DpiScale(note->hwnd, 6), DpiScale(note->hwnd, 6));
+    return hit.Contains(Point{pt.x, pt.y});
+}
+
+static void EbookNoteScheduleHoverClose(EbookNotePopup* note) {
+    if (!note || note->pinned || !note->hwnd) {
+        return;
+    }
+    if (!note->hoverOutsideTick) {
+        note->hoverOutsideTick = GetTickCount();
+    }
+    SetTimer(note->hwnd, kEbookNoteHoverTimer, 100, nullptr);
+}
+
+static void EbookNoteCancelHoverClose(EbookNotePopup* note) {
+    if (note) {
+        note->hoverOutsideTick = 0;
+    }
+}
+
+static void EbookNotePin(EbookNotePopup* note) {
+    if (!note || !note->hwnd) {
+        return;
+    }
+    note->pinned = true;
+    note->hover = false;
+    EbookNoteCancelHoverClose(note);
+    KillTimer(note->hwnd, kEbookNoteHoverTimer);
+    LONG_PTR ex = GetWindowLongPtrW(note->hwnd, GWL_EXSTYLE);
+    if (ex & WS_EX_NOACTIVATE) {
+        SetWindowLongPtrW(note->hwnd, GWL_EXSTYLE, ex & ~WS_EX_NOACTIVATE);
+    }
+    if (note->edit) {
+        SetFocus(note->edit);
+    }
+}
+
 static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto note = (EbookNotePopup*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
@@ -3544,6 +3632,58 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)created->lpCreateParams);
             return TRUE;
         }
+        case WM_MOUSEACTIVATE:
+            return note && note->hover && !note->pinned ? MA_NOACTIVATE : MA_ACTIVATE;
+        case WM_NCHITTEST: {
+            if (!note) {
+                return HTCLIENT;
+            }
+            POINT pt{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)};
+            ScreenToClient(hwnd, &pt);
+            // The title row drags the card. Buttons and the note text stay clickable.
+            if (pt.y >= 0 && pt.y < DpiScale(hwnd, 32) && !EbookNoteHit(note->closeRc).Contains(Point{pt.x, pt.y})) {
+                return HTCAPTION;
+            }
+            return HTCLIENT;
+        }
+        case WM_NCMOUSEMOVE:
+            if (note) {
+                EbookNoteCancelHoverClose(note);
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd, 0};
+                TrackMouseEvent(&tme);
+            }
+            break;
+        case WM_NCMOUSELEAVE:
+            EbookNoteScheduleHoverClose(note);
+            return 0;
+        case WM_NCLBUTTONDOWN:
+            if (note && wp == HTCAPTION) {
+                EbookNotePin(note);
+            }
+            break;
+        case WM_PARENTNOTIFY:
+            if (note && LOWORD(wp) == WM_LBUTTONDOWN) {
+                EbookNotePin(note);
+            }
+            break;
+        case WM_TIMER:
+            if (wp == kEbookNoteHoverTimer) {
+                if (!note || note->pinned) {
+                    KillTimer(hwnd, kEbookNoteHoverTimer);
+                    return 0;
+                }
+                if (EbookNoteCursorOverCard(note) || EbookNoteCursorOverAnchor(note)) {
+                    note->hoverOutsideTick = 0;
+                    return 0;
+                }
+                if (!note->hoverOutsideTick) {
+                    note->hoverOutsideTick = GetTickCount();
+                } else if (GetTickCount() - note->hoverOutsideTick >= 280) {
+                    DestroyWindow(hwnd);
+                }
+                return 0;
+            }
+            break;
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
@@ -3553,7 +3693,10 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             EndPaint(hwnd, &ps);
             return 0;
         }
-        case WM_CTLCOLOREDIT: {
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORSTATIC: {
+            // A read-only edit sends WM_CTLCOLORSTATIC, so the note text would
+            // otherwise keep the system gray fill instead of the card color.
             HDC dc = (HDC)wp;
             SetTextColor(dc, FloatingPopupTextColor());
             SetBkColor(dc, MarkupNoteSurface());
@@ -3561,15 +3704,14 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case WM_MOUSEMOVE:
             if (note) {
+                EbookNoteCancelHoverClose(note);
                 int hot = EbookNoteHotAt(note, Point{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)});
                 if (hot != note->hot) {
                     note->hot = hot;
                     InvalidateRect(hwnd, nullptr, FALSE);
-                    if (hot) {
-                        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-                        TrackMouseEvent(&tme);
-                    }
                 }
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
             }
             return 0;
         case WM_MOUSELEAVE:
@@ -3577,6 +3719,10 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 note->hot = 0;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
+            EbookNoteScheduleHoverClose(note);
+            return 0;
+        case WM_LBUTTONDOWN:
+            EbookNotePin(note);
             return 0;
         case WM_LBUTTONUP:
             if (!note) {
@@ -3621,8 +3767,26 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static bool EbookNoteShowing(WindowTab* tab, const char* uri, int mobiPos) {
+    if (!gEbookNote || gEbookNote->tab != tab) {
+        return false;
+    }
+    if (uri && gEbookNote->uri) {
+        return str::Eq(gEbookNote->uri, uri);
+    }
+    return mobiPos >= 0 && gEbookNote->mobiPos == mobiPos;
+}
+
 static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engine, int mobiPos, const char* uri,
-                               const char* text, int x, int y) {
+                               const char* text, int x, int y, bool hover, Rect anchor) {
+    if (hover && EbookNoteShowing(tab, uri, mobiPos)) {
+        EbookNoteCancelHoverClose(gEbookNote);
+        gEbookNote->anchor = anchor;
+        return;
+    }
+    if (hover && gEbookNote && gEbookNote->pinned) {
+        return;
+    }
     CloseEbookNotePopup();
     HideAnnotHoverCard();
     if (!win || !text || !*text) return;
@@ -3646,6 +3810,9 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
     note->uri = uri ? str::Dup(uri) : nullptr;
     note->note = str::Dup(text);
     note->canGo = mobiPos >= 0 || (uri && *uri);
+    note->hover = hover;
+    note->pinned = !hover;
+    note->anchor = anchor;
     note->bg = CreateSolidBrush(MarkupNoteSurface());
     CreateMessageAndCaptionFonts(&note->font, &note->metaFont);
 
@@ -3653,7 +3820,8 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
     int pad = DpiScale(canvas, 14);
     int close = DpiScale(canvas, 16);
     int headerH = DpiScale(canvas, 32);
-    int gap = DpiScale(canvas, 8);
+    int lineGap = DpiScale(canvas, 6);
+    int bottomPad = DpiScale(canvas, 10);
     int maxW = DpiScale(canvas, 320);
     int textLimit = std::max(1, maxW - pad * 2);
     HDC dc = GetDC(canvas);
@@ -3683,13 +3851,14 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
     int width = std::max(DpiScale(canvas, 220), pad * 2 + textW);
     width = std::min(width, maxW);
     int actionH = std::max(lineH, DpiScale(canvas, 18));
-    int height = headerH + textH + gap + actionH + pad;
+    int height = headerH + textH + lineGap + 1 + lineGap + actionH + bottomPad;
     int left = 0, top = 0;
     PlacePopupNearCursor(canvas, width, height, POINT{x, y}, left, top);
 
     gEbookNote = note;
-    note->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"SumatraEbookNote", _TRW("Note"), WS_POPUP | WS_CLIPCHILDREN, left,
-                                 top, width, height, win->hwndFrame, nullptr, GetModuleHandleW(nullptr), note);
+    DWORD ex = WS_EX_TOOLWINDOW | (hover ? WS_EX_NOACTIVATE : 0);
+    note->hwnd = CreateWindowExW(ex, L"SumatraEbookNote", _TRW("Note"), WS_POPUP | WS_CLIPCHILDREN, left, top, width,
+                                 height, win->hwndFrame, nullptr, GetModuleHandleW(nullptr), note);
     if (!note->hwnd) {
         gEbookNote = nullptr;
         EbookNoteFree(note);
@@ -3700,26 +3869,32 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
     int editX = pad;
     int editW = std::max(1, client.dx - pad * 2);
     note->closeRc = Rect(client.dx - pad - close, (headerH - close) / 2, close, close);
-    int actionY = headerH + textH + gap;
-    int ax = pad;
+    note->sepY = headerH + textH + lineGap;
+    int actionY = note->sepY + 1 + lineGap;
+    int right = client.dx - pad;
+    note->copyRc = Rect(right - copyW, actionY, copyW, actionH);
     if (note->canGo) {
-        note->goRc = Rect(ax, actionY, goW, actionH);
-        ax += goW + actionGap;
+        note->goRc = Rect(note->copyRc.x - actionGap - goW, actionY, goW, actionH);
     }
-    note->copyRc = Rect(ax, actionY, copyW, actionH);
-    DWORD scroll = note->scrolls ? WS_VSCROLL : 0;
     note->edit = CreateWindowExW(0, L"EDIT", ToWStrTemp(text),
-                                 WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | scroll, editX,
-                                 headerH, editW, textH, note->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+                                 WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, editX, headerH,
+                                 editW, textH, note->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (note->edit) {
         SetWindowTheme(note->edit, L"", L"");
         SendMessageW(note->edit, WM_SETFONT, (WPARAM)note->font, FALSE);
         RECT inner{0, 0, editW, textH};
         SendMessageW(note->edit, EM_SETRECT, 0, (LPARAM)&inner);
         gEbookNoteEditProc = (WNDPROC)SetWindowLongPtrW(note->edit, GWLP_WNDPROC, (LONG_PTR)EbookNoteEditProc);
+        if (note->scrolls) {
+            TextScrollbarSetTrackColor(note->edit, MarkupNoteSurface());
+            UpdateTextScrollbar(note->edit);
+        }
     }
     ShowWindow(note->hwnd, SW_SHOWNA);
-    if (note->edit) {
+    if (hover) {
+        SetTimer(note->hwnd, kEbookNoteHoverTimer, 100, nullptr);
+    }
+    if (!hover && note->edit) {
         SetFocus(note->edit);
     }
 }
@@ -4375,7 +4550,11 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
             int pos = engine->kind == kindEngineMobi ? EngineEbookParseTocLinkFilePos(engine, dest) : -1;
             AutoFreeStr uri(engine->kind == kindEngineMupdf ? EngineMupdfCopyDestUri(dest) : nullptr);
             win->DeleteToolTip();
-            ShowEbookNotePopup(win, tab, engine, pos, uri.Get(), preview, x, y);
+            if (EbookNoteShowing(tab, uri.Get(), pos)) {
+                EbookNotePin(gEbookNote);
+                return;
+            }
+            ShowEbookNotePopup(win, tab, engine, pos, uri.Get(), preview, x, y, false, Rect{});
             return;
         }
         win->ctrl->HandleLink(dest, win->linkHandler);
@@ -6323,12 +6502,14 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
         SetCursorCached(IDC_IBEAM);
         win->DeleteToolTip();
         HideAnnotHoverCard();
+        EbookNoteScheduleHoverClose(gEbookNote);
         return TRUE;
     }
     if (!pageEl) {
         SetTextOrArrorCursor(dm, pt);
         win->DeleteToolTip();
         HideAnnotHoverCard();
+        EbookNoteScheduleHoverClose(gEbookNote);
         return TRUE;
     }
     char* text = pageEl->GetValue();
@@ -6347,7 +6528,21 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
             engine->kind == kindEngineMobi ? EngineMobiNotePreview(engine, dest) : EngineMupdfNotePreview(engine, dest);
     }
     HideAnnotHoverCard();
-    win->ShowToolTip(note ? note : text, rc, true);
+    if (note) {
+        win->DeleteToolTip();
+        auto dest = pageEl->AsLink();
+        int pos = engine->kind == kindEngineMobi ? EngineEbookParseTocLinkFilePos(engine, dest) : -1;
+        AutoFreeStr uri(engine->kind == kindEngineMupdf ? EngineMupdfCopyDestUri(dest) : nullptr);
+        Rect anchor = rc;
+        POINT origin{anchor.x, anchor.y};
+        ClientToScreen(win->hwndCanvas, &origin);
+        anchor.x = origin.x;
+        anchor.y = origin.y;
+        ShowEbookNotePopup(win, tab, engine, pos, uri.Get(), note, pt.x, pt.y, true, anchor);
+    } else {
+        EbookNoteScheduleHoverClose(gEbookNote);
+        win->ShowToolTip(text, rc, true);
+    }
 
     bool isLink = pageEl->Is(kindPageElementDest);
     bool linkReachable = !isLink || IsPageElementLinkReachable(win->ctrl, pageEl);
@@ -7211,6 +7406,9 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
                 }
             }
             HideAnnotHoverCard();
+            if (!EbookNoteCursorOverCard(gEbookNote)) {
+                EbookNoteScheduleHoverClose(gEbookNote);
+            }
             return 0;
 
         case WM_MOUSEHOVER:
@@ -7338,6 +7536,10 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
                 return 0;
             }
             if (wp == VK_ESCAPE) {
+                if (gEbookNote) {
+                    CloseEbookNotePopup();
+                    return 0;
+                }
                 WindowTab* keyTab = win->CurrentTab();
                 if (keyTab && keyTab->selectedAnnotation) {
                     SetSelectedAnnotation(keyTab, nullptr);

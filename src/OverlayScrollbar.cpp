@@ -1443,8 +1443,12 @@ static LRESULT CALLBACK SidebarScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPA
             HDC dc = BeginPaint(hwnd, &ps);
             RECT rc{};
             GetClientRect(hwnd, &rc);
-            COLORREF trackBg = GetPropW(sb->host, L"SumatraComboOwner") ? ThemeWindowControlBackgroundColor()
-                                                                        : ThemeSidebarBackgroundColor();
+            COLORREF trackBg = ThemeSidebarBackgroundColor();
+            if (HANDLE custom = GetPropW(sb->host, L"SumatraScrollTrackBg")) {
+                trackBg = (COLORREF)((ULONG_PTR)custom - 1);
+            } else if (GetPropW(sb->host, L"SumatraComboOwner")) {
+                trackBg = ThemeWindowControlBackgroundColor();
+            }
             HBRUSH bg = CreateSolidBrush(trackBg);
             FillRect(dc, &rc, bg);
             DeleteObject(bg);
@@ -1949,6 +1953,17 @@ static LRESULT CALLBACK TextScrollbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
          msg == EM_SETRECTNP || msg == WM_SETFONT))
         SyncTextScrollbar(s);
     return result;
+}
+
+void TextScrollbarSetTrackColor(HWND edit, COLORREF bg) {
+    if (!edit) {
+        return;
+    }
+    SetPropW(edit, L"SumatraScrollTrackBg", (HANDLE)(ULONG_PTR)(bg + 1));
+    auto* bar = (SidebarScrollbar*)GetPropW(edit, kSidebarScrollbarProp);
+    if (bar && bar->hwnd) {
+        InvalidateRect(bar->hwnd, nullptr, FALSE);
+    }
 }
 
 void UpdateTextScrollbar(HWND edit, int contentHeight, int viewportHeight) {

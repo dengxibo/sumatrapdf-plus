@@ -106,5 +106,6 @@ void SidebarScrollbarSetInfo(HWND host, const SCROLLINFO& info, int width);
 void SidebarScrollbarCancelTracking(HWND host);
 const WCHAR* RegisterCustomScrollbar();
 void UpdateTextScrollbar(HWND edit, int contentHeight = -1, int viewportHeight = -1);
+void TextScrollbarSetTrackColor(HWND edit, COLORREF bg);
 bool TextScrollbarNeedsScrolling(HWND edit);
 bool TestCanvasScrollbars();

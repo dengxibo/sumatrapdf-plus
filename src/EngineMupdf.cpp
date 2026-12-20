@@ -8609,9 +8609,25 @@ bool EngineMupdf::FinishLoading() {
         bool metaApplied = EngineMupdfApplyEpubMetaIfComplete(this);
         bool progressive = gGlobalPrefs && gGlobalPrefs->eBookUI.epubProgressiveLoad;
 
+        // The first page can be shown before Load() returns. Index notes first,
+        // otherwise an early click follows the link instead of opening the card.
+        if (!IsCreateEngineForThumbnail() && noteKeys.IsEmpty()) {
+            const char* path = FilePath();
+            if (path && str::EndsWithI(path, ".epub")) {
+                EngineMupdfCollectEpubNotes(this, path);
+            }
+        }
+
+        // KF8 attaches its note index after this function returns.
+        auto notifyDisplayReady = [&]() {
+            if (reopenSource != CreateEngineKf8FromFile) {
+                NotifyEngineDisplayReady(this);
+            }
+        };
+
         if (!progressive) {
             InterlockedExchange(&reflowableLoadingInProgress, 1);
-            NotifyEngineDisplayReady(this);
+            notifyDisplayReady();
             if (IsCreateEngineForThumbnail()) {
                 InterlockedExchange(&reflowableLoadingInProgress, 0);
                 return true;
@@ -8631,7 +8647,7 @@ bool EngineMupdf::FinishLoading() {
 
         if (metaApplied) {
             InterlockedExchange(&reflowableLoadingInProgress, 0);
-            NotifyEngineDisplayReady(this);
+            notifyDisplayReady();
             if (!IsCreateEngineForThumbnail() && outline) {
                 InterlockedExchange(&reflowFragmentsAsyncActive, 1);
                 auto fn = MkFunc0<EngineMupdf>(EngineMupdfResolveFragmentsAsync, this);
@@ -8646,7 +8662,7 @@ bool EngineMupdf::FinishLoading() {
 
         // show the first pages on the UI thread before background chapter counting,
         // which contends on MuPDF locks with fz_load_page during initial render
-        NotifyEngineDisplayReady(this);
+        notifyDisplayReady();
 
         if (IsCreateEngineForThumbnail()) {
             InterlockedExchange(&reflowableLoadingInProgress, 0);
@@ -18311,9 +18327,6 @@ EngineBase* CreateEngineMupdfFromFile(const char* path, Kind kind, int displayDP
     const char* ext = GetExtForKind(kind);
     if (ext) {
         str::ReplaceWithCopy(&engine->defaultExt, ext);
-    }
-    if (kind == kindFileEpub) {
-        EngineMupdfCollectEpubNotes(engine, path);
     }
     return engine;
 }
