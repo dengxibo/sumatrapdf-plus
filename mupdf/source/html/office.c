@@ -428,6 +428,54 @@ static int word_paragraph_is_visually_empty(fz_xml* p) {
     return !word_node_has_visible(fz_xml_down(p));
 }
 
+static int word_xml_is_manual_page_break(fz_xml* n) {
+    const char* bt;
+    if (!n) return 0;
+    if (!fz_xml_is_tag(n, "br") && !fz_xml_is_tag(n, "cr")) return 0;
+    bt = fz_xml_att_alt(n, "w:type", "type");
+    return bt && !strcmp(bt, "page");
+}
+
+/* 1 when a manual page break appears before any visible text.
+ * lastRenderedPageBreak is Word's last layout, not an author break. */
+static int word_tree_leading_page_break(fz_xml* n, int* saw_text) {
+    for (; n; n = fz_xml_next(n)) {
+        if (fz_xml_is_tag(n, "pPr") || fz_xml_is_tag(n, "rPr") || fz_xml_is_tag(n, "bookmarkStart") ||
+            fz_xml_is_tag(n, "bookmarkEnd") || fz_xml_is_tag(n, "proofErr") ||
+            fz_xml_is_tag(n, "lastRenderedPageBreak"))
+            continue;
+        if (word_xml_is_manual_page_break(n)) {
+            if (!*saw_text) return 1;
+            continue;
+        }
+        if (fz_xml_is_tag(n, "t")) {
+            fz_xml* tx = fz_xml_down(n);
+            const char* s = tx ? fz_xml_text(tx) : NULL;
+            const char* p = s ? word_skip_leading_space(s) : NULL;
+            if (p && p[0]) {
+                *saw_text = 1;
+                return 0;
+            }
+            continue;
+        }
+        if (fz_xml_is_tag(n, "drawing") || fz_xml_is_tag(n, "pict") || fz_xml_is_tag(n, "object")) {
+            *saw_text = 1;
+            return 0;
+        }
+        if (fz_xml_down(n)) {
+            if (word_tree_leading_page_break(fz_xml_down(n), saw_text)) return 1;
+            if (*saw_text) return 0;
+        }
+    }
+    return 0;
+}
+
+static int word_paragraph_leading_page_break(fz_xml* p) {
+    int saw_text = 0;
+    if (!p) return 0;
+    return word_tree_leading_page_break(fz_xml_down(p), &saw_text);
+}
+
 /* OOXML default when w:type is omitted is nextPage. continuous stays on this page. */
 static int word_sectpr_starts_new_page(fz_xml* sect) {
     fz_xml* typ;
@@ -3396,9 +3444,13 @@ static void emit_run(fz_context* ctx, fz_xml* r, doc_info* info) {
             show_text(ctx, n, info, quote_font, compress_quotes);
             if (info && mk && mk[0]) info->para_seen_text = 1;
         } else if (fz_xml_is_tag(n, "br") || fz_xml_is_tag(n, "cr") || fz_xml_is_tag(n, "lineBreak")) {
-            /* Soft wrap only. Page/column breaks are Word pagination — MuPDF reflows. */
+            /* Soft wrap only. A manual page break after text starts the next block
+             * on a new page. A leading break is applied before this paragraph opens.
+             * lastRenderedPageBreak stays ignored (do_pages=0). */
             const char* bt = fz_xml_att_alt(n, "w:type", "type");
-            if (bt && (!strcmp(bt, "page") || !strcmp(bt, "column")))
+            if (word_xml_is_manual_page_break(n)) {
+                if (info && info->para_seen_text && info->in_table == 0) info->pending_page_break = 1;
+            } else if (bt && !strcmp(bt, "column"))
                 emit_page_break(ctx, info);
             else
                 fz_write_string(ctx, info->out, "<br/>\n");
@@ -3639,6 +3691,44 @@ static fz_xml* word_style_by_id(doc_info* info, const char* style_id) {
         if (sid && !strcmp(sid, style_id)) return child;
     }
     return NULL;
+}
+
+/* w:pageBreakBefore with a missing val is on. val 0/false turns it off. */
+static int word_ppr_page_break_before(fz_xml* ppr, int* explicit_out) {
+    fz_xml* n;
+    const char* v;
+    if (explicit_out) *explicit_out = 0;
+    if (!ppr) return 0;
+    n = fz_xml_find_down(ppr, "pageBreakBefore");
+    if (!n) return 0;
+    if (explicit_out) *explicit_out = 1;
+    v = fz_xml_att_alt(n, "w:val", "val");
+    if (!v || !v[0]) return 1;
+    if (!strcmp(v, "0") || !strcmp(v, "false") || !strcmp(v, "off")) return 0;
+    return 1;
+}
+
+static int word_style_page_break_before(doc_info* info, const char* style_id) {
+    const char* sid = style_id;
+    int guard = 0;
+    if (!info || !sid || !sid[0]) return 0;
+    while (sid && sid[0] && guard < 8) {
+        fz_xml* st = word_style_by_id(info, sid);
+        fz_xml* ppr;
+        fz_xml* based;
+        int on = 0;
+        int explicit = 0;
+        const char* next = NULL;
+        guard++;
+        if (!st) break;
+        ppr = fz_xml_find_down(st, "pPr");
+        on = word_ppr_page_break_before(ppr, &explicit);
+        if (explicit) return on;
+        based = fz_xml_find_down(st, "basedOn");
+        if (based) next = fz_xml_att_alt(based, "w:val", "val");
+        sid = next;
+    }
+    return 0;
 }
 
 /* TOC style, and numbering inherited from the style (numId 0 stops the walk). */
@@ -3898,6 +3988,12 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             }
             return;
         }
+        /* Ctrl+Enter is an empty paragraph holding w:br type=page. Do not turn it
+         * into a blank line on the same page. */
+        if (info && info->in_table == 0 && word_paragraph_leading_page_break(p)) {
+            info->pending_page_break = 1;
+            return;
+        }
         /* Keep 落款 and 日期 together. Blanks after the date (before 附件) still count. */
         if (word_date_follows_soon(p)) return;
         if (!info || info->in_table) return;
@@ -3932,6 +4028,12 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
         if (info && style_val) word_collect_printed_toc(ctx, info, p, style_val);
 		jc = fz_xml_find_down(ppr, "jc");
         if (jc) align = jc_to_css_align(fz_xml_att_alt(jc, "w:val", "val"));
+        if (info && info->in_table == 0) {
+            int explicit_break = 0;
+            int break_before = word_ppr_page_break_before(ppr, &explicit_break);
+            if (!explicit_break && style_val) break_before = word_style_page_break_before(info, style_val);
+            if (break_before || word_paragraph_leading_page_break(p)) info->pending_page_break = 1;
+        }
         word_ppr_text_indent(ppr, &indent_em, &indent_pt, &left_pt, &hanging_pt);
         {
             fz_xml* ind = fz_xml_find_down(ppr, "ind");
@@ -4321,6 +4423,10 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
 				fz_write_string(ctx, info->out, "<ol>\n");
 			info->list_kind = list;
 		}
+        if (info && info->pending_page_break && !word_consume_section_page(ctx, info)) {
+            fz_write_string(ctx, info->out, "<li style=\"page-break-before:always\">");
+            info->pending_page_break = 0;
+        } else
 		fz_write_string(ctx, info->out, "<li>");
         if (bm_name && !is_user_word_bookmark_name(bm_name)) {
             fz_write_string(ctx, info->out, "<a id=\"");
@@ -5953,8 +6059,9 @@ static void process_office_document(fz_context* ctx, fz_archive* arch, const cha
                         load_word_numbering(ctx, arch, info, file);
 			load_footnotes(ctx, arch, rels, info, file);
             /* do_pages=0: ignore Word lastRenderedPageBreak page <div>s. Mid-paragraph
-             * breaks already no-op, but empty/spacer paras at page edges still left gaps;
-             * MuPDF reflow paginates the continuous HTML. */
+             * soft breaks already no-op, but empty/spacer paras at page edges still left gaps;
+             * MuPDF reflow paginates the continuous HTML. Author w:br type=page and
+             * w:pageBreakBefore are pending_page_break, independent of do_pages. */
             process_doc_stream(ctx, xml, info, 0);
 		}
 	}
