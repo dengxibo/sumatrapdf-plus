@@ -15,3 +15,4 @@ void RotatePdfPagesRight(MainWindow* win, const Vec<int>& selectedPages);
 void RefreshPdfRotatePagesTheme();
 void ShowPdfEncryptDialog(MainWindow* win);
 void ShowPdfDecryptDialog(MainWindow* win);
+void ShowPdfRemovePermissionsDialog(MainWindow* win);

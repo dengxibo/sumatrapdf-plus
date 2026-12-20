@@ -939,12 +939,16 @@ void pdf_rewrite_images(fz_context *ctx, pdf_document *doc, pdf_image_rewriter_o
 	for (i = 0; i < n; i++)
 	{
 		gather_image_info(ctx, doc, i, &info);
+		if (opts->progress)
+			opts->progress(ctx, opts->progress_opaque, i + 1, n * 2 + 1);
 	}
 
 	/* Pass 2: Resample as required */
 	for (i = 0; i < n; i++)
 	{
 		rewrite_image_info(ctx, doc, i, &info);
+		if (opts->progress)
+			opts->progress(ctx, opts->progress_opaque, n + i + 1, n * 2 + 1);
 	}
 
 	fz_free(ctx, info.uilist.img);

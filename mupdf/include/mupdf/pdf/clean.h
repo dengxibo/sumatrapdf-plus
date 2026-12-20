@@ -64,6 +64,10 @@ typedef struct
 	 * Future values reserved.
 	 */
 	pdf_clean_options_vectorize vectorize;
+
+	/* Optional. Forwarded to image rewrite, and called around save. */
+	void (*progress)(fz_context *ctx, void *opaque, int done, int total);
+	void *progress_opaque;
 } pdf_clean_options;
 
 /*

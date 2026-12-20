@@ -140,6 +140,14 @@ static MenuDef menuDefFile[] = {
         CmdSaveAs,
     },
     {
+        _TRN("Compress PDF..."),
+        CmdPdfCompress,
+    },
+    {
+        _TRN("Remove PDF Permissions..."),
+        CmdPdfRemovePermissions,
+    },
+    {
         _TRN("Export pages as images..."),
         CmdExportPageImages,
     },
@@ -1703,6 +1711,7 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, UINT_PTR cmdId) {
     if (!ctx->isPdf) {
         remove |= (cmdId == CmdPdfEncrypt);
         remove |= (cmdId == CmdPdfDecrypt);
+        remove |= (cmdId == CmdPdfRemovePermissions);
         remove |= (cmdId == CmdPdfCompress);
         remove |= (cmdId == CmdPdfDecompress);
         remove |= (cmdId == CmdPdfDeletePages);
@@ -1720,6 +1729,7 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, UINT_PTR cmdId) {
     }
     if (ctx->isPdf && !ctx->isPdfEncrypted) {
         remove |= (cmdId == CmdPdfDecrypt);
+        remove |= (cmdId == CmdPdfRemovePermissions);
     }
 
     remove |= (!ctx->hasToc && cmdId == CmdDocumentShowOutline);

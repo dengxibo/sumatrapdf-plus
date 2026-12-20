@@ -45603,3 +45603,63 @@ vn:Độ dày: %.2f pt
 :Enter closes, Shift+Enter for a new line
 cn:Enter关闭，Shift+Enter换行
 tw:Enter關閉，Shift+Enter換行
+
+:Compress PDF...
+cn:压缩 PDF...
+tw:壓縮 PDF...
+
+:Current size:
+cn:当前大小：
+tw:目前大小：
+
+:Compression:
+cn:压缩方式：
+tw:壓縮方式：
+
+:Fit under size
+cn:压到指定大小以内
+tw:壓到指定大小以內
+
+:Standard
+cn:标准
+tw:標準
+
+:Smaller file
+cn:较小文件
+tw:較小檔案
+
+:Structure only
+cn:仅整理结构
+tw:僅整理結構
+
+:Target size (MB):
+cn:目标大小 (MB)：
+tw:目標大小 (MB)：
+
+:Compressing...
+cn:正在压缩…
+tw:正在壓縮…
+
+:Compressed from %s to %s.
+cn:已从 %s 压缩到 %s。
+tw:已從 %s 壓縮到 %s。
+
+:Could not get the PDF under %s. Saved the smallest result, %s.
+cn:没能压到 %s 以内。已保存目前最小的结果，%s。
+tw:沒能壓到 %s 以內。已儲存目前最小的結果，%s。
+
+:Choose a different output file.
+cn:请选择另一个输出文件。
+tw:請選擇另一個輸出檔案。
+
+:Remove PDF Permissions
+cn:权限解密
+tw:權限解密
+
+:Remove PDF Permissions...
+cn:权限解密...
+tw:權限解密...
+
+:Failed to remove PDF permissions.
+cn:无法去除 PDF 权限限制。
+tw:無法去除 PDF 權限限制。

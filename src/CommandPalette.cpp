@@ -471,6 +471,10 @@ static bool AllowCommand(const CommandPaletteBuildCtx& ctx, i32 cmdId) {
         return false;
     }
 
+    if (cmdId == CmdPdfRemovePermissions && (!ctx.isPdf || !ctx.isPdfEncrypted)) {
+        return false;
+    }
+
     if (cmdId == CmdDocumentExtractText) {
         bool canExtract = ctx.engineKind == kindEngineMupdf || ctx.engineKind == kindEngineDjVu;
         if (!canExtract) {

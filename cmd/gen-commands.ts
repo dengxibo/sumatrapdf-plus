@@ -317,6 +317,7 @@ export const commands = [
     "CmdDisplayFilterStrong", "Enhance Display: Strong",
     "CmdGoToPrevAnnotation", "Previous Annotation",
     "CmdGoToNextAnnotation", "Next Annotation",
+    "CmdPdfRemovePermissions", "Remove PDF Permissions",
     "CmdNone", "Do nothing",
 ];
 

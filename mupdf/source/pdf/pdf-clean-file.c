@@ -559,6 +559,12 @@ void pdf_clean_file(fz_context *ctx, char *infile, char *outfile, char *password
 		 * into memory. We do this to force any repairs to happen before we
 		 * start to apply any edits (which would be lost if a repair is triggered). */
 		pdf_check_document(ctx, pdf);
+		if (opts->progress)
+		{
+			int pages_n = pdf_count_pages(ctx, pdf);
+			int total = pages_n > 0 ? pages_n * 2 + 1 : 1;
+			opts->progress(ctx, opts->progress_opaque, 0, total);
+		}
 
 		len = cap = 0;
 
@@ -603,12 +609,26 @@ void pdf_clean_file(fz_context *ctx, char *infile, char *outfile, char *password
 		 * the pages has been done already. */
 		pdf_vectorize_pages(ctx, pdf, 0, NULL, opts->vectorize);
 
+		opts->image.progress = opts->progress;
+		opts->image.progress_opaque = opts->progress_opaque;
 		pdf_rewrite_images(ctx, pdf, &opts->image);
 
 		if (opts->subset_fonts)
 			pdf_subset_fonts(ctx, pdf, len, pages);
 
+		if (opts->progress)
+		{
+			int pages_n = pdf_count_pages(ctx, pdf);
+			int total = pages_n > 0 ? pages_n * 2 + 1 : 1;
+			opts->progress(ctx, opts->progress_opaque, total - 1, total);
+		}
 		pdf_save_document(ctx, pdf, outfile, &opts->write);
+		if (opts->progress)
+		{
+			int pages_n = pdf_count_pages(ctx, pdf);
+			int total = pages_n > 0 ? pages_n * 2 + 1 : 1;
+			opts->progress(ctx, opts->progress_opaque, total, total);
+		}
 	}
 	fz_always(ctx)
 	{

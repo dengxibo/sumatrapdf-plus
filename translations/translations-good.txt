@@ -49712,3 +49712,289 @@ tw:跟隨基色
 :Custom color
 cn:自定义颜色
 tw:自訂顏色
+
+:Compress PDF...
+br:Compress PDF...
+cn:压缩 PDF...
+co:Compress PDF...
+de:Compress PDF...
+es:Compress PDF...
+fr:Compress PDF...
+it:Compress PDF...
+ja:Compress PDF...
+kr:Compress PDF...
+nl:Compress PDF...
+pl:Compress PDF...
+pt:Compress PDF...
+ru:Compress PDF...
+sk:Compress PDF...
+tr:Compress PDF...
+tw:壓縮 PDF...
+uk:Compress PDF...
+vn:Compress PDF...
+:Current size:
+br:Current size:
+cn:当前大小：
+co:Current size:
+de:Current size:
+es:Current size:
+fr:Current size:
+it:Current size:
+ja:Current size:
+kr:Current size:
+nl:Current size:
+pl:Current size:
+pt:Current size:
+ru:Current size:
+sk:Current size:
+tr:Current size:
+tw:目前大小：
+uk:Current size:
+vn:Current size:
+:Compression:
+br:Compression:
+cn:压缩方式：
+co:Compression:
+de:Compression:
+es:Compression:
+fr:Compression:
+it:Compression:
+ja:Compression:
+kr:Compression:
+nl:Compression:
+pl:Compression:
+pt:Compression:
+ru:Compression:
+sk:Compression:
+tr:Compression:
+tw:壓縮方式：
+uk:Compression:
+vn:Compression:
+:Fit under size
+br:Fit under size
+cn:压到指定大小以内
+co:Fit under size
+de:Fit under size
+es:Fit under size
+fr:Fit under size
+it:Fit under size
+ja:Fit under size
+kr:Fit under size
+nl:Fit under size
+pl:Fit under size
+pt:Fit under size
+ru:Fit under size
+sk:Fit under size
+tr:Fit under size
+tw:壓到指定大小以內
+uk:Fit under size
+vn:Fit under size
+:Standard
+br:Standard
+cn:标准
+co:Standard
+de:Standard
+es:Standard
+fr:Standard
+it:Standard
+ja:Standard
+kr:Standard
+nl:Standard
+pl:Standard
+pt:Standard
+ru:Standard
+sk:Standard
+tr:Standard
+tw:標準
+uk:Standard
+vn:Standard
+:Smaller file
+br:Smaller file
+cn:较小文件
+co:Smaller file
+de:Smaller file
+es:Smaller file
+fr:Smaller file
+it:Smaller file
+ja:Smaller file
+kr:Smaller file
+nl:Smaller file
+pl:Smaller file
+pt:Smaller file
+ru:Smaller file
+sk:Smaller file
+tr:Smaller file
+tw:較小檔案
+uk:Smaller file
+vn:Smaller file
+:Structure only
+br:Structure only
+cn:仅整理结构
+co:Structure only
+de:Structure only
+es:Structure only
+fr:Structure only
+it:Structure only
+ja:Structure only
+kr:Structure only
+nl:Structure only
+pl:Structure only
+pt:Structure only
+ru:Structure only
+sk:Structure only
+tr:Structure only
+tw:僅整理結構
+uk:Structure only
+vn:Structure only
+:Target size (MB):
+br:Target size (MB):
+cn:目标大小 (MB)：
+co:Target size (MB):
+de:Target size (MB):
+es:Target size (MB):
+fr:Target size (MB):
+it:Target size (MB):
+ja:Target size (MB):
+kr:Target size (MB):
+nl:Target size (MB):
+pl:Target size (MB):
+pt:Target size (MB):
+ru:Target size (MB):
+sk:Target size (MB):
+tr:Target size (MB):
+tw:目標大小 (MB)：
+uk:Target size (MB):
+vn:Target size (MB):
+:Compressing...
+br:Compressing...
+cn:正在压缩…
+co:Compressing...
+de:Compressing...
+es:Compressing...
+fr:Compressing...
+it:Compressing...
+ja:Compressing...
+kr:Compressing...
+nl:Compressing...
+pl:Compressing...
+pt:Compressing...
+ru:Compressing...
+sk:Compressing...
+tr:Compressing...
+tw:正在壓縮…
+uk:Compressing...
+vn:Compressing...
+:Compressed from %s to %s.
+br:Compressed from %s to %s.
+cn:已从 %s 压缩到 %s。
+co:Compressed from %s to %s.
+de:Compressed from %s to %s.
+es:Compressed from %s to %s.
+fr:Compressed from %s to %s.
+it:Compressed from %s to %s.
+ja:Compressed from %s to %s.
+kr:Compressed from %s to %s.
+nl:Compressed from %s to %s.
+pl:Compressed from %s to %s.
+pt:Compressed from %s to %s.
+ru:Compressed from %s to %s.
+sk:Compressed from %s to %s.
+tr:Compressed from %s to %s.
+tw:已從 %s 壓縮到 %s。
+uk:Compressed from %s to %s.
+vn:Compressed from %s to %s.
+:Could not get the PDF under %s. Saved the smallest result, %s.
+br:Could not get the PDF under %s. Saved the smallest result, %s.
+cn:没能压到 %s 以内。已保存目前最小的结果，%s。
+co:Could not get the PDF under %s. Saved the smallest result, %s.
+de:Could not get the PDF under %s. Saved the smallest result, %s.
+es:Could not get the PDF under %s. Saved the smallest result, %s.
+fr:Could not get the PDF under %s. Saved the smallest result, %s.
+it:Could not get the PDF under %s. Saved the smallest result, %s.
+ja:Could not get the PDF under %s. Saved the smallest result, %s.
+kr:Could not get the PDF under %s. Saved the smallest result, %s.
+nl:Could not get the PDF under %s. Saved the smallest result, %s.
+pl:Could not get the PDF under %s. Saved the smallest result, %s.
+pt:Could not get the PDF under %s. Saved the smallest result, %s.
+ru:Could not get the PDF under %s. Saved the smallest result, %s.
+sk:Could not get the PDF under %s. Saved the smallest result, %s.
+tr:Could not get the PDF under %s. Saved the smallest result, %s.
+tw:沒能壓到 %s 以內。已儲存目前最小的結果，%s。
+uk:Could not get the PDF under %s. Saved the smallest result, %s.
+vn:Could not get the PDF under %s. Saved the smallest result, %s.
+:Choose a different output file.
+br:Choose a different output file.
+cn:请选择另一个输出文件。
+co:Choose a different output file.
+de:Choose a different output file.
+es:Choose a different output file.
+fr:Choose a different output file.
+it:Choose a different output file.
+ja:Choose a different output file.
+kr:Choose a different output file.
+nl:Choose a different output file.
+pl:Choose a different output file.
+pt:Choose a different output file.
+ru:Choose a different output file.
+sk:Choose a different output file.
+tr:Choose a different output file.
+tw:請選擇另一個輸出檔案。
+uk:Choose a different output file.
+vn:Choose a different output file.
+:Remove PDF Permissions
+br:Remove PDF Permissions
+cn:权限解密
+co:Remove PDF Permissions
+de:Remove PDF Permissions
+es:Remove PDF Permissions
+fr:Remove PDF Permissions
+it:Remove PDF Permissions
+ja:Remove PDF Permissions
+kr:Remove PDF Permissions
+nl:Remove PDF Permissions
+pl:Remove PDF Permissions
+pt:Remove PDF Permissions
+ru:Remove PDF Permissions
+sk:Remove PDF Permissions
+tr:Remove PDF Permissions
+tw:權限解密
+uk:Remove PDF Permissions
+vn:Remove PDF Permissions
+:Remove PDF Permissions...
+br:Remove PDF Permissions...
+cn:权限解密...
+co:Remove PDF Permissions...
+de:Remove PDF Permissions...
+es:Remove PDF Permissions...
+fr:Remove PDF Permissions...
+it:Remove PDF Permissions...
+ja:Remove PDF Permissions...
+kr:Remove PDF Permissions...
+nl:Remove PDF Permissions...
+pl:Remove PDF Permissions...
+pt:Remove PDF Permissions...
+ru:Remove PDF Permissions...
+sk:Remove PDF Permissions...
+tr:Remove PDF Permissions...
+tw:權限解密...
+uk:Remove PDF Permissions...
+vn:Remove PDF Permissions...
+:Failed to remove PDF permissions.
+br:Failed to remove PDF permissions.
+cn:无法去除 PDF 权限限制。
+co:Failed to remove PDF permissions.
+de:Failed to remove PDF permissions.
+es:Failed to remove PDF permissions.
+fr:Failed to remove PDF permissions.
+it:Failed to remove PDF permissions.
+ja:Failed to remove PDF permissions.
+kr:Failed to remove PDF permissions.
+nl:Failed to remove PDF permissions.
+pl:Failed to remove PDF permissions.
+pt:Failed to remove PDF permissions.
+ru:Failed to remove PDF permissions.
+sk:Failed to remove PDF permissions.
+tr:Failed to remove PDF permissions.
+tw:無法去除 PDF 權限限制。
+uk:Failed to remove PDF permissions.
+vn:Failed to remove PDF permissions.

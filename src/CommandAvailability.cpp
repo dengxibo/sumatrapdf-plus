@@ -622,8 +622,8 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
     }
     if (!ctx.isPdf) {
         if (cmdId == CmdPdShowInfo || cmdId == CmdPdfBake || cmdId == CmdPdfCompress || cmdId == CmdPdfDecompress ||
-            cmdId == CmdPdfEncrypt || cmdId == CmdPdfDecrypt || cmdId == CmdPdfDeletePages ||
-            cmdId == CmdPdfExtractPages) {
+            cmdId == CmdPdfEncrypt || cmdId == CmdPdfDecrypt || cmdId == CmdPdfRemovePermissions ||
+            cmdId == CmdPdfDeletePages || cmdId == CmdPdfExtractPages) {
             return CommandVisibility::Hide;
         }
     }
@@ -635,7 +635,7 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
     if (ctx.isPdf && ctx.isPdfEncrypted && cmdId == CmdPdfEncrypt) {
         return CommandVisibility::Hide;
     }
-    if (ctx.isPdf && !ctx.isPdfEncrypted && cmdId == CmdPdfDecrypt) {
+    if (ctx.isPdf && !ctx.isPdfEncrypted && (cmdId == CmdPdfDecrypt || cmdId == CmdPdfRemovePermissions)) {
         return CommandVisibility::Hide;
     }
 

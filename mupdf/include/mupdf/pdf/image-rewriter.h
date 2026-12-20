@@ -75,6 +75,9 @@ typedef struct
 	int bitonal_image_recompress_method; /* Which compression method to use for bitonal images? */
 	char *bitonal_image_recompress_quality;
 	int recompress_when; /* 0 to only recompress if the new one is smaller, 1 to recompress always */
+	/* Optional. Called as pages are gathered and rewritten. done/total are page steps. */
+	void (*progress)(fz_context *ctx, void *opaque, int done, int total);
+	void *progress_opaque;
 } pdf_image_rewriter_options;
 
 /*

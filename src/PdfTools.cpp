@@ -48,6 +48,9 @@
 #include "DarkModeSubclass.h"
 #include "Notifications.h"
 
+#include <mupdf/pdf.h>
+#include <mupdf/pdf/clean.h>
+
 extern "C" int pdfbake_main(int argc, char** argv);
 extern "C" int pdfclean_main(int argc, char** argv);
 extern "C" int muconvert_main(int argc, char** argv);
@@ -185,8 +188,7 @@ static void PdfBakeOnBrowse(PdfBakeDialog* dlg) {
 }
 
 static void PdfBakeDoIt(PdfBakeDialog* dlg) {
-    char destPath[MAX_PATH + 1]{};
-    GetWindowTextA(dlg->hwndDestEdit, destPath, MAX_PATH);
+    TempStr destPath = HwndGetTextTemp(dlg->hwndDestEdit);
     if (str::IsEmpty(destPath)) {
         return;
     }
@@ -434,8 +436,7 @@ static bool ExtractTextViaEngine(PdfExtractTextDialog* dlg, const char* destPath
 }
 
 static void PdfExtractTextDoIt(PdfExtractTextDialog* dlg) {
-    char destPath[MAX_PATH + 1]{};
-    GetWindowTextA(dlg->hwndDestEdit, destPath, MAX_PATH);
+    TempStr destPath = HwndGetTextTemp(dlg->hwndDestEdit);
     if (str::IsEmpty(destPath)) {
         return;
     }
@@ -639,20 +640,469 @@ void ShowPdfExtractTextDialog(MainWindow* win) {
 
 // --- Compress PDF dialog ---
 
+enum PdfCompressMode {
+    PdfCompressFitSize = 0,
+    PdfCompressStandard = 1,
+    PdfCompressSmaller = 2,
+    PdfCompressStructure = 3,
+};
+
 struct PdfCompressDialog {
     HWND hwnd = nullptr;
     HWND hwndPathLabel = nullptr;
+    HWND hwndSizeLabel = nullptr;
     HWND hwndDestEdit = nullptr;
     HWND hwndBrowseBtn = nullptr;
+    HWND hwndModeLabel = nullptr;
+    HWND hwndModeCombo = nullptr;
+    HWND hwndTargetLabel = nullptr;
+    HWND hwndTargetEdit = nullptr;
+    HWND hwndProgress = nullptr;
+    HWND hwndStatus = nullptr;
     HWND hwndCompressBtn = nullptr;
     HWND hwndCancelBtn = nullptr;
     HFONT hFont = nullptr;
+    HBRUSH brBg = nullptr;
+    HBRUSH brCtrl = nullptr;
     int dpi = 96;
     bool fontOwned = false;
     bool dpiReady = false;
+    bool running = false;
     char* srcPath = nullptr;
     MainWindow* win = nullptr;
 };
+
+static void PdfCompressPlace(HWND hwnd, int x, int y, int dx, int dy) {
+    if (hwnd) {
+        SetWindowPos(hwnd, nullptr, x, y, dx, dy, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+static void PdfCompressLayout(PdfCompressDialog* dlg) {
+    if (!dlg || !dlg->hwnd || !dlg->hFont) {
+        return;
+    }
+    HWND hwnd = dlg->hwnd;
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    DlgMetrics m = GetDlgMetrics(hwnd, dlg->hFont);
+    int pad = m.padding;
+    int rowH = m.rowH;
+    int gap = m.rowGap;
+    int x = pad;
+    int w = (int)client.right - pad * 2;
+    if (w < DpiScale(hwnd, 240)) {
+        w = DpiScale(hwnd, 240);
+    }
+    int y = pad;
+
+    PdfCompressPlace(dlg->hwndPathLabel, x, y, w, rowH);
+    y += rowH + gap;
+    PdfCompressPlace(dlg->hwndSizeLabel, x, y, w, rowH);
+    y += rowH + gap;
+
+    int browseW = std::max(m.browseW, DpiScale(hwnd, 40));
+    int destW = w - browseW - m.btnGap;
+    if (destW < DpiScale(hwnd, 80)) {
+        destW = DpiScale(hwnd, 80);
+    }
+    PdfCompressPlace(dlg->hwndDestEdit, x, y, destW, rowH);
+    PdfCompressPlace(dlg->hwndBrowseBtn, x + destW + m.btnGap, y, browseW, rowH);
+    y += rowH + gap;
+
+    Size modeSz = HwndMeasureText(hwnd, _TRA("Compression:"), dlg->hFont);
+    Size targetSz = HwndMeasureText(hwnd, _TRA("Target size (MB):"), dlg->hFont);
+    int labelW = std::max(modeSz.dx, targetSz.dx) + DpiScale(hwnd, 4);
+    int fieldGap = DpiScale(hwnd, 10);
+    int fieldX = x + labelW + fieldGap;
+    int fieldW = x + w - fieldX;
+    if (fieldW < DpiScale(hwnd, 120)) {
+        fieldW = DpiScale(hwnd, 120);
+    }
+    PdfCompressPlace(dlg->hwndModeLabel, x, y, labelW, rowH);
+    PdfCompressPlace(dlg->hwndModeCombo, fieldX, y, fieldW, rowH);
+    y += rowH + gap;
+
+    PdfCompressPlace(dlg->hwndTargetLabel, x, y, labelW, rowH);
+    PdfCompressPlace(dlg->hwndTargetEdit, fieldX, y, DpiScale(hwnd, 88), rowH);
+    y += rowH + gap;
+
+    int progressH = std::max(DpiScale(hwnd, 16), rowH / 2);
+    PdfCompressPlace(dlg->hwndProgress, x, y + (rowH - progressH) / 2, w, progressH);
+    y += rowH + gap;
+
+    Size compressSz = HwndMeasureText(hwnd, _TRA("Compress PDF"), dlg->hFont);
+    Size cancelSz = HwndMeasureText(hwnd, _TRA("Cancel"), dlg->hFont);
+    int compressW = std::max(m.btnW, compressSz.dx + DpiScale(hwnd, 28));
+    int cancelW = std::max(m.btnW, cancelSz.dx + DpiScale(hwnd, 28));
+    int btnH = std::max(m.btnH, rowH);
+    int statusW = x + w - cancelW - compressW - m.btnGap * 2 - x;
+    if (statusW < DpiScale(hwnd, 80)) {
+        statusW = DpiScale(hwnd, 80);
+    }
+    PdfCompressPlace(dlg->hwndStatus, x, y, statusW, btnH);
+    PdfCompressPlace(dlg->hwndCancelBtn, x + w - cancelW, y, cancelW, btnH);
+    PdfCompressPlace(dlg->hwndCompressBtn, x + w - cancelW - m.btnGap - compressW, y, compressW, btnH);
+}
+
+static SIZE PdfCompressWindowSize(HWND hwnd, int clientW, int clientH) {
+    RECT rc{0, 0, clientW, clientH};
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    DWORD exStyle = WS_EX_DLGMODALFRAME;
+    UINT dpi = hwnd ? (UINT)DpiGet(hwnd) : 96;
+    using SigAdjust = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    static SigAdjust pfnAdjust = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (user32) {
+            pfnAdjust = (SigAdjust)GetProcAddress(user32, "AdjustWindowRectExForDpi");
+        }
+    }
+    BOOL ok = FALSE;
+    if (pfnAdjust && dpi > 0) {
+        ok = pfnAdjust(&rc, style, FALSE, exStyle, dpi);
+    }
+    if (!ok) {
+        AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+    }
+    return {rc.right - rc.left, rc.bottom - rc.top};
+}
+
+struct PdfCompressJob {
+    HWND hwnd = nullptr;
+    MainWindow* win = nullptr;
+    char* srcPath = nullptr;
+    char* destPath = nullptr;
+    int mode = PdfCompressFitSize;
+    int targetMb = 100;
+    bool ok = false;
+    bool metTarget = false;
+    i64 srcSize = -1;
+    i64 destSize = -1;
+    int step = 0;
+    int steps = 1;
+    int lastPercent = -1;
+};
+
+struct PdfCompressProgressNote {
+    HWND hwnd = nullptr;
+    int percent = 0;
+};
+
+struct PdfCompressNote {
+    HWND hwnd = nullptr;
+    char* text = nullptr;
+};
+
+static TempStr PdfCompressFormatSizeTemp(i64 bytes) {
+    if (bytes < 0) {
+        return str::DupTemp("?");
+    }
+    double mb = (double)bytes / (1024.0 * 1024.0);
+    if (mb >= 10.0) {
+        return str::FormatTemp("%.1f MB", mb);
+    }
+    return str::FormatTemp("%.2f MB", mb);
+}
+
+static void PdfCompressSyncMode(PdfCompressDialog* dlg);
+
+static void PdfCompressApplyNote(PdfCompressNote* note) {
+    if (note && IsWindow(note->hwnd)) {
+        auto* dlg = (PdfCompressDialog*)GetWindowLongPtrW(note->hwnd, GWLP_USERDATA);
+        if (dlg && dlg->hwndStatus && note->text) {
+            SetWindowTextW(dlg->hwndStatus, ToWStrTemp(note->text));
+        }
+    }
+    if (note) {
+        str::Free(note->text);
+        delete note;
+    }
+}
+
+static void PdfCompressPostStatus(HWND hwnd, const char* text) {
+    auto* note = new PdfCompressNote();
+    note->hwnd = hwnd;
+    note->text = str::Dup(text);
+    uitask::Post(MkFunc0<PdfCompressNote>(PdfCompressApplyNote, note), "PdfCompressStatus");
+}
+
+static void PdfCompressApplyProgress(PdfCompressProgressNote* note) {
+    if (note && IsWindow(note->hwnd)) {
+        auto* dlg = (PdfCompressDialog*)GetWindowLongPtrW(note->hwnd, GWLP_USERDATA);
+        if (dlg && dlg->hwndProgress) {
+            SendMessageW(dlg->hwndProgress, PBM_SETPOS, (WPARAM)note->percent, 0);
+        }
+    }
+    delete note;
+}
+
+static void PdfCompressPostProgress(PdfCompressJob* job, int done, int total) {
+    if (!job || !job->hwnd || total <= 0) {
+        return;
+    }
+    int steps = job->steps > 0 ? job->steps : 1;
+    int step = job->step;
+    if (step < 0) {
+        step = 0;
+    }
+    if (step >= steps) {
+        step = steps - 1;
+    }
+    int within = (int)((i64)limitValue(done, 0, total) * 100 / total);
+    int percent = (step * 100 + within) / steps;
+    if (percent > 99) {
+        percent = 99;
+    }
+    if (percent == job->lastPercent) {
+        return;
+    }
+    job->lastPercent = percent;
+    auto* note = new PdfCompressProgressNote();
+    note->hwnd = job->hwnd;
+    note->percent = percent;
+    uitask::Post(MkFunc0<PdfCompressProgressNote>(PdfCompressApplyProgress, note), "PdfCompressProgress");
+}
+
+static void PdfCompressCleanProgress(fz_context*, void* opaque, int done, int total) {
+    PdfCompressPostProgress((PdfCompressJob*)opaque, done, total);
+}
+
+static void PdfCompressFillWriteOpts(pdf_clean_options* opts, bool rewriteImages, int bitonalDpi, int photoDpi,
+                                     const char* jpegQuality) {
+    *opts = {};
+    opts->write = pdf_default_write_options;
+    opts->write.do_garbage = 4;
+    opts->write.do_compress = 1;
+    opts->write.do_compress_fonts = 1;
+    opts->write.do_compress_images = 1;
+    opts->write.compression_effort = 100;
+    opts->write.do_use_objstms = 1;
+    opts->write.dont_regenerate_id = 1;
+    opts->structure = PDF_CLEAN_STRUCTURE_KEEP;
+    if (!rewriteImages) {
+        return;
+    }
+    opts->image.recompress_when = FZ_RECOMPRESS_WHEN_SMALLER;
+    /* Average keeps fax pixels black or white. Ask for just under half of
+     * 300 dpi so a 300 dpi scan actually drops to about 150 dpi. */
+    opts->image.bitonal_image_subsample_method = FZ_SUBSAMPLE_AVERAGE;
+    opts->image.bitonal_image_subsample_threshold = bitonalDpi;
+    opts->image.bitonal_image_subsample_to = bitonalDpi;
+    opts->image.bitonal_image_recompress_method = FZ_RECOMPRESS_FAX;
+
+    opts->image.gray_lossy_image_subsample_method = FZ_SUBSAMPLE_BICUBIC;
+    opts->image.gray_lossless_image_subsample_method = FZ_SUBSAMPLE_BICUBIC;
+    opts->image.gray_lossy_image_subsample_threshold = photoDpi;
+    opts->image.gray_lossless_image_subsample_threshold = photoDpi;
+    opts->image.gray_lossy_image_subsample_to = photoDpi;
+    opts->image.gray_lossless_image_subsample_to = photoDpi;
+    opts->image.gray_lossy_image_recompress_method = FZ_RECOMPRESS_JPEG;
+    opts->image.gray_lossless_image_recompress_method = FZ_RECOMPRESS_JPEG;
+    opts->image.gray_lossy_image_recompress_quality = (char*)jpegQuality;
+    opts->image.gray_lossless_image_recompress_quality = (char*)jpegQuality;
+
+    opts->image.color_lossy_image_subsample_method = FZ_SUBSAMPLE_BICUBIC;
+    opts->image.color_lossless_image_subsample_method = FZ_SUBSAMPLE_BICUBIC;
+    opts->image.color_lossy_image_subsample_threshold = photoDpi;
+    opts->image.color_lossless_image_subsample_threshold = photoDpi;
+    opts->image.color_lossy_image_subsample_to = photoDpi;
+    opts->image.color_lossless_image_subsample_to = photoDpi;
+    opts->image.color_lossy_image_recompress_method = FZ_RECOMPRESS_JPEG;
+    opts->image.color_lossless_image_recompress_method = FZ_RECOMPRESS_JPEG;
+    opts->image.color_lossy_image_recompress_quality = (char*)jpegQuality;
+    opts->image.color_lossless_image_recompress_quality = (char*)jpegQuality;
+}
+
+static bool PdfCompressWriteFile(const char* src, const char* dst, bool rewriteImages, int bitonalDpi, int photoDpi,
+                                 int jpegQuality, PdfCompressJob* job) {
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_UNLIMITED);
+    if (!ctx) {
+        return false;
+    }
+    bool ok = false;
+    char* in = str::Dup(src);
+    char* out = str::Dup(dst);
+    char quality[16];
+    snprintf(quality, sizeof(quality), "%d", jpegQuality);
+    char password[] = "";
+    fz_try(ctx) {
+        pdf_clean_options opts;
+        PdfCompressFillWriteOpts(&opts, rewriteImages, bitonalDpi, photoDpi, quality);
+        opts.progress = PdfCompressCleanProgress;
+        opts.progress_opaque = job;
+        pdf_clean_file(ctx, in, out, password, &opts, 0, nullptr);
+        ok = true;
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        ok = false;
+    }
+    str::Free(in);
+    str::Free(out);
+    fz_drop_context(ctx);
+    if (!ok) {
+        file::Delete(dst);
+        return false;
+    }
+    return file::GetSize(dst) > 0;
+}
+
+struct PdfCompressStep {
+    bool rewriteImages;
+    int bitonalDpi;
+    int photoDpi;
+    int jpegQuality;
+};
+
+static bool PdfCompressRunJob(PdfCompressJob* job) {
+    PdfCompressStep steps[6];
+    int nSteps = 0;
+    if (job->mode == PdfCompressStructure) {
+        steps[nSteps++] = {false, 0, 0, 0};
+    } else if (job->mode == PdfCompressStandard) {
+        steps[nSteps++] = {true, 149, 150, 70};
+    } else if (job->mode == PdfCompressSmaller) {
+        steps[nSteps++] = {true, 74, 110, 55};
+    } else {
+        steps[nSteps++] = {false, 0, 0, 0};
+        steps[nSteps++] = {true, 149, 160, 72};
+        steps[nSteps++] = {true, 120, 130, 62};
+        steps[nSteps++] = {true, 74, 110, 52};
+        steps[nSteps++] = {true, 74, 90, 42};
+    }
+
+    i64 targetBytes = (i64)job->targetMb * 1024 * 1024;
+    i64 bestSize = -1;
+    AutoFreeStr bestPath = str::Dup(GetTempFilePathTemp("smp"));
+    if (!bestPath) {
+        return false;
+    }
+
+    for (int i = 0; i < nSteps; i++) {
+        AutoFreeStr attempt = str::Dup(GetTempFilePathTemp("smp"));
+        if (!attempt) {
+            break;
+        }
+        job->step = i;
+        job->steps = nSteps;
+        PdfCompressPostStatus(job->hwnd, _TRA("Compressing..."));
+        PdfCompressPostProgress(job, 0, 1);
+        bool wrote = PdfCompressWriteFile(job->srcPath, attempt, steps[i].rewriteImages, steps[i].bitonalDpi,
+                                          steps[i].photoDpi, steps[i].jpegQuality, job);
+        i64 size = wrote ? file::GetSize(attempt) : -1;
+        logf("PdfCompress: step %d ok=%d size=%lld\n", i, (int)wrote, size);
+        if (wrote && size > 0 && (bestSize < 0 || size < bestSize)) {
+            file::Delete(bestPath);
+            if (!file::Copy(bestPath, attempt, false)) {
+                file::Delete(attempt);
+                continue;
+            }
+            bestSize = size;
+        }
+        file::Delete(attempt);
+        if (job->mode == PdfCompressFitSize && bestSize > 0 && bestSize <= targetBytes) {
+            break;
+        }
+        if (job->mode != PdfCompressFitSize) {
+            break;
+        }
+    }
+
+    if (bestSize <= 0) {
+        file::Delete(bestPath);
+        return false;
+    }
+    file::Delete(job->destPath);
+    bool copied = file::Copy(job->destPath, bestPath, false);
+    file::Delete(bestPath);
+    if (!copied) {
+        return false;
+    }
+    job->destSize = file::GetSize(job->destPath);
+    job->metTarget = job->mode != PdfCompressFitSize || job->destSize <= targetBytes;
+    return job->destSize > 0;
+}
+
+static void PdfCompressFinished(PdfCompressJob* job) {
+    PdfCompressDialog* dlg = nullptr;
+    if (job->hwnd && IsWindow(job->hwnd)) {
+        dlg = (PdfCompressDialog*)GetWindowLongPtrW(job->hwnd, GWLP_USERDATA);
+    }
+    if (dlg) {
+        dlg->running = false;
+        EnableWindow(dlg->hwndCompressBtn, TRUE);
+        EnableWindow(dlg->hwndCancelBtn, TRUE);
+        EnableWindow(dlg->hwndBrowseBtn, TRUE);
+        EnableWindow(dlg->hwndDestEdit, TRUE);
+        EnableWindow(dlg->hwndModeCombo, TRUE);
+        PdfCompressSyncMode(dlg);
+    }
+    HWND frame = (job->win && job->win->hwndFrame && IsWindow(job->win->hwndFrame)) ? job->win->hwndFrame : nullptr;
+    if (!job->ok) {
+        if (dlg) {
+            SetWindowTextW(dlg->hwndStatus, L"");
+            if (dlg->hwndProgress) {
+                SendMessageW(dlg->hwndProgress, PBM_SETPOS, 0, 0);
+            }
+            MessageBoxWarning(frame ? frame : dlg->hwnd, _TRA("Failed to compress PDF file."), _TRA("Compress PDF"));
+        }
+    } else {
+        TempStr srcSize = PdfCompressFormatSizeTemp(job->srcSize);
+        TempStr destSize = PdfCompressFormatSizeTemp(job->destSize);
+        TempStr msg;
+        if (job->mode == PdfCompressFitSize && !job->metTarget) {
+            TempStr target = str::FormatTemp("%d MB", job->targetMb);
+            msg = str::FormatTemp(_TRA("Could not get the PDF under %s. Saved the smallest result, %s."), target,
+                                  destSize);
+        } else {
+            msg = str::FormatTemp(_TRA("Compressed from %s to %s."), srcSize, destSize);
+        }
+        if (dlg) {
+            if (dlg->hwndProgress) {
+                SendMessageW(dlg->hwndProgress, PBM_SETPOS, 100, 0);
+            }
+            MessageBoxWarning(frame ? frame : dlg->hwnd, msg, _TRA("Compress PDF"));
+            DestroyWindow(dlg->hwnd);
+        }
+        // Closing the result box used to leave the frame behind other windows.
+        // Restore it if it was minimized, and bring it back in front before the
+        // compressed file opens. SW_SHOW on a maximized frame can minimize it.
+        if (frame && IsWindow(frame)) {
+            if (IsIconic(frame)) {
+                ShowWindow(frame, SW_RESTORE);
+            }
+            if (job->win) {
+                job->win->Focus();
+            } else {
+                HwndToForeground(frame);
+            }
+        }
+        LoadArgs args(job->destPath, job->win);
+        StartLoadDocument(&args);
+        if (frame && IsWindow(frame) && job->win) {
+            job->win->Focus();
+        }
+    }
+    str::Free(job->srcPath);
+    str::Free(job->destPath);
+    delete job;
+}
+
+static void PdfCompressWorker(PdfCompressJob* job) {
+    job->ok = PdfCompressRunJob(job);
+    uitask::Post(MkFunc0<PdfCompressJob>(PdfCompressFinished, job), "PdfCompressFinished");
+}
+
+static void PdfCompressSyncMode(PdfCompressDialog* dlg) {
+    if (!dlg || !dlg->hwndModeCombo) {
+        return;
+    }
+    int mode = (int)SendMessageW(dlg->hwndModeCombo, CB_GETCURSEL, 0, 0);
+    EnableWindow(dlg->hwndTargetEdit, !dlg->running && mode == PdfCompressFitSize);
+}
 
 static void PdfCompressOnBrowse(PdfCompressDialog* dlg) {
     WCHAR dstFileName[MAX_PATH + 1]{};
@@ -673,34 +1123,57 @@ static void PdfCompressOnBrowse(PdfCompressDialog* dlg) {
 }
 
 static void PdfCompressDoIt(PdfCompressDialog* dlg) {
-    char destPath[MAX_PATH + 1]{};
-    GetWindowTextA(dlg->hwndDestEdit, destPath, MAX_PATH);
+    if (!dlg || dlg->running) {
+        return;
+    }
+    TempStr destPath = HwndGetTextTemp(dlg->hwndDestEdit);
     if (str::IsEmpty(destPath)) {
         return;
     }
-
-    logf("PdfCompressDoIt: compressing '%s' to '%s'\n", dlg->srcPath, destPath);
-
-    // equivalent of: clean -gggg -e 100 -f -i -t -Z input output
-    char* argv[] = {
-        (char*)"clean", (char*)"-gggg", (char*)"-e", (char*)"100", (char*)"-f",
-        (char*)"-i",    (char*)"-t",    (char*)"-Z", dlg->srcPath, destPath,
-    };
-    int argc = 10;
-
-    fz_set_optind(0);
-    int res = pdfclean_main(argc, argv);
-    if (res == 0) {
-        logf("PdfCompressDoIt: compressed successfully\n");
-        MainWindow* win = dlg->win;
-        TempStr path = str::DupTemp(destPath);
-        DestroyWindow(dlg->hwnd);
-        LoadArgs args(path, win);
-        StartLoadDocument(&args);
-    } else {
-        logf("PdfCompressDoIt: pdfclean_main failed with %d\n", res);
-        MessageBoxWarning(dlg->hwnd, _TRA("Failed to compress PDF file."), _TRA("Compress PDF"));
+    if (path::IsSame(dlg->srcPath, destPath)) {
+        MessageBoxWarning(dlg->hwnd, _TRA("Choose a different output file."), _TRA("Compress PDF"));
+        return;
     }
+
+    int mode = (int)SendMessageW(dlg->hwndModeCombo, CB_GETCURSEL, 0, 0);
+    if (mode < PdfCompressFitSize || mode > PdfCompressStructure) {
+        mode = PdfCompressFitSize;
+    }
+    int targetMb = 100;
+    if (mode == PdfCompressFitSize) {
+        TempStr targetText = HwndGetTextTemp(dlg->hwndTargetEdit);
+        targetMb = targetText ? atoi(targetText) : 100;
+        if (targetMb < 1) {
+            targetMb = 1;
+        }
+        if (targetMb > 2048) {
+            targetMb = 2048;
+        }
+    }
+
+    logf("PdfCompressDoIt: compressing '%s' to '%s' mode=%d target=%d\n", dlg->srcPath, destPath, mode, targetMb);
+
+    auto* job = new PdfCompressJob();
+    job->hwnd = dlg->hwnd;
+    job->win = dlg->win;
+    job->srcPath = str::Dup(dlg->srcPath);
+    job->destPath = str::Dup(destPath);
+    job->mode = mode;
+    job->targetMb = targetMb;
+    job->srcSize = file::GetSize(dlg->srcPath);
+
+    dlg->running = true;
+    EnableWindow(dlg->hwndCompressBtn, FALSE);
+    EnableWindow(dlg->hwndCancelBtn, FALSE);
+    EnableWindow(dlg->hwndBrowseBtn, FALSE);
+    EnableWindow(dlg->hwndDestEdit, FALSE);
+    EnableWindow(dlg->hwndModeCombo, FALSE);
+    EnableWindow(dlg->hwndTargetEdit, FALSE);
+    SetWindowTextW(dlg->hwndStatus, _TRW("Compressing..."));
+    if (dlg->hwndProgress) {
+        SendMessageW(dlg->hwndProgress, PBM_SETPOS, 0, 0);
+    }
+    RunAsync(MkFunc0<PdfCompressJob>(PdfCompressWorker, job), "PdfCompress");
 }
 
 static LRESULT CALLBACK PdfCompressDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -730,22 +1203,58 @@ static LRESULT CALLBACK PdfCompressDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 return 0;
             }
             if (ctl == dlg->hwndCancelBtn && code == BN_CLICKED) {
-                DestroyWindow(hwnd);
+                if (!dlg->running) {
+                    DestroyWindow(hwnd);
+                }
+                return 0;
+            }
+            if (ctl == dlg->hwndModeCombo && code == CBN_SELCHANGE) {
+                PdfCompressSyncMode(dlg);
                 return 0;
             }
             break;
         }
         case WM_DPICHANGED:
             PdfToolHandleDpi(hwnd, &dlg->dpi, &dlg->hFont, &dlg->fontOwned, dlg->dpiReady, wp, lp);
+            PdfCompressLayout(dlg);
             return 0;
+        case WM_CTLCOLORDLG:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLORLISTBOX: {
+            HBRUSH brush = AppDialogCtlColorBrush(msg, wp, lp, dlg->brBg, dlg->brCtrl);
+            if (brush) {
+                return (LRESULT)brush;
+            }
+            break;
+        }
+        case WM_ERASEBKGND:
+            if (AppDialogHandleEraseBkgnd(wp, hwnd, dlg->brBg)) {
+                return 1;
+            }
+            break;
         case WM_CLOSE:
-            DestroyWindow(hwnd);
+            if (!dlg->running) {
+                DestroyWindow(hwnd);
+            }
             return 0;
         case WM_NCDESTROY:
             if (dlg->fontOwned && dlg->hFont) {
                 DeleteObject(dlg->hFont);
                 dlg->hFont = nullptr;
             }
+            if (dlg->brBg) {
+                DeleteObject(dlg->brBg);
+                dlg->brBg = nullptr;
+            }
+            if (dlg->brCtrl) {
+                DeleteObject(dlg->brCtrl);
+                dlg->brCtrl = nullptr;
+            }
+            str::Free(dlg->srcPath);
+            delete dlg;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             return DefWindowProc(hwnd, msg, wp, lp);
     }
     return DefWindowProc(hwnd, msg, wp, lp);
@@ -794,62 +1303,98 @@ void ShowPdfCompressDialog(MainWindow* win) {
     }
 
     DlgMetrics m = GetDlgMetrics(win->hwndFrame, dlg->hFont);
-    int minW = DpiScale(win->hwndFrame, 500);
-    int dlgW = CalcDlgWidth(win->hwndFrame, dlg->hFont, tab->filePath, minW, m.padding);
-    int dlgH = CalcDlgHeight(win->hwndFrame, m, 3);
+    int minW = DpiScale(win->hwndFrame, 560);
+    int clientW = CalcDlgWidth(win->hwndFrame, dlg->hFont, tab->filePath, minW, m.padding);
+    int clientH = m.padding * 2 + 7 * m.rowH + 6 * m.rowGap + DpiScale(win->hwndFrame, 8);
+    SIZE winSz = PdfCompressWindowSize(win->hwndFrame, clientW, clientH);
 
     HINSTANCE h = GetModuleHandleW(nullptr);
     HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kPdfCompressWinClassName, _TRW("Compress PDF"),
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
-                                dlgW, dlgH, win->hwndFrame, nullptr, h, dlg);
+                                winSz.cx, winSz.cy, win->hwndFrame, nullptr, h, dlg);
     if (!hwnd) {
         str::Free(dlg->srcPath);
         delete dlg;
         return;
     }
 
-    int x = m.padding;
-    int y = m.padding;
-    int w = dlgW - 2 * m.padding - DpiScale(hwnd, 16);
-
-    // row 1: source path label (offset to align with text inside edit control)
-    dlg->hwndPathLabel =
-        CreateWindowExW(0, L"STATIC", ToWStrTemp(tab->filePath), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_PATHELLIPSIS,
-                        x + m.editXOff, y, w - m.editXOff, m.rowH, hwnd, nullptr, h, nullptr);
+    i64 srcSize = file::GetSize(tab->filePath);
+    dlg->hwndPathLabel = CreateWindowExW(0, L"STATIC", ToWStrTemp(tab->filePath),
+                                         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_PATHELLIPSIS | SS_CENTERIMAGE, 0, 0, 10,
+                                         10, hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndPathLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    y += m.rowH + m.rowGap;
 
-    // row 2: dest edit + browse button
+    TempStr sizeText = str::FormatTemp("%s %s", _TRA("Current size:"), PdfCompressFormatSizeTemp(srcSize));
+    dlg->hwndSizeLabel =
+        CreateWindowExW(0, L"STATIC", ToWStrTemp(sizeText), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, 10,
+                        10, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndSizeLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+
     TempStr destPath = MakeUniqueFilePathTemp(tab->filePath);
     dlg->hwndDestEdit =
-        CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, ToWStrTemp(destPath), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, x, y,
-                        w - m.browseW - m.btnGap, m.rowH, hwnd, nullptr, h, nullptr);
+        CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, ToWStrTemp(destPath),
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 10, 10, hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndDestEdit, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
 
-    dlg->hwndBrowseBtn = CreateWindowExW(0, L"BUTTON", L"...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, x + w - m.browseW,
-                                         y, m.browseW, m.rowH, hwnd, nullptr, h, nullptr);
+    dlg->hwndBrowseBtn = CreateWindowExW(0, L"BUTTON", L"...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0,
+                                         10, 10, hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndBrowseBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    y += m.rowH + m.rowGap;
 
-    // row 3: Compress + Cancel buttons (right-aligned)
-    int bx = x + w - m.btnW;
-    dlg->hwndCancelBtn = CreateWindowExW(0, L"BUTTON", _TRW("Cancel"), WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, bx, y,
-                                         m.btnW, m.btnH, hwnd, nullptr, h, nullptr);
+    dlg->hwndModeLabel =
+        CreateWindowExW(0, L"STATIC", _TRW("Compression:"), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, 10,
+                        10, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndModeLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    dlg->hwndModeCombo =
+        CreateWindowExW(0, RegisterCustomComboBox(), L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 0,
+                        10, 10, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndModeCombo, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    SendMessageW(dlg->hwndModeCombo, CB_ADDSTRING, 0, (LPARAM)_TRW("Fit under size"));
+    SendMessageW(dlg->hwndModeCombo, CB_ADDSTRING, 0, (LPARAM)_TRW("Standard"));
+    SendMessageW(dlg->hwndModeCombo, CB_ADDSTRING, 0, (LPARAM)_TRW("Smaller file"));
+    SendMessageW(dlg->hwndModeCombo, CB_ADDSTRING, 0, (LPARAM)_TRW("Structure only"));
+    SendMessageW(dlg->hwndModeCombo, CB_SETCURSEL, PdfCompressFitSize, 0);
+
+    dlg->hwndTargetLabel =
+        CreateWindowExW(0, L"STATIC", _TRW("Target size (MB):"), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0,
+                        10, 10, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndTargetLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    dlg->hwndTargetEdit = CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, L"100",
+                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, 0, 0, 10, 10,
+                                          hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndTargetEdit, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+
+    dlg->hwndProgress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE | PBS_SMOOTH, 0, 0, 10, 10,
+                                        hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndProgress, PBM_SETRANGE32, 0, 100);
+    SendMessageW(dlg->hwndProgress, PBM_SETPOS, 0, 0);
+
+    dlg->hwndStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, 10, 10,
+                                      hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndStatus, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+
+    dlg->hwndCancelBtn =
+        CreateWindowExW(0, L"BUTTON", _TRW("Cancel"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 10, 10,
+                        hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndCancelBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    bx -= m.btnW + m.btnGap;
-    dlg->hwndCompressBtn = CreateWindowExW(0, L"BUTTON", _TRW("Compress PDF"), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                           bx, y, m.btnW, m.btnH, hwnd, nullptr, h, nullptr);
+    dlg->hwndCompressBtn =
+        CreateWindowExW(0, L"BUTTON", _TRW("Compress PDF"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0,
+                        10, 10, hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndCompressBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    PdfCompressSyncMode(dlg);
 
-    CenterDialog(hwnd, win->hwndFrame);
     if (UseDarkModeLib()) {
         DarkMode::setDarkWndSafe(hwnd);
         DarkMode::setWindowEraseBgSubclass(hwnd);
     }
     AppDialogUseStandardControls(hwnd);
     AppDialogApplyChrome(hwnd);
+    dlg->brBg = CreateSolidBrush(AppDialogPanelBackgroundColor());
+    dlg->brCtrl = CreateSolidBrush(ThemeWindowControlBackgroundColor());
+    PdfCompressLayout(dlg);
+    CenterDialog(hwnd, win->hwndFrame);
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 // --- Decompress PDF dialog ---
@@ -888,8 +1433,7 @@ static void PdfDecompressOnBrowse(PdfDecompressDialog* dlg) {
 }
 
 static void PdfDecompressDoIt(PdfDecompressDialog* dlg) {
-    char destPath[MAX_PATH + 1]{};
-    GetWindowTextA(dlg->hwndDestEdit, destPath, MAX_PATH);
+    TempStr destPath = HwndGetTextTemp(dlg->hwndDestEdit);
     if (str::IsEmpty(destPath)) {
         return;
     }
@@ -1259,8 +1803,7 @@ static void PdfDeletePageOnBrowse(PdfDeletePageDialog* dlg) {
 }
 
 static void PdfDeletePageDoIt(PdfDeletePageDialog* dlg) {
-    char destPath[MAX_PATH + 1]{};
-    GetWindowTextA(dlg->hwndDestEdit, destPath, MAX_PATH);
+    TempStr destPath = HwndGetTextTemp(dlg->hwndDestEdit);
     if (str::IsEmpty(destPath)) {
         return;
     }
@@ -3974,8 +4517,7 @@ static void PdfEncryptOnBrowse(PdfEncryptDialog* dlg) {
 }
 
 static void PdfEncryptDoIt(PdfEncryptDialog* dlg) {
-    char destPath[MAX_PATH + 1]{};
-    GetWindowTextA(dlg->hwndDestEdit, destPath, MAX_PATH);
+    TempStr destPath = HwndGetTextTemp(dlg->hwndDestEdit);
     if (str::IsEmpty(destPath)) {
         return;
     }
@@ -4195,9 +4737,12 @@ struct PdfDecryptDialog {
     HWND hwndDecryptBtn = nullptr;
     HWND hwndCancelBtn = nullptr;
     HFONT hFont = nullptr;
+    HBRUSH brBg = nullptr;
+    HBRUSH brCtrl = nullptr;
     int dpi = 96;
     bool fontOwned = false;
     bool dpiReady = false;
+    bool removePermissions = false;
     char* srcPath = nullptr;
     char* password = nullptr;
     MainWindow* win = nullptr;
@@ -4221,20 +4766,27 @@ static void PdfDecryptOnBrowse(PdfDecryptDialog* dlg) {
     }
 }
 
+static const char* PdfDecryptCaption(PdfDecryptDialog* dlg) {
+    return dlg->removePermissions ? _TRA("Remove PDF Permissions") : _TRA("Decrypt PDF");
+}
+
 static void PdfDecryptDoIt(PdfDecryptDialog* dlg) {
-    char destPath[MAX_PATH + 1]{};
-    GetWindowTextA(dlg->hwndDestEdit, destPath, MAX_PATH);
+    TempStr destPath = HwndGetTextTemp(dlg->hwndDestEdit);
     if (str::IsEmpty(destPath)) {
         return;
     }
 
-    logf("PdfDecryptDoIt: decrypting '%s' to '%s', password len: %d\n", dlg->srcPath, destPath,
-         (int)str::Len(dlg->password));
+    // Owner-password PDFs open with an empty user password. pdfclean still
+    // needs -p, so pass an empty string rather than skipping the rewrite.
+    char* password = dlg->password ? dlg->password : (char*)"";
+
+    logf("PdfDecryptDoIt: decrypting '%s' to '%s', password len: %d, permissions: %d\n", dlg->srcPath, destPath,
+         (int)str::Len(password), dlg->removePermissions ? 1 : 0);
 
     // equivalent of: clean -p <pwd> -D input output
     // -p provides the password to open the encrypted input, -D removes encryption from output
     char* argv[] = {
-        (char*)"clean", (char*)"-p", dlg->password, (char*)"-D", dlg->srcPath, destPath,
+        (char*)"clean", (char*)"-p", password, (char*)"-D", dlg->srcPath, destPath,
     };
     int argc = 6;
 
@@ -4249,8 +4801,10 @@ static void PdfDecryptDoIt(PdfDecryptDialog* dlg) {
         StartLoadDocument(&args);
     } else {
         logf("PdfDecryptDoIt: pdfclean_main failed with %d, src: '%s', password len: %d\n", res, dlg->srcPath,
-             (int)str::Len(dlg->password));
-        MessageBoxWarning(dlg->hwnd, _TRA("Failed to decrypt PDF file."), _TRA("Decrypt PDF"));
+             (int)str::Len(password));
+        const char* fail =
+            dlg->removePermissions ? _TRA("Failed to remove PDF permissions.") : _TRA("Failed to decrypt PDF file.");
+        MessageBoxWarning(dlg->hwnd, fail, PdfDecryptCaption(dlg));
     }
 }
 
@@ -4289,6 +4843,22 @@ static LRESULT CALLBACK PdfDecryptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         case WM_DPICHANGED:
             PdfToolHandleDpi(hwnd, &dlg->dpi, &dlg->hFont, &dlg->fontOwned, dlg->dpiReady, wp, lp);
             return 0;
+        case WM_CTLCOLORDLG:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLORLISTBOX: {
+            HBRUSH brush = AppDialogCtlColorBrush(msg, wp, lp, dlg->brBg, dlg->brCtrl);
+            if (brush) {
+                return (LRESULT)brush;
+            }
+            break;
+        }
+        case WM_ERASEBKGND:
+            if (AppDialogHandleEraseBkgnd(wp, hwnd, dlg->brBg)) {
+                return 1;
+            }
+            break;
         case WM_CLOSE:
             DestroyWindow(hwnd);
             return 0;
@@ -4296,6 +4866,14 @@ static LRESULT CALLBACK PdfDecryptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (dlg->fontOwned && dlg->hFont) {
                 DeleteObject(dlg->hFont);
                 dlg->hFont = nullptr;
+            }
+            if (dlg->brBg) {
+                DeleteObject(dlg->brBg);
+                dlg->brBg = nullptr;
+            }
+            if (dlg->brCtrl) {
+                DeleteObject(dlg->brCtrl);
+                dlg->brCtrl = nullptr;
             }
             return DefWindowProc(hwnd, msg, wp, lp);
     }
@@ -4305,7 +4883,7 @@ static LRESULT CALLBACK PdfDecryptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 static constexpr const WCHAR* kPdfDecryptWinClassName = L"SUMATRA_PDF_DECRYPT";
 static bool gPdfDecryptWinClassRegistered = false;
 
-void ShowPdfDecryptDialog(MainWindow* win) {
+static void ShowPdfDecryptDialogEx(MainWindow* win, bool removePermissions) {
     if (!win || !win->IsDocLoaded()) {
         return;
     }
@@ -4322,11 +4900,11 @@ void ShowPdfDecryptDialog(MainWindow* win) {
         return;
     }
     const char* pwd = EngineMupdfGetPassword(engine);
-    if (str::IsEmpty(pwd)) {
-        logf("ShowPdfDecryptDialog: '%s' is encrypted but no password available\n", tab->filePath);
-        return;
+    if (!pwd) {
+        pwd = "";
     }
-    logf("ShowPdfDecryptDialog: opening for '%s', password len: %d\n", tab->filePath, (int)str::Len(pwd));
+    logf("ShowPdfDecryptDialog: opening for '%s', password len: %d, permissions: %d\n", tab->filePath,
+         (int)str::Len(pwd), removePermissions ? 1 : 0);
 
     if (!gPdfDecryptWinClassRegistered) {
         WNDCLASSEXW wc{};
@@ -4345,6 +4923,7 @@ void ShowPdfDecryptDialog(MainWindow* win) {
     dlg->srcPath = str::Dup(tab->filePath);
     dlg->password = str::Dup(pwd);
     dlg->win = win;
+    dlg->removePermissions = removePermissions;
     dlg->dpi = DpiGet(win->hwndFrame);
     if (dlg->dpi < 72) {
         dlg->dpi = 96;
@@ -4361,7 +4940,8 @@ void ShowPdfDecryptDialog(MainWindow* win) {
     int dlgH = CalcDlgHeight(win->hwndFrame, m, 3);
 
     HINSTANCE h = GetModuleHandleW(nullptr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kPdfDecryptWinClassName, _TRW("Decrypt PDF"),
+    const WCHAR* title = removePermissions ? _TRW("Remove PDF Permissions") : _TRW("Decrypt PDF");
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kPdfDecryptWinClassName, title,
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
                                 dlgW, dlgH, win->hwndFrame, nullptr, h, dlg);
     if (!hwnd) {
@@ -4394,14 +4974,18 @@ void ShowPdfDecryptDialog(MainWindow* win) {
     SendMessageW(dlg->hwndBrowseBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
     y += m.rowH + m.rowGap;
 
-    // row 3: Decrypt PDF + Cancel buttons (right-aligned)
+    // row 3: action + Cancel buttons (right-aligned)
+    const char* actionA = removePermissions ? _TRA("Remove PDF Permissions") : _TRA("Decrypt PDF");
+    const WCHAR* action = removePermissions ? _TRW("Remove PDF Permissions") : _TRW("Decrypt PDF");
+    Size actionSz = HwndMeasureText(hwnd, actionA, dlg->hFont);
+    int actionW = std::max(m.btnW, actionSz.dx + DpiScale(hwnd, 28));
     int bx = x + w - m.btnW;
     dlg->hwndCancelBtn = CreateWindowExW(0, L"BUTTON", _TRW("Cancel"), WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, bx, y,
                                          m.btnW, m.btnH, hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndCancelBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
-    bx -= m.btnW + m.btnGap;
-    dlg->hwndDecryptBtn = CreateWindowExW(0, L"BUTTON", _TRW("Decrypt PDF"), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                          bx, y, m.btnW, m.btnH, hwnd, nullptr, h, nullptr);
+    bx -= actionW + m.btnGap;
+    dlg->hwndDecryptBtn = CreateWindowExW(0, L"BUTTON", action, WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, bx, y,
+                                          actionW, m.btnH, hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndDecryptBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
 
     CenterDialog(hwnd, win->hwndFrame);
@@ -4411,6 +4995,17 @@ void ShowPdfDecryptDialog(MainWindow* win) {
     }
     AppDialogUseStandardControls(hwnd);
     AppDialogApplyChrome(hwnd);
+    dlg->brBg = CreateSolidBrush(AppDialogPanelBackgroundColor());
+    dlg->brCtrl = CreateSolidBrush(ThemeWindowControlBackgroundColor());
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+void ShowPdfDecryptDialog(MainWindow* win) {
+    ShowPdfDecryptDialogEx(win, false);
+}
+
+void ShowPdfRemovePermissionsDialog(MainWindow* win) {
+    ShowPdfDecryptDialogEx(win, true);
 }

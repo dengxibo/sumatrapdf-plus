@@ -420,8 +420,12 @@ static LRESULT CALLBACK ThemedProgressProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         if (dc && client.dx > 0 && client.dy > 0) {
             DoubleBuffer buffer(hwnd, client);
             RECT track = ToRECT(client);
-            ScopedGdiObj<HBRUSH> background(CreateSolidBrush(ThemeWindowControlBackgroundColor()));
+            // Control background matches the dialog, so an empty bar would vanish.
+            COLORREF groove = AccentColor(ThemeWindowControlBackgroundColor(), 28, 36);
+            ScopedGdiObj<HBRUSH> background(CreateSolidBrush(groove));
             FillRect(buffer.GetDC(), &track, background);
+            ScopedGdiObj<HBRUSH> border(CreateSolidBrush(AccentColor(groove, 22, 28)));
+            FrameRect(buffer.GetDC(), &track, border);
             PBRANGE range{};
             SendMessageW(hwnd, PBM_GETRANGE, 0, (LPARAM)&range);
             int position = (int)SendMessageW(hwnd, PBM_GETPOS, 0, 0);

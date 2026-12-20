@@ -4212,6 +4212,19 @@ void ReCreateToolbar(MainWindow* win) {
 
 // --- Menu bar as rebar control (used when tabs are in titlebar) ---
 
+constexpr int kMenuBarCmdFirst = 50000;
+constexpr int kMenuBarCmdLast = 50020;
+
+struct MenuBarPopupNav {
+    MainWindow* win = nullptr;
+    HMENU rootMenu = nullptr;
+    HMENU currentMenu = nullptr;
+    UINT currentFlags = 0;
+    int nextMenuIdx = -1;
+};
+
+static MenuBarPopupNav gMenuBarPopupNav;
+
 static LRESULT CALLBACK MenuBarReBarWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass,
                                             DWORD_PTR dwRefData) {
     if (WM_ERASEBKGND == uMsg) {
@@ -4234,16 +4247,55 @@ static LRESULT CALLBACK MenuBarReBarWndProc(HWND hWnd, UINT uMsg, WPARAM wParam,
         if (win && hdr->code == NM_CUSTOMDRAW && hdr->hwndFrom == win->hwndMenuToolbar) {
             NMTBCUSTOMDRAW* custDraw = (NMTBCUSTOMDRAW*)hdr;
             switch (custDraw->nmcd.dwDrawStage) {
-                case CDDS_PREPAINT:
+                case CDDS_PREPAINT: {
+                    // Default toolbar chrome paints the pressed top-level item white.
+                    HBRUSH brush = CreateSolidBrush(ThemeChromeBackgroundColor());
+                    FillRect(custDraw->nmcd.hdc, &custDraw->nmcd.rc, brush);
+                    DeleteObject(brush);
                     return CDRF_NOTIFYITEMDRAW;
+                }
                 case CDDS_ITEMPREPAINT: {
-                    auto col = ThemeWindowTextColor();
                     UINT itemState = custDraw->nmcd.uItemState;
+                    COLORREF textCol = ThemeWindowTextColor();
                     if (itemState & CDIS_DISABLED) {
-                        col = ThemeWindowTextDisabledColor();
+                        textCol = ThemeWindowTextDisabledColor();
                     }
-                    custDraw->clrText = col;
-                    return CDRF_DODEFAULT;
+                    int menuIdx = (int)custDraw->nmcd.dwItemSpec;
+                    if (menuIdx >= kMenuBarCmdFirst) {
+                        menuIdx -= kMenuBarCmdFirst;
+                    }
+                    bool open = gMenuBarPopupNav.win == win && gMenuBarPopupNav.nextMenuIdx == menuIdx;
+                    bool pressed = (itemState & CDIS_SELECTED) != 0;
+                    bool hot = (itemState & CDIS_HOT) != 0;
+                    COLORREF bg = ThemeChromeBackgroundColor();
+                    COLORREF fill = bg;
+                    if (open || pressed) {
+                        fill = ThemeUsesDarkChrome() ? ThemeMenuColors().selected : AccentColor(bg, 22);
+                    } else if (hot) {
+                        fill = ThemeUsesDarkChrome() ? ThemeMenuColors().hover : AccentColor(bg, -10);
+                    }
+                    // Paint the whole item ourselves. Letting the toolbar draw the
+                    // pressed text after we change its state crashed inside comctl32.
+                    HBRUSH brush = CreateSolidBrush(fill);
+                    FillRect(custDraw->nmcd.hdc, &custDraw->nmcd.rc, brush);
+                    DeleteObject(brush);
+                    WCHAR label[128]{};
+                    if (win->menu && menuIdx >= 0) {
+                        MENUITEMINFOW mii{};
+                        mii.cbSize = sizeof(mii);
+                        mii.fMask = MIIM_STRING;
+                        mii.dwTypeData = label;
+                        mii.cch = dimof(label);
+                        GetMenuItemInfoW(win->menu, (UINT)menuIdx, TRUE, &mii);
+                    }
+                    int saved = SaveDC(custDraw->nmcd.hdc);
+                    SetBkMode(custDraw->nmcd.hdc, TRANSPARENT);
+                    SetTextColor(custDraw->nmcd.hdc, textCol);
+                    SelectObject(custDraw->nmcd.hdc, GetAppMenuFontForHwnd(win->hwndMenuToolbar));
+                    DrawTextW(custDraw->nmcd.hdc, label, -1, &custDraw->nmcd.rc,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    RestoreDC(custDraw->nmcd.hdc, saved);
+                    return CDRF_SKIPDEFAULT;
                 }
             }
         }
@@ -4328,19 +4380,6 @@ bool TestMenuBarFontInvalidation() {
     }
     return ok;
 }
-
-constexpr int kMenuBarCmdFirst = 50000;
-constexpr int kMenuBarCmdLast = 50020;
-
-struct MenuBarPopupNav {
-    MainWindow* win = nullptr;
-    HMENU rootMenu = nullptr;
-    HMENU currentMenu = nullptr;
-    UINT currentFlags = 0;
-    int nextMenuIdx = -1;
-};
-
-static MenuBarPopupNav gMenuBarPopupNav;
 
 // track when a menu popup was last dismissed so a second click on the same
 // menu bar button closes the popup instead of immediately reopening it
@@ -4635,6 +4674,8 @@ bool HandleMenuBarCommand(MainWindow* win, int cmdId) {
         gMenuBarPopupNav.currentMenu = subMenu;
         gMenuBarPopupNav.currentFlags = 0;
         gMenuBarPopupNav.nextMenuIdx = menuIdx;
+        InvalidateRect(win->hwndMenuToolbar, nullptr, FALSE);
+        UpdateWindow(win->hwndMenuToolbar);
 
         MenuRefreshStateForWindow(win);
         // Current popup only; nested (Theme / fonts / …) marked on their INITMENUPOPUP.
@@ -4649,6 +4690,7 @@ bool HandleMenuBarCommand(MainWindow* win, int cmdId) {
 
         int nextMenuIdx = gMenuBarPopupNav.nextMenuIdx;
         gMenuBarPopupNav = {};
+        InvalidateRect(win->hwndMenuToolbar, nullptr, FALSE);
         if (nextMenuIdx == menuIdx || menuCount <= 1) {
             gMenuBarLastDismissedIdx = menuIdx;
             gMenuBarLastDismissedTick = GetTickCount();

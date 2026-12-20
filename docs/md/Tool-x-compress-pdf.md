@@ -1,31 +1,29 @@
 # Compress a PDF
 
-**Available in [pre-release 3.7](https://www.sumatrapdfreader.org/prerelease)**
-
 ## In application
 
 To compress a PDF in SumatraPDF:
 - open PDF document
-- `Ctrl + k` for [command palette](Command-Palette.md)
-- `Compress PDF`
+- `File` > `Compress PDF...`
 
 Or:
 - open PDF document
-- right-click for context menu
-- `Document` > `Compress PDF`
+- `Ctrl + k` for [command palette](Command-Palette.md)
+- `Compress PDF`
+
+The dialog can:
+- fit the file under a size limit, 100 MB by default
+- recompress scanned images at a standard or smaller setting
+- rewrite only the file structure, without changing images
+
+Scanned pages are usually what makes a PDF exceed an upload limit. Structure-only compression does little for those files.
 
 ## From command-line
 
-To compress a PDF using SumatraPDF from command-line:
+To rewrite a PDF using SumatraPDF from command-line:
 
 `SumatraPDF clean -gggg -e 100 -f -i -t -Z foo.pdf foo-compressed.pdf`
 
-This uses most aggressive compression flags.
-
-For explanation of all flags see [SumatraPDF clean](Tool-clean.md).
-
-If a PDF file is uncompressed, the compressed version should be smaller.
-
-If a PDF is already compressed, this will have little effect.
+This uses structural compression flags. Image downsampling uses the `clean` image options; see [SumatraPDF clean](Tool-clean.md).
 
 You can also [decompress](Tool-x-decompress-pdf.md) PDF.

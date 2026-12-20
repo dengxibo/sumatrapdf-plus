@@ -327,6 +327,7 @@ static SeqStrings gCommandNames =
     "CmdDisplayFilterStrong\0"
     "CmdGoToPrevAnnotation\0"
     "CmdGoToNextAnnotation\0"
+    "CmdPdfRemovePermissions\0"
     "CmdNone\0"
     "\0";
 
@@ -644,6 +645,7 @@ static i32 gCommandIds[] = {
     CmdDisplayFilterStrong,
     CmdGoToPrevAnnotation,
     CmdGoToNextAnnotation,
+    CmdPdfRemovePermissions,
     CmdNone,
 };
 
@@ -961,6 +963,7 @@ SeqStrings gCommandDescriptions =
     "Enhance Display: Strong\0"
     "Previous Annotation\0"
     "Next Annotation\0"
+    "Remove PDF Permissions\0"
     "Do nothing\0"
     "\0";
 // clang-format on

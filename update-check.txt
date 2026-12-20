@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.171
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.171/SumatraPDF-Plus.exe
-Notes: Fixed DOCX files dropping author page breaks. Ctrl+Enter, a page break, and paragraph Page break before now start a new page. Word's recorded soft page breaks are still ignored.
-NotesZh: 修复 DOCX 丢掉作者分页符的问题。Ctrl+Enter、分页符，以及段落的段前分页，现在会从新页开始。Word 自动记下的软分页仍然忽略。
+Latest: 3.7.172
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.172/SumatraPDF-Plus.exe
+Notes: Compress PDF can recompress scans and fit a size limit. The File menu adds Remove PDF Permissions for restricted or password-opened PDFs. Compress and permission dialogs follow the current theme.
+NotesZh: 压缩 PDF 可以重压扫描件并压到指定大小。文件菜单增加权限解密，可解除受限或已输入打开密码的 PDF。压缩和权限解密对话框跟随当前主题。
