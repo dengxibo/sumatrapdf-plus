@@ -2121,6 +2121,21 @@ function handleMenuCommand(command: string): void {
       if (ttsState.active) stopTts();
       else void startReadCurrentPage();
       break;
+    case "CmdTranslateSelection":
+      void translateSelectionAction();
+      break;
+    case "CmdWordLookup":
+      void lookupWordAction();
+      break;
+    case "CmdAiGenerateToc":
+      void generateAiTocAction();
+      break;
+    case "CmdAiSettings":
+      openAiSettingsModal();
+      break;
+    case "CmdCheckForUpdates":
+      void checkUpdatesAction();
+      break;
     case "CmdAbout":
       showToast("SumatraPDF Plus · macOS 预览版");
       break;
@@ -2421,6 +2436,333 @@ function handleTtsEvent(payload: { event: number; arg0: number; arg1: number }):
   } else if (payload.event === 21 && ttsState.mediaActive) {
     ttsState.mediaParIndex = payload.arg0;
     updateTtsUi();
+  }
+}
+
+interface InfoModal {
+  setText: (text: string) => void;
+  close: () => void;
+}
+
+function openInfoModal(titleText: string, text: string, actions: HTMLElement[] = []): InfoModal {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "modal";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  const title = document.createElement("h2");
+  title.textContent = titleText;
+  const pre = document.createElement("pre");
+  pre.className = "result-text";
+  pre.textContent = text;
+  const footer = document.createElement("div");
+  footer.className = "modal-actions";
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "btn";
+  copy.textContent = "复制";
+  copy.addEventListener("click", () => {
+    void navigator.clipboard.writeText(pre.textContent || "").then(
+      () => showToast("已复制到剪贴板"),
+      () => showToast("复制失败"),
+    );
+  });
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn primary";
+  closeBtn.textContent = "关闭";
+  const close = () => backdrop.remove();
+  closeBtn.addEventListener("click", close);
+  footer.append(copy, ...actions, closeBtn);
+  modal.append(title, pre, footer);
+  backdrop.appendChild(modal);
+  modalRoot.appendChild(backdrop);
+  return {
+    setText: (value: string) => {
+      pre.textContent = value;
+    },
+    close,
+  };
+}
+
+function aiConfig(): { baseUrl: string; apiKey: string; model: string; targetLang: string; lookupEndpoint: string } {
+  return {
+    baseUrl: localStorage.getItem("sumatra.ai.baseUrl") || "",
+    apiKey: localStorage.getItem("sumatra.ai.apiKey") || "",
+    model: localStorage.getItem("sumatra.ai.model") || "",
+    targetLang: localStorage.getItem("sumatra.ai.targetLang") || "简体中文",
+    lookupEndpoint: localStorage.getItem("sumatra.lookup.endpoint") || "",
+  };
+}
+
+function openAiSettingsModal(): void {
+  const cfg = aiConfig();
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  const form = document.createElement("form");
+  form.className = "modal wide";
+  const title = document.createElement("h2");
+  title.textContent = "AI 与翻译设置";
+  const fields: Array<{ key: string; label: string; value: string; placeholder: string; password?: boolean }> = [
+    { key: "sumatra.ai.baseUrl", label: "AI 接口地址", value: cfg.baseUrl, placeholder: "https://api.openai.com/v1" },
+    { key: "sumatra.ai.apiKey", label: "API Key", value: cfg.apiKey, placeholder: "sk-…", password: true },
+    { key: "sumatra.ai.model", label: "模型", value: cfg.model, placeholder: "gpt-4o-mini" },
+    { key: "sumatra.ai.targetLang", label: "翻译目标语言", value: cfg.targetLang, placeholder: "简体中文" },
+    { key: "sumatra.lookup.endpoint", label: "在线词典接口（可选）", value: cfg.lookupEndpoint, placeholder: "https://dict.youdao.com/suggest" },
+  ];
+  const inputs: Array<{ key: string; input: HTMLInputElement }> = [];
+  form.appendChild(title);
+  for (const f of fields) {
+    const label = document.createElement("label");
+    label.className = "form-field";
+    const span = document.createElement("span");
+    span.textContent = f.label;
+    const input = document.createElement("input");
+    input.className = "input";
+    input.type = f.password ? "password" : "text";
+    input.placeholder = f.placeholder;
+    input.value = f.value;
+    input.autocomplete = "off";
+    label.append(span, input);
+    form.appendChild(label);
+    inputs.push({ key: f.key, input });
+  }
+  const status = document.createElement("p");
+  status.className = "form-status";
+  const actions = document.createElement("div");
+  actions.className = "modal-actions";
+  const testBtn = document.createElement("button");
+  testBtn.type = "button";
+  testBtn.className = "btn";
+  testBtn.textContent = "测试连接";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn";
+  cancelBtn.textContent = "取消";
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "submit";
+  saveBtn.className = "btn primary";
+  saveBtn.textContent = "保存";
+  actions.append(testBtn, cancelBtn, saveBtn);
+  form.append(status, actions);
+  backdrop.appendChild(form);
+  modalRoot.appendChild(backdrop);
+  const readValues = () => {
+    const map: Record<string, string> = {};
+    for (const item of inputs) map[item.key] = item.input.value.trim();
+    return map;
+  };
+  const save = () => {
+    const values = readValues();
+    for (const [key, value] of Object.entries(values)) {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    }
+  };
+  cancelBtn.addEventListener("click", () => backdrop.remove());
+  testBtn.addEventListener("click", async () => {
+    save();
+    const values = readValues();
+    if (!values["sumatra.ai.baseUrl"]) {
+      status.textContent = "请先填写 AI 接口地址";
+      return;
+    }
+    status.textContent = "正在测试连接…";
+    try {
+      const reply = await api.aiTestConnection(
+        values["sumatra.ai.baseUrl"],
+        values["sumatra.ai.apiKey"] || "",
+        values["sumatra.ai.model"] || "",
+      );
+      status.textContent = `连接成功：${reply.slice(0, 60)}`;
+    } catch (err) {
+      status.textContent = `连接失败：${errorMessage(err)}`;
+    }
+  });
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    save();
+    backdrop.remove();
+    showToast("已保存 AI 设置");
+  });
+  const first = inputs[0].input;
+  first.focus();
+  first.select();
+}
+
+function selectedTextForTools(): string {
+  const tab = activeTab();
+  if (!tab?.selection?.text) return "";
+  return tab.selection.text.trim();
+}
+
+async function translateSelectionAction(): Promise<void> {
+  const text = selectedTextForTools();
+  if (!text) {
+    showToast("请先选择要翻译的文本");
+    return;
+  }
+  const cfg = aiConfig();
+  if (!cfg.baseUrl) {
+    showToast("请先在“工具 → AI 与翻译设置”配置接口");
+    openAiSettingsModal();
+    return;
+  }
+  const modal = openInfoModal("翻译", "正在翻译…");
+  try {
+    const result = await api.aiTranslate(cfg.baseUrl, cfg.apiKey, cfg.model, text, cfg.targetLang);
+    modal.setText(result);
+  } catch (err) {
+    modal.setText(`翻译失败：${errorMessage(err)}`);
+  }
+}
+
+async function lookupWordAction(): Promise<void> {
+  const selected = selectedTextForTools();
+  const word = (selected || (activeTab()?.selection?.text ?? "")).split(/\s+/)[0]?.slice(0, 64) || "";
+  if (!word) {
+    showToast("请先选择要查询的单词");
+    return;
+  }
+  const cfg = aiConfig();
+  const modal = openInfoModal(`查词：${word}`, "正在查询…");
+  try {
+    const result = await api.wordLookup(word, cfg.lookupEndpoint || null);
+    const lines = result.entries.map((e) => (e.title ? `${e.title}：${e.explain}` : e.explain));
+    modal.setText(lines.length > 0 ? lines.join("\n\n") : "未找到释义");
+  } catch (err) {
+    modal.setText(`查词失败：${errorMessage(err)}`);
+  }
+}
+
+function parseGeneratedToc(raw: string): Array<{ title: string; page: number }> {
+  let text = raw.trim();
+  const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text);
+  if (fence) text = fence[1].trim();
+  const parsed = JSON.parse(text) as Array<Record<string, unknown>>;
+  if (!Array.isArray(parsed)) return [];
+  const items: Array<{ title: string; page: number }> = [];
+  for (const item of parsed) {
+    const title = String(item.title ?? item.name ?? "").trim();
+    const page = Math.trunc(Number(item.page ?? item.pageNo ?? 0));
+    if (title && page >= 1) items.push({ title, page });
+  }
+  return items;
+}
+
+async function generateAiTocAction(): Promise<void> {
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) {
+    showToast("请先打开文档");
+    return;
+  }
+  const cfg = aiConfig();
+  if (!cfg.baseUrl) {
+    showToast("请先在“工具 → AI 与翻译设置”配置接口");
+    openAiSettingsModal();
+    return;
+  }
+  const modal = openInfoModal("AI 生成目录", "正在读取页面文本并请求 AI…");
+  const maxPages = Math.min(tab.pageCount, 24);
+  const parts: string[] = [];
+  let total = 0;
+  for (let pageNo = 1; pageNo <= maxPages; pageNo++) {
+    const entry = geometryEntry(tab, pageNo) || (await ensureGeometry(tab, pageNo));
+    const text = entry.geometry.text.trim();
+    if (!text) continue;
+    const block = `=== 第 ${pageNo} 页 ===\n${text.slice(0, 1600)}`;
+    if (total + block.length > 24000) break;
+    parts.push(block);
+    total += block.length;
+  }
+  if (parts.length === 0) {
+    modal.setText("文档没有可读取的文本，无法生成目录");
+    return;
+  }
+  try {
+    const raw = await api.aiGenerateToc(cfg.baseUrl, cfg.apiKey, cfg.model, parts.join("\n\n"));
+    let items: Array<{ title: string; page: number }> = [];
+    try {
+      items = parseGeneratedToc(raw);
+    } catch {
+      modal.setText(`AI 返回内容无法解析为目录：\n${raw}`);
+      return;
+    }
+    if (items.length === 0) {
+      modal.setText(`AI 没有返回有效目录条目：\n${raw}`);
+      return;
+    }
+    const summary = items.map((it) => `第 ${it.page} 页 · ${it.title}`).join("\n");
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "btn";
+    applyBtn.textContent = `写入书签（${items.length}）`;
+    applyBtn.addEventListener("click", async () => {
+      let added = 0;
+      for (const it of items) {
+        if (it.page < 1 || it.page > tab.pageCount) continue;
+        try {
+          await api.addBookmark(tab.docId, it.page, it.title);
+          added++;
+        } catch {
+          // skip duplicate or invalid page
+        }
+      }
+      try {
+        tab.bookmarks = await api.getBookmarks(tab.docId);
+      } catch {
+        // ignore reload failure
+      }
+      renderSidebar();
+      applyBtn.disabled = true;
+      showToast(`已添加 ${added} 个书签`);
+    });
+    modal.setText(summary);
+    const footer = modalRoot.querySelector<HTMLElement>(".modal .modal-actions");
+    footer?.insertBefore(applyBtn, footer.lastElementChild);
+  } catch (err) {
+    modal.setText(`生成目录失败：${errorMessage(err)}`);
+  }
+}
+
+async function checkUpdatesAction(): Promise<void> {
+  const modal = openInfoModal("检查更新", "正在检查更新…");
+  try {
+    const info = await api.checkForUpdate(null);
+    const lines = [
+      `当前版本：${info.currentVersion}`,
+      `最新版本：${info.latestVersion}`,
+      info.hasUpdate ? "发现新版本。" : "当前已是最新版本。",
+    ];
+    if (info.notesZh) lines.push("", `更新说明：${info.notesZh}`);
+    else if (info.notes) lines.push("", `更新说明：${info.notes}`);
+    modal.setText(lines.join("\n"));
+    if (!info.hasUpdate) return;
+    const downloadBtn = document.createElement("button");
+    downloadBtn.type = "button";
+    downloadBtn.className = "btn";
+    downloadBtn.textContent = "下载更新";
+    downloadBtn.addEventListener("click", async () => {
+      downloadBtn.disabled = true;
+      const filename = `SumatraPDF-Plus-${info.latestVersion}.dmg`;
+      try {
+        const dest = await api.defaultDownloadPath(filename);
+        modal.setText(`正在下载到：\n${dest}`);
+        await api.downloadUpdate(info.downloadUrl, dest);
+        modal.setText(
+          `更新已下载到：\n${dest}\n\n请关闭当前应用后，打开下载的 DMG 手动安装新版本。`,
+        );
+        showToast("更新下载完成，请手动安装");
+      } catch (err) {
+        modal.setText(`下载更新失败：${errorMessage(err)}`);
+        downloadBtn.disabled = false;
+      }
+    });
+    const footer = modalRoot.querySelector<HTMLElement>(".modal .modal-actions");
+    footer?.insertBefore(downloadBtn, footer.lastElementChild);
+  } catch (err) {
+    modal.setText(`检查更新失败：${errorMessage(err)}`);
   }
 }
 

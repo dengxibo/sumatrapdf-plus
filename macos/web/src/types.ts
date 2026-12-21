@@ -133,6 +133,21 @@ export interface TtsVoice {
   language: string;
 }
 
+export interface UpdateInfo {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  downloadUrl: string;
+  notes: string;
+  notesZh: string;
+}
+
+export interface WordLookupResult {
+  word: string;
+  translation: string;
+  entries: Array<{ title: string; explain: string }>;
+}
+
 export interface MediaOverlayPar {
   index: number;
   spineIndex: number;

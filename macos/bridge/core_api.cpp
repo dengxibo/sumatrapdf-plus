@@ -27,12 +27,18 @@
 #include "PdfDarkMode.h"
 #include "EpubMediaOverlay.h"
 #include "utils/Archive.h"
+#include "Version.h"
+
+#define CORE_STRINGIFY2(x) #x
+#define CORE_STRINGIFY(x) CORE_STRINGIFY2(x)
+#define CORE_CURRENT_VERSION CORE_STRINGIFY(CURR_VERSION)
 #include "core_host.h"
 #include "../platform/settings_mac.h"
 #include "../platform/gdi_mac.h"
 #include "../platform/task_mac.h"
 #include "../platform/tts_mac.h"
 #include "../platform/media_overlay_mac.h"
+#include "../platform/http_mac.h"
 
 #include <pthread.h>
 #include <unistd.h>
@@ -2798,6 +2804,223 @@ int32_t media_overlay_stop(void) {
 
 int32_t media_overlay_get_state(void) {
     return MacMediaState();
+}
+
+static void TransferHttpResult(MacHttpResult& src, CoreHttpResponse* out, int32_t rc) {
+    out->status = src.status;
+    out->body = src.body ? src.body : strdup("");
+    out->bodyLen = (int32_t)src.bodyLen;
+    out->error = src.error;
+    src.body = nullptr;
+    src.error = nullptr;
+}
+
+int32_t http_request(const char* url, const char* method, const char* headersJson, const char* body, int32_t timeoutMs,
+                     CoreHttpResponse* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    MacHttpResult result{};
+    int rc = MacHttpRequest(url, method, headersJson, body, timeoutMs, &result);
+    if (rc != 0) {
+        TransferHttpResult(result, out, rc);
+        if (!out->body) {
+            out->body = strdup("");
+        }
+        return CORE_ERR_IO;
+    }
+    TransferHttpResult(result, out, rc);
+    return CORE_OK;
+}
+
+int32_t http_download_file(const char* url, const char* destPath, int32_t timeoutMs, CoreHttpResponse* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    MacHttpResult result{};
+    int rc = MacHttpDownload(url, destPath, timeoutMs, &result);
+    if (rc != 0) {
+        TransferHttpResult(result, out, rc);
+        if (!out->body) {
+            out->body = strdup("");
+        }
+        return CORE_ERR_IO;
+    }
+    TransferHttpResult(result, out, rc);
+    return CORE_OK;
+}
+
+void core_free_http_response(CoreHttpResponse* response) {
+    if (!response) {
+        return;
+    }
+    free(response->body);
+    free(response->error);
+    ZeroMemory(response, sizeof(*response));
+}
+
+static char* TrimCopy(const char* start, size_t len) {
+    while (len > 0 && (start[0] == ' ' || start[0] == '\t' || start[0] == '\r' || start[0] == '\n')) {
+        start++;
+        len--;
+    }
+    while (len > 0 &&
+           (start[len - 1] == ' ' || start[len - 1] == '\t' || start[len - 1] == '\r' || start[len - 1] == '\n')) {
+        len--;
+    }
+    char* res = (char*)malloc(len + 1);
+    if (!res) {
+        return nullptr;
+    }
+    memcpy(res, start, len);
+    res[len] = 0;
+    return res;
+}
+
+static int CompareVersionStrings(const char* a, const char* b) {
+    if (!a) a = "";
+    if (!b) b = "";
+    if (a[0] == 'v' || a[0] == 'V') a++;
+    if (b[0] == 'v' || b[0] == 'V') b++;
+    int ai = 0, bi = 0;
+    while (a[ai] || b[bi]) {
+        long av = 0, bv = 0;
+        while (a[ai] >= '0' && a[ai] <= '9') {
+            av = av * 10 + (a[ai] - '0');
+            ai++;
+        }
+        while (b[bi] >= '0' && b[bi] <= '9') {
+            bv = bv * 10 + (b[bi] - '0');
+            bi++;
+        }
+        if (av != bv) {
+            return av < bv ? -1 : 1;
+        }
+        if (a[ai] == '.') ai++;
+        if (b[bi] == '.') bi++;
+        if (!a[ai] && !b[bi]) break;
+        if (!a[ai]) return -1;
+        if (!b[bi]) return 1;
+    }
+    return 0;
+}
+
+int32_t update_check_parse(const char* text, const char* currentVersion, CoreUpdateInfo* out) {
+    if (!text || !out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    const char* current = currentVersion && currentVersion[0] ? currentVersion : CORE_CURRENT_VERSION;
+    char* latest = nullptr;
+    char* dmgUrl = nullptr;
+    char* macDmg64 = nullptr;
+    char* portableExe64 = nullptr;
+    char* notes = nullptr;
+    char* notesZh = nullptr;
+    const char* p = text;
+    while (*p) {
+        const char* lineEnd = strchr(p, '\n');
+        size_t lineLen = lineEnd ? (size_t)(lineEnd - p) : strlen(p);
+        const char* colon = (const char*)memchr(p, ':', lineLen);
+        if (colon) {
+            char* key = TrimCopy(p, (size_t)(colon - p));
+            char* value = TrimCopy(colon + 1, lineLen - (size_t)(colon - p) - 1);
+            if (key && value) {
+                if (str::Eq(key, "Latest") && !latest)
+                    latest = str::Dup(value);
+                else if (str::Eq(key, "DmgUrl") && !dmgUrl)
+                    dmgUrl = str::Dup(value);
+                else if (str::Eq(key, "MacDmg64") && !macDmg64)
+                    macDmg64 = str::Dup(value);
+                else if (str::Eq(key, "PortableExe64") && !portableExe64)
+                    portableExe64 = str::Dup(value);
+                else if (str::Eq(key, "Notes") && !notes)
+                    notes = str::Dup(value);
+                else if (str::Eq(key, "NotesZh") && !notesZh)
+                    notesZh = str::Dup(value);
+            }
+            free(key);
+            free(value);
+        }
+        if (!lineEnd) {
+            break;
+        }
+        p = lineEnd + 1;
+    }
+    if (!latest || !latest[0]) {
+        free(latest);
+        free(dmgUrl);
+        free(macDmg64);
+        free(portableExe64);
+        free(notes);
+        free(notesZh);
+        SetCoreError("update feed missing Latest");
+        return CORE_ERR_INVALID_ARG;
+    }
+    out->currentVersion = str::Dup(current);
+    out->latestVersion = latest;
+    out->hasUpdate = CompareVersionStrings(latest, current) > 0 ? 1 : 0;
+    const char* chosen = dmgUrl ? dmgUrl : macDmg64;
+    if (chosen && chosen[0]) {
+        out->downloadUrl = str::Dup(chosen);
+    } else if (str::StartsWithI(portableExe64 ? portableExe64 : "", "https://github.com/")) {
+        out->downloadUrl = str::Dup(portableExe64);
+    } else {
+        out->downloadUrl = str::Dup("https://github.com/dengxibo/sumatrapdf-plus/releases/latest");
+    }
+    out->notes = str::Dup(notes ? notes : "");
+    out->notesZh = str::Dup(notesZh ? notesZh : "");
+    free(dmgUrl);
+    free(macDmg64);
+    free(portableExe64);
+    free(notes);
+    free(notesZh);
+    return CORE_OK;
+}
+
+void core_free_update_info(CoreUpdateInfo* info) {
+    if (!info) {
+        return;
+    }
+    free(info->currentVersion);
+    free(info->latestVersion);
+    free(info->downloadUrl);
+    free(info->notes);
+    free(info->notesZh);
+    ZeroMemory(info, sizeof(*info));
+}
+
+int32_t update_check_fetch(const char* feedUrl, const char* currentVersion, CoreUpdateInfo* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    const char* url = feedUrl && feedUrl[0]
+                          ? feedUrl
+                          : "https://raw.githubusercontent.com/dengxibo/sumatrapdf-plus/main/update-check.txt";
+    CoreHttpResponse resp{};
+    int32_t rc = http_request(url, "GET", nullptr, nullptr, 15000, &resp);
+    if (rc != CORE_OK) {
+        SetCoreError(resp.error ? resp.error : "update check http failed");
+        core_free_http_response(&resp);
+        return rc;
+    }
+    if (resp.status != 200 || !resp.body) {
+        char buf[96];
+        snprintf(buf, sizeof(buf), "update check HTTP %d", resp.status);
+        SetCoreError(buf);
+        core_free_http_response(&resp);
+        return CORE_ERR_IO;
+    }
+    int32_t parseRc = update_check_parse(resp.body, currentVersion, out);
+    core_free_http_response(&resp);
+    return parseRc;
+}
+
+char* core_current_version(void) {
+    return str::Dup(CORE_CURRENT_VERSION);
 }
 
 } // extern "C"

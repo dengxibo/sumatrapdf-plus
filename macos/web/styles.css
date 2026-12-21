@@ -578,6 +578,37 @@ input:focus-visible,
   font-family: var(--font-ui);
 }
 
+.modal.wide {
+  width: min(560px, 92vw);
+}
+
+.result-text {
+  margin: 0;
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.form-status {
+  min-height: 20px;
+  margin: 4px 0 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
 .welcome {
   display: flex;
   flex-direction: column;

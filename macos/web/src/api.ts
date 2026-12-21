@@ -5,6 +5,8 @@ import type {
   Bookmark,
   MediaOverlayPar,
   TtsVoice,
+  UpdateInfo,
+  WordLookupResult,
   CoreEventPayload,
   CoreRect,
   DocInfo,
@@ -148,6 +150,18 @@ export const api = {
   mediaOverlayResume: () => invoke<void>("media_overlay_resume"),
   mediaOverlayStop: () => invoke<void>("media_overlay_stop"),
   mediaOverlayState: () => invoke<number>("media_overlay_state"),
+  aiTranslate: (baseUrl: string, apiKey: string, model: string, text: string, targetLang: string) =>
+    invoke<string>("ai_translate", { baseUrl, apiKey, model, text, targetLang }),
+  aiTestConnection: (baseUrl: string, apiKey: string, model: string) =>
+    invoke<string>("ai_test_connection", { baseUrl, apiKey, model }),
+  aiGenerateToc: (baseUrl: string, apiKey: string, model: string, pagesText: string) =>
+    invoke<string>("ai_generate_toc", { baseUrl, apiKey, model, pagesText }),
+  wordLookup: (word: string, endpoint: string | null) =>
+    invoke<WordLookupResult>("word_lookup", { word, endpoint }),
+  currentAppVersion: () => invoke<string>("current_app_version"),
+  checkForUpdate: (feedUrl: string | null) => invoke<UpdateInfo>("check_for_update", { feedUrl }),
+  defaultDownloadPath: (filename: string) => invoke<string>("default_download_path", { filename }),
+  downloadUpdate: (url: string, destPath: string) => invoke<void>("download_update", { url, destPath }),
   getSavedState: (docId: number) => invoke<PageState>("get_saved_state", { docId }),
   saveDocState: (docId: number, pageNo: number, zoom: string, rotation: number, scrollX: number, scrollY: number) =>
     invoke<void>("save_doc_state", { docId, pageNo, zoom, rotation, scrollX, scrollY }),

@@ -144,6 +144,14 @@ int main(int argc, char** argv) {
     bool showMediaOverlays = false;
     int32_t mediaPlayIndex = -1;
     bool mediaStop = false;
+    const char* httpGetUrl = nullptr;
+    const char* httpPostUrl = nullptr;
+    const char* httpPostBody = nullptr;
+    const char* httpDownloadUrl = nullptr;
+    const char* httpDownloadPath = nullptr;
+    const char* updateCheckUrl = nullptr;
+    const char* updateCurrent = nullptr;
+    const char* httpHeaders = nullptr;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--png") == 0 && i + 1 < argc) {
             pngPath = argv[++i];
@@ -227,6 +235,21 @@ int main(int argc, char** argv) {
             mediaPlayIndex = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--media-stop") == 0) {
             mediaStop = true;
+        } else if (strcmp(argv[i], "--http-get") == 0 && i + 1 < argc) {
+            httpGetUrl = argv[++i];
+        } else if (strcmp(argv[i], "--http-post") == 0 && i + 2 < argc) {
+            httpPostUrl = argv[++i];
+            httpPostBody = argv[++i];
+        } else if (strcmp(argv[i], "--http-download") == 0 && i + 2 < argc) {
+            httpDownloadUrl = argv[++i];
+            httpDownloadPath = argv[++i];
+        } else if (strcmp(argv[i], "--http-headers") == 0 && i + 1 < argc) {
+            httpHeaders = argv[++i];
+        } else if (strcmp(argv[i], "--update-check") == 0 && i + 1 < argc) {
+            updateCheckUrl = argv[++i];
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                updateCurrent = argv[++i];
+            }
         }
     }
 
@@ -536,6 +559,38 @@ int main(int argc, char** argv) {
     }
     if (mediaStop) {
         printf("media.stop=%d\n", media_overlay_stop());
+    }
+    if (httpGetUrl) {
+        CoreHttpResponse resp{};
+        int32_t r = http_request(httpGetUrl, "GET", httpHeaders, nullptr, 10000, &resp);
+        printf("http.get=%d status=%d bodyLen=%d error=%s\n", r, resp.status, resp.bodyLen,
+               resp.error ? resp.error : "");
+        printf("http.body=%s\n", resp.body ? resp.body : "");
+        core_free_http_response(&resp);
+    }
+    if (httpPostUrl) {
+        CoreHttpResponse resp{};
+        const char* headers = httpHeaders ? httpHeaders : "{\"Content-Type\":\"application/json\"}";
+        int32_t r = http_request(httpPostUrl, "POST", headers, httpPostBody, 10000, &resp);
+        printf("http.post=%d status=%d bodyLen=%d error=%s\n", r, resp.status, resp.bodyLen,
+               resp.error ? resp.error : "");
+        printf("http.post.body=%s\n", resp.body ? resp.body : "");
+        core_free_http_response(&resp);
+    }
+    if (httpDownloadUrl && httpDownloadPath) {
+        CoreHttpResponse resp{};
+        int32_t r = http_download_file(httpDownloadUrl, httpDownloadPath, 10000, &resp);
+        printf("http.download=%d status=%d error=%s\n", r, resp.status, resp.error ? resp.error : "");
+        core_free_http_response(&resp);
+    }
+    if (updateCheckUrl) {
+        CoreUpdateInfo info{};
+        int32_t r = update_check_fetch(updateCheckUrl, updateCurrent, &info);
+        printf("update.rc=%d hasUpdate=%d current=%s latest=%s url=%s notes=%s notesZh=%s error=%s\n", r,
+               info.hasUpdate, info.currentVersion ? info.currentVersion : "",
+               info.latestVersion ? info.latestVersion : "", info.downloadUrl ? info.downloadUrl : "",
+               info.notes ? info.notes : "", info.notesZh ? info.notesZh : "", core_last_error());
+        core_free_update_info(&info);
     }
 
     doc_close(docId);

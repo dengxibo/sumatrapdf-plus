@@ -172,6 +172,24 @@ struct CoreMediaOverlay {
 }
 
 #[repr(C)]
+struct CoreHttpResponse {
+    status: i32,
+    body: *mut c_char,
+    body_len: i32,
+    error: *mut c_char,
+}
+
+#[repr(C)]
+struct CoreUpdateInfo {
+    has_update: i32,
+    current_version: *mut c_char,
+    latest_version: *mut c_char,
+    download_url: *mut c_char,
+    notes: *mut c_char,
+    notes_zh: *mut c_char,
+}
+
+#[repr(C)]
 struct CoreAnnotation {
     id: i32,
     page_no: i32,
@@ -317,6 +335,31 @@ extern "C" {
     fn c_media_overlay_stop() -> i32;
     #[link_name = "media_overlay_get_state"]
     fn c_media_overlay_get_state() -> i32;
+    #[link_name = "http_request"]
+    fn c_http_request(
+        url: *const c_char,
+        method: *const c_char,
+        headers_json: *const c_char,
+        body: *const c_char,
+        timeout_ms: i32,
+        out: *mut CoreHttpResponse,
+    ) -> i32;
+    #[link_name = "http_download_file"]
+    fn c_http_download_file(
+        url: *const c_char,
+        dest_path: *const c_char,
+        timeout_ms: i32,
+        out: *mut CoreHttpResponse,
+    ) -> i32;
+    fn core_free_http_response(response: *mut CoreHttpResponse);
+    #[link_name = "update_check_fetch"]
+    fn c_update_check_fetch(
+        feed_url: *const c_char,
+        current_version: *const c_char,
+        out: *mut CoreUpdateInfo,
+    ) -> i32;
+    fn core_free_update_info(info: *mut CoreUpdateInfo);
+    fn core_current_version() -> *mut c_char;
 }
 
 extern "C" {
@@ -326,7 +369,7 @@ extern "C" {
     fn macos_free_string(s: *mut c_char);
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct ApiError {
     code: i32,
     message: String,
@@ -434,6 +477,40 @@ struct MediaOverlayPar {
     text_path: String,
     text_fragment: String,
     audio_path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpResult {
+    status: i32,
+    body: String,
+    error: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInfo {
+    has_update: bool,
+    current_version: String,
+    latest_version: String,
+    download_url: String,
+    notes: String,
+    notes_zh: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WordLookupEntry {
+    title: String,
+    explain: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WordLookupResult {
+    word: String,
+    translation: String,
+    entries: Vec<WordLookupEntry>,
 }
 
 #[derive(Serialize)]
@@ -671,11 +748,29 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
         .item(&rot_right)
         .build()?;
 
+    let translate = MenuItemBuilder::with_id("CmdTranslateSelection", "翻译选中文本")
+        .accelerator("Cmd+Shift+T")
+        .build(app)?;
+    let word_lookup = MenuItemBuilder::with_id("CmdWordLookup", "查词").build(app)?;
+    let ai_toc = MenuItemBuilder::with_id("CmdAiGenerateToc", "AI 生成目录").build(app)?;
+    let ai_settings = MenuItemBuilder::with_id("CmdAiSettings", "AI 与翻译设置…").build(app)?;
+    let check_update = MenuItemBuilder::with_id("CmdCheckForUpdates", "检查更新…").build(app)?;
+    let tools_menu = SubmenuBuilder::new(app, "工具")
+        .item(&translate)
+        .item(&word_lookup)
+        .item(&ai_toc)
+        .separator()
+        .item(&ai_settings)
+        .separator()
+        .item(&check_update)
+        .build()?;
+
     let menu = MenuBuilder::new(app)
         .item(&app_menu)
         .item(&file_menu)
         .item(&edit_menu)
         .item(&view_menu)
+        .item(&tools_menu)
         .build()?;
     app.set_menu(menu)?;
     Ok(())
@@ -1223,6 +1318,400 @@ fn media_overlay_state() -> i32 {
     unsafe { c_media_overlay_get_state() }
 }
 
+fn c_http_call(
+    url: &str,
+    method: &str,
+    headers: Option<&serde_json::Value>,
+    body: Option<&str>,
+    timeout_ms: i32,
+) -> Result<HttpResult, ApiError> {
+    let curl = make_cstring(url)?;
+    let cmethod = make_cstring(method)?;
+    let headers_text = headers.map(|h| h.to_string());
+    let cheaders = match &headers_text {
+        Some(value) => Some(make_cstring(value)?),
+        None => None,
+    };
+    let cbody = match body {
+        Some(value) => Some(make_cstring(value)?),
+        None => None,
+    };
+    let mut raw: CoreHttpResponse = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        c_http_request(
+            curl.as_ptr(),
+            cmethod.as_ptr(),
+            cheaders.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            cbody.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            timeout_ms,
+            &mut raw,
+        )
+    };
+    let status = raw.status;
+    let body_text = if raw.body.is_null() {
+        String::new()
+    } else {
+        c_ptr_to_string(raw.body)
+    };
+    let error_text = if raw.error.is_null() {
+        String::new()
+    } else {
+        c_ptr_to_string(raw.error)
+    };
+    unsafe { core_free_http_response(&mut raw) };
+    if rc != CORE_OK {
+        return Err(ApiError {
+            code: rc,
+            message: if error_text.is_empty() {
+                format!("http request failed ({rc})")
+            } else {
+                error_text
+            },
+        });
+    }
+    Ok(HttpResult {
+        status,
+        body: body_text,
+        error: error_text,
+    })
+}
+
+#[tauri::command]
+fn http_fetch(
+    url: String,
+    method: Option<String>,
+    headers: Option<serde_json::Value>,
+    body: Option<String>,
+    timeout_ms: Option<i32>,
+) -> Result<HttpResult, ApiError> {
+    c_http_call(
+        &url,
+        method.as_deref().unwrap_or("GET"),
+        headers.as_ref(),
+        body.as_deref(),
+        timeout_ms.unwrap_or(15000),
+    )
+}
+
+fn ai_chat_impl(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: Option<&str>,
+    user_prompt: &str,
+    timeout_ms: i32,
+) -> Result<String, ApiError> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(ApiError::invalid("未配置 AI 接口地址"));
+    }
+    let endpoint = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{base}/chat/completions")
+    };
+    let model_name = if model.trim().is_empty() {
+        "gpt-4o-mini"
+    } else {
+        model.trim()
+    };
+    let mut messages = Vec::new();
+    if let Some(system) = system_prompt {
+        if !system.trim().is_empty() {
+            messages.push(serde_json::json!({"role": "system", "content": system}));
+        }
+    }
+    messages.push(serde_json::json!({"role": "user", "content": user_prompt}));
+    let payload = serde_json::json!({
+        "model": model_name,
+        "messages": messages,
+        "temperature": 0.2,
+        "stream": false,
+    });
+    let mut headers = serde_json::Map::new();
+    headers.insert(
+        "Content-Type".to_string(),
+        serde_json::Value::String("application/json".to_string()),
+    );
+    if !api_key.trim().is_empty() {
+        headers.insert(
+            "Authorization".to_string(),
+            serde_json::Value::String(format!("Bearer {}", api_key.trim())),
+        );
+    }
+    let header_value = serde_json::Value::Object(headers);
+    let body_text = payload.to_string();
+    let resp = c_http_call(
+        &endpoint,
+        "POST",
+        Some(&header_value),
+        Some(&body_text),
+        timeout_ms,
+    )?;
+    if resp.status < 200 || resp.status >= 300 {
+        let message = serde_json::from_str::<serde_json::Value>(&resp.body)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .and_then(|m| m.as_str().map(|s| s.to_string()))
+                    .or_else(|| {
+                        v.get("message")
+                            .and_then(|m| m.as_str().map(|s| s.to_string()))
+                    })
+            })
+            .unwrap_or_else(|| {
+                if resp.body.trim().is_empty() {
+                    format!("AI 接口返回 HTTP {}", resp.status)
+                } else {
+                    format!("AI 接口返回 HTTP {}：{}", resp.status, resp.body.trim())
+                }
+            });
+        return Err(ApiError { code: 1, message });
+    }
+    let value: serde_json::Value = serde_json::from_str(&resp.body)
+        .map_err(|e| ApiError::invalid(format!("AI 响应解析失败：{e}")))?;
+    let content = value
+        .pointer("/choices/0/message/content")
+        .and_then(|c| c.as_str())
+        .map(|s| s.trim().to_string());
+    match content {
+        Some(text) if !text.is_empty() => Ok(text),
+        _ => Err(ApiError::invalid("AI 响应缺少内容")),
+    }
+}
+
+#[tauri::command]
+fn ai_chat(
+    base_url: String,
+    api_key: String,
+    model: String,
+    system_prompt: Option<String>,
+    user_prompt: String,
+    timeout_ms: Option<i32>,
+) -> Result<String, ApiError> {
+    ai_chat_impl(
+        &base_url,
+        &api_key,
+        &model,
+        system_prompt.as_deref(),
+        &user_prompt,
+        timeout_ms.unwrap_or(60000),
+    )
+}
+
+#[tauri::command]
+fn ai_test_connection(
+    base_url: String,
+    api_key: String,
+    model: String,
+) -> Result<String, ApiError> {
+    let reply = ai_chat_impl(
+        &base_url,
+        &api_key,
+        &model,
+        Some("你是连接测试助手。"),
+        "请只回复 OK",
+        20000,
+    )?;
+    Ok(reply)
+}
+
+#[tauri::command]
+fn ai_translate(
+    base_url: String,
+    api_key: String,
+    model: String,
+    text: String,
+    target_lang: String,
+) -> Result<String, ApiError> {
+    if text.trim().is_empty() {
+        return Err(ApiError::invalid("没有可翻译的文本"));
+    }
+    let target = if target_lang.trim().is_empty() {
+        "简体中文"
+    } else {
+        target_lang.trim()
+    };
+    let system = format!(
+        "你是专业翻译。把用户提供的文本准确翻译成{target}，只输出译文，保留段落和必要的术语。"
+    );
+    ai_chat_impl(
+        &base_url,
+        &api_key,
+        &model,
+        Some(system.as_str()),
+        &text,
+        60000,
+    )
+}
+
+#[tauri::command]
+fn ai_generate_toc(
+    base_url: String,
+    api_key: String,
+    model: String,
+    pages_text: String,
+) -> Result<String, ApiError> {
+    if pages_text.trim().is_empty() {
+        return Err(ApiError::invalid("没有可用于生成目录的页面文本"));
+    }
+    let system = "你是电子书目录整理助手。根据用户提供的页面文本识别章节标题和起始页码，只返回 JSON 数组，每项包含 title（章节标题）和 page（页码，整数，从 1 开始）。不要输出解释或 Markdown 代码块。";
+    ai_chat_impl(
+        &base_url,
+        &api_key,
+        &model,
+        Some(system),
+        &pages_text,
+        90000,
+    )
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::new();
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn word_lookup(word: String, endpoint: Option<String>) -> Result<WordLookupResult, ApiError> {
+    let query = word.trim();
+    if query.is_empty() {
+        return Err(ApiError::invalid("没有可查询的单词"));
+    }
+    let base = endpoint
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| "https://dict.youdao.com/suggest".to_string());
+    let sep = if base.contains('?') { '&' } else { '?' };
+    let url = format!(
+        "{}{}num=5&doctype=json&q={}",
+        base,
+        sep,
+        percent_encode(query)
+    );
+    let resp = c_http_call(&url, "GET", None, None, 15000)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return Err(ApiError::invalid(format!(
+            "词典接口返回 HTTP {}",
+            resp.status
+        )));
+    }
+    let value: serde_json::Value = serde_json::from_str(&resp.body)
+        .map_err(|e| ApiError::invalid(format!("词典响应解析失败：{e}")))?;
+    let mut entries = Vec::new();
+    if let Some(list) = value.pointer("/data/entries").and_then(|v| v.as_array()) {
+        for item in list {
+            let title = item
+                .get("entry")
+                .and_then(|v| v.as_str())
+                .or_else(|| item.get("title").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string();
+            let explain = item
+                .get("explain")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if !title.is_empty() || !explain.is_empty() {
+                entries.push(WordLookupEntry { title, explain });
+            }
+        }
+    }
+    let translation = entries
+        .first()
+        .map(|e| e.explain.clone())
+        .unwrap_or_default();
+    Ok(WordLookupResult {
+        word: query.to_string(),
+        translation,
+        entries,
+    })
+}
+
+#[tauri::command]
+fn current_app_version() -> String {
+    let ptr = unsafe { core_current_version() };
+    if ptr.is_null() {
+        return String::new();
+    }
+    let text = c_ptr_to_string(ptr);
+    unsafe { core_free(ptr as *mut c_void) };
+    text
+}
+
+#[tauri::command]
+fn check_for_update(feed_url: Option<String>) -> Result<UpdateInfo, ApiError> {
+    let cfeed = match &feed_url {
+        Some(url) if !url.trim().is_empty() => Some(make_cstring(url)?),
+        _ => None,
+    };
+    let mut raw: CoreUpdateInfo = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        c_update_check_fetch(
+            cfeed.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            std::ptr::null(),
+            &mut raw,
+        )
+    };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let info = UpdateInfo {
+        has_update: raw.has_update != 0,
+        current_version: c_ptr_to_string(raw.current_version),
+        latest_version: c_ptr_to_string(raw.latest_version),
+        download_url: c_ptr_to_string(raw.download_url),
+        notes: c_ptr_to_string(raw.notes),
+        notes_zh: c_ptr_to_string(raw.notes_zh),
+    };
+    unsafe { core_free_update_info(&mut raw) };
+    Ok(info)
+}
+
+#[tauri::command]
+fn default_download_path(filename: String) -> String {
+    let clean: String = filename
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '\0'))
+        .collect();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    format!("{home}/Downloads/{clean}")
+}
+
+#[tauri::command]
+fn download_update(url: String, dest_path: String) -> Result<(), ApiError> {
+    let curl = make_cstring(&url)?;
+    let cdest = make_cstring(&dest_path)?;
+    let mut raw: CoreHttpResponse = unsafe { std::mem::zeroed() };
+    let rc = unsafe { c_http_download_file(curl.as_ptr(), cdest.as_ptr(), 120000, &mut raw) };
+    let status = raw.status;
+    let error_text = if raw.error.is_null() {
+        String::new()
+    } else {
+        c_ptr_to_string(raw.error)
+    };
+    unsafe { core_free_http_response(&mut raw) };
+    if rc != CORE_OK {
+        return Err(ApiError {
+            code: rc,
+            message: if error_text.is_empty() {
+                "下载更新失败".to_string()
+            } else {
+                error_text
+            },
+        });
+    }
+    if status != 200 {
+        return Err(ApiError::invalid(format!("下载更新返回 HTTP {status}")));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn delete_bookmark(doc_id: i32, page_no: i32) -> Result<(), ApiError> {
     let rc = unsafe { doc_delete_bookmark(doc_id, page_no) };
@@ -1652,6 +2141,16 @@ fn main() {
             media_overlay_resume,
             media_overlay_stop,
             media_overlay_state,
+            http_fetch,
+            ai_chat,
+            ai_test_connection,
+            ai_translate,
+            ai_generate_toc,
+            word_lookup,
+            current_app_version,
+            check_for_update,
+            default_download_path,
+            download_update,
             get_saved_state,
             save_doc_state,
             recent_files_get,
@@ -1689,4 +2188,76 @@ fn main() {
             push_and_emit(app_handle, files);
         }
     });
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn mock_http(status: u16, body: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("mock addr");
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let mut content_len = 0usize;
+                for line in request.lines() {
+                    if let Some(value) = line.strip_prefix("Content-Length: ") {
+                        content_len = value.trim().parse().unwrap_or(0);
+                    } else if let Some(value) = line.strip_prefix("content-length: ") {
+                        content_len = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let header_end = request.find("\r\n\r\n").map(|i| i + 4).unwrap_or(n);
+                let mut body_have = n.saturating_sub(header_end);
+                while body_have < content_len {
+                    let got = stream.read(&mut buf).unwrap_or(0);
+                    if got == 0 {
+                        break;
+                    }
+                    body_have += got;
+                }
+                let reason = if status == 200 { "OK" } else { "ERR" };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn ai_chat_parses_openai_response() {
+        let url = mock_http(200, r#"{"choices":[{"message":{"content":"你好世界"}}]}"#);
+        let reply = ai_chat_impl(&url, "key", "model", Some("sys"), "hi", 5000).expect("ai reply");
+        assert_eq!(reply, "你好世界");
+    }
+
+    #[test]
+    fn ai_chat_reports_http_error() {
+        let url = mock_http(401, r#"{"error":{"message":"bad key"}}"#);
+        let err = ai_chat_impl(&url, "", "model", None, "hi", 5000).expect_err("ai error");
+        assert!(err.message.contains("bad key"), "{}", err.message);
+    }
+
+    #[test]
+    fn word_lookup_parses_youdao_entries() {
+        let url = mock_http(
+            200,
+            r#"{"data":{"entries":[{"entry":"hello","explain":"int. 喂；哈罗"}]}}"#,
+        );
+        let result =
+            word_lookup("hello".into(), Some(format!("{url}/suggest"))).expect("word lookup");
+        assert_eq!(result.word, "hello");
+        assert_eq!(result.translation, "int. 喂；哈罗");
+        assert_eq!(result.entries.len(), 1);
+    }
 }

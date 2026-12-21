@@ -305,6 +305,31 @@ int32_t media_overlay_resume(void);
 int32_t media_overlay_stop(void);
 int32_t media_overlay_get_state(void);
 
+typedef struct CoreHttpResponse {
+    int32_t status;
+    char* body;
+    int32_t bodyLen;
+    char* error;
+} CoreHttpResponse;
+
+typedef struct CoreUpdateInfo {
+    int32_t hasUpdate;
+    char* currentVersion;
+    char* latestVersion;
+    char* downloadUrl;
+    char* notes;
+    char* notesZh;
+} CoreUpdateInfo;
+
+int32_t http_request(const char* url, const char* method, const char* headersJson, const char* body, int32_t timeoutMs,
+                     CoreHttpResponse* out);
+int32_t http_download_file(const char* url, const char* destPath, int32_t timeoutMs, CoreHttpResponse* out);
+void core_free_http_response(CoreHttpResponse* response);
+int32_t update_check_fetch(const char* feedUrl, const char* currentVersion, CoreUpdateInfo* out);
+int32_t update_check_parse(const char* text, const char* currentVersion, CoreUpdateInfo* out);
+void core_free_update_info(CoreUpdateInfo* info);
+char* core_current_version(void);
+
 typedef void (*CoreEventCallback)(void* ctx, int32_t event, const void* data, size_t len);
 void core_set_event_callback(CoreEventCallback cb, void* ctx);
 
