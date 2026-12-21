@@ -25,7 +25,7 @@ jobs:
       - name: Build debug
         run: bun macos/build.ts
       - name: Build Rust backend
-        run: cargo build --offline --features custom-protocol --manifest-path macos/src-tauri/Cargo.toml
+        run: cargo build --features custom-protocol --manifest-path macos/src-tauri/Cargo.toml
       - name: Run core tests
         run: |
           bun macos/tests/core_step3_test.ts
@@ -37,7 +37,7 @@ jobs:
           bun macos/tests/core_step5_ocr_test.ts
           bun macos/tests/core_step5_image_test.ts
           bun macos/tests/core_step5_crash_test.ts
-          cargo test --offline --features custom-protocol --manifest-path macos/src-tauri/Cargo.toml
+          cargo test --features custom-protocol --manifest-path macos/src-tauri/Cargo.toml
       - name: Package release
         run: bun macos/package.ts
       - name: Upload DMG

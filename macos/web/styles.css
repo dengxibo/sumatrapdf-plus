@@ -118,6 +118,24 @@ input:focus-visible,
   border-color: transparent;
 }
 
+.theme-toggle .theme-icon {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.theme-toggle .theme-icon-moon {
+  display: none;
+}
+
+:root[data-theme="dark"] .theme-toggle .theme-icon-sun {
+  display: none;
+}
+
+:root[data-theme="dark"] .theme-toggle .theme-icon-moon {
+  display: block;
+}
+
 .btn.link {
   border-color: transparent;
   color: var(--color-accent);

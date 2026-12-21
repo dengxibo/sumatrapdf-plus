@@ -66,6 +66,8 @@ function infoPlist(ver: string): string {
   <string>${appName}</string>
   <key>CFBundleDisplayName</key>
   <string>${appName}</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -93,7 +95,6 @@ if (!skipBuild) {
   run("cargo", [
     "build",
     "--release",
-    "--offline",
     "--features",
     "custom-protocol",
     "--manifest-path",
@@ -116,10 +117,7 @@ cpSync(rustBin, join(macosDir, "sumatra-reader"));
 chmodSync(join(macosDir, "sumatra-reader"), 0o755);
 writeFileSync(join(contentsDir, "Info.plist"), infoPlist(ver));
 cpSync(join(root, "macos", "resources", "ocr-models.json"), join(resourcesDir, "ocr-models.json"));
-const iconSrc = join(root, "macos", "resources", "icon.icns");
-if (existsSync(iconSrc)) {
-  cpSync(iconSrc, join(resourcesDir, "AppIcon.icns"));
-}
+cpSync(join(root, "macos", "resources", "icon.icns"), join(resourcesDir, "AppIcon.icns"));
 
 const signIdentity = process.env.SIGN_IDENTITY || "-";
 const signArgs = ["--force", "--sign", signIdentity];

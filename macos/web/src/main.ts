@@ -242,6 +242,7 @@ function applyTheme(theme: ThemeInfo): void {
   root.setProperty("--color-accent", hex(theme.accent));
   root.setProperty("--color-page-bg", hex(theme.pageBackground));
   document.documentElement.style.colorScheme = theme.isDark ? "dark" : "light";
+  document.documentElement.dataset.theme = theme.isDark ? "dark" : "light";
   themeBtn.title = `当前主题：${theme.name}`;
   themeBtn.setAttribute("aria-label", `当前主题 ${theme.name}，点击切换深色或浅色`);
 }
