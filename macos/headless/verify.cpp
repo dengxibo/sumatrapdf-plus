@@ -111,6 +111,10 @@ int main(int argc, char** argv) {
     const char* settingsGet = nullptr;
     const char* settingsSetKey = nullptr;
     const char* settingsSetValue = nullptr;
+    const char* settingsDump = nullptr;
+    const char* settingsFont = nullptr;
+    const char* settingsRect = nullptr;
+    bool settingsSaveOnly = false;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--png") == 0 && i + 1 < argc) {
             pngPath = argv[++i];
@@ -132,6 +136,14 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[i], "--settings-set") == 0 && i + 2 < argc) {
             settingsSetKey = argv[++i];
             settingsSetValue = argv[++i];
+        } else if (strcmp(argv[i], "--settings-dump") == 0) {
+            settingsDump = "1";
+        } else if (strcmp(argv[i], "--settings-resolve-font") == 0 && i + 1 < argc) {
+            settingsFont = argv[++i];
+        } else if (strcmp(argv[i], "--settings-get-rect") == 0 && i + 1 < argc) {
+            settingsRect = argv[++i];
+        } else if (strcmp(argv[i], "--settings-save") == 0) {
+            settingsSaveOnly = true;
         }
     }
 
@@ -147,10 +159,38 @@ int main(int argc, char** argv) {
         int32_t sr = settings_save();
         printf("settings.save=%s\n", sr == CORE_OK ? "OK" : "FAIL");
     }
+    if (settingsSaveOnly) {
+        int32_t sr = settings_save();
+        printf("settings.save=%s\n", sr == CORE_OK ? "OK" : "FAIL");
+    }
     if (settingsGet) {
         char* v = settings_get_string(settingsGet);
         printf("settings.%s=%s\n", settingsGet, v ? v : "");
         core_free(v);
+    }
+    if (settingsDump) {
+        const char* strKeys[] = {"Theme", "UiLanguage", "TreeFontName", "DocumentColorMode", nullptr};
+        for (int i = 0; strKeys[i]; i++) {
+            char* v = settings_get_string(strKeys[i]);
+            printf("settings.%s=%s\n", strKeys[i], v ? v : "");
+            core_free(v);
+        }
+        const char* rectKeys[] = {"WindowPos", "SearchUIWindowPos", nullptr};
+        for (int i = 0; rectKeys[i]; i++) {
+            CoreRect rc{};
+            int32_t rr = settings_get_rect(rectKeys[i], &rc);
+            printf("settings.rect.%s=%d %.0f,%.0f,%.0f,%.0f\n", rectKeys[i], rr, rc.x, rc.y, rc.width, rc.height);
+        }
+    }
+    if (settingsFont) {
+        char* resolved = settings_resolve_font(settingsFont);
+        printf("settings.font=%s -> %s\n", settingsFont, resolved ? resolved : "");
+        core_free(resolved);
+    }
+    if (settingsRect) {
+        CoreRect rc{};
+        int32_t rr = settings_get_rect(settingsRect, &rc);
+        printf("settings.rect=%d %.0f,%.0f,%.0f,%.0f\n", rr, rc.x, rc.y, rc.width, rc.height);
     }
 
     int32_t docId = 0;
@@ -235,8 +275,8 @@ int main(int argc, char** argv) {
                 if (nr != CORE_OK) {
                     break;
                 }
-                printf("search.hit[%d] page=%d rect=%.1f,%.1f,%.1f,%.1f\n", hits, pageNo, rect.x, rect.y,
-                       rect.width, rect.height);
+                printf("search.hit[%d] page=%d rect=%.1f,%.1f,%.1f,%.1f\n", hits, pageNo, rect.x, rect.y, rect.width,
+                       rect.height);
                 hits++;
                 if (hits >= 20) {
                     break;

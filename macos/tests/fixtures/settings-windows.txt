@@ -1,0 +1,49 @@
+# Windows generated settings fixture for macOS compatibility tests
+UnknownFutureField = keep-this-value
+Theme = Dark-Dracula
+LastDarkTheme = Dark-Dracula
+LastLightTheme = Light-Warm
+DocumentColorMode = theme
+UiLanguage = en-US
+TreeFontName = Missing Windows Font
+DefaultDisplayMode = automatic
+DefaultZoom = fit page
+ShowToc = true
+UseTabs = true
+RememberOpenedFiles = true
+RememberStatePerDocument = true
+WindowPos = 4000 3000 1200 900
+SearchUIWindowPos = -500 -400 0 0
+TimeOfLastUpdateCheck = 30680000 1500000000
+FileStates [
+    [
+        FilePath = C:\Users\test\docs\report.pdf
+        Favorites [
+            [
+                Name = Chapter 1
+                PageNo = 1
+                PageLabel =
+                AddedSeq = 1
+            ]
+            [
+                Name = 第二页书签
+                PageNo = 2
+                PageLabel = ii
+                AddedSeq = 2
+            ]
+        ]
+        OpenCount = 3
+        PageNo = 2
+        Zoom = fit width
+        Rotation = 0
+        ShowToc = true
+        SidebarView = bookmarks
+    ]
+]
+ExternalViewers [
+    [
+        CommandLine = C:\Program Files\Viewer\viewer.exe "%1"
+        Name = Windows Viewer
+        Filter = *.pdf
+    ]
+]

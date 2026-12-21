@@ -12,6 +12,7 @@
 #define INCLUDE_SETTINGSSTRUCTS_METADATA
 #include "Settings.h"
 #include "GlobalPrefs.h"
+#include "FileHistory.h"
 #include "AppTools.h"
 
 #include "wingui/UIModels.h"
@@ -551,6 +552,8 @@ int SettingsLoadOnDispatcher(void*) {
         DeleteGlobalPrefs(gGlobalPrefs);
     }
     gGlobalPrefs = prefs;
+    MacNormalizeLoadedSettings(gGlobalPrefs);
+    gFileHistory.UpdateStatesSource(gGlobalPrefs->fileStates);
     return CORE_OK;
 }
 
@@ -558,13 +561,21 @@ int SettingsSaveOnDispatcher(void*) {
     if (!gGlobalPrefs) {
         return CORE_ERR_INTERNAL;
     }
-    ByteSlice data = SerializeGlobalPrefs(gGlobalPrefs, nullptr);
+    MacPrepareSettingsForSave(gGlobalPrefs);
+    TempStr path = MacSettingsPathTemp();
+    dir::CreateForFile(path);
+    ByteSlice prevPrefs = file::ReadFile(path);
+    char* prevData = nullptr;
+    if (prevPrefs.size() > 0) {
+        prevData = str::Dup((const char*)prevPrefs.data(), prevPrefs.size());
+    }
+    prevPrefs.Free();
+    ByteSlice data = SerializeGlobalPrefs(gGlobalPrefs, prevData);
+    str::Free(prevData);
     if (data.empty()) {
         return CORE_ERR_INTERNAL;
     }
-    TempStr path = MacSettingsPathTemp();
-    dir::CreateForFile(path);
-    bool ok = file::WriteFile(path, data);
+    bool ok = MacWriteFileAtomic(path, data.data(), data.size());
     data.Free();
     return ok ? CORE_OK : CORE_ERR_IO;
 }
@@ -1204,6 +1215,73 @@ int32_t settings_set_string(const char* name, const char* value) {
         return CORE_OK;
     };
     return RunOnDispatcher(&task);
+}
+
+static Rect* FindPrefRect(GlobalPrefs* prefs, const char* name) {
+    if (!prefs || !name) {
+        return nullptr;
+    }
+    if (str::Eq(name, "WindowPos")) {
+        return &prefs->windowPos;
+    }
+    if (str::Eq(name, "SearchUIWindowPos")) {
+        return &prefs->searchUIWindowPos;
+    }
+    return nullptr;
+}
+
+int32_t settings_get_rect(const char* name, CoreRect* out) {
+    if (!name || !out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    struct Req {
+        const char* name;
+        CoreRect* out;
+    } req{name, out};
+    DispatchTask task{};
+    task.ctx = &req;
+    task.fn = [](void* c) -> int {
+        auto* r = (Req*)c;
+        Rect* rect = FindPrefRect(gGlobalPrefs, r->name);
+        if (!rect) {
+            return CORE_ERR_NOT_FOUND;
+        }
+        r->out->x = (float)rect->x;
+        r->out->y = (float)rect->y;
+        r->out->width = (float)rect->dx;
+        r->out->height = (float)rect->dy;
+        return CORE_OK;
+    };
+    return RunOnDispatcher(&task);
+}
+
+int32_t settings_set_rect(const char* name, float x, float y, float width, float height) {
+    if (!name) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    struct Req {
+        const char* name;
+        float x;
+        float y;
+        float width;
+        float height;
+    } req{name, x, y, width, height};
+    DispatchTask task{};
+    task.ctx = &req;
+    task.fn = [](void* c) -> int {
+        auto* r = (Req*)c;
+        Rect* rect = FindPrefRect(gGlobalPrefs, r->name);
+        if (!rect) {
+            return CORE_ERR_NOT_FOUND;
+        }
+        *rect = Rect((int)r->x, (int)r->y, (int)r->width, (int)r->height);
+        return CORE_OK;
+    };
+    return RunOnDispatcher(&task);
+}
+
+char* settings_resolve_font(const char* name) {
+    return str::Dup(MacResolveFontNameTemp(name));
 }
 
 int32_t doc_get_annotations(int32_t, int32_t, void**) {

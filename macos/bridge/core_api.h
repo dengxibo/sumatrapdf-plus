@@ -102,6 +102,9 @@ char* settings_get_string(const char* name);
 int32_t settings_set_int(const char* name, int32_t value);
 int32_t settings_set_bool(const char* name, int32_t value);
 int32_t settings_set_string(const char* name, const char* value);
+int32_t settings_get_rect(const char* name, CoreRect* out);
+int32_t settings_set_rect(const char* name, float x, float y, float width, float height);
+char* settings_resolve_font(const char* name);
 
 int32_t doc_get_annotations(int32_t docId, int32_t pageNo, void** outData);
 int32_t doc_add_annotation(int32_t docId, const void* data);

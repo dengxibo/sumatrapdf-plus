@@ -205,8 +205,8 @@ CTLineRef ShimCreateLine(const uint16_t* s, int len, CTFontRef font, uint32_t ar
     CGColorRef color = ShimCreateColor(argb);
     const void* keys[2] = {kCTFontAttributeName, kCTForegroundColorAttributeName};
     const void* values[2] = {font, color};
-    CFDictionaryRef attrs = CFDictionaryCreate(nullptr, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
-                                               &kCFTypeDictionaryValueCallBacks);
+    CFDictionaryRef attrs =
+        CFDictionaryCreate(nullptr, keys, values, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     CFAttributedStringRef attr = CFAttributedStringCreate(nullptr, str, attrs);
     CTLineRef line = CTLineCreateWithAttributedString(attr);
     CFRelease(attr);
@@ -234,8 +234,8 @@ void* MacShimCreateFontContext(void* pixels, int width, int height, int stride) 
     }
     sc->height = height;
     uint32_t bitmapInfo = kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
-    sc->ctx = CGBitmapContextCreate(pixels, (size_t)width, (size_t)height, 8, (size_t)stride, ShimColorSpace(),
-                                    bitmapInfo);
+    sc->ctx =
+        CGBitmapContextCreate(pixels, (size_t)width, (size_t)height, 8, (size_t)stride, ShimColorSpace(), bitmapInfo);
     if (!sc->ctx) {
         free(sc);
         return nullptr;
@@ -330,8 +330,8 @@ void MacShimStrokePolygon(void* c, const float* xs, const float* ys, int count, 
     CGColorRelease(color);
 }
 
-void MacShimDrawImage(void* c, const uint8_t* pixels, int width, int height, int stride, int bpp, float dx,
-                      float dy, float dw, float dh, float sx, float sy, float sw, float sh) {
+void MacShimDrawImage(void* c, const uint8_t* pixels, int width, int height, int stride, int bpp, float dx, float dy,
+                      float dw, float dh, float sx, float sy, float sw, float sh) {
     auto* sc = (ShimContext*)c;
     if (!sc || !sc->ctx || !pixels || width <= 0 || height <= 0) return;
     uint8_t* temp = nullptr;
@@ -353,8 +353,7 @@ void MacShimDrawImage(void* c, const uint8_t* pixels, int width, int height, int
         }
         data = temp;
     }
-    CGDataProviderRef provider =
-        CGDataProviderCreateWithData(nullptr, data, (size_t)dataStride * height, nullptr);
+    CGDataProviderRef provider = CGDataProviderCreateWithData(nullptr, data, (size_t)dataStride * height, nullptr);
     CGImageRef img = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)dataStride, ShimColorSpace(),
                                    kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, provider, nullptr,
                                    false, kCGRenderingIntentDefault);
@@ -580,6 +579,42 @@ void MacShimEnumerateFamilies(MacShimFamilyCallback cb, void* userData) {
     CFRelease(names);
 }
 
+void MacShimMainScreenVisibleRect(int* x, int* y, int* width, int* height) {
+    if (!x || !y || !width || !height) return;
+    CGRect display = CGDisplayBounds(CGMainDisplayID());
+    *x = (int)display.origin.x;
+    *y = 25;
+    *width = (int)display.size.width;
+    *height = (int)display.size.height - 25;
+    if (*width <= 0 || *height <= 0) {
+        *x = 0;
+        *y = 25;
+        *width = 1440;
+        *height = 875;
+    }
+}
+
+int MacShimHasFontFamily(const char* family) {
+    if (!family || !family[0]) return 0;
+    CFStringRef target = CFStringCreateWithCString(nullptr, family, kCFStringEncodingUTF8);
+    if (!target) return 0;
+    CFArrayRef names = CTFontManagerCopyAvailableFontFamilyNames();
+    int found = 0;
+    if (names) {
+        CFIndex count = CFArrayGetCount(names);
+        for (CFIndex i = 0; i < count; i++) {
+            CFStringRef name = (CFStringRef)CFArrayGetValueAtIndex(names, i);
+            if (CFStringCompare(name, target, kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+                found = 1;
+                break;
+            }
+        }
+        CFRelease(names);
+    }
+    CFRelease(target);
+    return found;
+}
+
 int MacShimImageSize(const uint8_t* data, size_t len, int* widthOut, int* heightOut) {
     if (widthOut) *widthOut = 0;
     if (heightOut) *heightOut = 0;
@@ -617,9 +652,9 @@ int MacShimDecodeImage(const uint8_t* data, size_t len, uint8_t* dst, int width,
     CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, nullptr) : nullptr;
     int ok = 0;
     if (img) {
-        CGContextRef ctx = CGBitmapContextCreate(dst, (size_t)width, (size_t)height, 8, (size_t)stride,
-                                                 ShimColorSpace(),
-                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGContextRef ctx =
+            CGBitmapContextCreate(dst, (size_t)width, (size_t)height, 8, (size_t)stride, ShimColorSpace(),
+                                  kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
         if (ctx) {
             CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), img);
             CGContextRelease(ctx);
