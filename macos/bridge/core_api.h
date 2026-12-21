@@ -15,7 +15,14 @@ enum {
     CORE_ERR_CANCELLED = 4,
     CORE_ERR_IO = 5,
     CORE_ERR_UNSUPPORTED = 6,
-    CORE_ERR_INTERNAL = 7
+    CORE_ERR_INTERNAL = 7,
+    CORE_ERR_PASSWORD = 8
+};
+
+enum {
+    CORE_EVENT_EBOOK_PAGES_LOADING = 1,
+    CORE_EVENT_ENGINE_DISPLAY_READY = 2,
+    CORE_EVENT_FOLLOW_THEME_PROBE = 3
 };
 
 typedef struct CoreDocMeta {
@@ -69,12 +76,93 @@ typedef struct CoreLineRects {
     int32_t count;
 } CoreLineRects;
 
+typedef struct CoreCharBox {
+    CoreRect rect;
+    int32_t byteOffset;
+    int32_t byteLength;
+} CoreCharBox;
+
+typedef struct CoreTextGeometry {
+    char* text;
+    int32_t textLen;
+    CoreCharBox* chars;
+    int32_t charCount;
+} CoreTextGeometry;
+
+typedef struct CoreBookmark {
+    int32_t pageNo;
+    char* name;
+    char* pageLabel;
+} CoreBookmark;
+
+typedef struct CoreBookmarks {
+    CoreBookmark* items;
+    int32_t count;
+} CoreBookmarks;
+
+typedef struct CoreRecentFile {
+    char* path;
+    int32_t pageNo;
+    char zoom[64];
+    int32_t rotation;
+    int32_t openCount;
+    int32_t isPinned;
+    int32_t favoriteCount;
+} CoreRecentFile;
+
+typedef struct CoreRecentFiles {
+    CoreRecentFile* items;
+    int32_t count;
+} CoreRecentFiles;
+
+typedef struct CorePageState {
+    int32_t pageNo;
+    char zoom[64];
+    int32_t rotation;
+    float scrollX;
+    float scrollY;
+} CorePageState;
+
+typedef struct CoreSessionTab {
+    char* path;
+    int32_t pageNo;
+    char zoom[64];
+    int32_t rotation;
+} CoreSessionTab;
+
+typedef struct CoreSession {
+    CoreSessionTab* tabs;
+    int32_t count;
+    int32_t activeIndex;
+} CoreSession;
+
+typedef struct CoreThemeInfo {
+    char name[64];
+    int32_t isDark;
+    uint32_t background;
+    uint32_t surface;
+    uint32_t border;
+    uint32_t text;
+    uint32_t secondaryText;
+    uint32_t accent;
+    uint32_t pageBackground;
+    uint32_t pageText;
+} CoreThemeInfo;
+
+typedef struct CoreEvent {
+    int32_t event;
+    uint32_t seq;
+    int32_t docId;
+    char path[1024];
+} CoreEvent;
+
 int32_t core_init(void);
 void core_shutdown(void);
 const char* core_last_error(void);
 void core_free(void* ptr);
 
 int32_t doc_open(const char* path, int32_t* outDocId);
+int32_t doc_open_with_password(const char* path, const char* password, int32_t* outDocId);
 void doc_close(int32_t docId);
 int32_t doc_get_meta(int32_t docId, CoreDocMeta* out);
 int32_t doc_is_loading(int32_t docId);
@@ -82,12 +170,16 @@ int32_t doc_get_page_count(int32_t docId, int32_t* outPageCount);
 int32_t doc_get_page_size(int32_t docId, int32_t pageNo, CorePageSize* out);
 int32_t render_tile(int32_t docId, int32_t pageNo, float zoom, int32_t rotation, int32_t x, int32_t y, int32_t w,
                     int32_t h, CoreTile* outTile);
+int32_t doc_render_thumbnail(int32_t docId, int32_t pageNo, int32_t maxWidth, CoreTile* outTile);
 void core_free_tile(CoreTile* tile);
 int32_t render_cancel(int32_t docId);
 
 int32_t doc_get_toc(int32_t docId, CoreToc* outToc);
 void core_free_toc(CoreToc* toc);
 int32_t doc_get_text_page(int32_t docId, int32_t pageNo, char** outText, int32_t* outLen);
+int32_t doc_get_text_geometry(int32_t docId, int32_t pageNo, CoreTextGeometry* out);
+void core_free_text_geometry(CoreTextGeometry* geometry);
+int32_t doc_get_page_label(int32_t docId, int32_t pageNo, char** outLabel);
 int32_t get_line_rects(int32_t docId, int32_t pageNo, CoreLineRects* outRects);
 void core_free_line_rects(CoreLineRects* rects);
 int32_t search_begin(int32_t docId, const char* query, int32_t matchCase, int32_t matchWholeWord, int32_t forward);
@@ -109,8 +201,21 @@ char* settings_resolve_font(const char* name);
 int32_t doc_get_annotations(int32_t docId, int32_t pageNo, void** outData);
 int32_t doc_add_annotation(int32_t docId, const void* data);
 int32_t doc_delete_annotation(int32_t docId, int32_t annotId);
-int32_t doc_get_bookmarks(int32_t docId, char** outData);
-int32_t doc_set_bookmarks(int32_t docId, const char* data);
+int32_t doc_get_bookmarks(int32_t docId, CoreBookmarks* out);
+int32_t doc_add_bookmark(int32_t docId, int32_t pageNo, const char* name);
+int32_t doc_delete_bookmark(int32_t docId, int32_t pageNo);
+void core_free_bookmarks(CoreBookmarks* bookmarks);
+int32_t doc_get_saved_state(int32_t docId, CorePageState* out);
+int32_t doc_save_state(int32_t docId, const CorePageState* state);
+int32_t recent_files_get(CoreRecentFiles* out);
+void core_free_recent_files(CoreRecentFiles* files);
+int32_t recent_files_remove(const char* path);
+int32_t recent_files_clear(void);
+int32_t session_get(CoreSession* out);
+void core_free_session(CoreSession* session);
+int32_t session_set(const CoreSessionTab* tabs, int32_t count, int32_t activeIndex);
+int32_t theme_set(const char* name);
+int32_t theme_get_info(CoreThemeInfo* out);
 int32_t doc_set_theme(int32_t docId, int32_t theme);
 int32_t doc_set_zoom(int32_t docId, float zoom);
 int32_t doc_goto_page(int32_t docId, int32_t pageNo);

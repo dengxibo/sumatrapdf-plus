@@ -196,7 +196,6 @@
       "src/EngineEbook.cpp",
       "src/EngineMupdf.cpp",
       "src/EngineMupdf.h",
-      "src/EngineNotifyNoOp.cpp",
       "src/EpubFlattenedCutout.cpp",
       "src/EpubFlattenedCutout.h",
       "src/EpubMediaOverlay.cpp",
@@ -330,7 +329,8 @@
       "src/TextToSpeech.cpp",
       "src/TextToSpeech.h",
       "src/UpdateCheck.cpp",
-      "src/UpdateCheck.h"
+      "src/UpdateCheck.h",
+      "src/EngineNotifyNoOp.cpp"
     ],
     "exclude": [
       "src/Accelerators.cpp",

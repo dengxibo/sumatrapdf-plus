@@ -62,51 +62,12 @@ bool ScrollbarsAreHidden() {
     return false;
 }
 
-void MaybeRedrawHomePage() {
-}
+void MaybeRedrawHomePage() {}
 
-void ContinueAnnotationResizeRender(DisplayModel*, int) {
-}
+void ContinueAnnotationResizeRender(DisplayModel*, int) {}
 
 bool AnnotationsAreDisabled() {
     return false;
-}
-
-bool ThemeCustomPaperKeepsArtwork() {
-    return false;
-}
-
-bool ThemeRecolorKeepsChromatic() {
-    return false;
-}
-
-bool ThemeUsesBlackChrome() {
-    return false;
-}
-
-bool IsCurrentThemeDefault() {
-    return true;
-}
-
-COLORREF ThemeWarmPageBackgroundColor() {
-    return RGB(247, 243, 232);
-}
-
-COLORREF ThemeMainWindowBackgroundColor() {
-    return RGB(255, 255, 255);
-}
-
-COLORREF ThemeControlBackgroundColor() {
-    return RGB(255, 255, 255);
-}
-
-COLORREF ThemeChromeBackgroundColor() {
-    return RGB(255, 255, 255);
-}
-
-COLORREF ThemeDocumentColors(COLORREF& bg) {
-    bg = RGB(255, 255, 255);
-    return RGB(0, 0, 0);
 }
 
 namespace tga {
@@ -137,8 +98,7 @@ extern "C" char* sumatra_mermaid_render(const char*, size_t) {
     return nullptr;
 }
 
-extern "C" void sumatra_mermaid_free(char*) {
-}
+extern "C" void sumatra_mermaid_free(char*) {}
 
 bool GlyphJumpsToNextBandLine(const Rect& band, const Rect& c) {
     if (band.dy <= 0 || c.dy <= 0) {
@@ -175,8 +135,7 @@ bool IsCachedOleOfficeDocx(const char*) {
     return false;
 }
 
-void ForgetCachedOleOfficeDocx(const char*) {
-}
+void ForgetCachedOleOfficeDocx(const char*) {}
 
 char* ConvertOleOfficeToDocx(const char*, char*, int) {
     return nullptr;
@@ -192,8 +151,7 @@ COLORREF GetDefaultAnnotationColor(AnnotationType type) {
     return RGB(255, 0, 0);
 }
 
-void OcrEnsurePageTextForSearch(EngineBase*, int) {
-}
+void OcrEnsurePageTextForSearch(EngineBase*, int) {}
 
 bool LookupAudioPlayOwned(u8* data, size_t, const char* ext) {
     (void)ext;
@@ -201,8 +159,7 @@ bool LookupAudioPlayOwned(u8* data, size_t, const char* ext) {
     return false;
 }
 
-void LookupAudioStop() {
-}
+void LookupAudioStop() {}
 
 bool LookupAudioIsPlaying() {
     return false;
@@ -215,8 +172,7 @@ char* DecodeSpeechMp3ToWave(const u8*, size_t, HANDLE, DWORD* waveSize) {
     return nullptr;
 }
 
-void LookupAudioSetPlayToken(u64) {
-}
+void LookupAudioSetPlayToken(u64) {}
 
 u64 LookupAudioPlayToken() {
     return 0;
@@ -226,8 +182,7 @@ bool PdfPageAudioPlayClip(Annotation*, u8*, size_t) {
     return false;
 }
 
-void EngineMupdfCollectEpubNotes(EngineBase*, const char*) {
-}
+void EngineMupdfCollectEpubNotes(EngineBase*, const char*) {}
 
 EngineBase* CreateEngineKf8FromFile(const char*, int) {
     return nullptr;
@@ -285,11 +240,9 @@ DisplayFilterParams GetDisplayFilterForTab(WindowTab*) {
     return DisplayFilterParams{};
 }
 
-void SetDisplayFilterForTab(WindowTab*, const DisplayFilterParams&, bool) {
-}
+void SetDisplayFilterForTab(WindowTab*, const DisplayFilterParams&, bool) {}
 
-void RestoreDisplayFilterForTab(WindowTab*, FileState*) {
-}
+void RestoreDisplayFilterForTab(WindowTab*, FileState*) {}
 
 bool DisplayFilterSupportedForEngine(EngineBase*) {
     return false;
@@ -452,12 +405,8 @@ int RARReadHeaderEx(void*, void*) {
 int RARProcessFile(void*, int, const char*, const char*) {
     return -1;
 }
-void RARSetCallback(void*, void*, unsigned long long) {
-}
-void RARSetChangeVolProc(void*, void*) {
-}
-void RARSetProcessDataProc(void*, void*) {
-}
-void RARSetPassword(void*, const char*) {
-}
+void RARSetCallback(void*, void*, unsigned long long) {}
+void RARSetChangeVolProc(void*, void*) {}
+void RARSetProcessDataProc(void*, void*) {}
+void RARSetPassword(void*, const char*) {}
 }

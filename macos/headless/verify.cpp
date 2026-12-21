@@ -115,6 +115,19 @@ int main(int argc, char** argv) {
     const char* settingsFont = nullptr;
     const char* settingsRect = nullptr;
     bool settingsSaveOnly = false;
+    const char* password = nullptr;
+    const char* themeName = nullptr;
+    bool themeInfo = false;
+    bool showBookmarks = false;
+    const char* addBookmark = nullptr;
+    const char* addBookmarkName = nullptr;
+    int32_t deleteBookmarkPage = 0;
+    int32_t geometryPage = 0;
+    int32_t statePage = 0;
+    const char* stateZoom = nullptr;
+    int32_t stateRotation = 0;
+    bool showRecent = false;
+    bool showSession = false;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--png") == 0 && i + 1 < argc) {
             pngPath = argv[++i];
@@ -144,6 +157,29 @@ int main(int argc, char** argv) {
             settingsRect = argv[++i];
         } else if (strcmp(argv[i], "--settings-save") == 0) {
             settingsSaveOnly = true;
+        } else if (strcmp(argv[i], "--password") == 0 && i + 1 < argc) {
+            password = argv[++i];
+        } else if (strcmp(argv[i], "--theme") == 0 && i + 1 < argc) {
+            themeName = argv[++i];
+        } else if (strcmp(argv[i], "--theme-info") == 0) {
+            themeInfo = true;
+        } else if (strcmp(argv[i], "--bookmarks") == 0) {
+            showBookmarks = true;
+        } else if (strcmp(argv[i], "--add-bookmark") == 0 && i + 2 < argc) {
+            addBookmark = argv[++i];
+            addBookmarkName = argv[++i];
+        } else if (strcmp(argv[i], "--delete-bookmark") == 0 && i + 1 < argc) {
+            deleteBookmarkPage = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--geometry") == 0 && i + 1 < argc) {
+            geometryPage = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--state-save") == 0 && i + 3 < argc) {
+            statePage = atoi(argv[++i]);
+            stateZoom = argv[++i];
+            stateRotation = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--recent") == 0) {
+            showRecent = true;
+        } else if (strcmp(argv[i], "--session") == 0) {
+            showSession = true;
         }
     }
 
@@ -192,9 +228,39 @@ int main(int argc, char** argv) {
         int32_t rr = settings_get_rect(settingsRect, &rc);
         printf("settings.rect=%d %.0f,%.0f,%.0f,%.0f\n", rr, rc.x, rc.y, rc.width, rc.height);
     }
+    if (themeName) {
+        int32_t tr = theme_set(themeName);
+        printf("theme.set=%s\n", tr == CORE_OK ? "OK" : "FAIL");
+    }
+    if (themeInfo) {
+        CoreThemeInfo ti{};
+        int32_t tr = theme_get_info(&ti);
+        printf("theme.info=%d name=%s dark=%d bg=%06x surface=%06x text=%06x pageBg=%06x pageText=%06x\n", tr, ti.name,
+               ti.isDark, ti.background, ti.surface, ti.text, ti.pageBackground, ti.pageText);
+    }
+    if (showRecent) {
+        CoreRecentFiles rf{};
+        int32_t rr = recent_files_get(&rf);
+        printf("recent=%d count=%d\n", rr, rf.count);
+        for (int i = 0; i < rf.count; i++) {
+            printf("recent[%d]=%s page=%d zoom=%s rot=%d open=%d fav=%d\n", i, rf.items[i].path, rf.items[i].pageNo,
+                   rf.items[i].zoom, rf.items[i].rotation, rf.items[i].openCount, rf.items[i].favoriteCount);
+        }
+        core_free_recent_files(&rf);
+    }
+    if (showSession) {
+        CoreSession sess{};
+        int32_t sr = session_get(&sess);
+        printf("session=%d count=%d active=%d\n", sr, sess.count, sess.activeIndex);
+        for (int i = 0; i < sess.count; i++) {
+            printf("session[%d]=%s page=%d zoom=%s rot=%d\n", i, sess.tabs[i].path, sess.tabs[i].pageNo,
+                   sess.tabs[i].zoom, sess.tabs[i].rotation);
+        }
+        core_free_session(&sess);
+    }
 
     int32_t docId = 0;
-    int32_t r = doc_open(path, &docId);
+    int32_t r = password ? doc_open_with_password(path, password, &docId) : doc_open(path, &docId);
     if (r != CORE_OK) {
         fprintf(stderr, "doc_open failed: %d (%s)\n", r, core_last_error());
         core_shutdown();
@@ -285,6 +351,60 @@ int main(int argc, char** argv) {
             printf("search.hits=%d\n", hits);
             search_end(docId);
         }
+    }
+
+    if (geometryPage > 0) {
+        CoreTextGeometry geo{};
+        int32_t gr = doc_get_text_geometry(docId, geometryPage, &geo);
+        printf("geometry=%d chars=%d bytes=%d text=%s\n", gr, geo.charCount, geo.textLen, geo.text ? geo.text : "");
+        if (gr == CORE_OK && geo.charCount > 0) {
+            const CoreCharBox& b = geo.chars[0];
+            printf("geometry.first=offset=%d len=%d rect=%.1f,%.1f,%.1f,%.1f\n", b.byteOffset, b.byteLength, b.rect.x,
+                   b.rect.y, b.rect.width, b.rect.height);
+        }
+        core_free_text_geometry(&geo);
+        char* label = nullptr;
+        int32_t lr = doc_get_page_label(docId, geometryPage, &label);
+        printf("pageLabel=%d %s\n", lr, label ? label : "");
+        core_free(label);
+    }
+    if (addBookmark && addBookmarkName) {
+        int32_t br = doc_add_bookmark(docId, atoi(addBookmark), addBookmarkName);
+        printf("bookmark.add=%d\n", br);
+    }
+    if (deleteBookmarkPage > 0) {
+        int32_t dr = doc_delete_bookmark(docId, deleteBookmarkPage);
+        printf("bookmark.delete=%d\n", dr);
+    }
+    if (showBookmarks) {
+        CoreBookmarks bm{};
+        int32_t br = doc_get_bookmarks(docId, &bm);
+        printf("bookmarks=%d count=%d\n", br, bm.count);
+        for (int i = 0; i < bm.count; i++) {
+            printf("bookmark[%d]=page:%d name:%s label:%s\n", i, bm.items[i].pageNo, bm.items[i].name,
+                   bm.items[i].pageLabel);
+        }
+        core_free_bookmarks(&bm);
+    }
+    if (statePage > 0 && stateZoom) {
+        CorePageState st{};
+        st.pageNo = statePage;
+        snprintf(st.zoom, sizeof(st.zoom), "%s", stateZoom);
+        st.rotation = stateRotation;
+        int32_t sr = doc_save_state(docId, &st);
+        printf("state.save=%d\n", sr);
+        printf("state.persist=%s\n", settings_save() == CORE_OK ? "OK" : "FAIL");
+    }
+    {
+        CorePageState st{};
+        int32_t sr = doc_get_saved_state(docId, &st);
+        printf("state=%d page=%d zoom=%s rot=%d\n", sr, st.pageNo, st.zoom, st.rotation);
+    }
+    if (showRecent) {
+        CoreRecentFiles rf{};
+        recent_files_get(&rf);
+        printf("recent.after.count=%d\n", rf.count);
+        core_free_recent_files(&rf);
     }
 
     doc_close(docId);

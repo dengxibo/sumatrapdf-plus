@@ -23,6 +23,8 @@
 #include "TextSelection.h"
 #include "EngineAll.h"
 #include "TextSearch.h"
+#include "PdfDarkMode.h"
+#include "core_host.h"
 #include "../platform/settings_mac.h"
 #include "../platform/gdi_mac.h"
 #include "../platform/task_mac.h"
@@ -87,6 +89,8 @@ Vec<DocSession*> gSessions;
 int32_t gNextSessionId = 1;
 pthread_mutex_t gErrorMutex = PTHREAD_MUTEX_INITIALIZER;
 char gLastError[1024] = {};
+
+int SettingsSaveOnDispatcher(void*);
 
 void SetLastErrorText(const char* text) {
     pthread_mutex_lock(&gErrorMutex);
@@ -172,8 +176,72 @@ DocSession* FindSession(int32_t docId) {
 
 struct OpenCtx {
     const char* path;
+    const char* password;
     int32_t docId;
 };
+
+struct PasswordProvider : PasswordUI {
+    const char* password = nullptr;
+    int asked = 0;
+    bool rejected = false;
+
+    char* GetPassword(const char*, u8*, u8[32], bool* saveKey) override {
+        asked++;
+        if (saveKey) {
+            *saveKey = false;
+        }
+        if (!password || !password[0]) {
+            return nullptr;
+        }
+        if (asked > 1) {
+            rejected = true;
+            return nullptr;
+        }
+        return str::Dup(password);
+    }
+};
+
+struct EngineSessionEntry {
+    EngineBase* engine;
+    int32_t docId;
+};
+
+pthread_mutex_t gEngineMapMutex = PTHREAD_MUTEX_INITIALIZER;
+Vec<EngineSessionEntry> gEngineMap;
+CoreEventCallback gEventCallback = nullptr;
+void* gEventCtx = nullptr;
+pthread_mutex_t gEventMutex = PTHREAD_MUTEX_INITIALIZER;
+uint32_t gEventSeq = 0;
+
+void RegisterEngineDoc(EngineBase* engine, int32_t docId) {
+    pthread_mutex_lock(&gEngineMapMutex);
+    gEngineMap.Append({engine, docId});
+    pthread_mutex_unlock(&gEngineMapMutex);
+}
+
+void UnregisterEngineDoc(EngineBase* engine) {
+    pthread_mutex_lock(&gEngineMapMutex);
+    for (int i = 0; i < (int)gEngineMap.Size(); i++) {
+        if (gEngineMap[i].engine == engine) {
+            gEngineMap.RemoveAt(i);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&gEngineMapMutex);
+}
+
+int32_t FindDocIdByEngine(EngineBase* engine) {
+    int32_t docId = 0;
+    pthread_mutex_lock(&gEngineMapMutex);
+    for (EngineSessionEntry& e : gEngineMap) {
+        if (e.engine == engine) {
+            docId = e.docId;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&gEngineMapMutex);
+    return docId;
+}
 
 int OpenOnDispatcher(void* ctx) {
     auto* c = (OpenCtx*)ctx;
@@ -185,8 +253,14 @@ int OpenOnDispatcher(void* ctx) {
         SetCoreError("file not found");
         return CORE_ERR_NOT_FOUND;
     }
-    EngineBase* engine = CreateEngineFromFile(c->path, nullptr, true);
+    PasswordProvider pwd;
+    pwd.password = c->password;
+    EngineBase* engine = CreateEngineFromFile(c->path, &pwd, true);
     if (!engine) {
+        if (pwd.asked > 0) {
+            SetCoreError(pwd.password && pwd.password[0] ? "incorrect password" : "password required");
+            return CORE_ERR_PASSWORD;
+        }
         SetCoreError("failed to open document");
         return CORE_ERR_INTERNAL;
     }
@@ -196,6 +270,11 @@ int OpenOnDispatcher(void* ctx) {
     s->engine = engine;
     s->path = str::Dup(c->path);
     gSessions.Append(s);
+    RegisterEngineDoc(engine, s->id);
+    FileState* fs = gFileHistory.MarkFileLoaded(c->path);
+    if (fs && fs->pageNo < 1) {
+        fs->pageNo = 1;
+    }
     c->docId = s->id;
     return CORE_OK;
 }
@@ -222,6 +301,7 @@ int CloseOnDispatcher(void* ctx) {
     }
     str::Free(s->searchQuery);
     if (s->engine) {
+        UnregisterEngineDoc(s->engine);
         s->engine->Release();
     }
     str::Free(s->path);
@@ -519,6 +599,446 @@ int SearchEndOnDispatcher(void* ctx) {
     return CORE_OK;
 }
 
+int32_t Utf8CodePointLen(uint32_t cp) {
+    if (cp < 0x80) {
+        return 1;
+    }
+    if (cp < 0x800) {
+        return 2;
+    }
+    if (cp < 0x10000) {
+        return 3;
+    }
+    return 4;
+}
+
+int32_t EncodeUtf8(uint32_t cp, char* out) {
+    if (cp < 0x80) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
+int TextGeometryOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    int pageCount = s->engine->PageCount();
+    if (c->i32 < 1 || c->i32 > pageCount) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    auto* out = (CoreTextGeometry*)c->ptr;
+    ZeroMemory(out, sizeof(*out));
+    int len = 0;
+    Rect* coords = nullptr;
+    const WCHAR* text = s->engine->GetTextForPage(c->i32, &len, &coords);
+    if (!text || len <= 0) {
+        out->text = str::Dup("");
+        return CORE_OK;
+    }
+    int32_t charCount = 0;
+    int32_t totalBytes = 0;
+    for (int i = 0; i < len; i++) {
+        uint32_t cp = text[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len) {
+            uint32_t low = text[i + 1];
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                i++;
+            }
+        }
+        charCount++;
+        totalBytes += Utf8CodePointLen(cp);
+    }
+    out->chars = (CoreCharBox*)calloc((size_t)charCount, sizeof(CoreCharBox));
+    out->text = (char*)calloc(1, (size_t)totalBytes + 1);
+    if (!out->chars || !out->text) {
+        free(out->chars);
+        free(out->text);
+        out->chars = nullptr;
+        out->text = nullptr;
+        return CORE_ERR_INTERNAL;
+    }
+    out->charCount = charCount;
+    out->textLen = totalBytes;
+    int32_t ci = 0;
+    char* dst = out->text;
+    for (int i = 0; i < len; i++) {
+        uint32_t cp = text[i];
+        int units = 1;
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len) {
+            uint32_t low = text[i + 1];
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                units = 2;
+            }
+        }
+        Rect r = coords ? coords[i] : Rect();
+        if (units == 2 && coords) {
+            Rect r2 = coords[i + 1];
+            int left = r.x < r2.x ? r.x : r2.x;
+            int top = r.y < r2.y ? r.y : r2.y;
+            int right = r.x + r.dx > r2.x + r2.dx ? r.x + r.dx : r2.x + r2.dx;
+            int bottom = r.y + r.dy > r2.y + r2.dy ? r.y + r.dy : r2.y + r2.dy;
+            r = Rect(left, top, right - left, bottom - top);
+        }
+        CoreCharBox& box = out->chars[ci++];
+        box.byteOffset = (int32_t)(dst - out->text);
+        box.byteLength = EncodeUtf8(cp, dst);
+        dst += box.byteLength;
+        box.rect.x = (float)r.x;
+        box.rect.y = (float)r.y;
+        box.rect.width = (float)r.dx;
+        box.rect.height = (float)r.dy;
+        i += units - 1;
+    }
+    *dst = 0;
+    return CORE_OK;
+}
+
+int PageLabelOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    if (c->i32 < 1 || c->i32 > s->engine->PageCount()) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    TempStr label = s->engine->GetPageLabeTemp(c->i32);
+    c->ptr = str::Dup(label ? label : "");
+    return CORE_OK;
+}
+
+FileState* FindFileStateForSession(DocSession* s) {
+    if (!s || !gGlobalPrefs || !gGlobalPrefs->fileStates) {
+        return nullptr;
+    }
+    return gFileHistory.FindByPath(s->path);
+}
+
+int BookmarksGetOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    auto* out = (CoreBookmarks*)c->ptr;
+    ZeroMemory(out, sizeof(*out));
+    FileState* fs = FindFileStateForSession(s);
+    if (!fs || !fs->favorites || fs->favorites->Size() == 0) {
+        return CORE_OK;
+    }
+    int n = fs->favorites->Size();
+    out->items = (CoreBookmark*)calloc((size_t)n, sizeof(CoreBookmark));
+    if (!out->items) {
+        return CORE_ERR_INTERNAL;
+    }
+    out->count = n;
+    for (int i = 0; i < n; i++) {
+        Favorite* fav = fs->favorites->at(i);
+        out->items[i].pageNo = fav->pageNo;
+        out->items[i].name = str::Dup(fav->name ? fav->name : "");
+        out->items[i].pageLabel = str::Dup(fav->pageLabel ? fav->pageLabel : "");
+    }
+    return CORE_OK;
+}
+
+const char* BookmarkPageLabel(DocSession* s, int pageNo) {
+    TempStr label = s->engine->GetPageLabeTemp(pageNo);
+    if (!label || !label[0]) {
+        return "";
+    }
+    TempStr plain = str::FormatTemp("%d", pageNo);
+    if (str::Eq(label, plain)) {
+        return "";
+    }
+    return label;
+}
+
+int BookmarkAddOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    int pageNo = c->i32;
+    if (pageNo < 1 || pageNo > s->engine->PageCount()) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    FileState* fs = FindFileStateForSession(s);
+    if (!fs) {
+        fs = gFileHistory.MarkFileLoaded(s->path);
+    }
+    if (!fs) {
+        return CORE_ERR_INTERNAL;
+    }
+    const char* name = c->ptr ? (const char*)c->ptr : "";
+    TempStr fallback = str::FormatTemp("Page %d", pageNo);
+    if (!name[0]) {
+        name = fallback;
+    }
+    const char* pageLabel = BookmarkPageLabel(s, pageNo);
+    int maxSeq = 0;
+    Favorite* existing = nullptr;
+    for (Favorite* fav : *fs->favorites) {
+        if (fav->addedSeq > maxSeq) {
+            maxSeq = fav->addedSeq;
+        }
+        if (fav->pageNo == pageNo && !existing) {
+            existing = fav;
+        }
+    }
+    if (existing) {
+        str::ReplaceWithCopy(&existing->name, name);
+        str::ReplaceWithCopy(&existing->pageLabel, pageLabel);
+    } else {
+        Favorite* fav = NewFavorite(pageNo, name, pageLabel);
+        fav->addedSeq = maxSeq + 1;
+        fs->favorites->Append(fav);
+    }
+    SettingsSaveOnDispatcher(nullptr);
+    return CORE_OK;
+}
+
+int BookmarkDeleteOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    FileState* fs = FindFileStateForSession(s);
+    if (!fs || !fs->favorites) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    int pageNo = c->i32;
+    bool found = false;
+    for (int i = fs->favorites->Size(); i > 0; i--) {
+        Favorite* fav = fs->favorites->at(i - 1);
+        if (fav->pageNo == pageNo) {
+            fs->favorites->RemoveAt(i - 1);
+            DeleteFavorite(fav);
+            found = true;
+        }
+    }
+    if (!found) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    SettingsSaveOnDispatcher(nullptr);
+    return CORE_OK;
+}
+
+int DocGetSavedStateOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    auto* out = (CorePageState*)c->ptr;
+    ZeroMemory(out, sizeof(*out));
+    FileState* fs = FindFileStateForSession(s);
+    if (!fs) {
+        out->pageNo = 1;
+        snprintf(out->zoom, sizeof(out->zoom), "fit width");
+        return CORE_OK;
+    }
+    out->pageNo = fs->pageNo > 0 ? fs->pageNo : 1;
+    snprintf(out->zoom, sizeof(out->zoom), "%s", fs->zoom ? fs->zoom : "fit width");
+    out->rotation = fs->rotation;
+    out->scrollX = fs->scrollPos.x;
+    out->scrollY = fs->scrollPos.y;
+    return CORE_OK;
+}
+
+int DocSaveStateOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    auto* state = (CorePageState*)c->ptr;
+    FileState* fs = FindFileStateForSession(s);
+    if (!fs) {
+        fs = gFileHistory.MarkFileLoaded(s->path);
+    }
+    if (!fs) {
+        return CORE_ERR_INTERNAL;
+    }
+    fs->pageNo = state->pageNo > 0 ? state->pageNo : 1;
+    str::ReplaceWithCopy(&fs->zoom, state->zoom[0] ? state->zoom : "fit width");
+    fs->rotation = state->rotation;
+    fs->scrollPos = PointF(state->scrollX, state->scrollY);
+    return CORE_OK;
+}
+
+int RecentFilesGetOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    auto* out = (CoreRecentFiles*)c->ptr;
+    ZeroMemory(out, sizeof(*out));
+    Vec<FileState*> list;
+    gFileHistory.GetRecentlyOpenedOrder(list);
+    int n = list.Size();
+    if (n > 50) {
+        n = 50;
+    }
+    if (n <= 0) {
+        return CORE_OK;
+    }
+    out->items = (CoreRecentFile*)calloc((size_t)n, sizeof(CoreRecentFile));
+    if (!out->items) {
+        return CORE_ERR_INTERNAL;
+    }
+    out->count = n;
+    for (int i = 0; i < n; i++) {
+        FileState* fs = list[i];
+        CoreRecentFile& item = out->items[i];
+        item.path = str::Dup(fs->filePath ? fs->filePath : "");
+        item.pageNo = fs->pageNo;
+        snprintf(item.zoom, sizeof(item.zoom), "%s", fs->zoom ? fs->zoom : "");
+        item.rotation = fs->rotation;
+        item.openCount = fs->openCount;
+        item.isPinned = fs->isPinned ? 1 : 0;
+        item.favoriteCount = fs->favorites ? (int32_t)fs->favorites->Size() : 0;
+    }
+    return CORE_OK;
+}
+
+int RecentFileRemoveOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    const char* path = (const char*)c->ptr;
+    if (!path) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    FileState* fs = gFileHistory.FindByPath(path);
+    if (!fs) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    gFileHistory.Remove(fs);
+    DeleteFileState(fs);
+    SettingsSaveOnDispatcher(nullptr);
+    return CORE_OK;
+}
+
+int RecentFilesClearOnDispatcher(void*) {
+    gFileHistory.Clear(true);
+    SettingsSaveOnDispatcher(nullptr);
+    return CORE_OK;
+}
+
+int SessionGetOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    auto* out = (CoreSession*)c->ptr;
+    ZeroMemory(out, sizeof(*out));
+    if (!gGlobalPrefs || !gGlobalPrefs->sessionData || gGlobalPrefs->sessionData->Size() == 0) {
+        return CORE_OK;
+    }
+    SessionData* sd = gGlobalPrefs->sessionData->at(0);
+    if (!sd || !sd->tabStates || sd->tabStates->Size() == 0) {
+        return CORE_OK;
+    }
+    int n = sd->tabStates->Size();
+    out->tabs = (CoreSessionTab*)calloc((size_t)n, sizeof(CoreSessionTab));
+    if (!out->tabs) {
+        return CORE_ERR_INTERNAL;
+    }
+    out->count = n;
+    for (int i = 0; i < n; i++) {
+        TabState* ts = sd->tabStates->at(i);
+        CoreSessionTab& tab = out->tabs[i];
+        tab.path = str::Dup(ts->filePath ? ts->filePath : "");
+        tab.pageNo = ts->pageNo > 0 ? ts->pageNo : 1;
+        snprintf(tab.zoom, sizeof(tab.zoom), "%s", ts->zoom ? ts->zoom : "fit width");
+        tab.rotation = ts->rotation;
+    }
+    out->activeIndex = sd->tabIndex > 0 ? sd->tabIndex - 1 : 0;
+    if (out->activeIndex >= n) {
+        out->activeIndex = n - 1;
+    }
+    return CORE_OK;
+}
+
+struct SessionSetReq {
+    const CoreSessionTab* tabs;
+    int32_t count;
+    int32_t activeIndex;
+};
+
+int SessionSetOnDispatcher(void* ctx) {
+    auto* req = (SessionSetReq*)ctx;
+    if (!gGlobalPrefs || !gGlobalPrefs->sessionData) {
+        return CORE_ERR_INTERNAL;
+    }
+    if (req->count < 0 || (req->count > 0 && !req->tabs)) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    FreeSessionDataVec(gGlobalPrefs->sessionData);
+    if (req->count == 0) {
+        return CORE_OK;
+    }
+    SessionData* sd = NewSessionData();
+    for (int32_t i = 0; i < req->count; i++) {
+        const CoreSessionTab& tab = req->tabs[i];
+        if (!tab.path || !tab.path[0]) {
+            continue;
+        }
+        FileState* temp = NewFileState(tab.path);
+        temp->pageNo = tab.pageNo > 0 ? tab.pageNo : 1;
+        str::ReplaceWithCopy(&temp->zoom, tab.zoom[0] ? tab.zoom : "fit width");
+        temp->rotation = tab.rotation;
+        TabState* ts = NewTabState(temp);
+        ts->pageNo = temp->pageNo;
+        str::ReplaceWithCopy(&ts->zoom, temp->zoom);
+        ts->rotation = temp->rotation;
+        sd->tabStates->Append(ts);
+        DeleteFileState(temp);
+    }
+    if (sd->tabStates->Size() == 0) {
+        FreeSessionData(sd);
+        return CORE_OK;
+    }
+    sd->tabIndex = req->activeIndex + 1;
+    if (sd->tabIndex < 1) {
+        sd->tabIndex = 1;
+    }
+    sd->windowPos = gGlobalPrefs->windowPos;
+    sd->windowState = 1;
+    gGlobalPrefs->sessionData->Append(sd);
+    return CORE_OK;
+}
+
+int ThemeSetOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    int32_t r = CoreHostThemeSet((const char*)c->ptr);
+    if (r != CORE_OK) {
+        return r;
+    }
+    for (DocSession* s : gSessions) {
+        if (s && s->engine) {
+            EngineMupdfInvalidateDarkMode(s->engine);
+            s->engine->ClearTextCache();
+        }
+    }
+    return SettingsSaveOnDispatcher(nullptr);
+}
+
 const FieldInfo* FindPrefField(const char* name, const char** nameOut, int* indexOut) {
     const char* fieldName = gGlobalPrefsInfo.fieldNames;
     for (int i = 0; i < gGlobalPrefsInfo.fieldCount; i++, fieldName += str::Len(fieldName) + 1) {
@@ -607,7 +1127,10 @@ int RenderLookupOnDispatcher(void* ctx) {
 }
 
 static u8* RenderTilePixels(EngineBase* engine, RenderReq* req, int* outW, int* outH) {
+    DarkModeProfile darkProfile;
+    BuildViewDarkModeProfile(engine, &darkProfile);
     RenderPageArgs args(req->pageNo, req->zoom, req->rotation, nullptr, RenderTarget::View, nullptr);
+    args.darkProfile = &darkProfile;
     RenderedBitmap* bmp = engine->RenderPage(args);
     if (!bmp) {
         return nullptr;
@@ -718,6 +1241,28 @@ void* RenderWorker(void*) {
 
 } // namespace
 
+void CoreHostEmitEvent(int32_t event, const char* path, void* engine) {
+    CoreEventCallback cb = nullptr;
+    void* cbCtx = nullptr;
+    uint32_t seq = 0;
+    pthread_mutex_lock(&gEventMutex);
+    cb = gEventCallback;
+    cbCtx = gEventCtx;
+    seq = ++gEventSeq;
+    pthread_mutex_unlock(&gEventMutex);
+    if (!cb) {
+        return;
+    }
+    CoreEvent ev{};
+    ev.event = event;
+    ev.seq = seq;
+    ev.docId = FindDocIdByEngine((EngineBase*)engine);
+    if (path) {
+        snprintf(ev.path, sizeof(ev.path), "%s", path);
+    }
+    cb(cbCtx, event, &ev, sizeof(ev));
+}
+
 extern "C" {
 
 int32_t core_init(void) {
@@ -791,11 +1336,15 @@ void core_free(void* ptr) {
 }
 
 int32_t doc_open(const char* path, int32_t* outDocId) {
+    return doc_open_with_password(path, nullptr, outDocId);
+}
+
+int32_t doc_open_with_password(const char* path, const char* password, int32_t* outDocId) {
     if (!outDocId) {
         return CORE_ERR_INVALID_ARG;
     }
     *outDocId = 0;
-    OpenCtx ctx{path, 0};
+    OpenCtx ctx{path, password, 0};
     DispatchTask task{};
     task.fn = OpenOnDispatcher;
     task.ctx = &ctx;
@@ -940,6 +1489,23 @@ void core_free_tile(CoreTile* tile) {
     ZeroMemory(tile, sizeof(*tile));
 }
 
+int32_t doc_render_thumbnail(int32_t docId, int32_t pageNo, int32_t maxWidth, CoreTile* outTile) {
+    if (!outTile || maxWidth <= 0) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    CorePageSize size{};
+    int32_t r = doc_get_page_size(docId, pageNo, &size);
+    if (r != CORE_OK) {
+        return r;
+    }
+    float maxDim = size.width > size.height ? size.width : size.height;
+    if (maxDim <= 0.f) {
+        return CORE_ERR_INTERNAL;
+    }
+    float zoom = (float)maxWidth / maxDim;
+    return render_tile(docId, pageNo, zoom, 0, 0, 0, 0, 0, outTile);
+}
+
 int32_t render_cancel(int32_t) {
     return CORE_OK;
 }
@@ -1010,6 +1576,48 @@ void core_free_line_rects(CoreLineRects* rects) {
     free(rects->rects);
     rects->rects = nullptr;
     rects->count = 0;
+}
+
+int32_t doc_get_text_geometry(int32_t docId, int32_t pageNo, CoreTextGeometry* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.i32 = pageNo;
+    ctx.ptr = out;
+    DispatchTask task{};
+    task.fn = TextGeometryOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+void core_free_text_geometry(CoreTextGeometry* geometry) {
+    if (!geometry) {
+        return;
+    }
+    free(geometry->text);
+    free(geometry->chars);
+    ZeroMemory(geometry, sizeof(*geometry));
+}
+
+int32_t doc_get_page_label(int32_t docId, int32_t pageNo, char** outLabel) {
+    if (!outLabel) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    *outLabel = nullptr;
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.i32 = pageNo;
+    DispatchTask task{};
+    task.fn = PageLabelOnDispatcher;
+    task.ctx = &ctx;
+    int32_t r = RunOnDispatcher(&task);
+    if (r == CORE_OK) {
+        *outLabel = (char*)ctx.ptr;
+    }
+    return r;
 }
 
 int32_t search_begin(int32_t docId, const char* query, int32_t matchCase, int32_t matchWholeWord, int32_t forward) {
@@ -1296,26 +1904,220 @@ int32_t doc_delete_annotation(int32_t, int32_t) {
     return CORE_ERR_UNSUPPORTED;
 }
 
-int32_t doc_get_bookmarks(int32_t, char**) {
-    return CORE_ERR_UNSUPPORTED;
+int32_t doc_get_bookmarks(int32_t docId, CoreBookmarks* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.ptr = out;
+    DispatchTask task{};
+    task.fn = BookmarksGetOnDispatcher;
+    task.ctx = &ctx;
+    int32_t r = RunOnDispatcher(&task);
+    if (r != CORE_OK) {
+        ZeroMemory(out, sizeof(*out));
+    }
+    return r;
 }
 
-int32_t doc_set_bookmarks(int32_t, const char*) {
-    return CORE_ERR_UNSUPPORTED;
+int32_t doc_add_bookmark(int32_t docId, int32_t pageNo, const char* name) {
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.i32 = pageNo;
+    ctx.ptr = (void*)name;
+    DispatchTask task{};
+    task.fn = BookmarkAddOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t doc_delete_bookmark(int32_t docId, int32_t pageNo) {
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.i32 = pageNo;
+    DispatchTask task{};
+    task.fn = BookmarkDeleteOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+void core_free_bookmarks(CoreBookmarks* bookmarks) {
+    if (!bookmarks) {
+        return;
+    }
+    for (int32_t i = 0; i < bookmarks->count; i++) {
+        free(bookmarks->items[i].name);
+        free(bookmarks->items[i].pageLabel);
+    }
+    free(bookmarks->items);
+    ZeroMemory(bookmarks, sizeof(*bookmarks));
+}
+
+int32_t doc_get_saved_state(int32_t docId, CorePageState* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.ptr = out;
+    DispatchTask task{};
+    task.fn = DocGetSavedStateOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t doc_save_state(int32_t docId, const CorePageState* state) {
+    if (!state) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.ptr = (void*)state;
+    DispatchTask task{};
+    task.fn = DocSaveStateOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t recent_files_get(CoreRecentFiles* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    IdCtx ctx{};
+    ctx.ptr = out;
+    DispatchTask task{};
+    task.fn = RecentFilesGetOnDispatcher;
+    task.ctx = &ctx;
+    int32_t r = RunOnDispatcher(&task);
+    if (r != CORE_OK) {
+        ZeroMemory(out, sizeof(*out));
+    }
+    return r;
+}
+
+void core_free_recent_files(CoreRecentFiles* files) {
+    if (!files) {
+        return;
+    }
+    for (int32_t i = 0; i < files->count; i++) {
+        free(files->items[i].path);
+    }
+    free(files->items);
+    ZeroMemory(files, sizeof(*files));
+}
+
+int32_t recent_files_remove(const char* path) {
+    if (!path) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    IdCtx ctx{};
+    ctx.ptr = (void*)path;
+    DispatchTask task{};
+    task.fn = RecentFileRemoveOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t recent_files_clear(void) {
+    DispatchTask task{};
+    task.fn = RecentFilesClearOnDispatcher;
+    return RunOnDispatcher(&task);
+}
+
+int32_t session_get(CoreSession* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    IdCtx ctx{};
+    ctx.ptr = out;
+    DispatchTask task{};
+    task.fn = SessionGetOnDispatcher;
+    task.ctx = &ctx;
+    int32_t r = RunOnDispatcher(&task);
+    if (r != CORE_OK) {
+        ZeroMemory(out, sizeof(*out));
+    }
+    return r;
+}
+
+void core_free_session(CoreSession* session) {
+    if (!session) {
+        return;
+    }
+    for (int32_t i = 0; i < session->count; i++) {
+        free(session->tabs[i].path);
+    }
+    free(session->tabs);
+    ZeroMemory(session, sizeof(*session));
+}
+
+int32_t session_set(const CoreSessionTab* tabs, int32_t count, int32_t activeIndex) {
+    SessionSetReq req{tabs, count, activeIndex};
+    DispatchTask task{};
+    task.fn = SessionSetOnDispatcher;
+    task.ctx = &req;
+    return RunOnDispatcher(&task);
+}
+
+int32_t theme_set(const char* name) {
+    if (!name) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    IdCtx ctx{};
+    ctx.ptr = (void*)name;
+    DispatchTask task{};
+    task.fn = ThemeSetOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t theme_get_info(CoreThemeInfo* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    DispatchTask task{};
+    task.ctx = out;
+    task.fn = [](void* c) -> int {
+        CoreHostThemeInfo((CoreThemeInfo*)c);
+        return CORE_OK;
+    };
+    return RunOnDispatcher(&task);
 }
 
 int32_t doc_set_theme(int32_t, int32_t) {
     return CORE_ERR_UNSUPPORTED;
 }
 
-int32_t doc_set_zoom(int32_t, float) {
-    return CORE_ERR_UNSUPPORTED;
+int32_t doc_set_zoom(int32_t docId, float zoom) {
+    CorePageState st{};
+    int32_t r = doc_get_saved_state(docId, &st);
+    if (r != CORE_OK) {
+        return r;
+    }
+    snprintf(st.zoom, sizeof(st.zoom), "%.2f%%", (double)(zoom * 100.f));
+    return doc_save_state(docId, &st);
 }
 
-int32_t doc_goto_page(int32_t, int32_t) {
-    return CORE_ERR_UNSUPPORTED;
+int32_t doc_goto_page(int32_t docId, int32_t pageNo) {
+    CorePageState st{};
+    int32_t r = doc_get_saved_state(docId, &st);
+    if (r != CORE_OK) {
+        return r;
+    }
+    st.pageNo = pageNo;
+    return doc_save_state(docId, &st);
 }
 
-void core_set_event_callback(CoreEventCallback, void*) {}
+void core_set_event_callback(CoreEventCallback cb, void* ctx) {
+    pthread_mutex_lock(&gEventMutex);
+    gEventCallback = cb;
+    gEventCtx = ctx;
+    pthread_mutex_unlock(&gEventMutex);
+}
 
 } // extern "C"
