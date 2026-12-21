@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #include <atomic>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -121,6 +122,7 @@ static void ClearEdgePlayback(void) {
     if (generation != gGeneration || gState.load() == CORE_TTS_IDLE) {
         return;
     }
+    fprintf(stderr, "tts: system fallback voice=%s\n", gCurrentVoice ? gCurrentVoice.UTF8String : "");
     gUsingEdge = NO;
     ClearEdgePlayback();
     EnsureSynth();
@@ -185,12 +187,14 @@ static void EdgeCallback(void* ctx, int event, const void* data, size_t len) {
 
 static void StartEdgePlayback(int generation) {
     NSString* voice = gCurrentVoice ? gCurrentVoice : @"";
-    if (voice.length == 0 || ![[voice lowercaseString] containsString:@"-neural"]) {
+    if (voice.length == 0 || [[voice lowercaseString] rangeOfString:@"neural"].location == NSNotFound) {
         voice = @"zh-CN-XiaoxiaoNeural";
     }
     gUsingEdge = YES;
+    fprintf(stderr, "tts: edge start voice=%s\n", voice.UTF8String);
     if (!MacEdgeTtsStart(gCurrentText ? gCurrentText.UTF8String : "", voice.UTF8String, gCurrentRate, EdgeCallback,
                          (void*)(intptr_t)generation)) {
+        fprintf(stderr, "tts: edge start rejected, falling back to system\n");
         [gDelegate fallbackToSystem:generation];
     }
 }

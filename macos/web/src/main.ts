@@ -2209,6 +2209,22 @@ const ttsState: TtsRuntime = {
   mediaState: 0,
 };
 
+const EDGE_TTS_VOICES: TtsVoice[] = [
+  { id: "zh-CN-liaoning-XiaobeiNeural", name: "女声 | 晓北（辽宁）", language: "zh-CN" },
+  { id: "zh-CN-XiaoxiaoNeural", name: "女声 | 晓晓", language: "zh-CN" },
+  { id: "zh-CN-XiaoyiNeural", name: "女声 | 晓伊", language: "zh-CN" },
+  { id: "zh-HK-HiuGaaiNeural", name: "女声 | 晓佳（香港）", language: "zh-HK" },
+  { id: "zh-CN-YunjianNeural", name: "男声 | 云健", language: "zh-CN" },
+  { id: "zh-CN-YunxiNeural", name: "男声 | 云希", language: "zh-CN" },
+  { id: "zh-CN-YunyangNeural", name: "男声 | 云扬", language: "zh-CN" },
+  { id: "zh-HK-WanLungNeural", name: "男声 | 云龙（香港）", language: "zh-HK" },
+  { id: "en-US-AndrewNeural", name: "男声 | Andrew（美式英语）", language: "en-US" },
+  { id: "en-GB-RyanNeural", name: "男声 | Ray（英式英语）", language: "en-GB" },
+  { id: "en-GB-SoniaNeural", name: "女声 | Sonia（英式英语）", language: "en-GB" },
+  { id: "en-US-AnaNeural", name: "女声 | Ana（美式英语）", language: "en-US" },
+  { id: "en-US-EmmaNeural", name: "女声 | Emma（美式英语）", language: "en-US" },
+];
+
 let ttsVoices: TtsVoice[] = [];
 let ttsVoicesLoaded = false;
 let ttsTimer = 0;
@@ -2252,22 +2268,39 @@ function updateTtsUi(): void {
   }
 }
 
+function renderTtsVoices(): void {
+  const previous = ttsVoiceSelect.value;
+  const edge = ttsEdgeCheck.checked;
+  const voices = edge ? EDGE_TTS_VOICES : ttsVoices;
+  ttsVoiceSelect.replaceChildren();
+  for (const v of voices) {
+    const option = document.createElement("option");
+    option.value = v.id;
+    option.textContent = edge ? v.name : `${v.name}（${v.language}）`;
+    ttsVoiceSelect.appendChild(option);
+  }
+  if (voices.some((v) => v.id === previous)) {
+    ttsVoiceSelect.value = previous;
+  } else if (edge) {
+    ttsVoiceSelect.value = "zh-CN-XiaoxiaoNeural";
+  }
+}
+
 async function ensureTtsVoices(): Promise<void> {
-  if (ttsVoicesLoaded) return;
+  if (ttsVoicesLoaded) {
+    renderTtsVoices();
+    return;
+  }
   ttsVoicesLoaded = true;
+  renderTtsVoices();
   try {
     ttsVoices = await api.ttsVoices();
   } catch {
     ttsVoices = [];
   }
   const zh = ttsVoices.filter((v) => v.language.toLowerCase().startsWith("zh"));
-  const ordered = [...zh, ...ttsVoices.filter((v) => !v.language.toLowerCase().startsWith("zh"))];
-  for (const v of ordered) {
-    const option = document.createElement("option");
-    option.value = v.id;
-    option.textContent = `${v.name}（${v.language}）`;
-    ttsVoiceSelect.appendChild(option);
-  }
+  ttsVoices = [...zh, ...ttsVoices.filter((v) => !v.language.toLowerCase().startsWith("zh"))];
+  if (!ttsEdgeCheck.checked) renderTtsVoices();
 }
 
 async function ensureMediaOverlays(tab: Tab): Promise<void> {
@@ -3014,6 +3047,7 @@ function bindUi(): void {
   $("tts-toggle").addEventListener("click", () => void openTtsBar());
   ttsCloseBtn.addEventListener("click", closeTtsBar);
   ttsStartBtn.addEventListener("click", () => void startReadCurrentPage());
+  ttsEdgeCheck.addEventListener("change", renderTtsVoices);
   ttsPauseBtn.addEventListener("click", togglePauseTts);
   ttsStopBtn.addEventListener("click", stopTts);
   mediaPlayBtn.addEventListener("click", () => void startMediaOverlays(0));
