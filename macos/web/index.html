@@ -54,9 +54,33 @@
         </main>
       </div>
 
+      <section id="ttsbar" class="ttsbar" hidden aria-label="朗读与媒体叠加">
+        <span id="tts-status" class="tts-status">朗读</span>
+        <button id="tts-start" class="btn" type="button">朗读本页</button>
+        <button id="tts-pause" class="btn" type="button" disabled>暂停</button>
+        <button id="tts-stop" class="btn" type="button" disabled>停止</button>
+        <label class="check"><input id="tts-edge" type="checkbox" checked />在线语音</label>
+        <select id="tts-voice" class="select" aria-label="朗读语音">
+          <option value="">默认中文语音</option>
+        </select>
+        <select id="tts-rate" class="select" aria-label="朗读速度">
+          <option value="0.75">0.75×</option>
+          <option value="1" selected>1.0×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+        </select>
+        <span class="grow"></span>
+        <span id="media-info" class="tts-status" hidden></span>
+        <button id="media-play" class="btn" type="button" hidden>播放媒体</button>
+        <button id="media-pause" class="btn" type="button" hidden disabled>暂停媒体</button>
+        <button id="media-stop" class="btn" type="button" hidden disabled>停止媒体</button>
+        <button id="tts-close" class="btn icon" type="button" aria-label="关闭朗读栏">✕</button>
+      </section>
+
       <footer id="statusbar" class="statusbar">
         <span id="status-doc" class="status-doc">就绪</span>
         <span class="grow"></span>
+        <button id="tts-toggle" class="btn" type="button" aria-label="朗读与媒体叠加" title="朗读与媒体叠加">朗读</button>
         <span id="status-loading" class="status-loading" hidden>加载中…</span>
         <button id="nav-back" class="btn icon" type="button" aria-label="后退" title="后退">←</button>
         <button id="nav-forward" class="btn icon" type="button" aria-label="前进" title="前进">→</button>

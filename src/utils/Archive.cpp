@@ -248,8 +248,12 @@ bool MultiFormatArchive::OpenArchive(const char* path, ArchiveLoadMode loadMode,
     archive_read_support_format_all(a);
     archive_read_support_filter_all(a);
     SetArchivePassword(a, password);
+#if OS_WIN
     auto pathW = ToWStrTemp(path);
     int r = archive_read_open_filename_w(a, pathW, 10240);
+#else
+    int r = archive_read_open_filename(a, path, 10240);
+#endif
     if (r != ARCHIVE_OK) {
         archive_read_free(a);
         return false;
@@ -328,8 +332,12 @@ void MultiFormatArchive::LoadFileDataByIdLibarchive(size_t fileId) {
     archive_read_support_format_all(a);
     archive_read_support_filter_all(a);
     SetArchivePassword(a, password);
+#if OS_WIN
     auto pathW = ToWStrTemp(archivePath_);
     int r = archive_read_open_filename_w(a, pathW, 10240);
+#else
+    int r = archive_read_open_filename(a, archivePath_, 10240);
+#endif
     if (r != ARCHIVE_OK) {
         archive_read_free(a);
         fileInfo->failed = true;
@@ -399,8 +407,12 @@ ByteSlice MultiFormatArchive::GetFileDataPartById(size_t fileId, size_t sizeHint
     archive_read_support_format_all(a);
     archive_read_support_filter_all(a);
     SetArchivePassword(a, password);
+#if OS_WIN
     auto pathW = ToWStrTemp(archivePath_);
     int r = archive_read_open_filename_w(a, pathW, 10240);
+#else
+    int r = archive_read_open_filename(a, archivePath_, 10240);
+#endif
     if (r != ARCHIVE_OK) {
         archive_read_free(a);
         return {};

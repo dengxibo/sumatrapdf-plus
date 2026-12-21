@@ -25,10 +25,14 @@
 #include "EngineAll.h"
 #include "TextSearch.h"
 #include "PdfDarkMode.h"
+#include "EpubMediaOverlay.h"
+#include "utils/Archive.h"
 #include "core_host.h"
 #include "../platform/settings_mac.h"
 #include "../platform/gdi_mac.h"
 #include "../platform/task_mac.h"
+#include "../platform/tts_mac.h"
+#include "../platform/media_overlay_mac.h"
 
 #include <pthread.h>
 #include <unistd.h>
@@ -1514,6 +1518,44 @@ void* RenderWorker(void*) {
 
 } // namespace
 
+static int gMediaParIndex = 0;
+
+static void TtsBridgeEvent(int event, int arg0, int arg1) {
+    if (event == 1) {
+        CoreHostEmitSimpleEvent(CORE_EVENT_TTS_STATE, arg0, arg1);
+    } else if (event == 2) {
+        CoreHostEmitSimpleEvent(CORE_EVENT_TTS_RANGE, arg0, arg1);
+    }
+}
+
+static void MediaBridgeEvent(int event, int arg0) {
+    if (event == 1) {
+        CoreHostEmitSimpleEvent(CORE_EVENT_MEDIA_STATE, arg0, gMediaParIndex);
+    } else if (event == 2) {
+        CoreHostEmitSimpleEvent(CORE_EVENT_MEDIA_PROGRESS, gMediaParIndex, arg0);
+    }
+}
+
+void CoreHostEmitSimpleEvent(int32_t event, int32_t arg0, int32_t arg1) {
+    CoreEventCallback cb = nullptr;
+    void* cbCtx = nullptr;
+    uint32_t seq = 0;
+    pthread_mutex_lock(&gEventMutex);
+    cb = gEventCallback;
+    cbCtx = gEventCtx;
+    seq = ++gEventSeq;
+    pthread_mutex_unlock(&gEventMutex);
+    if (!cb) {
+        return;
+    }
+    CoreEvent ev{};
+    ev.event = event;
+    ev.seq = seq;
+    ev.arg0 = arg0;
+    ev.arg1 = arg1;
+    cb(cbCtx, event, &ev, sizeof(ev));
+}
+
 void CoreHostEmitEvent(int32_t event, const char* path, void* engine) {
     CoreEventCallback cb = nullptr;
     void* cbCtx = nullptr;
@@ -1536,6 +1578,201 @@ void CoreHostEmitEvent(int32_t event, const char* path, void* engine) {
     cb(cbCtx, event, &ev, sizeof(ev));
 }
 
+static u8* ReadArchiveEntry(MultiFormatArchive* arch, const char* name, size_t* sizeOut) {
+    *sizeOut = 0;
+    if (!arch || !name || !name[0]) {
+        return nullptr;
+    }
+    auto* fi = arch->GetFileDataByName(name);
+    if (!fi || !fi->data) {
+        return nullptr;
+    }
+    u8* data = (u8*)fi->data;
+    fi->data = nullptr;
+    *sizeOut = fi->fileSizeUncompressed;
+    return data;
+}
+
+struct EpubMediaEntry {
+    const char* textPath;
+    const char* textFragment;
+    const char* audioPath;
+    int32_t spineIndex;
+    int32_t clipBeginMs;
+    int32_t clipEndMs;
+};
+
+static bool BuildMediaOverlay(const char* path, CoreMediaOverlay* out) {
+    ZeroMemory(out, sizeof(*out));
+    if (!path || !str::EndsWithI(path, ".epub")) {
+        return false;
+    }
+    ArchiveExtractProgressCb emptyCb;
+    MultiFormatArchive* arch = OpenArchiveFromFile(path, ArchiveLoadMode::Lazy, emptyCb);
+    if (!arch) {
+        return false;
+    }
+    size_t n = 0;
+    u8* container = ReadArchiveEntry(arch, "META-INF/container.xml", &n);
+    char* opf = container ? EpubParseContainerXml((const char*)container, n) : nullptr;
+    free(container);
+    if (!opf) {
+        delete arch;
+        return false;
+    }
+    u8* opfXml = ReadArchiveEntry(arch, opf, &n);
+    EpubPackage* pkg = new EpubPackage();
+    bool parsed = opfXml && EpubParsePackage(pkg, opf, (const char*)opfXml, n) && pkg->HasMediaOverlays();
+    free(opfXml);
+    str::Free(opf);
+    delete arch;
+    if (!parsed) {
+        delete pkg;
+        return false;
+    }
+    Vec<EpubMediaEntry> entries;
+    for (int si = 0; si < pkg->spine.Size(); si++) {
+        EpubMoDocument* doc = pkg->OverlayForSpine(si);
+        if (!doc) {
+            continue;
+        }
+        if (!doc->parsed && !doc->failed) {
+            ArchiveExtractProgressCb cb;
+            MultiFormatArchive* smilArch = OpenArchiveFromFile(path, ArchiveLoadMode::Lazy, cb);
+            size_t sn = 0;
+            u8* smil = ReadArchiveEntry(smilArch, doc->smilPath, &sn);
+            if (smil) {
+                if (!EpubParseSmil(pkg, doc, (const char*)smil, sn)) {
+                    doc->failed = true;
+                }
+                free(smil);
+            } else {
+                doc->failed = true;
+            }
+            delete smilArch;
+        }
+        if (!doc->parsed || doc->failed) {
+            continue;
+        }
+        for (EpubMoPar& par : doc->pars) {
+            EpubMediaEntry e{};
+            e.textPath = par.textPath;
+            e.textFragment = par.textFragment;
+            e.audioPath = par.audioPath;
+            e.spineIndex = si;
+            e.clipBeginMs = (int32_t)(par.clipBeginUs / 1000);
+            e.clipEndMs = par.clipEndUs < 0 ? -1 : (int32_t)(par.clipEndUs / 1000);
+            entries.Append(e);
+        }
+    }
+    if (entries.Size() > 0) {
+        out->items = (CoreMediaOverlayPar*)calloc((size_t)entries.Size(), sizeof(CoreMediaOverlayPar));
+        if (out->items) {
+            out->count = entries.Size();
+            for (int i = 0; i < entries.Size(); i++) {
+                CoreMediaOverlayPar& dst = out->items[i];
+                const EpubMediaEntry& src = entries[i];
+                dst.index = i;
+                dst.spineIndex = src.spineIndex;
+                dst.clipBeginMs = src.clipBeginMs;
+                dst.clipEndMs = src.clipEndMs;
+                dst.textPath = str::Dup(src.textPath ? src.textPath : "");
+                dst.textFragment = str::Dup(src.textFragment ? src.textFragment : "");
+                dst.audioPath = str::Dup(src.audioPath ? src.audioPath : "");
+            }
+        }
+    }
+    delete pkg;
+    return true;
+}
+
+static bool ExtractMediaEntryToTemp(const char* epubPath, const char* entry, char* outPath, size_t cap) {
+    if (!epubPath || !entry || !entry[0]) {
+        return false;
+    }
+    ArchiveExtractProgressCb cb;
+    MultiFormatArchive* arch = OpenArchiveFromFile(epubPath, ArchiveLoadMode::Lazy, cb);
+    if (!arch) {
+        return false;
+    }
+    size_t n = 0;
+    u8* data = ReadArchiveEntry(arch, entry, &n);
+    delete arch;
+    if (!data || n == 0) {
+        free(data);
+        return false;
+    }
+    const char* tmpDir = getenv("TMPDIR");
+    if (!tmpDir || !tmpDir[0]) {
+        tmpDir = "/tmp";
+    }
+    const char* dot = strrchr(entry, '.');
+    if (dot && strlen(dot) > 8) {
+        dot = nullptr;
+    }
+    static int sTempSeq = 0;
+    snprintf(outPath, cap, "%s/sumatra-mo-%d-%d%s", tmpDir, (int)getpid(), sTempSeq++, dot ? dot : ".audio");
+    FILE* f = fopen(outPath, "wb");
+    if (!f) {
+        free(data);
+        return false;
+    }
+    bool ok = fwrite(data, 1, n, f) == n;
+    fclose(f);
+    free(data);
+    return ok;
+}
+
+int MediaPlayOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    CoreMediaOverlay ov{};
+    BuildMediaOverlay(s->path, &ov);
+    CoreMediaOverlayPar* target = nullptr;
+    for (int i = 0; i < ov.count; i++) {
+        if (ov.items[i].index == c->i32) {
+            target = &ov.items[i];
+            break;
+        }
+    }
+    if (!target) {
+        core_free_media_overlays(&ov);
+        return CORE_ERR_NOT_FOUND;
+    }
+    if (!target->audioPath || !target->audioPath[0]) {
+        core_free_media_overlays(&ov);
+        SetCoreError("overlay par has no audio");
+        return CORE_ERR_NOT_FOUND;
+    }
+    char tempPath[1024]{};
+    if (!ExtractMediaEntryToTemp(s->path, target->audioPath, tempPath, sizeof(tempPath))) {
+        core_free_media_overlays(&ov);
+        SetCoreError("failed to extract media overlay audio");
+        return CORE_ERR_IO;
+    }
+    int beginMs = target->clipBeginMs;
+    int endMs = target->clipEndMs;
+    core_free_media_overlays(&ov);
+    gMediaParIndex = c->i32;
+    int rc = MacMediaPlay(tempPath, beginMs, endMs, c->f32);
+    return rc == 0 ? CORE_OK : CORE_ERR_INTERNAL;
+}
+
+int MediaOverlaysGetOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    auto* out = (CoreMediaOverlay*)c->ptr;
+    ZeroMemory(out, sizeof(*out));
+    BuildMediaOverlay(s->path, out);
+    return CORE_OK;
+}
+
 extern "C" {
 
 int32_t core_init(void) {
@@ -1552,6 +1789,8 @@ int32_t core_init(void) {
     DispatchTask ready{};
     ready.fn = [](void*) -> int { return CORE_OK; };
     RunOnDispatcher(&ready);
+    MacTtsSetEventHandler(TtsBridgeEvent);
+    MacMediaSetEventHandler(MediaBridgeEvent);
 
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     int workerCount = ncpu > 4 ? 4 : (ncpu > 0 ? (int)ncpu : 1);
@@ -2469,6 +2708,96 @@ void core_set_event_callback(CoreEventCallback cb, void* ctx) {
     gEventCallback = cb;
     gEventCtx = ctx;
     pthread_mutex_unlock(&gEventMutex);
+}
+
+int32_t tts_start(const char* text, const char* voice, float rate, int32_t preferEdge) {
+    if (!text || !text[0]) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    if (rate <= 0.f) {
+        rate = 1.f;
+    }
+    int prefer = preferEdge != 0 ? 1 : 0;
+    MacTtsStart(text, voice ? voice : "", rate, prefer);
+    return CORE_OK;
+}
+
+int32_t tts_pause(void) {
+    return MacTtsPause() == 0 ? CORE_OK : CORE_ERR_INTERNAL;
+}
+
+int32_t tts_resume(void) {
+    return MacTtsResume() == 0 ? CORE_OK : CORE_ERR_INTERNAL;
+}
+
+int32_t tts_stop(void) {
+    return MacTtsStop() == 0 ? CORE_OK : CORE_ERR_INTERNAL;
+}
+
+int32_t tts_get_state(void) {
+    return MacTtsState();
+}
+
+char* tts_get_voices_json(void) {
+    return MacTtsVoicesJson();
+}
+
+int32_t doc_get_media_overlays(int32_t docId, CoreMediaOverlay* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.ptr = out;
+    DispatchTask task{};
+    task.fn = MediaOverlaysGetOnDispatcher;
+    task.ctx = &ctx;
+    int32_t r = RunOnDispatcher(&task);
+    if (r != CORE_OK) {
+        ZeroMemory(out, sizeof(*out));
+    }
+    return r;
+}
+
+void core_free_media_overlays(CoreMediaOverlay* overlays) {
+    if (!overlays) {
+        return;
+    }
+    for (int32_t i = 0; i < overlays->count; i++) {
+        free(overlays->items[i].textPath);
+        free(overlays->items[i].textFragment);
+        free(overlays->items[i].audioPath);
+    }
+    free(overlays->items);
+    ZeroMemory(overlays, sizeof(*overlays));
+}
+
+int32_t media_overlay_play(int32_t docId, int32_t parIndex, float rate) {
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.i32 = parIndex;
+    ctx.f32 = rate > 0.f ? rate : 1.f;
+    DispatchTask task{};
+    task.fn = MediaPlayOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t media_overlay_pause(void) {
+    return MacMediaPause() == 0 ? CORE_OK : CORE_ERR_INTERNAL;
+}
+
+int32_t media_overlay_resume(void) {
+    return MacMediaResume() == 0 ? CORE_OK : CORE_ERR_INTERNAL;
+}
+
+int32_t media_overlay_stop(void) {
+    return MacMediaStop() == 0 ? CORE_OK : CORE_ERR_INTERNAL;
+}
+
+int32_t media_overlay_get_state(void) {
+    return MacMediaState();
 }
 
 } // extern "C"

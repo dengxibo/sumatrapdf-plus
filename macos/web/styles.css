@@ -540,6 +540,37 @@ input:focus-visible,
   border-radius: 2px;
 }
 
+.overlay-tts {
+  background: rgba(255, 196, 0, 0.45);
+  mix-blend-mode: multiply;
+}
+
+.ttsbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.tts-status {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.select {
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
 .modal .annot-input {
   width: 100%;
   min-height: 96px;

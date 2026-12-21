@@ -6,6 +6,7 @@ import type {
   CharBox,
   CoreRect,
   DocInfo,
+  MediaOverlayPar,
   PageGeometryCacheEntry,
   PageSize,
   RecentFile,
@@ -15,6 +16,7 @@ import type {
   TextSelectionState,
   ThemeInfo,
   TocItem,
+  TtsVoice,
 } from "./types";
 
 type SidebarView = "toc" | "bookmarks" | "thumbs" | "search" | "annots";
@@ -57,6 +59,7 @@ interface Tab {
   bookmarks: Bookmark[];
   annotations: Annotation[];
   annotationsDirty: boolean;
+  mediaOverlays: MediaOverlayPar[];
   searchQuery: string;
   searchMatchCase: boolean;
   searchHits: SearchHit[];
@@ -178,6 +181,19 @@ const findbar = $<HTMLElement>("findbar");
 const findInput = $<HTMLInputElement>("find-input");
 const findCase = $<HTMLInputElement>("find-case");
 const findCount = $<HTMLSpanElement>("find-count");
+const ttsbar = $<HTMLElement>("ttsbar");
+const ttsStatus = $<HTMLSpanElement>("tts-status");
+const ttsStartBtn = $<HTMLButtonElement>("tts-start");
+const ttsPauseBtn = $<HTMLButtonElement>("tts-pause");
+const ttsStopBtn = $<HTMLButtonElement>("tts-stop");
+const ttsCloseBtn = $<HTMLButtonElement>("tts-close");
+const ttsEdgeCheck = $<HTMLInputElement>("tts-edge");
+const ttsVoiceSelect = $<HTMLSelectElement>("tts-voice");
+const ttsRateSelect = $<HTMLSelectElement>("tts-rate");
+const mediaInfo = $<HTMLSpanElement>("media-info");
+const mediaPlayBtn = $<HTMLButtonElement>("media-play");
+const mediaPauseBtn = $<HTMLButtonElement>("media-pause");
+const mediaStopBtn = $<HTMLButtonElement>("media-stop");
 const contextMenu = $<HTMLDivElement>("context-menu");
 const modalRoot = $<HTMLDivElement>("modal-root");
 const toastEl = $<HTMLDivElement>("toast");
@@ -1139,6 +1155,20 @@ function updateOverlays(tab: Tab, slot: PageSlot): void {
       for (const r of rects) drawOverlayRect(slot.overlay, tab, r, "overlay-selection");
     }
   }
+  if (ttsState.active && ttsState.tabId === tab.id && ttsState.pageNo === slot.pageNo) {
+    const entry = geometryEntry(tab, slot.pageNo);
+    if (entry && ttsState.rangeStart >= 0) {
+      const start = ttsState.rangeStart;
+      const end = start + Math.max(ttsState.rangeLen, 6);
+      const rects: CoreRect[] = [];
+      for (const ch of entry.geometry.chars) {
+        if (ch.byteOffset + ch.byteLength <= start) continue;
+        if (ch.byteOffset >= end) break;
+        rects.push(ch.rect);
+      }
+      for (const r of rects) drawOverlayRect(slot.overlay, tab, r, "overlay-tts");
+    }
+  }
 }
 
 function createSlot(tab: Tab, pageNo: number, layout: Layout): PageSlot {
@@ -1278,6 +1308,8 @@ function updateTabTitle(tab: Tab): void {
 function selectTab(tabId: number): void {
   const old = activeTab();
   if (old && old.id === tabId) return;
+  if (ttsState.active && ttsState.tabId !== tabId) stopTts();
+  if (ttsState.mediaActive && ttsState.mediaTabId !== tabId) stopMediaPlayback();
   if (old) old.scrollTop = viewer.scrollTop;
   state.activeTabId = tabId;
   const tab = activeTab();
@@ -1516,6 +1548,7 @@ async function createTabFromMeta(meta: DocInfo): Promise<Tab> {
   let toc: TocItem[] = [];
   let bookmarks: Bookmark[] = [];
   let annotations: Annotation[] = [];
+  let mediaOverlays: MediaOverlayPar[] = [];
   try {
     [toc, bookmarks] = await Promise.all([api.getToc(meta.id), api.getBookmarks(meta.id)]);
   } catch {
@@ -1525,6 +1558,11 @@ async function createTabFromMeta(meta: DocInfo): Promise<Tab> {
     annotations = await api.getAnnotations(meta.id);
   } catch {
     annotations = [];
+  }
+  try {
+    mediaOverlays = await api.getMediaOverlays(meta.id);
+  } catch {
+    mediaOverlays = [];
   }
   const tab: Tab = {
     id: nextTabId++,
@@ -1552,6 +1590,7 @@ async function createTabFromMeta(meta: DocInfo): Promise<Tab> {
     bookmarks,
     annotations,
     annotationsDirty: false,
+    mediaOverlays,
     searchQuery: "",
     searchMatchCase: false,
     searchHits: [],
@@ -1619,6 +1658,8 @@ async function openPaths(paths: string[]): Promise<void> {
 async function closeTab(tabId: number): Promise<void> {
   const idx = state.tabs.findIndex((t) => t.id === tabId);
   if (idx < 0) return;
+  if (ttsState.tabId === tabId) stopTts();
+  if (ttsState.mediaTabId === tabId) stopMediaPlayback();
   const tab = state.tabs[idx];
   if (tab.id === state.activeTabId) {
     schedulePersist();
@@ -2075,6 +2116,11 @@ function handleMenuCommand(command: string): void {
     case "CmdSaveAnnotations":
       if (tab) void saveAnnotationsForTab(tab);
       break;
+    case "CmdToggleReadAloud":
+      if (ttsbar.hidden) void openTtsBar();
+      if (ttsState.active) stopTts();
+      else void startReadCurrentPage();
+      break;
     case "CmdAbout":
       showToast("SumatraPDF Plus · macOS 预览版");
       break;
@@ -2097,8 +2143,297 @@ async function openPicker(): Promise<void> {
   }
 }
 
+interface TtsRuntime {
+  active: boolean;
+  tabId: number | null;
+  pageNo: number;
+  state: number;
+  rangeStart: number;
+  rangeLen: number;
+  edge: boolean;
+  mediaActive: boolean;
+  mediaTabId: number | null;
+  mediaParIndex: number;
+  mediaState: number;
+}
+
+const ttsState: TtsRuntime = {
+  active: false,
+  tabId: null,
+  pageNo: 0,
+  state: 0,
+  rangeStart: -1,
+  rangeLen: 0,
+  edge: false,
+  mediaActive: false,
+  mediaTabId: null,
+  mediaParIndex: 0,
+  mediaState: 0,
+};
+
+let ttsVoices: TtsVoice[] = [];
+let ttsVoicesLoaded = false;
+let ttsTimer = 0;
+
+function selectedTtsRate(): number {
+  const value = Number.parseFloat(ttsRateSelect.value);
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+function updateTtsUi(): void {
+  const labels: Record<number, string> = {
+    0: "朗读已停止",
+    1: ttsState.edge ? "正在朗读（在线语音）" : "正在朗读（系统语音）",
+    2: "朗读已暂停",
+    3: "朗读完成",
+    4: "朗读失败",
+  };
+  ttsStatus.textContent = ttsState.active ? labels[ttsState.state] || "朗读" : "朗读";
+  ttsPauseBtn.textContent = ttsState.state === 2 ? "继续" : "暂停";
+  ttsPauseBtn.disabled = !ttsState.active;
+  ttsStopBtn.disabled = !ttsState.active;
+  const tab = activeTab();
+  const hasMedia = !!tab && tab.mediaOverlays.length > 0;
+  mediaInfo.hidden = !hasMedia;
+  mediaPlayBtn.hidden = !hasMedia;
+  mediaPauseBtn.hidden = !hasMedia;
+  mediaStopBtn.hidden = !hasMedia;
+  mediaPlayBtn.disabled = !hasMedia || ttsState.mediaActive;
+  mediaPauseBtn.disabled = !ttsState.mediaActive;
+  mediaStopBtn.disabled = !ttsState.mediaActive;
+  mediaPauseBtn.textContent = ttsState.mediaState === 2 ? "继续媒体" : "暂停媒体";
+  if (hasMedia && tab) {
+    const total = tab.mediaOverlays.length;
+    const idx = Math.min(total, ttsState.mediaParIndex + 1);
+    if (ttsState.mediaActive) {
+      mediaInfo.textContent =
+        ttsState.mediaState === 2 ? `媒体叠加已暂停 · 第 ${idx} / ${total} 段` : `正在播放媒体叠加 · 第 ${idx} / ${total} 段`;
+    } else {
+      mediaInfo.textContent = `可用媒体叠加：共 ${total} 段`;
+    }
+  }
+}
+
+async function ensureTtsVoices(): Promise<void> {
+  if (ttsVoicesLoaded) return;
+  ttsVoicesLoaded = true;
+  try {
+    ttsVoices = await api.ttsVoices();
+  } catch {
+    ttsVoices = [];
+  }
+  const zh = ttsVoices.filter((v) => v.language.toLowerCase().startsWith("zh"));
+  const ordered = [...zh, ...ttsVoices.filter((v) => !v.language.toLowerCase().startsWith("zh"))];
+  for (const v of ordered) {
+    const option = document.createElement("option");
+    option.value = v.id;
+    option.textContent = `${v.name}（${v.language}）`;
+    ttsVoiceSelect.appendChild(option);
+  }
+}
+
+async function ensureMediaOverlays(tab: Tab): Promise<void> {
+  if (tab.mediaOverlays.length > 0) return;
+  try {
+    tab.mediaOverlays = await api.getMediaOverlays(tab.docId);
+  } catch {
+    tab.mediaOverlays = [];
+  }
+}
+
+async function openTtsBar(): Promise<void> {
+  ttsbar.hidden = false;
+  await ensureTtsVoices();
+  const tab = activeTab();
+  if (tab) await ensureMediaOverlays(tab);
+  updateTtsUi();
+}
+
+function stopMediaPlayback(): void {
+  if (!ttsState.mediaActive) return;
+  ttsState.mediaActive = false;
+  ttsState.mediaState = 0;
+  void api.mediaOverlayStop().catch(() => undefined);
+  updateTtsUi();
+}
+
+function stopTts(): void {
+  window.clearTimeout(ttsTimer);
+  const wasActive = ttsState.active;
+  const tabId = ttsState.tabId;
+  ttsState.active = false;
+  ttsState.state = 0;
+  ttsState.rangeStart = -1;
+  ttsState.rangeLen = 0;
+  void api.ttsStop().catch(() => undefined);
+  if (wasActive) {
+    const tab = state.tabs.find((t) => t.id === tabId);
+    if (tab) refreshOverlaysForTab(tab);
+  }
+  updateTtsUi();
+}
+
+function closeTtsBar(): void {
+  stopTts();
+  stopMediaPlayback();
+  ttsbar.hidden = true;
+}
+
+async function startReadCurrentPage(): Promise<void> {
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) {
+    showToast("请先打开文档");
+    return;
+  }
+  const entry = geometryEntry(tab, tab.currentPage) || (await ensureGeometry(tab, tab.currentPage));
+  const text = entry.geometry.text.trim();
+  if (!text) {
+    if (ttsState.active) {
+      showToast("本页没有可朗读的文本");
+      stopTts();
+    } else {
+      showToast("本页没有可朗读的文本");
+    }
+    return;
+  }
+  ttsState.active = true;
+  ttsState.tabId = tab.id;
+  ttsState.pageNo = tab.currentPage;
+  ttsState.state = 1;
+  ttsState.edge = false;
+  ttsState.rangeStart = -1;
+  ttsState.rangeLen = 0;
+  try {
+    await api.ttsStart(text, ttsVoiceSelect.value, selectedTtsRate(), ttsEdgeCheck.checked);
+    updateTtsUi();
+  } catch (err) {
+    ttsState.active = false;
+    showToast(`启动朗读失败：${errorMessage(err)}`);
+    updateTtsUi();
+  }
+}
+
+function togglePauseTts(): void {
+  if (!ttsState.active) {
+    void startReadCurrentPage();
+    return;
+  }
+  if (ttsState.state === 2) {
+    void api.ttsResume().catch((err) => showToast(`继续朗读失败：${errorMessage(err)}`));
+  } else if (ttsState.state === 1) {
+    void api.ttsPause().catch((err) => showToast(`暂停朗读失败：${errorMessage(err)}`));
+  }
+}
+
+function continueReadNextPage(): void {
+  const tab = activeTab();
+  if (!tab || ttsState.tabId !== tab.id) {
+    stopTts();
+    return;
+  }
+  const next = ttsState.pageNo + 1;
+  if (next > tab.pageCount) {
+    stopTts();
+    showToast("已朗读到文档末尾");
+    return;
+  }
+  window.clearTimeout(ttsTimer);
+  ttsTimer = window.setTimeout(() => {
+    const current = activeTab();
+    if (!current || current.id !== ttsState.tabId || !ttsState.active) return;
+    navigateToPage(current, next, true);
+    void startReadCurrentPage();
+  }, 180);
+}
+
+async function startMediaOverlays(parIndex = 0): Promise<void> {
+  const tab = activeTab();
+  if (!tab) return;
+  await ensureMediaOverlays(tab);
+  if (tab.mediaOverlays.length === 0) {
+    showToast("当前文档没有媒体叠加");
+    updateTtsUi();
+    return;
+  }
+  const index = Math.max(0, Math.min(tab.mediaOverlays.length - 1, parIndex));
+  ttsState.mediaActive = true;
+  ttsState.mediaTabId = tab.id;
+  ttsState.mediaParIndex = index;
+  ttsState.mediaState = 1;
+  updateTtsUi();
+  try {
+    await api.mediaOverlayPlay(tab.docId, index, selectedTtsRate());
+  } catch (err) {
+    ttsState.mediaActive = false;
+    ttsState.mediaState = 0;
+    showToast(`播放媒体叠加失败：${errorMessage(err)}`);
+    updateTtsUi();
+  }
+}
+
+function togglePauseMedia(): void {
+  if (!ttsState.mediaActive) {
+    void startMediaOverlays(ttsState.mediaParIndex);
+    return;
+  }
+  if (ttsState.mediaState === 2) {
+    void api.mediaOverlayResume().catch((err) => showToast(`继续媒体失败：${errorMessage(err)}`));
+  } else {
+    void api.mediaOverlayPause().catch((err) => showToast(`暂停媒体失败：${errorMessage(err)}`));
+  }
+}
+
+function handleTtsEvent(payload: { event: number; arg0: number; arg1: number }): void {
+  if (payload.event === 10) {
+    ttsState.state = payload.arg0;
+    if (payload.arg1 === 1) ttsState.edge = true;
+    updateTtsUi();
+    if (payload.arg0 === 4) {
+      showToast("朗读失败");
+      stopTts();
+    } else if (payload.arg0 === 3 && ttsState.active) {
+      continueReadNextPage();
+    }
+  } else if (payload.event === 11 && ttsState.active) {
+    ttsState.rangeStart = payload.arg0;
+    ttsState.rangeLen = payload.arg1;
+    const tab = state.tabs.find((t) => t.id === ttsState.tabId);
+    if (tab) refreshOverlaysForTab(tab);
+  } else if (payload.event === 20) {
+    const stateValue = payload.arg0;
+    const parIndex = payload.arg1;
+    ttsState.mediaState = stateValue;
+    if (stateValue === 4) {
+      ttsState.mediaActive = false;
+      showToast("媒体叠加播放失败");
+    } else if (stateValue === 3 && ttsState.mediaActive) {
+      const tab = activeTab();
+      const next = parIndex + 1;
+      if (tab && tab.id === ttsState.mediaTabId && next < tab.mediaOverlays.length) {
+        void startMediaOverlays(next);
+      } else {
+        ttsState.mediaActive = false;
+        ttsState.mediaState = 0;
+        showToast("媒体叠加播放完成");
+      }
+    }
+    updateTtsUi();
+  } else if (payload.event === 21 && ttsState.mediaActive) {
+    ttsState.mediaParIndex = payload.arg0;
+    updateTtsUi();
+  }
+}
+
 function bindUi(): void {
   $("open-btn").addEventListener("click", () => void openPicker());
+  $("tts-toggle").addEventListener("click", () => void openTtsBar());
+  ttsCloseBtn.addEventListener("click", closeTtsBar);
+  ttsStartBtn.addEventListener("click", () => void startReadCurrentPage());
+  ttsPauseBtn.addEventListener("click", togglePauseTts);
+  ttsStopBtn.addEventListener("click", stopTts);
+  mediaPlayBtn.addEventListener("click", () => void startMediaOverlays(0));
+  mediaPauseBtn.addEventListener("click", togglePauseMedia);
+  mediaStopBtn.addEventListener("click", stopMediaPlayback);
   $("welcome-open").addEventListener("click", () => void openPicker());
   $("recent-clear").addEventListener("click", async () => {
     try {
@@ -2254,6 +2589,7 @@ async function init(): Promise<void> {
     if (files.length > 0) void openPaths(files);
   });
   void api.listenCoreEvent((payload) => {
+    handleTtsEvent(payload);
     const tab = activeTab();
     if (tab && (payload.docId === tab.docId || (payload.path && payload.path === tab.path))) {
       if (payload.event === 1) {

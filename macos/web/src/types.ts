@@ -123,6 +123,24 @@ export interface CoreEventPayload {
   seq: number;
   docId: number;
   path: string;
+  arg0: number;
+  arg1: number;
+}
+
+export interface TtsVoice {
+  id: string;
+  name: string;
+  language: string;
+}
+
+export interface MediaOverlayPar {
+  index: number;
+  spineIndex: number;
+  clipBeginMs: number;
+  clipEndMs: number;
+  textPath: string;
+  textFragment: string;
+  audioPath: string;
 }
 
 export interface RenderedTile {

@@ -629,6 +629,7 @@ async function buildBridgeAndVerify(outDir: string, release: boolean): Promise<v
   const frameworks = [
     "-framework", "CoreFoundation", "-framework", "CoreGraphics", "-framework", "CoreText", "-framework", "Foundation",
     "-framework", "ImageIO", "-framework", "CoreServices", "-framework", "Security", "-framework", "AppKit",
+    "-framework", "AVFoundation",
   ];
   const args = [
     CXX, ...ARCH_ARGS, MACOS_MIN, "-o", exe, verifyUnits[0].obj, ...archives, ...frameworks, "-lc++", "-lpthread",

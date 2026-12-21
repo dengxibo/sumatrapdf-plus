@@ -139,6 +139,11 @@ int main(int argc, char** argv) {
     const char* updateAnnotContent = nullptr;
     bool saveAnnotations = false;
     bool hasUnsavedAnnotations = false;
+    bool ttsEmptyCheck = false;
+    bool ttsVoices = false;
+    bool showMediaOverlays = false;
+    int32_t mediaPlayIndex = -1;
+    bool mediaStop = false;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--png") == 0 && i + 1 < argc) {
             pngPath = argv[++i];
@@ -212,6 +217,16 @@ int main(int argc, char** argv) {
             saveAnnotations = true;
         } else if (strcmp(argv[i], "--annotations-dirty") == 0) {
             hasUnsavedAnnotations = true;
+        } else if (strcmp(argv[i], "--tts-check") == 0) {
+            ttsEmptyCheck = true;
+        } else if (strcmp(argv[i], "--tts-voices") == 0) {
+            ttsVoices = true;
+        } else if (strcmp(argv[i], "--media-overlays") == 0) {
+            showMediaOverlays = true;
+        } else if (strcmp(argv[i], "--media-play") == 0 && i + 1 < argc) {
+            mediaPlayIndex = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--media-stop") == 0) {
+            mediaStop = true;
         }
     }
 
@@ -492,6 +507,35 @@ int main(int argc, char** argv) {
                 a.rectCount, a.content ? a.content : "", a.author ? a.author : "");
         }
         core_free_annotations(&annots);
+    }
+
+    if (ttsEmptyCheck) {
+        int32_t r = tts_start("", "", 1.f, 0);
+        printf("tts.startEmpty=%d state=%d stop=%d\n", r, tts_get_state(), tts_stop());
+    }
+    if (ttsVoices) {
+        char* voices = tts_get_voices_json();
+        printf("tts.voices=%s\n", voices ? voices : "null");
+        free(voices);
+    }
+    if (showMediaOverlays) {
+        CoreMediaOverlay ov{};
+        int32_t r = doc_get_media_overlays(docId, &ov);
+        printf("media.result=%d count=%d\n", r, ov.count);
+        for (int i = 0; i < ov.count; i++) {
+            const CoreMediaOverlayPar& p = ov.items[i];
+            printf("media[%d]=index:%d spine:%d begin:%d end:%d text:%s fragment:%s audio:%s\n", i, p.index,
+                   p.spineIndex, p.clipBeginMs, p.clipEndMs, p.textPath ? p.textPath : "",
+                   p.textFragment ? p.textFragment : "", p.audioPath ? p.audioPath : "");
+        }
+        core_free_media_overlays(&ov);
+    }
+    if (mediaPlayIndex >= 0) {
+        int32_t r = media_overlay_play(docId, mediaPlayIndex, 1.f);
+        printf("media.play=%d\n", r);
+    }
+    if (mediaStop) {
+        printf("media.stop=%d\n", media_overlay_stop());
     }
 
     doc_close(docId);

@@ -215,18 +215,29 @@ int MultiByteToWideChar(UINT codePage, DWORD flags, const char* src, int srcLen,
     if (srcLen == 0) return 0;
     int inLen = srcLen < 0 ? (int)strlen(src) + 1 : srcLen;
     if (codePage == CP_UTF16LE || codePage == CP_UTF16) {
-        if (!dst || dstLen == 0) return inLen > 0 ? inLen / 2 : 0;
-        int n = inLen / 2;
-        if (n > dstLen) n = dstLen;
-        memcpy(dst, src, (size_t)n * 2);
-        return n;
+        int units = inLen / 2;
+        if (!dst || dstLen == 0) return units * 2;
+        int out = 0;
+        const uint16_t* u = (const uint16_t*)src;
+        for (int i = 0; i < units && out < dstLen; i++) {
+            uint32_t cp = u[i];
+            if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < units) {
+                uint16_t lo = u[i + 1];
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    i++;
+                }
+            }
+            dst[out++] = (WCHAR)cp;
+        }
+        return out;
     }
     bool utf8 =
         codePage == CP_UTF8 || codePage == CP_ACP || codePage == CP_OEMCP || codePage == 20127 || codePage == CP_MACCP;
     if (!utf8) {
-        iconv_t cd = iconv_open("UTF-16LE", (codePage == 936 || codePage == 54936) ? "GBK" : "CP");
+        iconv_t cd = iconv_open("UTF-32LE", (codePage == 936 || codePage == 54936) ? "GBK" : "CP");
         if (cd == (iconv_t)-1) {
-            cd = iconv_open("UTF-16LE", "CP1252");
+            cd = iconv_open("UTF-32LE", "CP1252");
         }
         if (cd != (iconv_t)-1) {
             char* inBuf = (char*)src;
@@ -237,11 +248,17 @@ int MultiByteToWideChar(UINT codePage, DWORD flags, const char* src, int srcLen,
             size_t outLeft = outCap;
             iconv(cd, &inBuf, &inLeft, &outBuf, &outLeft);
             iconv_close(cd);
-            int produced = (int)((outCap - outLeft) / 2);
-            int res = dst && dstLen > 0 ? (produced < dstLen ? produced : dstLen) : produced;
-            if (dst && res > 0) memcpy(dst, tmp, (size_t)res * 2);
+            int produced = (int)(outCap - outLeft) / 4;
+            if (dst && dstLen > 0) {
+                int n = produced < dstLen ? produced : dstLen;
+                for (int k = 0; k < n; k++) {
+                    uint32_t cp;
+                    memcpy(&cp, tmp + k * 4, 4);
+                    dst[k] = (WCHAR)cp;
+                }
+            }
             free(tmp);
-            return res;
+            return produced;
         }
     }
     int out = 0;
@@ -269,16 +286,8 @@ int MultiByteToWideChar(UINT codePage, DWORD flags, const char* src, int srcLen,
             n = 1;
         }
         i += n;
-        if (cp <= 0xFFFF) {
-            if (dst && out < dstLen) dst[out] = (WCHAR)cp;
-            out++;
-        } else {
-            cp -= 0x10000;
-            if (dst && out < dstLen) dst[out] = (WCHAR)(0xD800 + (cp >> 10));
-            out++;
-            if (dst && out < dstLen) dst[out] = (WCHAR)(0xDC00 + (cp & 0x3FF));
-            out++;
-        }
+        if (dst && out < dstLen) dst[out] = (WCHAR)cp;
+        out++;
     }
     if (dst && dstLen > 0 && out > dstLen) out = dstLen;
     return out;
@@ -294,19 +303,31 @@ int WideCharToMultiByte(UINT codePage, DWORD flags, const WCHAR* src, int srcLen
     bool nulTerminate = srcLen < 0;
     int wlen = nulTerminate ? (int)wcslen(src) + 1 : srcLen;
     if (codePage == CP_UTF16LE || codePage == CP_UTF16) {
-        if (!dst || dstLen == 0) return wlen * 2;
-        int n = wlen * 2;
-        if (n > dstLen) n = dstLen;
-        memcpy(dst, src, (size_t)n);
-        return n;
+        int cap = dstLen > 0 ? dstLen / 2 : 0;
+        int out = 0;
+        uint16_t* u = (uint16_t*)dst;
+        for (int i = 0; i < wlen; i++) {
+            uint32_t cp = (uint32_t)src[i];
+            if (cp > 0xFFFF && u && out + 1 < cap) {
+                cp -= 0x10000;
+                u[out++] = (uint16_t)(0xD800 + (cp >> 10));
+                u[out++] = (uint16_t)(0xDC00 + (cp & 0x3FF));
+            } else if (cp <= 0xFFFF) {
+                if (u && out < cap) u[out] = (uint16_t)cp;
+                out++;
+            }
+        }
+        return dst ? out * 2 : out * 2;
     }
     if (codePage != CP_UTF8 && codePage != CP_ACP && codePage != CP_OEMCP && codePage != 20127 &&
         codePage != CP_MACCP) {
-        iconv_t cd = iconv_open((codePage == 936 || codePage == 54936) ? "GBK" : "CP", "UTF-16LE");
-        if (cd == (iconv_t)-1) cd = iconv_open("CP1252", "UTF-16LE");
+        iconv_t cd = iconv_open((codePage == 936 || codePage == 54936) ? "GBK" : "CP", "UTF-32LE");
+        if (cd == (iconv_t)-1) cd = iconv_open("CP1252", "UTF-32LE");
         if (cd != (iconv_t)-1) {
-            char* inBuf = (char*)src;
-            size_t inLeft = (size_t)wlen * 2;
+            uint32_t* wideTmp = (uint32_t*)malloc((size_t)wlen * sizeof(uint32_t));
+            for (int k = 0; k < wlen; k++) wideTmp[k] = (uint32_t)src[k];
+            char* inBuf = (char*)wideTmp;
+            size_t inLeft = (size_t)wlen * sizeof(uint32_t);
             size_t outCap = (size_t)wlen * 4 + 16;
             char* tmp = (char*)malloc(outCap);
             char* outBuf = tmp;
@@ -317,12 +338,13 @@ int WideCharToMultiByte(UINT codePage, DWORD flags, const WCHAR* src, int srcLen
             int res = dst && dstLen > 0 ? (produced < dstLen ? produced : dstLen) : produced;
             if (dst && res > 0) memcpy(dst, tmp, (size_t)res);
             free(tmp);
+            free(wideTmp);
             return res;
         }
     }
     int out = 0;
     for (int i = 0; i < wlen; i++) {
-        uint32_t cp = (uint16_t)src[i];
+        uint32_t cp = (uint32_t)src[i];
         if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < wlen) {
             uint16_t lo = (uint16_t)src[i + 1];
             if (lo >= 0xDC00 && lo <= 0xDFFF) {

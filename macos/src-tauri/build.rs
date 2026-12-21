@@ -30,6 +30,7 @@ fn main() {
         "CoreServices",
         "Security",
         "AppKit",
+        "AVFoundation",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

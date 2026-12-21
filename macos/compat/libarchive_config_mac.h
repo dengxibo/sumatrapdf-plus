@@ -29,6 +29,14 @@
 #define HAVE_UNISTD_H 1
 #define HAVE_WCHAR_H 1
 #define HAVE_WCTYPE_H 1
+#define HAVE_WCRTOMB 1
+#define HAVE_MBRTOWC 1
+#define HAVE_WCTOMB 1
+#define HAVE_MBSTOWCS 1
+#define HAVE_WCSTOMBS 1
+#define HAVE_WMEMCPY 1
+#define HAVE_WMEMMOVE 1
+#define HAVE_WMEMSET 1
 #define HAVE_ZLIB_H 1
 #define HAVE_LIBZ 1
 #define HAVE_MEMMOVE 1

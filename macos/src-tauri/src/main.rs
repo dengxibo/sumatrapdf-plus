@@ -150,6 +150,25 @@ struct CoreEvent {
     seq: u32,
     doc_id: i32,
     path: [c_char; 1024],
+    arg0: i32,
+    arg1: i32,
+}
+
+#[repr(C)]
+struct CoreMediaOverlayPar {
+    index: i32,
+    spine_index: i32,
+    clip_begin_ms: i32,
+    clip_end_ms: i32,
+    text_path: *mut c_char,
+    text_fragment: *mut c_char,
+    audio_path: *mut c_char,
+}
+
+#[repr(C)]
+struct CoreMediaOverlay {
+    items: *mut CoreMediaOverlayPar,
+    count: i32,
 }
 
 #[repr(C)]
@@ -275,6 +294,29 @@ extern "C" {
     fn doc_delete_annotation(doc_id: i32, annot_id: i32) -> i32;
     fn doc_has_unsaved_annotations(doc_id: i32) -> i32;
     fn doc_save_annotations(doc_id: i32) -> i32;
+    #[link_name = "tts_start"]
+    fn c_tts_start(text: *const c_char, voice: *const c_char, rate: f32, prefer_edge: i32) -> i32;
+    #[link_name = "tts_pause"]
+    fn c_tts_pause() -> i32;
+    #[link_name = "tts_resume"]
+    fn c_tts_resume() -> i32;
+    #[link_name = "tts_stop"]
+    fn c_tts_stop() -> i32;
+    #[link_name = "tts_get_state"]
+    fn c_tts_get_state() -> i32;
+    fn tts_get_voices_json() -> *mut c_char;
+    fn doc_get_media_overlays(doc_id: i32, out: *mut CoreMediaOverlay) -> i32;
+    fn core_free_media_overlays(overlays: *mut CoreMediaOverlay);
+    #[link_name = "media_overlay_play"]
+    fn c_media_overlay_play(doc_id: i32, par_index: i32, rate: f32) -> i32;
+    #[link_name = "media_overlay_pause"]
+    fn c_media_overlay_pause() -> i32;
+    #[link_name = "media_overlay_resume"]
+    fn c_media_overlay_resume() -> i32;
+    #[link_name = "media_overlay_stop"]
+    fn c_media_overlay_stop() -> i32;
+    #[link_name = "media_overlay_get_state"]
+    fn c_media_overlay_get_state() -> i32;
 }
 
 extern "C" {
@@ -380,6 +422,18 @@ struct Annotation {
     rects: Vec<CoreRect>,
     content: String,
     author: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaOverlayPar {
+    index: i32,
+    spine_index: i32,
+    clip_begin_ms: i32,
+    clip_end_ms: i32,
+    text_path: String,
+    text_fragment: String,
+    audio_path: String,
 }
 
 #[derive(Serialize)]
@@ -508,6 +562,8 @@ extern "C" fn core_event_callback(ctx: *mut c_void, _event: i32, data: *const c_
         "seq": ev.seq,
         "docId": ev.doc_id,
         "path": c_array_to_string(&ev.path),
+        "arg0": ev.arg0,
+        "arg1": ev.arg1,
     });
     let _ = handle.emit("core-event", payload);
 }
@@ -595,10 +651,14 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     let rot_right = MenuItemBuilder::with_id("CmdRotateRight", "向右旋转")
         .accelerator("Cmd+Shift+R")
         .build(app)?;
+    let read_aloud = MenuItemBuilder::with_id("CmdToggleReadAloud", "朗读本页 / 停止朗读")
+        .accelerator("Cmd+Shift+V")
+        .build(app)?;
     let view_menu = SubmenuBuilder::new(app, "查看")
         .item(&sidebar)
         .item(&bookmark_add)
         .item(&bookmark_del)
+        .item(&read_aloud)
         .separator()
         .item(&theme_toggle)
         .separator()
@@ -1043,6 +1103,127 @@ fn save_annotations(doc_id: i32) -> Result<(), ApiError> {
 }
 
 #[tauri::command]
+fn tts_start(text: String, voice: String, rate: f32, prefer_edge: bool) -> Result<(), ApiError> {
+    let ctext = make_cstring(&text)?;
+    let cvoice = make_cstring(&voice)?;
+    let rc = unsafe { c_tts_start(ctext.as_ptr(), cvoice.as_ptr(), rate, prefer_edge as i32) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn tts_pause() -> Result<(), ApiError> {
+    let rc = unsafe { c_tts_pause() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn tts_resume() -> Result<(), ApiError> {
+    let rc = unsafe { c_tts_resume() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn tts_stop() -> Result<(), ApiError> {
+    let rc = unsafe { c_tts_stop() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn tts_get_state() -> i32 {
+    unsafe { c_tts_get_state() }
+}
+
+#[tauri::command]
+fn tts_voices() -> String {
+    let ptr = unsafe { tts_get_voices_json() };
+    if ptr.is_null() {
+        return "[]".to_string();
+    }
+    let text = c_ptr_to_string(ptr);
+    unsafe { core_free(ptr as *mut c_void) };
+    text
+}
+
+#[tauri::command]
+fn get_media_overlays(doc_id: i32) -> Result<Vec<MediaOverlayPar>, ApiError> {
+    let mut raw: CoreMediaOverlay = unsafe { std::mem::zeroed() };
+    let rc = unsafe { doc_get_media_overlays(doc_id, &mut raw) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut items = Vec::new();
+    if !raw.items.is_null() && raw.count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(raw.items, raw.count as usize) };
+        for p in slice {
+            items.push(MediaOverlayPar {
+                index: p.index,
+                spine_index: p.spine_index,
+                clip_begin_ms: p.clip_begin_ms,
+                clip_end_ms: p.clip_end_ms,
+                text_path: c_ptr_to_string(p.text_path),
+                text_fragment: c_ptr_to_string(p.text_fragment),
+                audio_path: c_ptr_to_string(p.audio_path),
+            });
+        }
+    }
+    unsafe { core_free_media_overlays(&mut raw) };
+    Ok(items)
+}
+
+#[tauri::command]
+fn media_overlay_play(doc_id: i32, par_index: i32, rate: f32) -> Result<(), ApiError> {
+    let rc = unsafe { c_media_overlay_play(doc_id, par_index, rate) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn media_overlay_pause() -> Result<(), ApiError> {
+    let rc = unsafe { c_media_overlay_pause() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn media_overlay_resume() -> Result<(), ApiError> {
+    let rc = unsafe { c_media_overlay_resume() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn media_overlay_stop() -> Result<(), ApiError> {
+    let rc = unsafe { c_media_overlay_stop() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn media_overlay_state() -> i32 {
+    unsafe { c_media_overlay_get_state() }
+}
+
+#[tauri::command]
 fn delete_bookmark(doc_id: i32, page_no: i32) -> Result<(), ApiError> {
     let rc = unsafe { doc_delete_bookmark(doc_id, page_no) };
     if rc != CORE_OK && rc != 2 {
@@ -1459,6 +1640,18 @@ fn main() {
             delete_annotation,
             has_unsaved_annotations,
             save_annotations,
+            tts_start,
+            tts_pause,
+            tts_resume,
+            tts_stop,
+            tts_get_state,
+            tts_voices,
+            get_media_overlays,
+            media_overlay_play,
+            media_overlay_pause,
+            media_overlay_resume,
+            media_overlay_stop,
+            media_overlay_state,
             get_saved_state,
             save_doc_state,
             recent_files_get,

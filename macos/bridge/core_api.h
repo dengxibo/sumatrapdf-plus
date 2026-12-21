@@ -22,7 +22,28 @@ enum {
 enum {
     CORE_EVENT_EBOOK_PAGES_LOADING = 1,
     CORE_EVENT_ENGINE_DISPLAY_READY = 2,
-    CORE_EVENT_FOLLOW_THEME_PROBE = 3
+    CORE_EVENT_FOLLOW_THEME_PROBE = 3,
+    CORE_EVENT_TTS_STATE = 10,
+    CORE_EVENT_TTS_RANGE = 11,
+    CORE_EVENT_MEDIA_STATE = 20,
+    CORE_EVENT_MEDIA_PROGRESS = 21,
+    CORE_EVENT_OCR_PROGRESS = 30
+};
+
+enum {
+    CORE_TTS_IDLE = 0,
+    CORE_TTS_SPEAKING = 1,
+    CORE_TTS_PAUSED = 2,
+    CORE_TTS_COMPLETED = 3,
+    CORE_TTS_ERROR = 4
+};
+
+enum {
+    CORE_MEDIA_IDLE = 0,
+    CORE_MEDIA_PLAYING = 1,
+    CORE_MEDIA_PAUSED = 2,
+    CORE_MEDIA_COMPLETED = 3,
+    CORE_MEDIA_ERROR = 4
 };
 
 typedef struct CoreDocMeta {
@@ -154,6 +175,8 @@ typedef struct CoreEvent {
     uint32_t seq;
     int32_t docId;
     char path[1024];
+    int32_t arg0;
+    int32_t arg1;
 } CoreEvent;
 
 typedef struct CoreAnnotation {
@@ -183,6 +206,21 @@ typedef struct CoreAnnotationCreate {
 } CoreAnnotationCreate;
 
 #define CORE_ANNOT_COLOR_UNSET 0xFFFFFFFFu
+
+typedef struct CoreMediaOverlayPar {
+    int32_t index;
+    int32_t spineIndex;
+    int32_t clipBeginMs;
+    int32_t clipEndMs;
+    char* textPath;
+    char* textFragment;
+    char* audioPath;
+} CoreMediaOverlayPar;
+
+typedef struct CoreMediaOverlay {
+    CoreMediaOverlayPar* items;
+    int32_t count;
+} CoreMediaOverlay;
 
 int32_t core_init(void);
 void core_shutdown(void);
@@ -251,6 +289,21 @@ int32_t theme_get_info(CoreThemeInfo* out);
 int32_t doc_set_theme(int32_t docId, int32_t theme);
 int32_t doc_set_zoom(int32_t docId, float zoom);
 int32_t doc_goto_page(int32_t docId, int32_t pageNo);
+
+int32_t tts_start(const char* text, const char* voice, float rate, int32_t preferEdge);
+int32_t tts_pause(void);
+int32_t tts_resume(void);
+int32_t tts_stop(void);
+int32_t tts_get_state(void);
+char* tts_get_voices_json(void);
+
+int32_t doc_get_media_overlays(int32_t docId, CoreMediaOverlay* out);
+void core_free_media_overlays(CoreMediaOverlay* overlays);
+int32_t media_overlay_play(int32_t docId, int32_t parIndex, float rate);
+int32_t media_overlay_pause(void);
+int32_t media_overlay_resume(void);
+int32_t media_overlay_stop(void);
+int32_t media_overlay_get_state(void);
 
 typedef void (*CoreEventCallback)(void* ctx, int32_t event, const void* data, size_t len);
 void core_set_event_callback(CoreEventCallback cb, void* ctx);

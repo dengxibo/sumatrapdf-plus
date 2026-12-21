@@ -3,6 +3,8 @@ import type {
   AnnotationCreate,
   ApiError,
   Bookmark,
+  MediaOverlayPar,
+  TtsVoice,
   CoreEventPayload,
   CoreRect,
   DocInfo,
@@ -124,6 +126,28 @@ export const api = {
     invoke<void>("delete_annotation", { docId, annotId }),
   hasUnsavedAnnotations: (docId: number) => invoke<boolean>("has_unsaved_annotations", { docId }),
   saveAnnotations: (docId: number) => invoke<void>("save_annotations", { docId }),
+  ttsStart: (text: string, voice: string, rate: number, preferEdge: boolean) =>
+    invoke<void>("tts_start", { text, voice, rate, preferEdge }),
+  ttsPause: () => invoke<void>("tts_pause"),
+  ttsResume: () => invoke<void>("tts_resume"),
+  ttsStop: () => invoke<void>("tts_stop"),
+  ttsGetState: () => invoke<number>("tts_get_state"),
+  ttsVoices: async (): Promise<TtsVoice[]> => {
+    const raw = await invoke<string>("tts_voices");
+    try {
+      const parsed = JSON.parse(raw) as TtsVoice[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  },
+  getMediaOverlays: (docId: number) => invoke<MediaOverlayPar[]>("get_media_overlays", { docId }),
+  mediaOverlayPlay: (docId: number, parIndex: number, rate: number) =>
+    invoke<void>("media_overlay_play", { docId, parIndex, rate }),
+  mediaOverlayPause: () => invoke<void>("media_overlay_pause"),
+  mediaOverlayResume: () => invoke<void>("media_overlay_resume"),
+  mediaOverlayStop: () => invoke<void>("media_overlay_stop"),
+  mediaOverlayState: () => invoke<number>("media_overlay_state"),
   getSavedState: (docId: number) => invoke<PageState>("get_saved_state", { docId }),
   saveDocState: (docId: number, pageNo: number, zoom: string, rotation: number, scrollX: number, scrollY: number) =>
     invoke<void>("save_doc_state", { docId, pageNo, zoom, rotation, scrollX, scrollY }),
