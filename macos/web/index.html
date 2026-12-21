@@ -4,67 +4,84 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>SumatraPDF Plus</title>
-    <style>
-      body { margin: 0; background: #2b2b2b; color: #eee; font-family: -apple-system, sans-serif; }
-      header { padding: 8px 12px; display: flex; gap: 8px; align-items: center; background: #1e1e1e; }
-      canvas { display: block; margin: 16px auto; background: #fff; }
-    </style>
+    <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <header>
-      <input id="path" size="60" value="/tmp/text.pdf" />
-      <button id="open">Open</button>
-      <span id="status"></span>
-    </header>
-    <canvas id="page"></canvas>
-    <script>
-      const { invoke } = window.__TAURI__.core;
-      const canvas = document.querySelector("#page");
-      const status = document.querySelector("#status");
-      let docId = null;
-      let size = { width: 0, height: 0 };
+    <div id="app">
+      <header class="topbar">
+        <div class="brand" aria-label="SumatraPDF Plus">SumatraPDF Plus</div>
+        <button id="open-btn" class="btn primary" type="button" aria-label="打开文件">打开</button>
+        <div id="tabs" class="tabs" role="tablist" aria-label="文档标签页"></div>
+        <div class="grow"></div>
+        <button id="theme-btn" class="btn" type="button" aria-label="切换深色或浅色主题">主题</button>
+      </header>
 
-      async function render(zoom = 1.5) {
-        if (docId == null) return;
-        const raw = await invoke("render_page_tile", { docId, pageNo: 1, zoom });
-        const bytes = new Uint8Array(raw);
-        const dv = new DataView(bytes.buffer);
-        const width = dv.getInt32(4, true);
-        const height = dv.getInt32(8, true);
-        const stride = dv.getInt32(12, true);
-        const pixels = bytes.subarray(16);
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        const image = ctx.createImageData(width, height);
-        for (let y = 0; y < height; y++) {
-          for (let x = 0; x < width; x++) {
-            const s = y * stride + x * 4;
-            const d = (y * width + x) * 4;
-            image.data[d] = pixels[s + 2];
-            image.data[d + 1] = pixels[s + 1];
-            image.data[d + 2] = pixels[s];
-            image.data[d + 3] = 255;
-          }
-        }
-        ctx.putImageData(image, 0, 0);
-      }
+      <section id="findbar" class="findbar" hidden aria-label="页内查找">
+        <input id="find-input" class="input" type="search" placeholder="查找…" aria-label="查找内容" autocomplete="off" />
+        <label class="check"><input id="find-case" type="checkbox" />区分大小写</label>
+        <span id="find-count" class="find-count" role="status" aria-live="polite"></span>
+        <button id="find-prev" class="btn" type="button" aria-label="上一个匹配">上一个</button>
+        <button id="find-next" class="btn" type="button" aria-label="下一个匹配">下一个</button>
+        <button id="find-close" class="btn icon" type="button" aria-label="关闭查找栏">✕</button>
+      </section>
 
-      document.querySelector("#open").addEventListener("click", async () => {
-        try {
-          const info = await invoke("open_document", { path: document.querySelector("#path").value });
-          docId = info.id;
-          while (await invoke("is_loading", { docId })) {
-            await new Promise((r) => setTimeout(r, 50));
-          }
-          const count = await invoke("get_page_count", { docId });
-          size = await invoke("get_page_size", { docId, pageNo: 1 });
-          status.textContent = `${info.title || info.file_path} · ${count} 页 · ${size.width}x${size.height}`;
-          await render();
-        } catch (e) {
-          status.textContent = String(e);
-        }
-      });
-    </script>
+      <div class="workspace">
+        <aside id="sidebar" class="sidebar" aria-label="导航侧栏">
+          <div class="sidebar-tabs" role="tablist" aria-label="侧栏视图">
+            <button class="sidebar-tab" data-view="toc" role="tab" type="button">目录</button>
+            <button class="sidebar-tab" data-view="bookmarks" role="tab" type="button">书签</button>
+            <button class="sidebar-tab" data-view="thumbs" role="tab" type="button">缩略图</button>
+            <button class="sidebar-tab" data-view="search" role="tab" type="button">搜索</button>
+          </div>
+          <div id="sidebar-content" class="sidebar-content"></div>
+        </aside>
+        <main id="viewer" class="viewer" tabindex="0" aria-label="文档阅读区">
+          <div id="welcome" class="welcome">
+            <h1>打开一本书开始阅读</h1>
+            <p class="muted">支持 PDF、EPUB、MOBI、XPS、DjVu、CHM、CBZ 与常见图片格式。</p>
+            <button id="welcome-open" class="btn primary large" type="button">打开文件…</button>
+            <div class="recent-head">
+              <h2>最近阅读</h2>
+              <button id="recent-clear" class="btn link" type="button">清空列表</button>
+            </div>
+            <div id="recent-list" class="recent-list"></div>
+          </div>
+          <div id="pages" class="pages" hidden></div>
+          <div id="doc-empty" class="doc-empty" hidden>
+            <p>此文档没有可显示的页面。</p>
+          </div>
+        </main>
+      </div>
+
+      <footer id="statusbar" class="statusbar">
+        <span id="status-doc" class="status-doc">就绪</span>
+        <span class="grow"></span>
+        <span id="status-loading" class="status-loading" hidden>加载中…</span>
+        <button id="nav-back" class="btn icon" type="button" aria-label="后退" title="后退">←</button>
+        <button id="nav-forward" class="btn icon" type="button" aria-label="前进" title="前进">→</button>
+        <span id="status-page" class="status-page">第 0 / 0 页</span>
+        <button id="zoom-out" class="btn icon" type="button" aria-label="缩小">−</button>
+        <button id="zoom-fit" class="btn" type="button" aria-label="缩放模式">适合宽度</button>
+        <button id="zoom-in" class="btn icon" type="button" aria-label="放大">+</button>
+      </footer>
+
+      <div id="context-menu" class="context-menu" role="menu" hidden>
+        <button class="menu-item" data-action="copy" role="menuitem" type="button">复制</button>
+        <button class="menu-item" data-action="select-all" role="menuitem" type="button">全选本页文本</button>
+        <div class="menu-sep" role="separator"></div>
+        <button class="menu-item" data-action="bookmark-add" role="menuitem" type="button">添加书签</button>
+        <button class="menu-item" data-action="bookmark-del" role="menuitem" type="button">删除本页书签</button>
+        <div class="menu-sep" role="separator"></div>
+        <button class="menu-item" data-action="fit-width" role="menuitem" type="button">适合宽度</button>
+        <button class="menu-item" data-action="actual-size" role="menuitem" type="button">实际大小</button>
+        <button class="menu-item" data-action="toggle-theme" role="menuitem" type="button">切换深色/浅色</button>
+        <div class="menu-sep" role="separator"></div>
+        <button class="menu-item" data-action="color-theme" role="menuitem" type="button">文档配色：跟随主题</button>
+        <button class="menu-item" data-action="color-original" role="menuitem" type="button">文档配色：原始颜色</button>
+      </div>
+      <div id="modal-root"></div>
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    </div>
+    <script type="module" src="./main.js"></script>
   </body>
 </html>

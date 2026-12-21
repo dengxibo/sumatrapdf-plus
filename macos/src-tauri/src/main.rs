@@ -1,9 +1,12 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_void};
 use std::sync::Mutex;
 use tauri::ipc::Response;
-use tauri::State;
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{Emitter, Manager, State, WindowEvent};
+
+const CORE_OK: i32 = 0;
 
 #[repr(C)]
 struct CoreDocMeta {
@@ -35,10 +38,134 @@ struct CoreTile {
     page_no: i32,
 }
 
+#[repr(C)]
+struct CoreTocEntry {
+    depth: i32,
+    page_no: i32,
+    id: i32,
+    title: *mut c_char,
+}
+
+#[repr(C)]
+struct CoreToc {
+    items: *mut CoreTocEntry,
+    count: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct CoreRect {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+#[repr(C)]
+struct CoreCharBox {
+    rect: CoreRect,
+    byte_offset: i32,
+    byte_length: i32,
+}
+
+#[repr(C)]
+struct CoreTextGeometry {
+    text: *mut c_char,
+    text_len: i32,
+    chars: *mut CoreCharBox,
+    char_count: i32,
+}
+
+#[repr(C)]
+struct CoreBookmark {
+    page_no: i32,
+    name: *mut c_char,
+    page_label: *mut c_char,
+}
+
+#[repr(C)]
+struct CoreBookmarks {
+    items: *mut CoreBookmark,
+    count: i32,
+}
+
+#[repr(C)]
+struct CoreRecentFile {
+    path: *mut c_char,
+    page_no: i32,
+    zoom: [c_char; 64],
+    rotation: i32,
+    open_count: i32,
+    is_pinned: i32,
+    favorite_count: i32,
+}
+
+#[repr(C)]
+struct CoreRecentFiles {
+    items: *mut CoreRecentFile,
+    count: i32,
+}
+
+#[repr(C)]
+struct CorePageState {
+    page_no: i32,
+    zoom: [c_char; 64],
+    rotation: i32,
+    scroll_x: f32,
+    scroll_y: f32,
+}
+
+#[repr(C)]
+struct CoreSessionTab {
+    path: *mut c_char,
+    page_no: i32,
+    zoom: [c_char; 64],
+    rotation: i32,
+}
+
+#[repr(C)]
+struct CoreSession {
+    tabs: *mut CoreSessionTab,
+    count: i32,
+    active_index: i32,
+}
+
+#[repr(C)]
+struct CoreThemeInfo {
+    name: [c_char; 64],
+    is_dark: i32,
+    background: u32,
+    surface: u32,
+    border: u32,
+    text: u32,
+    secondary_text: u32,
+    accent: u32,
+    page_background: u32,
+    page_text: u32,
+}
+
+#[repr(C)]
+struct CoreEvent {
+    event: i32,
+    seq: u32,
+    doc_id: i32,
+    path: [c_char; 1024],
+}
+
 extern "C" {
     fn core_init() -> i32;
     fn core_last_error() -> *const c_char;
+    fn core_free(ptr: *mut c_void);
+    fn core_set_event_callback(
+        cb: Option<extern "C" fn(*mut c_void, i32, *const c_void, usize)>,
+        ctx: *mut c_void,
+    );
     fn doc_open(path: *const c_char, out_doc_id: *mut i32) -> i32;
+    fn doc_open_with_password(
+        path: *const c_char,
+        password: *const c_char,
+        out_doc_id: *mut i32,
+    ) -> i32;
     fn doc_close(doc_id: i32);
     fn doc_get_meta(doc_id: i32, out: *mut CoreDocMeta) -> i32;
     fn doc_is_loading(doc_id: i32) -> i32;
@@ -55,16 +182,105 @@ extern "C" {
         h: i32,
         out_tile: *mut CoreTile,
     ) -> i32;
+    fn doc_render_thumbnail(
+        doc_id: i32,
+        page_no: i32,
+        max_width: i32,
+        out_tile: *mut CoreTile,
+    ) -> i32;
     fn core_free_tile(tile: *mut CoreTile);
+    fn render_cancel(doc_id: i32) -> i32;
+    fn doc_get_toc(doc_id: i32, out_toc: *mut CoreToc) -> i32;
+    fn core_free_toc(toc: *mut CoreToc);
+    fn doc_get_text_geometry(doc_id: i32, page_no: i32, out: *mut CoreTextGeometry) -> i32;
+    fn core_free_text_geometry(geometry: *mut CoreTextGeometry);
+    fn doc_get_page_label(doc_id: i32, page_no: i32, out_label: *mut *mut c_char) -> i32;
+    fn search_begin(
+        doc_id: i32,
+        query: *const c_char,
+        match_case: i32,
+        whole_word: i32,
+        forward: i32,
+    ) -> i32;
+    fn search_next(doc_id: i32, out_page_no: *mut i32, out_rect: *mut CoreRect) -> i32;
+    fn search_end(doc_id: i32) -> i32;
     fn settings_load() -> i32;
+    fn settings_save() -> i32;
+    fn settings_get_int(name: *const c_char, out: *mut i32) -> i32;
+    fn settings_get_bool(name: *const c_char, out: *mut i32) -> i32;
+    fn settings_get_string(name: *const c_char) -> *mut c_char;
+    fn settings_set_int(name: *const c_char, value: i32) -> i32;
+    fn settings_set_bool(name: *const c_char, value: i32) -> i32;
+    fn settings_set_string(name: *const c_char, value: *const c_char) -> i32;
+    fn settings_get_rect(name: *const c_char, out: *mut CoreRect) -> i32;
+    fn settings_set_rect(name: *const c_char, x: f32, y: f32, width: f32, height: f32) -> i32;
+    fn settings_resolve_font(name: *const c_char) -> *mut c_char;
+    fn doc_get_bookmarks(doc_id: i32, out: *mut CoreBookmarks) -> i32;
+    fn doc_add_bookmark(doc_id: i32, page_no: i32, name: *const c_char) -> i32;
+    fn doc_delete_bookmark(doc_id: i32, page_no: i32) -> i32;
+    fn core_free_bookmarks(bookmarks: *mut CoreBookmarks);
+    fn doc_get_saved_state(doc_id: i32, out: *mut CorePageState) -> i32;
+    fn doc_save_state(doc_id: i32, state: *const CorePageState) -> i32;
+    fn core_free_recent_files(files: *mut CoreRecentFiles);
+    fn core_free_session(session: *mut CoreSession);
+    #[link_name = "recent_files_get"]
+    fn c_recent_files_get(out: *mut CoreRecentFiles) -> i32;
+    #[link_name = "recent_files_remove"]
+    fn c_recent_files_remove(path: *const c_char) -> i32;
+    #[link_name = "recent_files_clear"]
+    fn c_recent_files_clear() -> i32;
+    #[link_name = "session_get"]
+    fn c_session_get(out: *mut CoreSession) -> i32;
+    fn session_set(tabs: *const CoreSessionTab, count: i32, active_index: i32) -> i32;
+    fn theme_set(name: *const c_char) -> i32;
+    fn theme_get_info(out: *mut CoreThemeInfo) -> i32;
+}
+
+extern "C" {
+    #[link_name = "MacPickFiles"]
+    fn macos_pick_files_impl(extensions: *const c_char, multiple: i32) -> *mut c_char;
+    #[link_name = "MacFreeString"]
+    fn macos_free_string(s: *mut c_char);
 }
 
 #[derive(Serialize)]
+struct ApiError {
+    code: i32,
+    message: String,
+}
+
+impl ApiError {
+    fn from_rc(rc: i32) -> Self {
+        let message = err_text();
+        ApiError {
+            code: rc,
+            message: if message.is_empty() {
+                format!("core error {rc}")
+            } else {
+                message
+            },
+        }
+    }
+    fn invalid(message: impl Into<String>) -> Self {
+        ApiError {
+            code: 1,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct DocInfo {
     id: i32,
     page_count: i32,
+    password_protected: bool,
+    allows_copying: bool,
     title: String,
     author: String,
+    subject: String,
+    creator: String,
+    producer: String,
     file_path: String,
 }
 
@@ -72,6 +288,119 @@ struct DocInfo {
 struct PageSize {
     width: f32,
     height: f32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TocItem {
+    depth: i32,
+    page_no: i32,
+    title: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CharBox {
+    rect: CoreRect,
+    byte_offset: i32,
+    byte_length: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TextGeometry {
+    text: String,
+    chars: Vec<CharBox>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchHit {
+    page_no: i32,
+    rect: CoreRect,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Bookmark {
+    page_no: i32,
+    name: String,
+    page_label: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentFile {
+    path: String,
+    page_no: i32,
+    zoom: String,
+    rotation: i32,
+    open_count: i32,
+    is_pinned: bool,
+    favorite_count: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PageState {
+    page_no: i32,
+    zoom: String,
+    rotation: i32,
+    scroll_x: f32,
+    scroll_y: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionTab {
+    path: String,
+    page_no: i32,
+    zoom: String,
+    rotation: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionInfo {
+    tabs: Vec<SessionTab>,
+    active_index: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThemeInfo {
+    name: String,
+    is_dark: bool,
+    background: u32,
+    surface: u32,
+    border: u32,
+    text: u32,
+    secondary_text: u32,
+    accent: u32,
+    page_background: u32,
+    page_text: u32,
+}
+
+#[derive(Default)]
+struct AppState {
+    pending_files: Mutex<Vec<String>>,
+}
+
+impl AppState {
+    fn push_files(&self, files: Vec<String>) {
+        if files.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.pending_files.lock() {
+            guard.extend(files);
+        }
+    }
+    fn take_files(&self) -> Vec<String> {
+        match self.pending_files.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            Err(_) => Vec::new(),
+        }
+    }
 }
 
 fn err_text() -> String {
@@ -94,50 +423,215 @@ fn c_array_to_string(buf: &[c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn c_ptr_to_string(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+}
+
+fn copy_zoom(target: &mut [c_char; 64], src: &str) {
+    let bytes = src.as_bytes();
+    let len = bytes.len().min(63);
+    for i in 0..len {
+        target[i] = bytes[i] as c_char;
+    }
+    target[len] = 0;
+}
+
+fn make_cstring(s: &str) -> Result<CString, ApiError> {
+    CString::new(s).map_err(|_| ApiError::invalid("string contains NUL"))
+}
+
+extern "C" fn core_event_callback(ctx: *mut c_void, _event: i32, data: *const c_void, len: usize) {
+    if ctx.is_null() || data.is_null() || len < std::mem::size_of::<CoreEvent>() {
+        return;
+    }
+    let ev = unsafe { &*(data as *const CoreEvent) };
+    let handle = unsafe { &*(ctx as *const tauri::AppHandle) };
+    let payload = serde_json::json!({
+        "event": ev.event,
+        "seq": ev.seq,
+        "docId": ev.doc_id,
+        "path": c_array_to_string(&ev.path),
+    });
+    let _ = handle.emit("core-event", payload);
+}
+
+fn build_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let about = MenuItemBuilder::with_id("CmdAbout", "关于 SumatraPDF Plus").build(app)?;
+    let quit = MenuItemBuilder::with_id("CmdExit", "退出 SumatraPDF Plus")
+        .accelerator("Cmd+Q")
+        .build(app)?;
+    let app_menu = SubmenuBuilder::new(app, "SumatraPDF Plus")
+        .item(&about)
+        .separator()
+        .item(&quit)
+        .build()?;
+
+    let open = MenuItemBuilder::with_id("CmdOpenFile", "打开…")
+        .accelerator("Cmd+O")
+        .build(app)?;
+    let close_tab = MenuItemBuilder::with_id("CmdCloseCurrentDocument", "关闭标签页")
+        .accelerator("Cmd+W")
+        .build(app)?;
+    let file_menu = SubmenuBuilder::new(app, "文件")
+        .item(&open)
+        .item(&close_tab)
+        .build()?;
+
+    let copy = MenuItemBuilder::with_id("CmdCopySelection", "复制")
+        .accelerator("Cmd+C")
+        .build(app)?;
+    let select_all = MenuItemBuilder::with_id("CmdSelectAll", "全选")
+        .accelerator("Cmd+A")
+        .build(app)?;
+    let paste = PredefinedMenuItem::paste(app, Some("粘贴"))?;
+    let find = MenuItemBuilder::with_id("CmdFindFirst", "查找…")
+        .accelerator("Cmd+F")
+        .build(app)?;
+    let find_next = MenuItemBuilder::with_id("CmdFindNext", "查找下一个")
+        .accelerator("Cmd+G")
+        .build(app)?;
+    let find_prev = MenuItemBuilder::with_id("CmdFindPrev", "查找上一个")
+        .accelerator("Cmd+Shift+G")
+        .build(app)?;
+    let edit_menu = SubmenuBuilder::new(app, "编辑")
+        .item(&copy)
+        .item(&select_all)
+        .item(&paste)
+        .separator()
+        .item(&find)
+        .item(&find_next)
+        .item(&find_prev)
+        .build()?;
+
+    let sidebar = MenuItemBuilder::with_id("CmdToggleTableOfContents", "显示侧栏")
+        .accelerator("Cmd+B")
+        .build(app)?;
+    let bookmark_add = MenuItemBuilder::with_id("CmdFavoriteAdd", "添加书签")
+        .accelerator("Cmd+D")
+        .build(app)?;
+    let bookmark_del = MenuItemBuilder::with_id("CmdFavoriteDel", "删除书签")
+        .accelerator("Cmd+Shift+D")
+        .build(app)?;
+    let theme_toggle = MenuItemBuilder::with_id("CmdToggleLightDarkTheme", "切换深色/浅色")
+        .accelerator("Cmd+Shift+T")
+        .build(app)?;
+    let zoom_out = MenuItemBuilder::with_id("CmdZoomOut", "缩小")
+        .accelerator("Cmd+-")
+        .build(app)?;
+    let zoom_in = MenuItemBuilder::with_id("CmdZoomIn", "放大")
+        .accelerator("Cmd+=")
+        .build(app)?;
+    let actual = MenuItemBuilder::with_id("CmdZoomActualSize", "实际大小")
+        .accelerator("Cmd+1")
+        .build(app)?;
+    let fit_width = MenuItemBuilder::with_id("CmdZoomFitWidth", "适合宽度")
+        .accelerator("Cmd+2")
+        .build(app)?;
+    let rot_left = MenuItemBuilder::with_id("CmdRotateLeft", "向左旋转")
+        .accelerator("Cmd+Shift+L")
+        .build(app)?;
+    let rot_right = MenuItemBuilder::with_id("CmdRotateRight", "向右旋转")
+        .accelerator("Cmd+Shift+R")
+        .build(app)?;
+    let view_menu = SubmenuBuilder::new(app, "查看")
+        .item(&sidebar)
+        .item(&bookmark_add)
+        .item(&bookmark_del)
+        .separator()
+        .item(&theme_toggle)
+        .separator()
+        .item(&zoom_in)
+        .item(&zoom_out)
+        .item(&actual)
+        .item(&fit_width)
+        .separator()
+        .item(&rot_left)
+        .item(&rot_right)
+        .build()?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&app_menu)
+        .item(&file_menu)
+        .item(&edit_menu)
+        .item(&view_menu)
+        .build()?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
 #[tauri::command]
-fn open_document(path: String, state: State<'_, Mutex<Option<i32>>>) -> Result<DocInfo, String> {
-    let cpath = CString::new(path).map_err(|_| "path contains NUL".to_string())?;
+fn pick_files(extensions: Option<String>, multiple: bool) -> Vec<String> {
+    let ext = extensions.unwrap_or_else(|| {
+        [
+            "pdf", "xps", "oxps", "epub", "mobi", "azw3", "fb2", "cbz", "cbr", "djvu", "chm",
+            "txt", "md", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "svg", "html",
+            "htm",
+        ]
+        .join(",")
+    });
+    let Ok(c_ext) = CString::new(ext) else {
+        return Vec::new();
+    };
+    unsafe {
+        let ptr = macos_pick_files_impl(c_ext.as_ptr(), if multiple { 1 } else { 0 });
+        if ptr.is_null() {
+            return Vec::new();
+        }
+        let joined = c_ptr_to_string(ptr);
+        macos_free_string(ptr);
+        joined
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.to_string())
+            .collect()
+    }
+}
+
+#[tauri::command]
+fn take_pending_files(state: State<'_, AppState>) -> Vec<String> {
+    state.take_files()
+}
+
+#[tauri::command]
+fn open_document(path: String, password: Option<String>) -> Result<DocInfo, ApiError> {
+    let cpath = make_cstring(&path)?;
     let mut doc_id = 0i32;
-    let rc = unsafe { doc_open(cpath.as_ptr(), &mut doc_id) };
-    if rc != 0 {
-        return Err(err_text());
+    let rc = match password {
+        Some(pwd) if !pwd.is_empty() => {
+            let cpwd = make_cstring(&pwd)?;
+            unsafe { doc_open_with_password(cpath.as_ptr(), cpwd.as_ptr(), &mut doc_id) }
+        }
+        _ => unsafe { doc_open(cpath.as_ptr(), &mut doc_id) },
+    };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
     }
     let mut meta: CoreDocMeta = unsafe { std::mem::zeroed() };
     let rc = unsafe { doc_get_meta(doc_id, &mut meta) };
-    if rc != 0 {
+    if rc != CORE_OK {
         unsafe { doc_close(doc_id) };
-        return Err(err_text());
-    }
-    let mut guard = state.lock().map_err(|_| "state poisoned".to_string())?;
-    if let Some(old) = guard.replace(doc_id) {
-        unsafe { doc_close(old) };
+        return Err(ApiError::from_rc(rc));
     }
     Ok(DocInfo {
         id: doc_id,
         page_count: meta.page_count,
+        password_protected: meta.password_protected != 0,
+        allows_copying: meta.allows_copying != 0,
         title: c_array_to_string(&meta.title),
         author: c_array_to_string(&meta.author),
+        subject: c_array_to_string(&meta.subject),
+        creator: c_array_to_string(&meta.creator),
+        producer: c_array_to_string(&meta.producer),
         file_path: c_array_to_string(&meta.file_path),
     })
 }
 
 #[tauri::command]
-fn close_document(state: State<'_, Mutex<Option<i32>>>) {
-    if let Ok(mut guard) = state.lock() {
-        if let Some(id) = guard.take() {
-            unsafe { doc_close(id) };
-        }
-    }
-}
-
-#[tauri::command]
-fn get_page_count(doc_id: i32) -> Result<i32, String> {
-    let mut count = 0i32;
-    let rc = unsafe { doc_get_page_count(doc_id, &mut count) };
-    if rc != 0 {
-        return Err(err_text());
-    }
-    Ok(count)
+fn close_document(doc_id: i32) {
+    unsafe { doc_close(doc_id) };
 }
 
 #[tauri::command]
@@ -146,14 +640,24 @@ fn is_loading(doc_id: i32) -> bool {
 }
 
 #[tauri::command]
-fn get_page_size(doc_id: i32, page_no: i32) -> Result<PageSize, String> {
+fn get_page_count(doc_id: i32) -> Result<i32, ApiError> {
+    let mut count = 0i32;
+    let rc = unsafe { doc_get_page_count(doc_id, &mut count) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+fn get_page_size(doc_id: i32, page_no: i32) -> Result<PageSize, ApiError> {
     let mut size = CorePageSize {
         width: 0.0,
         height: 0.0,
     };
     let rc = unsafe { doc_get_page_size(doc_id, page_no, &mut size) };
-    if rc != 0 {
-        return Err(err_text());
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
     }
     Ok(PageSize {
         width: size.width,
@@ -161,45 +665,661 @@ fn get_page_size(doc_id: i32, page_no: i32) -> Result<PageSize, String> {
     })
 }
 
-#[tauri::command]
-fn render_page_tile(doc_id: i32, page_no: i32, zoom: f32) -> Result<Response, String> {
-    let mut tile: CoreTile = unsafe { std::mem::zeroed() };
-    let rc = unsafe { render_tile(doc_id, page_no, zoom, 0, 0, 0, 0, 0, &mut tile) };
-    if rc != 0 {
-        return Err(err_text());
+fn encode_tile(mut tile: CoreTile) -> Result<Response, ApiError> {
+    if tile.pixels.is_null() || tile.width <= 0 || tile.height <= 0 {
+        unsafe { core_free_tile(&mut tile) };
+        return Err(ApiError::from_rc(7));
     }
-    let len = (tile.stride * tile.height).max(0) as usize;
-    let mut out = Vec::with_capacity(len + 16);
+    let w = tile.width as usize;
+    let h = tile.height as usize;
+    let stride = tile.stride as usize;
+    let len = stride * h;
+    let mut out = Vec::with_capacity(16 + w * h * 4);
     out.extend_from_slice(b"TILE");
     out.extend_from_slice(&tile.width.to_le_bytes());
     out.extend_from_slice(&tile.height.to_le_bytes());
-    out.extend_from_slice(&tile.stride.to_le_bytes());
-    if !tile.pixels.is_null() && len > 0 {
-        let pixels = unsafe { std::slice::from_raw_parts(tile.pixels, len) };
-        out.extend_from_slice(pixels);
+    out.extend_from_slice(&(w * 4).to_le_bytes());
+    let pixels = unsafe { std::slice::from_raw_parts(tile.pixels, len) };
+    for y in 0..h {
+        let row = &pixels[y * stride..y * stride + w * 4];
+        for x in 0..w {
+            let s = x * 4;
+            out.push(row[s + 2]);
+            out.push(row[s + 1]);
+            out.push(row[s]);
+            out.push(255);
+        }
     }
     unsafe { core_free_tile(&mut tile) };
     Ok(Response::new(out))
 }
 
+#[tauri::command]
+fn render_page_tile(
+    doc_id: i32,
+    page_no: i32,
+    zoom: f32,
+    rotation: Option<i32>,
+) -> Result<Response, ApiError> {
+    let mut tile: CoreTile = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        render_tile(
+            doc_id,
+            page_no,
+            zoom,
+            rotation.unwrap_or(0),
+            0,
+            0,
+            0,
+            0,
+            &mut tile,
+        )
+    };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    encode_tile(tile)
+}
+
+#[tauri::command]
+fn render_thumbnail(doc_id: i32, page_no: i32, max_width: i32) -> Result<Response, ApiError> {
+    let mut tile: CoreTile = unsafe { std::mem::zeroed() };
+    let rc = unsafe { doc_render_thumbnail(doc_id, page_no, max_width, &mut tile) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    encode_tile(tile)
+}
+
+#[tauri::command]
+fn cancel_render(doc_id: i32) -> i32 {
+    unsafe { render_cancel(doc_id) }
+}
+
+#[tauri::command]
+fn get_toc(doc_id: i32) -> Result<Vec<TocItem>, ApiError> {
+    let mut toc: CoreToc = unsafe { std::mem::zeroed() };
+    let rc = unsafe { doc_get_toc(doc_id, &mut toc) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut items = Vec::new();
+    if !toc.items.is_null() && toc.count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(toc.items, toc.count as usize) };
+        for it in slice {
+            items.push(TocItem {
+                depth: it.depth,
+                page_no: it.page_no,
+                title: c_ptr_to_string(it.title),
+            });
+        }
+    }
+    unsafe { core_free_toc(&mut toc) };
+    Ok(items)
+}
+
+#[tauri::command]
+fn get_text_geometry(doc_id: i32, page_no: i32) -> Result<TextGeometry, ApiError> {
+    let mut geo: CoreTextGeometry = unsafe { std::mem::zeroed() };
+    let rc = unsafe { doc_get_text_geometry(doc_id, page_no, &mut geo) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let text = if geo.text.is_null() || geo.text_len <= 0 {
+        String::new()
+    } else {
+        let bytes =
+            unsafe { std::slice::from_raw_parts(geo.text as *const u8, geo.text_len as usize) };
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    let mut chars = Vec::new();
+    if !geo.chars.is_null() && geo.char_count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(geo.chars, geo.char_count as usize) };
+        chars.reserve(slice.len());
+        for c in slice {
+            chars.push(CharBox {
+                rect: c.rect,
+                byte_offset: c.byte_offset,
+                byte_length: c.byte_length,
+            });
+        }
+    }
+    unsafe { core_free_text_geometry(&mut geo) };
+    Ok(TextGeometry { text, chars })
+}
+
+#[tauri::command]
+fn get_page_label(doc_id: i32, page_no: i32) -> Result<String, ApiError> {
+    let mut ptr: *mut c_char = std::ptr::null_mut();
+    let rc = unsafe { doc_get_page_label(doc_id, page_no, &mut ptr) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let label = c_ptr_to_string(ptr);
+    if !ptr.is_null() {
+        unsafe { core_free(ptr as *mut c_void) };
+    }
+    Ok(label)
+}
+
+#[tauri::command]
+async fn search_all(
+    doc_id: i32,
+    query: String,
+    match_case: bool,
+    whole_word: bool,
+) -> Result<Vec<SearchHit>, ApiError> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cquery = make_cstring(&query)?;
+    let rc = unsafe {
+        search_begin(
+            doc_id,
+            cquery.as_ptr(),
+            if match_case { 1 } else { 0 },
+            if whole_word { 1 } else { 0 },
+            1,
+        )
+    };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut hits = Vec::new();
+    loop {
+        let mut page_no = 0i32;
+        let mut rect = CoreRect::default();
+        let rc = unsafe { search_next(doc_id, &mut page_no, &mut rect) };
+        if rc != CORE_OK {
+            break;
+        }
+        hits.push(SearchHit { page_no, rect });
+        if hits.len() >= 2000 {
+            break;
+        }
+    }
+    unsafe { search_end(doc_id) };
+    Ok(hits)
+}
+
+#[tauri::command]
+fn get_bookmarks(doc_id: i32) -> Result<Vec<Bookmark>, ApiError> {
+    let mut bm: CoreBookmarks = unsafe { std::mem::zeroed() };
+    let rc = unsafe { doc_get_bookmarks(doc_id, &mut bm) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut items = Vec::new();
+    if !bm.items.is_null() && bm.count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(bm.items, bm.count as usize) };
+        for b in slice {
+            items.push(Bookmark {
+                page_no: b.page_no,
+                name: c_ptr_to_string(b.name),
+                page_label: c_ptr_to_string(b.page_label),
+            });
+        }
+    }
+    unsafe { core_free_bookmarks(&mut bm) };
+    Ok(items)
+}
+
+#[tauri::command]
+fn add_bookmark(doc_id: i32, page_no: i32, name: String) -> Result<(), ApiError> {
+    let cname = make_cstring(&name)?;
+    let rc = unsafe { doc_add_bookmark(doc_id, page_no, cname.as_ptr()) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_bookmark(doc_id: i32, page_no: i32) -> Result<(), ApiError> {
+    let rc = unsafe { doc_delete_bookmark(doc_id, page_no) };
+    if rc != CORE_OK && rc != 2 {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_saved_state(doc_id: i32) -> Result<PageState, ApiError> {
+    let mut st: CorePageState = unsafe { std::mem::zeroed() };
+    let rc = unsafe { doc_get_saved_state(doc_id, &mut st) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(PageState {
+        page_no: st.page_no,
+        zoom: c_array_to_string(&st.zoom),
+        rotation: st.rotation,
+        scroll_x: st.scroll_x,
+        scroll_y: st.scroll_y,
+    })
+}
+
+#[tauri::command]
+fn save_doc_state(
+    doc_id: i32,
+    page_no: i32,
+    zoom: String,
+    rotation: i32,
+    scroll_x: f32,
+    scroll_y: f32,
+) -> Result<(), ApiError> {
+    let mut st: CorePageState = unsafe { std::mem::zeroed() };
+    st.page_no = page_no;
+    copy_zoom(&mut st.zoom, &zoom);
+    st.rotation = rotation;
+    st.scroll_x = scroll_x;
+    st.scroll_y = scroll_y;
+    let rc = unsafe { doc_save_state(doc_id, &st) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let rc = unsafe { settings_save() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn recent_files_get() -> Result<Vec<RecentFile>, ApiError> {
+    let mut rf: CoreRecentFiles = unsafe { std::mem::zeroed() };
+    let rc = unsafe { c_recent_files_get(&mut rf) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut items = Vec::new();
+    if !rf.items.is_null() && rf.count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(rf.items, rf.count as usize) };
+        for f in slice {
+            items.push(RecentFile {
+                path: c_ptr_to_string(f.path),
+                page_no: f.page_no,
+                zoom: c_array_to_string(&f.zoom),
+                rotation: f.rotation,
+                open_count: f.open_count,
+                is_pinned: f.is_pinned != 0,
+                favorite_count: f.favorite_count,
+            });
+        }
+    }
+    unsafe { core_free_recent_files(&mut rf) };
+    Ok(items)
+}
+
+#[tauri::command]
+fn recent_files_remove(path: String) -> Result<(), ApiError> {
+    let cpath = make_cstring(&path)?;
+    let rc = unsafe { c_recent_files_remove(cpath.as_ptr()) };
+    if rc != CORE_OK && rc != 2 {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn recent_files_clear() -> Result<(), ApiError> {
+    let rc = unsafe { c_recent_files_clear() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn session_get() -> Result<SessionInfo, ApiError> {
+    let mut sess: CoreSession = unsafe { std::mem::zeroed() };
+    let rc = unsafe { c_session_get(&mut sess) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut tabs = Vec::new();
+    if !sess.tabs.is_null() && sess.count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(sess.tabs, sess.count as usize) };
+        for t in slice {
+            tabs.push(SessionTab {
+                path: c_ptr_to_string(t.path),
+                page_no: t.page_no,
+                zoom: c_array_to_string(&t.zoom),
+                rotation: t.rotation,
+            });
+        }
+    }
+    let active_index = sess.active_index;
+    unsafe { core_free_session(&mut sess) };
+    Ok(SessionInfo { tabs, active_index })
+}
+
+#[tauri::command]
+fn save_session(tabs: Vec<SessionTab>, active_index: i32) -> Result<(), ApiError> {
+    let cstrings: Vec<CString> = tabs
+        .iter()
+        .map(|t| make_cstring(&t.path))
+        .collect::<Result<_, _>>()?;
+    let mut raw: Vec<CoreSessionTab> = Vec::with_capacity(tabs.len());
+    for (i, t) in tabs.iter().enumerate() {
+        let mut entry: CoreSessionTab = unsafe { std::mem::zeroed() };
+        entry.path = cstrings[i].as_ptr() as *mut c_char;
+        entry.page_no = t.page_no;
+        copy_zoom(&mut entry.zoom, &t.zoom);
+        entry.rotation = t.rotation;
+        raw.push(entry);
+    }
+    let rc = unsafe { session_set(raw.as_ptr(), raw.len() as i32, active_index) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let rc = unsafe { settings_save() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn settings_save_cmd() -> Result<(), ApiError> {
+    let rc = unsafe { settings_save() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn settings_get_string_cmd(name: String) -> Result<String, ApiError> {
+    let cname = make_cstring(&name)?;
+    let ptr = unsafe { settings_get_string(cname.as_ptr()) };
+    if ptr.is_null() {
+        return Err(ApiError::from_rc(2));
+    }
+    let value = c_ptr_to_string(ptr);
+    unsafe { core_free(ptr as *mut c_void) };
+    Ok(value)
+}
+
+#[tauri::command]
+fn settings_set_string_cmd(name: String, value: String) -> Result<(), ApiError> {
+    let cname = make_cstring(&name)?;
+    let cvalue = make_cstring(&value)?;
+    let rc = unsafe { settings_set_string(cname.as_ptr(), cvalue.as_ptr()) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn settings_set_bool_cmd(name: String, value: bool) -> Result<(), ApiError> {
+    let cname = make_cstring(&name)?;
+    let rc = unsafe { settings_set_bool(cname.as_ptr(), if value { 1 } else { 0 }) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn settings_set_int_cmd(name: String, value: i32) -> Result<(), ApiError> {
+    let cname = make_cstring(&name)?;
+    let rc = unsafe { settings_set_int(cname.as_ptr(), value) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn persist_window_bounds(window: tauri::Window) -> Result<(), ApiError> {
+    let pos = window.outer_position().map_err(|e| ApiError {
+        code: 7,
+        message: e.to_string(),
+    })?;
+    let size = window.outer_size().map_err(|e| ApiError {
+        code: 7,
+        message: e.to_string(),
+    })?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let pos = pos.to_logical::<f64>(scale);
+    let size = size.to_logical::<f64>(scale);
+    let name = CString::new("WindowPos").unwrap();
+    let rc = unsafe {
+        settings_set_rect(
+            name.as_ptr(),
+            pos.x as f32,
+            pos.y as f32,
+            size.width as f32,
+            size.height as f32,
+        )
+    };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let rc = unsafe { settings_save() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn settings_get_bool_cmd(name: String) -> Result<bool, ApiError> {
+    let cname = make_cstring(&name)?;
+    let mut v = 0i32;
+    let rc = unsafe { settings_get_bool(cname.as_ptr(), &mut v) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(v != 0)
+}
+
+#[tauri::command]
+fn settings_get_int_cmd(name: String) -> Result<i32, ApiError> {
+    let cname = make_cstring(&name)?;
+    let mut v = 0i32;
+    let rc = unsafe { settings_get_int(cname.as_ptr(), &mut v) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(v)
+}
+
+#[tauri::command]
+fn settings_get_rect_cmd(name: String) -> Result<CoreRect, ApiError> {
+    let cname = make_cstring(&name)?;
+    let mut r = CoreRect::default();
+    let rc = unsafe { settings_get_rect(cname.as_ptr(), &mut r) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+fn settings_set_rect_cmd(
+    name: String,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) -> Result<(), ApiError> {
+    let cname = make_cstring(&name)?;
+    let rc = unsafe { settings_set_rect(cname.as_ptr(), x, y, width, height) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn resolve_font(name: String) -> Result<String, ApiError> {
+    let cname = make_cstring(&name)?;
+    let ptr = unsafe { settings_resolve_font(cname.as_ptr()) };
+    if ptr.is_null() {
+        return Err(ApiError::from_rc(7));
+    }
+    let out = c_ptr_to_string(ptr);
+    unsafe { core_free(ptr as *mut c_void) };
+    Ok(out)
+}
+
+fn read_theme_info() -> ThemeInfo {
+    let mut info: CoreThemeInfo = unsafe { std::mem::zeroed() };
+    let rc = unsafe { theme_get_info(&mut info) };
+    if rc != CORE_OK {
+        return ThemeInfo {
+            name: "Light-Warm".to_string(),
+            is_dark: false,
+            background: 0xebe6da,
+            surface: 0xf5f1e8,
+            border: 0xd8d2c4,
+            text: 0x333333,
+            secondary_text: 0x6b6255,
+            accent: 0x0020a0,
+            page_background: 0xf7f3e8,
+            page_text: 0x333333,
+        };
+    }
+    ThemeInfo {
+        name: c_array_to_string(&info.name),
+        is_dark: info.is_dark != 0,
+        background: info.background,
+        surface: info.surface,
+        border: info.border,
+        text: info.text,
+        secondary_text: info.secondary_text,
+        accent: info.accent,
+        page_background: info.page_background,
+        page_text: info.page_text,
+    }
+}
+
+#[tauri::command]
+fn theme_get() -> ThemeInfo {
+    read_theme_info()
+}
+
+#[tauri::command]
+fn theme_set_cmd(name: String) -> Result<ThemeInfo, ApiError> {
+    let cname = make_cstring(&name)?;
+    let rc = unsafe { theme_set(cname.as_ptr()) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(read_theme_info())
+}
+
+#[tauri::command]
+fn set_window_title(window: tauri::Window, title: String) -> Result<(), String> {
+    window.set_title(&title).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+fn push_and_emit(app: &tauri::AppHandle, files: Vec<String>) {
+    if files.is_empty() {
+        return;
+    }
+    app.state::<AppState>().push_files(files.clone());
+    let _ = app.emit("open-files", files);
+}
+
 fn main() {
-    tauri::Builder::default()
-        .manage(Mutex::new(None::<i32>))
-        .setup(|_| {
+    let builder = tauri::Builder::default()
+        .manage(AppState::default())
+        .setup(|app| {
             unsafe {
                 core_init();
                 settings_load();
             }
+            let handle = app.handle().clone();
+            let ctx = Box::into_raw(Box::new(handle.clone()));
+            unsafe {
+                core_set_event_callback(Some(core_event_callback), ctx as *mut c_void);
+            }
+            build_menu(&handle)?;
+            let files: Vec<String> = std::env::args()
+                .skip(1)
+                .filter(|a| !a.starts_with('-') && std::path::Path::new(a).is_file())
+                .collect();
+            if !files.is_empty() {
+                app.state::<AppState>().push_files(files);
+            }
             Ok(())
         })
+        .on_menu_event(|app, event| {
+            let id = event.id().0.clone();
+            let _ = app.emit("menu-command", id);
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                let files: Vec<String> = paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                let app = window.app_handle().clone();
+                push_and_emit(&app, files);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            pick_files,
+            take_pending_files,
             open_document,
             close_document,
-            get_page_count,
             is_loading,
+            get_page_count,
             get_page_size,
-            render_page_tile
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+            render_page_tile,
+            render_thumbnail,
+            cancel_render,
+            get_toc,
+            get_text_geometry,
+            get_page_label,
+            search_all,
+            get_bookmarks,
+            add_bookmark,
+            delete_bookmark,
+            get_saved_state,
+            save_doc_state,
+            recent_files_get,
+            recent_files_remove,
+            recent_files_clear,
+            session_get,
+            save_session,
+            settings_save_cmd,
+            settings_get_string_cmd,
+            settings_set_string_cmd,
+            settings_get_bool_cmd,
+            settings_set_bool_cmd,
+            settings_get_int_cmd,
+            settings_set_int_cmd,
+            persist_window_bounds,
+            settings_get_rect_cmd,
+            settings_set_rect_cmd,
+            resolve_font,
+            theme_get,
+            theme_set_cmd,
+            set_window_title,
+            quit_app
+        ]);
+
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Opened { urls } = event {
+            let files: Vec<String> = urls
+                .into_iter()
+                .filter_map(|u| u.to_file_path().ok())
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            push_and_emit(app_handle, files);
+        }
+    });
 }

@@ -29,6 +29,7 @@ fn main() {
         "ImageIO",
         "CoreServices",
         "Security",
+        "AppKit",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

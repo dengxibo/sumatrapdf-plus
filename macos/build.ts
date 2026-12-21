@@ -628,7 +628,7 @@ async function buildBridgeAndVerify(outDir: string, release: boolean): Promise<v
   ];
   const frameworks = [
     "-framework", "CoreFoundation", "-framework", "CoreGraphics", "-framework", "CoreText", "-framework", "Foundation",
-    "-framework", "ImageIO", "-framework", "CoreServices", "-framework", "Security",
+    "-framework", "ImageIO", "-framework", "CoreServices", "-framework", "Security", "-framework", "AppKit",
   ];
   const args = [
     CXX, ...ARCH_ARGS, MACOS_MIN, "-o", exe, verifyUnits[0].obj, ...archives, ...frameworks, "-lc++", "-lpthread",
@@ -659,6 +659,22 @@ async function buildVerticalSlice(outDir: string, archives: string[], release: b
   console.log(`Linked ${dylib}`);
 }
 
+async function buildFrontend(): Promise<void> {
+  if (!existsSync("macos/web/src/main.ts")) return;
+  const result = await Bun.build({
+    entrypoints: ["macos/web/src/main.ts"],
+    outdir: "macos/web",
+    target: "browser",
+    format: "esm",
+    naming: "main.js",
+  });
+  if (!result.success) {
+    for (const log of result.logs) console.error(log.message);
+    throw new Error("frontend build failed");
+  }
+  console.log("Built macos/web/main.js");
+}
+
 async function main() {
   const args = Bun.argv.slice(2);
   const release = args.includes("--release");
@@ -666,6 +682,7 @@ async function main() {
   const onlyHeadless = args.includes("--headless-only");
   const outDir = release ? "out/macos-rel64" : "out/macos-dbg64";
 
+  await buildFrontend();
   if (clean) rmSync(outDir, { recursive: true, force: true });
   mkdirSync(join(outDir, "obj"), { recursive: true });
   mkdirSync(join(outDir, "lib"), { recursive: true });

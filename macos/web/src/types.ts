@@ -1,0 +1,134 @@
+export interface ApiError {
+  code: number;
+  message: string;
+}
+
+export interface DocInfo {
+  id: number;
+  pageCount: number;
+  passwordProtected: boolean;
+  allowsCopying: boolean;
+  title: string;
+  author: string;
+  subject: string;
+  creator: string;
+  producer: string;
+  filePath: string;
+}
+
+export interface CoreRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PageSize {
+  width: number;
+  height: number;
+}
+
+export interface TocItem {
+  depth: number;
+  pageNo: number;
+  title: string;
+}
+
+export interface CharBox {
+  rect: CoreRect;
+  byteOffset: number;
+  byteLength: number;
+}
+
+export interface TextGeometry {
+  text: string;
+  chars: CharBox[];
+}
+
+export interface SearchHit {
+  pageNo: number;
+  rect: CoreRect;
+}
+
+export interface Bookmark {
+  pageNo: number;
+  name: string;
+  pageLabel: string;
+}
+
+export interface RecentFile {
+  path: string;
+  pageNo: number;
+  zoom: string;
+  rotation: number;
+  openCount: number;
+  isPinned: boolean;
+  favoriteCount: number;
+}
+
+export interface PageState {
+  pageNo: number;
+  zoom: string;
+  rotation: number;
+  scrollX: number;
+  scrollY: number;
+}
+
+export interface SessionTab {
+  path: string;
+  pageNo: number;
+  zoom: string;
+  rotation: number;
+}
+
+export interface SessionInfo {
+  tabs: SessionTab[];
+  activeIndex: number;
+}
+
+export interface ThemeInfo {
+  name: string;
+  isDark: boolean;
+  background: number;
+  surface: number;
+  border: number;
+  text: number;
+  secondaryText: number;
+  accent: number;
+  pageBackground: number;
+  pageText: number;
+}
+
+export interface CoreEventPayload {
+  event: number;
+  seq: number;
+  docId: number;
+  path: string;
+}
+
+export interface RenderedTile {
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray;
+}
+
+export interface TextSelectionState {
+  pageNo: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface PageGeometryCacheEntry {
+  geometry: TextGeometry;
+  bytes: Uint8Array;
+}
+
+export interface SearchState {
+  query: string;
+  matchCase: boolean;
+  hits: SearchHit[];
+  index: number;
+  seq: number;
+  pending: boolean;
+}

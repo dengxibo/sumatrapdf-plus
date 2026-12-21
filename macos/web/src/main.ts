@@ -1,0 +1,1962 @@
+import { api, errorMessage, isApiError } from "./api";
+import { buildSelectionText, hitTestChar, inversePoint, selectionLineRects, transformRect } from "./geometry";
+import type {
+  Bookmark,
+  CharBox,
+  CoreRect,
+  DocInfo,
+  PageGeometryCacheEntry,
+  PageSize,
+  RecentFile,
+  SearchHit,
+  SessionTab,
+  TextGeometry,
+  TextSelectionState,
+  ThemeInfo,
+  TocItem,
+} from "./types";
+
+type SidebarView = "toc" | "bookmarks" | "thumbs" | "search";
+type ZoomMode = "fit-width" | "custom";
+
+interface Layout {
+  zoom: number;
+  cssW: number;
+  cssH: number;
+  gap: number;
+  pad: number;
+  stride: number;
+  containerW: number;
+  rotated: boolean;
+}
+
+interface PageSlot {
+  pageNo: number;
+  el: HTMLDivElement;
+  canvas: HTMLCanvasElement;
+  overlay: HTMLDivElement;
+  token: number;
+  rendered: boolean;
+}
+
+interface Tab {
+  id: number;
+  docId: number;
+  path: string;
+  title: string;
+  meta: DocInfo;
+  pageCount: number;
+  pageSize: PageSize;
+  currentPage: number;
+  zoomMode: ZoomMode;
+  zoom: number;
+  rotation: number;
+  layout: Layout;
+  toc: TocItem[];
+  bookmarks: Bookmark[];
+  searchQuery: string;
+  searchMatchCase: boolean;
+  searchHits: SearchHit[];
+  searchIndex: number;
+  searchSeq: number;
+  searchPending: boolean;
+  geometry: Map<number, PageGeometryCacheEntry>;
+  geometryPromises: Map<number, Promise<PageGeometryCacheEntry>>;
+  pageLabels: Map<number, string>;
+  selection: TextSelectionState | null;
+  history: number[];
+  historyIndex: number;
+  sidebarView: SidebarView;
+  scrollTop: number;
+  loading: boolean;
+}
+
+interface AppState {
+  tabs: Tab[];
+  activeTabId: number | null;
+  theme: ThemeInfo;
+  sidebarVisible: boolean;
+  sidebarView: SidebarView;
+  busyCount: number;
+}
+
+const defaultTheme: ThemeInfo = {
+  name: "Light-Warm",
+  isDark: false,
+  background: 0xebe6da,
+  surface: 0xf5f1e8,
+  border: 0xd8d2c4,
+  text: 0x333333,
+  secondaryText: 0x6b6255,
+  accent: 0x0020a0,
+  pageBackground: 0xf7f3e8,
+  pageText: 0x333333,
+};
+
+const PAGE_GAP = 16;
+const PAGE_PAD = 16;
+const MIN_ZOOM = 0.15;
+const MAX_ZOOM = 8;
+
+const state: AppState = {
+  tabs: [],
+  activeTabId: null,
+  theme: defaultTheme,
+  sidebarVisible: true,
+  sidebarView: "toc",
+  busyCount: 0,
+};
+
+let nextTabId = 1;
+let activeSlots = new Map<number, PageSlot>();
+let renderRaf = 0;
+let persistTimer = 0;
+let resizeTimer = 0;
+let toastTimer = 0;
+let thumbObserver: IntersectionObserver | null = null;
+let dragging: { tabId: number; pageNo: number; anchor: number } | null = null;
+let searchTimers = new Map<number, number>();
+let thumbnailsRendering = false;
+let searchInputEl: HTMLInputElement | null = null;
+let searchCaseEl: HTMLInputElement | null = null;
+let searchResultsEl: HTMLDivElement | null = null;
+let searchStatusEl: HTMLSpanElement | null = null;
+let composingSearch = false;
+
+const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`missing element #${id}`);
+  return el as T;
+};
+
+const topbarTabs = $("tabs");
+const viewer = $<HTMLElement>("viewer");
+const pagesEl = $<HTMLDivElement>("pages");
+const docEmptyEl = $<HTMLDivElement>("doc-empty");
+const welcomeEl = $<HTMLDivElement>("welcome");
+const sidebarEl = $<HTMLElement>("sidebar");
+const sidebarContent = $<HTMLDivElement>("sidebar-content");
+const statusDoc = $<HTMLSpanElement>("status-doc");
+const statusPage = $<HTMLSpanElement>("status-page");
+const statusLoading = $<HTMLSpanElement>("status-loading");
+const findbar = $<HTMLElement>("findbar");
+const findInput = $<HTMLInputElement>("find-input");
+const findCase = $<HTMLInputElement>("find-case");
+const findCount = $<HTMLSpanElement>("find-count");
+const contextMenu = $<HTMLDivElement>("context-menu");
+const modalRoot = $<HTMLDivElement>("modal-root");
+const toastEl = $<HTMLDivElement>("toast");
+const themeBtn = $<HTMLButtonElement>("theme-btn");
+const navBack = $<HTMLButtonElement>("nav-back");
+const navForward = $<HTMLButtonElement>("nav-forward");
+const zoomLabel = $<HTMLButtonElement>("zoom-fit");
+
+function activeTab(): Tab | undefined {
+  if (state.activeTabId == null) return undefined;
+  return state.tabs.find((t) => t.id === state.activeTabId);
+}
+
+function hex(color: number): string {
+  return `#${color.toString(16).padStart(6, "0")}`;
+}
+
+function basename(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function showToast(message: string): void {
+  toastEl.textContent = message;
+  toastEl.hidden = false;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastEl.hidden = true;
+  }, 2400);
+}
+
+function applyTheme(theme: ThemeInfo): void {
+  state.theme = theme;
+  const root = document.documentElement.style;
+  root.setProperty("--color-bg", hex(theme.background));
+  root.setProperty("--color-surface", hex(theme.surface));
+  root.setProperty("--color-border", hex(theme.border));
+  root.setProperty("--color-text", hex(theme.text));
+  root.setProperty("--color-text-secondary", hex(theme.secondaryText));
+  root.setProperty("--color-accent", hex(theme.accent));
+  root.setProperty("--color-page-bg", hex(theme.pageBackground));
+  document.documentElement.style.colorScheme = theme.isDark ? "dark" : "light";
+  themeBtn.title = `当前主题：${theme.name}`;
+  themeBtn.setAttribute("aria-label", `当前主题 ${theme.name}，点击切换深色或浅色`);
+}
+
+function computeLayout(tab: Tab): Layout {
+  const rotated = tab.rotation % 180 !== 0;
+  const rotatedW = rotated ? tab.pageSize.height : tab.pageSize.width;
+  const rotatedH = rotated ? tab.pageSize.width : tab.pageSize.height;
+  let zoom = tab.zoom;
+  if (tab.zoomMode === "fit-width") {
+    const available = Math.max(160, viewer.clientWidth - PAGE_PAD * 2);
+    zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, available / Math.max(1, rotatedW)));
+  }
+  const cssW = Math.max(1, rotatedW * zoom);
+  const cssH = Math.max(1, rotatedH * zoom);
+  const stride = cssH + PAGE_GAP;
+  const containerW = Math.max(viewer.clientWidth, cssW + PAGE_PAD * 2);
+  return {
+    zoom,
+    cssW,
+    cssH,
+    gap: PAGE_GAP,
+    pad: PAGE_PAD,
+    stride,
+    containerW,
+    rotated,
+  };
+}
+
+function persistZoomString(tab: Tab): string {
+  if (tab.zoomMode === "fit-width") return "fit width";
+  return `${Math.round(tab.zoom * 100)}%`;
+}
+
+function parseSavedZoom(tab: Tab, zoomStr: string): void {
+  const s = zoomStr.trim().toLowerCase();
+  if (s.endsWith("%")) {
+    const value = parseFloat(s.slice(0, -1));
+    if (Number.isFinite(value) && value > 0) {
+      tab.zoomMode = "custom";
+      tab.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value / 100));
+      return;
+    }
+  }
+  tab.zoomMode = "fit-width";
+  tab.zoom = 1;
+}
+
+function clearActivePages(): void {
+  for (const slot of activeSlots.values()) {
+    slot.token++;
+  }
+  activeSlots.clear();
+  pagesEl.replaceChildren();
+}
+
+function updateStatus(): void {
+  const tab = activeTab();
+  if (!tab) {
+    statusDoc.textContent = "就绪";
+    statusPage.textContent = "第 0 / 0 页";
+    zoomLabel.textContent = "适合宽度";
+    navBack.disabled = true;
+    navForward.disabled = true;
+    statusLoading.hidden = state.busyCount <= 0;
+    return;
+  }
+  const title = tab.title || basename(tab.path);
+  statusDoc.textContent = state.busyCount > 0 ? "正在打开…" : title;
+  statusLoading.hidden = !(tab.loading || state.busyCount > 0);
+  statusPage.textContent = `第 ${tab.currentPage} / ${tab.pageCount} 页`;
+  zoomLabel.textContent = tab.zoomMode === "fit-width" ? "适合宽度" : `${Math.round(tab.zoom * 100)}%`;
+  navBack.disabled = tab.historyIndex <= 0;
+  navForward.disabled = tab.historyIndex >= tab.history.length - 1;
+}
+
+function renderTabs(): void {
+  topbarTabs.replaceChildren();
+  for (const tab of state.tabs) {
+    const tabEl = document.createElement("div");
+    tabEl.className = "tab";
+    tabEl.setAttribute("role", "tab");
+    tabEl.setAttribute("aria-selected", tab.id === state.activeTabId ? "true" : "false");
+    tabEl.tabIndex = tab.id === state.activeTabId ? 0 : -1;
+    tabEl.title = tab.path;
+    tabEl.addEventListener("click", () => selectTab(tab.id));
+    tabEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        selectTab(tab.id);
+      }
+    });
+    const title = document.createElement("span");
+    title.className = "tab-title";
+    title.textContent = tab.title || basename(tab.path);
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "tab-close";
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", `关闭 ${tab.title || basename(tab.path)}`);
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void closeTab(tab.id);
+    });
+    tabEl.append(title, closeBtn);
+    topbarTabs.appendChild(tabEl);
+  }
+}
+
+async function refreshRecent(): Promise<void> {
+  const listEl = $<HTMLDivElement>("recent-list");
+  listEl.replaceChildren();
+  let files: RecentFile[] = [];
+  try {
+    files = await api.recentFilesGet();
+  } catch (err) {
+    listEl.textContent = `读取最近文件失败：${errorMessage(err)}`;
+    return;
+  }
+  if (files.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "sidebar-hint";
+    empty.textContent = "还没有阅读记录。";
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const file of files) {
+    const row = document.createElement("div");
+    row.className = "recent-row";
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "recent-open";
+    openBtn.title = file.path;
+    const name = document.createElement("div");
+    name.textContent = basename(file.path);
+    const meta = document.createElement("div");
+    meta.className = "recent-meta";
+    meta.textContent = `第 ${file.pageNo || 1} 页` + (file.favoriteCount > 0 ? ` · ${file.favoriteCount} 个书签` : "");
+    openBtn.append(name, meta);
+    openBtn.addEventListener("click", () => void openPaths([file.path]));
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "bookmark-del";
+    removeBtn.setAttribute("aria-label", `从最近文件移除 ${basename(file.path)}`);
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", async () => {
+      try {
+        await api.recentFilesRemove(file.path);
+        await refreshRecent();
+      } catch (err) {
+        showToast(`移除失败：${errorMessage(err)}`);
+      }
+    });
+    row.append(openBtn, removeBtn);
+    listEl.appendChild(row);
+  }
+}
+
+function showWelcome(): void {
+  welcomeEl.hidden = false;
+  pagesEl.hidden = true;
+  docEmptyEl.hidden = true;
+  clearActivePages();
+  void refreshRecent();
+  updateStatus();
+}
+
+function renderSidebarTabs(): void {
+  sidebarEl.classList.toggle("hidden", !state.sidebarVisible);
+  const buttons = document.querySelectorAll<HTMLButtonElement>(".sidebar-tab");
+  buttons.forEach((btn) => {
+    const view = btn.dataset.view as SidebarView;
+    btn.setAttribute("aria-selected", view === state.sidebarView ? "true" : "false");
+  });
+}
+
+function renderSidebar(): void {
+  renderSidebarTabs();
+  disconnectThumbs();
+  searchInputEl = null;
+  searchCaseEl = null;
+  searchResultsEl = null;
+  searchStatusEl = null;
+  sidebarContent.replaceChildren();
+  const tab = activeTab();
+  if (!tab) {
+    const p = document.createElement("p");
+    p.className = "sidebar-empty";
+    p.textContent = "打开文档后可在此浏览目录、书签、缩略图和搜索结果。";
+    sidebarContent.appendChild(p);
+    return;
+  }
+  tab.sidebarView = state.sidebarView;
+  if (state.sidebarView === "toc") renderTocPanel(tab);
+  else if (state.sidebarView === "bookmarks") renderBookmarksPanel(tab);
+  else if (state.sidebarView === "thumbs") renderThumbsPanel(tab);
+  else renderSearchPanel(tab);
+}
+
+function renderTocPanel(tab: Tab): void {
+  if (tab.toc.length === 0) {
+    const p = document.createElement("p");
+    p.className = "sidebar-empty";
+    p.textContent = "此文档没有目录。";
+    sidebarContent.appendChild(p);
+    return;
+  }
+  const list = document.createElement("div");
+  list.className = "toc-list";
+  for (const item of tab.toc) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toc-item";
+    btn.style.paddingLeft = `${6 + Math.max(0, item.depth) * 12}px`;
+    btn.textContent = item.title || `第 ${item.pageNo} 页`;
+    btn.title = item.title;
+    btn.addEventListener("click", () => navigateToPage(tab, item.pageNo, true));
+    list.appendChild(btn);
+  }
+  sidebarContent.appendChild(list);
+}
+
+function renderBookmarksPanel(tab: Tab): void {
+  const toolbar = document.createElement("div");
+  toolbar.className = "bm-toolbar";
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "btn";
+  addBtn.textContent = "添加当前页书签";
+  addBtn.addEventListener("click", () => void addBookmarkForCurrentPage());
+  toolbar.appendChild(addBtn);
+  sidebarContent.appendChild(toolbar);
+  if (tab.bookmarks.length === 0) {
+    const p = document.createElement("p");
+    p.className = "sidebar-empty";
+    p.textContent = "还没有书签。";
+    sidebarContent.appendChild(p);
+    return;
+  }
+  const list = document.createElement("div");
+  list.className = "toc-list";
+  const sorted = [...tab.bookmarks].sort((a, b) => a.pageNo - b.pageNo);
+  for (const bm of sorted) {
+    const row = document.createElement("div");
+    row.className = "bookmark-row";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "bookmark-open";
+    open.textContent = `${bm.name || "未命名书签"} · ${bm.pageLabel || `第 ${bm.pageNo} 页`}`;
+    open.title = open.textContent;
+    open.addEventListener("click", () => navigateToPage(tab, bm.pageNo, true));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "bookmark-del";
+    del.textContent = "×";
+    del.setAttribute("aria-label", `删除书签 ${bm.name}`);
+    del.addEventListener("click", async () => {
+      try {
+        await api.deleteBookmark(tab.docId, bm.pageNo);
+        await reloadBookmarks(tab);
+        showToast("已删除书签");
+      } catch (err) {
+        showToast(`删除失败：${errorMessage(err)}`);
+      }
+    });
+    row.append(open, del);
+    list.appendChild(row);
+  }
+  sidebarContent.appendChild(list);
+}
+
+function disconnectThumbs(): void {
+  if (thumbObserver) {
+    thumbObserver.disconnect();
+    thumbObserver = null;
+  }
+  thumbnailsRendering = false;
+}
+
+function renderThumbsPanel(tab: Tab): void {
+  if (tab.pageCount <= 0) {
+    const p = document.createElement("p");
+    p.className = "sidebar-empty";
+    p.textContent = "文档没有页面。";
+    sidebarContent.appendChild(p);
+    return;
+  }
+  const list = document.createElement("div");
+  list.className = "thumb-list";
+  sidebarContent.appendChild(list);
+  const docId = tab.docId;
+  const pages = tab.pageCount;
+  if (pages > 2000) {
+    const note = document.createElement("p");
+    note.className = "sidebar-hint";
+    note.textContent = "页数较多，仅显示前 2000 页缩略图。";
+    list.appendChild(note);
+  }
+  const count = Math.min(pages, 2000);
+  thumbObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const el = entry.target as HTMLButtonElement;
+        const pageNo = Number(el.dataset.page);
+        thumbObserver?.unobserve(el);
+        if (!Number.isFinite(pageNo)) continue;
+        thumbnailsRendering = true;
+        api
+          .renderThumbnail(docId, pageNo, 120)
+          .then((tile) => {
+            if (el.dataset.rendered === "1") return;
+            const canvas = el.querySelector("canvas");
+            if (!canvas) return;
+            canvas.width = tile.width;
+            canvas.height = tile.height;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return;
+            ctx.putImageData(new ImageData(tile.rgba, tile.width, tile.height), 0, 0);
+            el.dataset.rendered = "1";
+          })
+          .catch(() => {
+            const canvas = el.querySelector("canvas");
+            if (canvas) canvas.style.visibility = "hidden";
+          })
+          .finally(() => {
+            thumbnailsRendering = false;
+          });
+      }
+    },
+    { root: sidebarContent, rootMargin: "120px 0px" },
+  );
+  for (let pageNo = 1; pageNo <= count; pageNo++) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "thumb";
+    item.dataset.page = String(pageNo);
+    item.setAttribute("aria-label", `跳转到第 ${pageNo} 页`);
+    const canvas = document.createElement("canvas");
+    const label = document.createElement("span");
+    label.className = "thumb-label";
+    label.textContent = String(pageNo);
+    item.append(canvas, label);
+    item.addEventListener("click", () => navigateToPage(tab, pageNo, true));
+    list.appendChild(item);
+    thumbObserver.observe(item);
+  }
+}
+
+function renderSearchPanel(tab: Tab): void {
+  const panel = document.createElement("div");
+  panel.className = "search-panel";
+  const row = document.createElement("div");
+  row.className = "search-row";
+  const input = document.createElement("input");
+  input.className = "input";
+  input.type = "search";
+  input.placeholder = "搜索文档…";
+  input.value = tab.searchQuery;
+  input.setAttribute("aria-label", "搜索文档");
+  input.autocomplete = "off";
+  const caseLabel = document.createElement("label");
+  caseLabel.className = "check";
+  const caseBox = document.createElement("input");
+  caseBox.type = "checkbox";
+  caseBox.checked = tab.searchMatchCase;
+  caseLabel.append(caseBox, document.createTextNode("区分大小写"));
+  row.append(input, caseLabel);
+  const status = document.createElement("p");
+  status.className = "sidebar-hint";
+  const results = document.createElement("div");
+  results.className = "search-results";
+  panel.append(row, status, results);
+  sidebarContent.appendChild(panel);
+  searchInputEl = input;
+  searchCaseEl = caseBox;
+  searchResultsEl = results;
+  searchStatusEl = status;
+
+  input.addEventListener("compositionstart", () => {
+    composingSearch = true;
+  });
+  input.addEventListener("compositionend", () => {
+    composingSearch = false;
+    void applySearchInput(tab, input.value, caseBox.checked);
+  });
+  input.addEventListener("input", () => {
+    if (composingSearch) return;
+    void applySearchInput(tab, input.value, caseBox.checked);
+  });
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) {
+      ev.preventDefault();
+      gotoSearchHit(tab, ev.shiftKey ? -1 : 1);
+    }
+  });
+  caseBox.addEventListener("change", () => void applySearchInput(tab, input.value, caseBox.checked));
+  updateSearchResults(tab);
+}
+
+function updateSearchResults(tab: Tab): void {
+  if (searchStatusEl) {
+    if (tab.searchPending) searchStatusEl.textContent = "搜索中…";
+    else if (tab.searchQuery && tab.searchHits.length === 0) searchStatusEl.textContent = "没有找到匹配项";
+    else if (tab.searchHits.length > 0) {
+      searchStatusEl.textContent = `共 ${tab.searchHits.length} 处匹配` + (tab.searchHits.length >= 2000 ? "（已截断）" : "");
+    } else searchStatusEl.textContent = "";
+  }
+  if (searchResultsEl) {
+    searchResultsEl.replaceChildren();
+    const max = Math.min(tab.searchHits.length, 300);
+    for (let i = 0; i < max; i++) {
+      const hit = tab.searchHits[i];
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "hit-open";
+      btn.setAttribute("aria-current", i === tab.searchIndex ? "true" : "false");
+      btn.textContent = `第 ${hit.pageNo} 页 · 第 ${i + 1} 处`;
+      btn.addEventListener("click", () => gotoSearchHit(tab, i - tab.searchIndex));
+      row.appendChild(btn);
+      searchResultsEl.appendChild(row);
+    }
+  }
+  if (findInput && findInput.value !== tab.searchQuery) findInput.value = tab.searchQuery;
+  if (findCase) findCase.checked = tab.searchMatchCase;
+  if (tab.searchPending) findCount.textContent = "搜索中…";
+  else if (!tab.searchQuery) findCount.textContent = "";
+  else if (tab.searchHits.length === 0) findCount.textContent = "无结果";
+  else findCount.textContent = `${tab.searchIndex >= 0 ? tab.searchIndex + 1 : 0} / ${tab.searchHits.length}`;
+  if (searchCaseEl) searchCaseEl.checked = tab.searchMatchCase;
+}
+
+async function applySearchInput(tab: Tab, query: string, matchCase: boolean): Promise<void> {
+  if (tab.searchQuery === query && tab.searchMatchCase === matchCase) return;
+  tab.searchQuery = query;
+  tab.searchMatchCase = matchCase;
+  if (findInput && findInput !== document.activeElement) findInput.value = query;
+  if (searchInputEl && searchInputEl !== document.activeElement) searchInputEl.value = query;
+  if (findCase) findCase.checked = matchCase;
+  if (searchCaseEl) searchCaseEl.checked = matchCase;
+  scheduleSearch(tab);
+}
+
+function scheduleSearch(tab: Tab): void {
+  const old = searchTimers.get(tab.id);
+  if (old) window.clearTimeout(old);
+  if (!tab.searchQuery.trim()) {
+    tab.searchSeq++;
+    tab.searchHits = [];
+    tab.searchIndex = -1;
+    tab.searchPending = false;
+    clearSearchOverlays(tab);
+    updateSearchResults(tab);
+    return;
+  }
+  tab.searchPending = true;
+  updateSearchResults(tab);
+  const timer = window.setTimeout(() => void runSearch(tab), 220);
+  searchTimers.set(tab.id, timer);
+}
+
+async function runSearch(tab: Tab): Promise<void> {
+  const seq = ++tab.searchSeq;
+  const query = tab.searchQuery;
+  if (!query.trim()) {
+    tab.searchPending = false;
+    updateSearchResults(tab);
+    return;
+  }
+  tab.searchPending = true;
+  updateSearchResults(tab);
+  try {
+    const hits = await api.searchAll(tab.docId, query, tab.searchMatchCase, false);
+    if (seq !== tab.searchSeq || !state.tabs.some((t) => t.id === tab.id)) return;
+    tab.searchHits = hits;
+    tab.searchIndex = hits.length > 0 ? 0 : -1;
+    tab.searchPending = false;
+    clearSearchOverlays(tab);
+    updateSearchResults(tab);
+    if (hits.length > 0) {
+      navigateToPage(tab, hits[0].pageNo, true, false);
+      refreshOverlaysForTab(tab);
+    }
+  } catch (err) {
+    if (seq !== tab.searchSeq) return;
+    tab.searchPending = false;
+    tab.searchHits = [];
+    tab.searchIndex = -1;
+    updateSearchResults(tab);
+    showToast(`搜索失败：${errorMessage(err)}`);
+  }
+}
+
+function clearSearchOverlays(tab: Tab): void {
+  if (activeSlots.size === 0) return;
+  for (const slot of activeSlots.values()) {
+    updateOverlays(tab, slot);
+  }
+}
+
+function refreshOverlaysForTab(tab: Tab): void {
+  for (const slot of activeSlots.values()) {
+    updateOverlays(tab, slot);
+  }
+}
+
+function gotoSearchHit(tab: Tab, delta: number): void {
+  const hits = tab.searchHits;
+  if (hits.length === 0) {
+    if (tab.searchQuery) showToast("没有找到匹配项");
+    return;
+  }
+  let idx = tab.searchIndex;
+  if (idx < 0) idx = delta >= 0 ? 0 : hits.length - 1;
+  else idx = (idx + delta + hits.length) % hits.length;
+  tab.searchIndex = idx;
+  updateSearchResults(tab);
+  navigateToPage(tab, hits[idx].pageNo, true, false);
+  refreshOverlaysForTab(tab);
+}
+
+function pushHistory(tab: Tab, page: number): void {
+  if (tab.historyIndex >= 0 && tab.history[tab.historyIndex] === page) return;
+  tab.history = tab.history.slice(0, tab.historyIndex + 1);
+  tab.history.push(page);
+  tab.historyIndex = tab.history.length - 1;
+}
+
+function navigateToPage(tab: Tab, pageNo: number, push: boolean, scroll = true): void {
+  if (tab.id !== state.activeTabId) return;
+  const clamped = Math.max(1, Math.min(Math.max(1, tab.pageCount), pageNo));
+  if (push) pushHistory(tab, clamped);
+  tab.currentPage = clamped;
+  if (scroll) {
+    const layout = computeLayout(tab);
+    tab.layout = layout;
+    const top = layout.pad + (clamped - 1) * layout.stride;
+    viewer.scrollTop = Math.max(0, top);
+    renderVisible();
+  }
+  updateStatus();
+  updateOverlaysForSelection(tab);
+  schedulePersist();
+}
+
+function updateOverlaysForSelection(tab: Tab): void {
+  const slot = activeSlots.get(tab.currentPage);
+  if (slot) updateOverlays(tab, slot);
+}
+
+function geometryEntry(tab: Tab, pageNo: number): PageGeometryCacheEntry | undefined {
+  return tab.geometry.get(pageNo);
+}
+
+function ensureGeometry(tab: Tab, pageNo: number): Promise<PageGeometryCacheEntry> {
+  const cached = tab.geometry.get(pageNo);
+  if (cached) return Promise.resolve(cached);
+  const pending = tab.geometryPromises.get(pageNo);
+  if (pending) return pending;
+  const promise = api
+    .getTextGeometry(tab.docId, pageNo)
+    .then((geometry) => {
+      const bytes = new TextEncoder().encode(geometry.text);
+      const entry: PageGeometryCacheEntry = { geometry, bytes };
+      if (state.tabs.some((t) => t.id === tab.id)) {
+        tab.geometry.set(pageNo, entry);
+      }
+      tab.geometryPromises.delete(pageNo);
+      return entry;
+    })
+    .catch((err) => {
+      tab.geometryPromises.delete(pageNo);
+      throw err;
+    });
+  tab.geometryPromises.set(pageNo, promise);
+  return promise;
+}
+
+function selectionForRange(tab: Tab, entry: PageGeometryCacheEntry, start: number, end: number): TextSelectionState {
+  const lo = Math.max(0, Math.min(start, end));
+  const hi = Math.min(entry.geometry.chars.length - 1, Math.max(start, end));
+  return {
+    pageNo: 0,
+    start: lo,
+    end: hi,
+    text: hi >= lo ? buildSelectionText(entry, lo, hi) : "",
+  };
+}
+
+function selectAllCurrentPage(): void {
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) return;
+  void (async () => {
+    try {
+      const entry = await ensureGeometry(tab, tab.currentPage);
+      const chars = entry.geometry.chars;
+      if (chars.length === 0) {
+        showToast("本页没有可选择的文本");
+        return;
+      }
+      const sel = selectionForRange(tab, entry, 0, chars.length - 1);
+      sel.pageNo = tab.currentPage;
+      tab.selection = sel;
+      updateOverlaysForSelection(tab);
+      updateStatus();
+    } catch (err) {
+      showToast(`读取文本失败：${errorMessage(err)}`);
+    }
+  })();
+}
+
+async function copySelection(): Promise<void> {
+  const tab = activeTab();
+  if (!tab || !tab.selection || !tab.selection.text) {
+    showToast("没有选中的文本");
+    return;
+  }
+  if (!tab.meta.allowsCopying) {
+    showToast("文档禁止复制文本");
+    return;
+  }
+  const text = tab.selection.text;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  showToast("已复制");
+}
+
+function drawOverlayRect(overlay: HTMLDivElement, tab: Tab, rect: CoreRect, className: string): void {
+  const layout = tab.layout;
+  const t = transformRect(tab.rotation, tab.pageSize.width, tab.pageSize.height, rect, layout.zoom);
+  if (t.width <= 0 || t.height <= 0) return;
+  const div = document.createElement("div");
+  div.className = `overlay-rect ${className}`;
+  div.style.left = `${t.x}px`;
+  div.style.top = `${t.y}px`;
+  div.style.width = `${t.width}px`;
+  div.style.height = `${t.height}px`;
+  overlay.appendChild(div);
+}
+
+function updateOverlays(tab: Tab, slot: PageSlot): void {
+  slot.overlay.replaceChildren();
+  const hits = tab.searchHits;
+  for (let i = 0; i < hits.length; i++) {
+    const hit = hits[i];
+    if (hit.pageNo !== slot.pageNo) continue;
+    drawOverlayRect(slot.overlay, tab, hit.rect, i === tab.searchIndex ? "overlay-hit current" : "overlay-hit");
+  }
+  const sel = tab.selection;
+  if (sel && sel.pageNo === slot.pageNo) {
+    const entry = geometryEntry(tab, slot.pageNo);
+    if (entry) {
+      const rects = selectionLineRects(entry.geometry.chars, sel.start, sel.end);
+      for (const r of rects) drawOverlayRect(slot.overlay, tab, r, "overlay-selection");
+    }
+  }
+}
+
+function createSlot(tab: Tab, pageNo: number, layout: Layout): PageSlot {
+  const el = document.createElement("div");
+  el.className = "page-slot loading";
+  el.dataset.page = String(pageNo);
+  el.style.width = `${layout.cssW}px`;
+  el.style.height = `${layout.cssH}px`;
+  el.style.left = `${(layout.containerW - layout.cssW) / 2}px`;
+  el.style.top = `${layout.pad + (pageNo - 1) * layout.stride}px`;
+  const canvas = document.createElement("canvas");
+  const overlay = document.createElement("div");
+  overlay.className = "overlay-layer";
+  el.append(canvas, overlay);
+  const slot: PageSlot = { pageNo, el, canvas, overlay, token: 1, rendered: false };
+  el.addEventListener("pointerdown", (ev) => void onPointerDown(ev, tab, pageNo));
+  el.addEventListener("dblclick", (ev) => void onDoubleClick(ev, tab, pageNo));
+  pagesEl.appendChild(el);
+  return slot;
+}
+
+async function renderSlot(tab: Tab, slot: PageSlot, layout: Layout): Promise<void> {
+  const token = slot.token;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const renderZoom = layout.zoom * dpr;
+  try {
+    const tile = await api.renderPageTile(tab.docId, slot.pageNo, renderZoom, tab.rotation);
+    if (slot.token !== token || activeSlots.get(slot.pageNo) !== slot || tab.id !== state.activeTabId) return;
+    if (tile.width <= 0 || tile.height <= 0) throw new Error("empty tile");
+    slot.canvas.width = tile.width;
+    slot.canvas.height = tile.height;
+    const ctx = slot.canvas.getContext("2d");
+    if (!ctx) throw new Error("no 2d context");
+    ctx.putImageData(new ImageData(tile.rgba, tile.width, tile.height), 0, 0);
+    slot.el.classList.remove("loading", "error");
+    slot.rendered = true;
+    updateOverlays(tab, slot);
+    void ensureGeometry(tab, slot.pageNo).catch(() => undefined);
+  } catch {
+    if (slot.token !== token || activeSlots.get(slot.pageNo) !== slot) return;
+    slot.el.classList.remove("loading");
+    slot.el.classList.add("error");
+  }
+}
+
+function renderVisible(): void {
+  renderRaf = 0;
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) return;
+  const layout = computeLayout(tab);
+  tab.layout = layout;
+  pagesEl.style.width = `${layout.containerW}px`;
+  pagesEl.style.height = `${layout.pad * 2 + tab.pageCount * layout.stride - layout.gap}px`;
+  const scrollTop = viewer.scrollTop;
+  const viewH = viewer.clientHeight;
+  const first = Math.max(1, Math.floor((scrollTop - layout.pad) / layout.stride) + 1);
+  const last = Math.min(tab.pageCount, Math.ceil((scrollTop + viewH - layout.pad) / layout.stride) + 1);
+  const minPage = Math.max(1, first - 1);
+  const maxPage = Math.min(tab.pageCount, last + 1);
+  for (const [pageNo, slot] of [...activeSlots.entries()]) {
+    if (pageNo < first - 2 || pageNo > last + 2) {
+      slot.token++;
+      slot.el.remove();
+      activeSlots.delete(pageNo);
+    }
+  }
+  for (let pageNo = minPage; pageNo <= maxPage; pageNo++) {
+    let slot = activeSlots.get(pageNo);
+    if (!slot) {
+      slot = createSlot(tab, pageNo, layout);
+      activeSlots.set(pageNo, slot);
+      updateOverlays(tab, slot);
+      void renderSlot(tab, slot, layout);
+    } else {
+      slot.el.style.left = `${(layout.containerW - layout.cssW) / 2}px`;
+      slot.el.style.top = `${layout.pad + (pageNo - 1) * layout.stride}px`;
+      slot.el.style.width = `${layout.cssW}px`;
+      slot.el.style.height = `${layout.cssH}px`;
+    }
+  }
+  if (tab.selection) updateOverlaysForSelection(tab);
+}
+
+function scheduleRender(): void {
+  if (renderRaf) return;
+  renderRaf = window.requestAnimationFrame(() => renderVisible());
+}
+
+function refreshLayout(anchorPage: boolean): void {
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) return;
+  const page = anchorPage ? tab.currentPage : tab.currentPage;
+  const layout = computeLayout(tab);
+  tab.layout = layout;
+  pagesEl.style.width = `${layout.containerW}px`;
+  pagesEl.style.height = `${layout.pad * 2 + tab.pageCount * layout.stride - layout.gap}px`;
+  if (anchorPage) {
+    viewer.scrollTop = layout.pad + (page - 1) * layout.stride;
+  }
+  for (const slot of activeSlots.values()) {
+    slot.token++;
+  }
+  activeSlots.clear();
+  pagesEl.replaceChildren();
+  renderVisible();
+  updateStatus();
+}
+
+function computeCurrentPageFromScroll(tab: Tab): number {
+  const layout = tab.layout;
+  if (!layout) return tab.currentPage;
+  const probe = viewer.scrollTop + viewer.clientHeight * 0.35;
+  const page = Math.floor((probe - layout.pad) / layout.stride) + 1;
+  return Math.max(1, Math.min(Math.max(1, tab.pageCount), page));
+}
+
+function onViewerScroll(): void {
+  const tab = activeTab();
+  if (!tab) return;
+  hideContextMenu();
+  tab.scrollTop = viewer.scrollTop;
+  const page = computeCurrentPageFromScroll(tab);
+  if (page !== tab.currentPage) {
+    tab.currentPage = page;
+    updateStatus();
+    schedulePersist();
+  }
+  scheduleRender();
+}
+
+function updateTabTitle(tab: Tab): void {
+  const title = tab.meta.title || basename(tab.path);
+  tab.title = title;
+  void api.setWindowTitle(`${title} - SumatraPDF Plus`);
+}
+
+function selectTab(tabId: number): void {
+  const old = activeTab();
+  if (old && old.id === tabId) return;
+  if (old) old.scrollTop = viewer.scrollTop;
+  state.activeTabId = tabId;
+  const tab = activeTab();
+  clearActivePages();
+  hideContextMenu();
+  renderTabs();
+  if (!tab) {
+    showWelcome();
+    renderSidebar();
+    return;
+  }
+  welcomeEl.hidden = true;
+  docEmptyEl.hidden = tab.pageCount > 0;
+  pagesEl.hidden = tab.pageCount <= 0;
+  const layout = computeLayout(tab);
+  tab.layout = layout;
+  pagesEl.style.width = `${layout.containerW}px`;
+  pagesEl.style.height = `${layout.pad * 2 + tab.pageCount * layout.stride - layout.gap}px`;
+  const target = tab.currentPage;
+  viewer.scrollTop = layout.pad + (target - 1) * layout.stride;
+  renderVisible();
+  renderSidebar();
+  updateStatus();
+  updateTabTitle(tab);
+  if (tab.searchQuery) {
+    findInput.value = tab.searchQuery;
+    findCase.checked = tab.searchMatchCase;
+    updateSearchResults(tab);
+  } else {
+    findInput.value = "";
+    findCount.textContent = "";
+  }
+  schedulePersist();
+}
+
+function openSearchBar(): void {
+  findbar.hidden = false;
+  const tab = activeTab();
+  if (tab) {
+    findInput.value = tab.searchQuery;
+    findCase.checked = tab.searchMatchCase;
+  }
+  findInput.focus();
+  findInput.select();
+}
+
+function closeSearchBar(): void {
+  findbar.hidden = true;
+  const tab = activeTab();
+  if (tab && state.sidebarView === "search") {
+    updateSearchResults(tab);
+  }
+}
+
+function updateSidebarView(view: SidebarView): void {
+  state.sidebarView = view;
+  const tab = activeTab();
+  if (tab) tab.sidebarView = view;
+  renderSidebar();
+}
+
+function toggleSidebar(): void {
+  state.sidebarVisible = !state.sidebarVisible;
+  renderSidebarTabs();
+  if (state.sidebarVisible) renderSidebar();
+  else disconnectThumbs();
+  void api
+    .settingsSetBool("ShowToc", state.sidebarVisible)
+    .then(() => api.settingsSave())
+    .catch(() => undefined);
+}
+
+function schedulePersist(): void {
+  window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => void persistWorkspace(), 600);
+}
+
+async function persistWorkspace(): Promise<void> {
+  const active = activeTab();
+  if (active) {
+    active.scrollTop = viewer.scrollTop;
+    try {
+      await api.saveDocState(
+        active.docId,
+        active.currentPage,
+        persistZoomString(active),
+        active.rotation,
+        0,
+        active.scrollTop,
+      );
+    } catch {
+      // ignore transient persistence failures
+    }
+  }
+  const tabs: SessionTab[] = state.tabs.map((t) => ({
+    path: t.path,
+    pageNo: t.currentPage,
+    zoom: persistZoomString(t),
+    rotation: t.rotation,
+  }));
+  const activeIndex = Math.max(
+    0,
+    state.tabs.findIndex((t) => t.id === state.activeTabId),
+  );
+  try {
+    await api.saveSession(tabs, activeIndex);
+  } catch {
+    // ignore transient persistence failures
+  }
+}
+
+async function reloadBookmarks(tab: Tab): Promise<void> {
+  try {
+    tab.bookmarks = await api.getBookmarks(tab.docId);
+  } catch {
+    tab.bookmarks = [];
+  }
+  if (activeTab()?.id === tab.id && state.sidebarView === "bookmarks") renderSidebar();
+}
+
+async function withPasswordPrompt(path: string, message: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    const modal = document.createElement("form");
+    modal.className = "modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    const title = document.createElement("h2");
+    title.textContent = "需要打开密码";
+    const desc = document.createElement("p");
+    desc.textContent = `${message}：${basename(path)}`;
+    const input = document.createElement("input");
+    input.className = "input";
+    input.type = "password";
+    input.placeholder = "请输入密码";
+    input.autocomplete = "off";
+    const error = document.createElement("div");
+    error.className = "modal-error";
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn";
+    cancel.textContent = "取消";
+    const ok = document.createElement("button");
+    ok.type = "submit";
+    ok.className = "btn primary";
+    ok.textContent = "确定";
+    actions.append(cancel, ok);
+    modal.append(title, desc, input, error, actions);
+    backdrop.appendChild(modal);
+    modalRoot.appendChild(backdrop);
+    const close = (value: string | null) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    cancel.addEventListener("click", () => close(null));
+    modal.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!input.value) {
+        error.textContent = "请输入密码";
+        input.focus();
+        return;
+      }
+      close(input.value);
+    });
+    input.focus();
+  });
+}
+
+function showErrorModal(path: string, message: string): void {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "modal";
+  modal.setAttribute("role", "alertdialog");
+  modal.setAttribute("aria-modal", "true");
+  const title = document.createElement("h2");
+  title.textContent = "无法打开文档";
+  const p = document.createElement("p");
+  p.textContent = path ? `${basename(path)}：${message}` : message;
+  const actions = document.createElement("div");
+  actions.className = "modal-actions";
+  const ok = document.createElement("button");
+  ok.type = "button";
+  ok.className = "btn primary";
+  ok.textContent = "关闭";
+  ok.addEventListener("click", () => backdrop.remove());
+  actions.appendChild(ok);
+  modal.append(title, p, actions);
+  backdrop.appendChild(modal);
+  modalRoot.appendChild(backdrop);
+  ok.focus();
+}
+
+async function openOne(path: string, promptMessage?: string): Promise<Tab | null> {
+  let password: string | undefined;
+  for (;;) {
+    try {
+      const meta = await api.openDocument(path, password);
+      return await createTabFromMeta(meta);
+    } catch (err) {
+      if (isApiError(err) && err.code === 8) {
+        const msg = err.message.includes("incorrect") ? "密码不正确，请重新输入" : err.message || promptMessage || "此文档受密码保护";
+        const pwd = await withPasswordPrompt(path, msg);
+        if (pwd == null) return null;
+        password = pwd;
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+async function createTabFromMeta(meta: DocInfo): Promise<Tab> {
+  let loading = await api.is_loading(meta.id);
+  for (let i = 0; loading && i < 400; i++) {
+    await sleep(40);
+    loading = await api.is_loading(meta.id);
+  }
+  let pageCount = meta.pageCount;
+  try {
+    pageCount = await api.getPageCount(meta.id);
+  } catch {
+    pageCount = meta.pageCount;
+  }
+  let pageSize: PageSize = { width: 595, height: 842 };
+  if (pageCount > 0) {
+    try {
+      pageSize = await api.getPageSize(meta.id, 1);
+    } catch {
+      pageSize = { width: 595, height: 842 };
+    }
+  }
+  let toc: TocItem[] = [];
+  let bookmarks: Bookmark[] = [];
+  try {
+    [toc, bookmarks] = await Promise.all([api.getToc(meta.id), api.getBookmarks(meta.id)]);
+  } catch {
+    // missing toc/bookmarks should not fail opening
+  }
+  const tab: Tab = {
+    id: nextTabId++,
+    docId: meta.id,
+    path: meta.filePath || meta.title,
+    title: meta.title || basename(meta.filePath),
+    meta,
+    pageCount,
+    pageSize,
+    currentPage: 1,
+    zoomMode: "fit-width",
+    zoom: 1,
+    rotation: 0,
+    layout: {
+      zoom: 1,
+      cssW: pageSize.width,
+      cssH: pageSize.height,
+      gap: PAGE_GAP,
+      pad: PAGE_PAD,
+      stride: pageSize.height + PAGE_GAP,
+      containerW: pageSize.width + PAGE_PAD * 2,
+      rotated: false,
+    },
+    toc,
+    bookmarks,
+    searchQuery: "",
+    searchMatchCase: false,
+    searchHits: [],
+    searchIndex: -1,
+    searchSeq: 0,
+    searchPending: false,
+    geometry: new Map(),
+    geometryPromises: new Map(),
+    pageLabels: new Map(),
+    selection: null,
+    history: [1],
+    historyIndex: 0,
+    sidebarView: state.sidebarView,
+    scrollTop: 0,
+    loading: false,
+  };
+  try {
+    const saved = await api.getSavedState(meta.id);
+    if (saved.pageNo >= 1 && saved.pageNo <= pageCount) {
+      tab.currentPage = saved.pageNo;
+      tab.history = [tab.currentPage];
+      tab.historyIndex = 0;
+    }
+    parseSavedZoom(tab, saved.zoom);
+    tab.rotation = ((saved.rotation % 360) + 360) % 360;
+    tab.scrollTop = saved.scrollY || 0;
+  } catch {
+    // first open has no saved state
+  }
+  state.tabs.push(tab);
+  return tab;
+}
+
+async function openPaths(paths: string[]): Promise<void> {
+  const clean = paths.filter((p) => typeof p === "string" && p.trim().length > 0);
+  if (clean.length === 0) return;
+  state.busyCount++;
+  updateStatus();
+  let openedId: number | null = null;
+  let openedCount = 0;
+  try {
+    for (const path of clean) {
+      try {
+        const tab = await openOne(path);
+        if (tab) {
+          openedId = tab.id;
+          openedCount++;
+        }
+      } catch (err) {
+        showErrorModal(path, errorMessage(err));
+      }
+    }
+  } finally {
+    state.busyCount = Math.max(0, state.busyCount - 1);
+  }
+  if (openedId != null) {
+    selectTab(openedId);
+    schedulePersist();
+  } else {
+    updateStatus();
+  }
+  if (openedCount > 1) showToast(`已打开 ${openedCount} 个文档`);
+}
+
+async function closeTab(tabId: number): Promise<void> {
+  const idx = state.tabs.findIndex((t) => t.id === tabId);
+  if (idx < 0) return;
+  const tab = state.tabs[idx];
+  if (tab.id === state.activeTabId) {
+    schedulePersist();
+    try {
+      await api.saveDocState(
+        tab.docId,
+        tab.currentPage,
+        persistZoomString(tab),
+        tab.rotation,
+        0,
+        viewer.scrollTop,
+      );
+    } catch {
+      // ignore
+    }
+  }
+  state.tabs.splice(idx, 1);
+  try {
+    await api.closeDocument(tab.docId);
+  } catch {
+    // document may already be closed
+  }
+  if (state.activeTabId === tabId) {
+    state.activeTabId = null;
+    clearActivePages();
+    const next = state.tabs[Math.min(idx, state.tabs.length - 1)];
+    if (next) {
+      state.activeTabId = next.id;
+      selectTab(next.id);
+    } else {
+      renderTabs();
+      renderSidebar();
+      showWelcome();
+      void api.setWindowTitle("SumatraPDF Plus");
+    }
+  } else {
+    renderTabs();
+  }
+  schedulePersist();
+}
+
+async function restoreSession(): Promise<void> {
+  let sessionTabs: SessionTab[] = [];
+  let activeIndex = 0;
+  try {
+    const session = await api.sessionGet();
+    sessionTabs = session.tabs.filter((t) => t.path);
+    activeIndex = session.activeIndex;
+  } catch {
+    showWelcome();
+    return;
+  }
+  if (sessionTabs.length === 0) {
+    showWelcome();
+    return;
+  }
+  state.busyCount++;
+  updateStatus();
+  const openedByIndex = new Map<number, Tab>();
+  try {
+    for (let i = 0; i < sessionTabs.length; i++) {
+      const st = sessionTabs[i];
+      try {
+        const tab = await openOne(st.path);
+        if (tab) {
+          openedByIndex.set(i, tab);
+          if (st.pageNo >= 1 && st.pageNo <= tab.pageCount) {
+            tab.currentPage = st.pageNo;
+            tab.history = [st.pageNo];
+            tab.historyIndex = 0;
+          }
+          if (st.rotation) tab.rotation = ((st.rotation % 360) + 360) % 360;
+          parseSavedZoom(tab, st.zoom);
+        }
+      } catch {
+        // skip missing or broken session entries
+      }
+    }
+  } finally {
+    state.busyCount = Math.max(0, state.busyCount - 1);
+  }
+  if (openedByIndex.size === 0) {
+    showWelcome();
+    updateStatus();
+    return;
+  }
+  const target = openedByIndex.get(activeIndex) || [...openedByIndex.values()][openedByIndex.size - 1];
+  selectTab(target.id);
+  if (activeTab()?.pageCount === 0) {
+    docEmptyEl.hidden = false;
+    pagesEl.hidden = true;
+  }
+  schedulePersist();
+}
+
+async function addBookmarkForCurrentPage(): Promise<void> {
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) return;
+  const pageNo = tab.currentPage;
+  let pageLabel = tab.pageLabels.get(pageNo) || "";
+  if (!pageLabel) {
+    try {
+      pageLabel = await api.getPageLabel(tab.docId, pageNo);
+      tab.pageLabels.set(pageNo, pageLabel);
+    } catch {
+      pageLabel = "";
+    }
+  }
+  const name = pageLabel && pageLabel !== String(pageNo) ? `第 ${pageLabel} 页` : `第 ${pageNo} 页`;
+  try {
+    await api.addBookmark(tab.docId, pageNo, name);
+    await reloadBookmarks(tab);
+    showToast("已添加书签");
+  } catch (err) {
+    showToast(`添加书签失败：${errorMessage(err)}`);
+  }
+}
+
+async function deleteBookmarkForCurrentPage(): Promise<void> {
+  const tab = activeTab();
+  if (!tab) return;
+  const pageNo = tab.currentPage;
+  if (!tab.bookmarks.some((b) => b.pageNo === pageNo)) {
+    showToast("当前页没有书签");
+    return;
+  }
+  try {
+    await api.deleteBookmark(tab.docId, pageNo);
+    await reloadBookmarks(tab);
+    showToast("已删除书签");
+  } catch (err) {
+    showToast(`删除书签失败：${errorMessage(err)}`);
+  }
+}
+
+function zoomBy(factor: number): void {
+  const tab = activeTab();
+  if (!tab) return;
+  const current = computeLayout(tab).zoom;
+  tab.zoomMode = "custom";
+  tab.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current * factor));
+  refreshLayout(true);
+}
+
+function setCustomZoom(zoom: number): void {
+  const tab = activeTab();
+  if (!tab) return;
+  tab.zoomMode = "custom";
+  tab.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+  refreshLayout(true);
+}
+
+function setFitWidth(): void {
+  const tab = activeTab();
+  if (!tab) return;
+  tab.zoomMode = "fit-width";
+  refreshLayout(true);
+}
+
+function rotateTab(delta: number): void {
+  const tab = activeTab();
+  if (!tab) return;
+  tab.rotation = ((tab.rotation + delta) % 360 + 360) % 360;
+  tab.selection = null;
+  refreshLayout(true);
+}
+
+async function toggleTheme(): Promise<void> {
+  try {
+    let targetName: string;
+    if (state.theme.isDark) {
+      try {
+        targetName = await api.settingsGetString("LastLightTheme");
+      } catch {
+        targetName = "Light-Warm";
+      }
+      if (!targetName) targetName = "Light-Warm";
+    } else {
+      try {
+        targetName = await api.settingsGetString("LastDarkTheme");
+      } catch {
+        targetName = "Dark-Dracula";
+      }
+      if (!targetName) targetName = "Dark-Dracula";
+    }
+    const theme = await api.themeSet(targetName);
+    applyTheme(theme);
+    if (activeTab()) refreshLayout(true);
+    schedulePersist();
+    showToast(`主题：${theme.name}`);
+  } catch (err) {
+    showToast(`切换主题失败：${errorMessage(err)}`);
+  }
+}
+
+async function setDocumentColorMode(mode: "theme" | "original"): Promise<void> {
+  try {
+    await api.settingsSetString("DocumentColorMode", mode);
+    await api.settingsSave();
+    if (activeTab()) refreshLayout(true);
+    showToast(mode === "theme" ? "文档配色：跟随主题" : "文档配色：原始颜色");
+  } catch (err) {
+    showToast(`设置文档配色失败：${errorMessage(err)}`);
+  }
+}
+
+async function onPointerDown(ev: PointerEvent, tab: Tab, pageNo: number): Promise<void> {
+  if (ev.button !== 0) return;
+  const target = ev.currentTarget as HTMLDivElement;
+  hideContextMenu();
+  const layout = tab.layout;
+  if (!layout) return;
+  ev.preventDefault();
+  const rect = target.getBoundingClientRect();
+  const px = ev.clientX - rect.left;
+  const py = ev.clientY - rect.top;
+  const pagePoint = inversePoint(tab.rotation, tab.pageSize.width, tab.pageSize.height, px, py, layout.zoom);
+  let entry: PageGeometryCacheEntry;
+  try {
+    entry = await ensureGeometry(tab, pageNo);
+  } catch {
+    return;
+  }
+  if (tab.id !== state.activeTabId) return;
+  const idx = hitTestChar(entry.geometry, pagePoint.x, pagePoint.y);
+  if (idx < 0) {
+    tab.selection = null;
+    const slot = activeSlots.get(pageNo);
+    if (slot) updateOverlays(tab, slot);
+    return;
+  }
+  const sel = selectionForRange(tab, entry, idx, idx);
+  sel.pageNo = pageNo;
+  tab.selection = sel;
+  dragging = { tabId: tab.id, pageNo, anchor: idx };
+  const slot = activeSlots.get(pageNo);
+  if (slot) updateOverlays(tab, slot);
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp, { once: true });
+}
+
+function slotPoint(tab: Tab, pageNo: number, ev: PointerEvent): { slot: PageSlot; x: number; y: number } | null {
+  const slot = activeSlots.get(pageNo);
+  if (!slot) return null;
+  const rect = slot.el.getBoundingClientRect();
+  const cssX = ev.clientX - rect.left;
+  const cssY = ev.clientY - rect.top;
+  const pt = inversePoint(tab.rotation, tab.pageSize.width, tab.pageSize.height, cssX, cssY, tab.layout.zoom);
+  return { slot, x: pt.x, y: pt.y };
+}
+
+function onPointerMove(ev: PointerEvent): void {
+  if (!dragging) return;
+  const tab = activeTab();
+  if (!tab || tab.id !== dragging.tabId) return;
+  const pos = slotPoint(tab, dragging.pageNo, ev);
+  if (!pos) return;
+  const entry = geometryEntry(tab, dragging.pageNo);
+  if (!entry) return;
+  const idx = hitTestChar(entry.geometry, pos.x, pos.y);
+  if (idx < 0) return;
+  const sel = selectionForRange(tab, entry, dragging.anchor, idx);
+  sel.pageNo = dragging.pageNo;
+  tab.selection = sel;
+  updateOverlays(tab, pos.slot);
+}
+
+function onPointerUp(): void {
+  dragging = null;
+  window.removeEventListener("pointermove", onPointerMove);
+  const tab = activeTab();
+  if (tab?.selection && tab.selection.start === tab.selection.end && tab.selection.text.length === 0) {
+    // keep single-character selection (useful for copy); no-op
+  }
+  updateStatus();
+}
+
+async function onDoubleClick(ev: MouseEvent, tab: Tab, pageNo: number): Promise<void> {
+  const slot = activeSlots.get(pageNo);
+  if (!slot) return;
+  const rect = slot.el.getBoundingClientRect();
+  const pagePoint = inversePoint(tab.rotation, tab.pageSize.width, tab.pageSize.height, ev.clientX - rect.left, ev.clientY - rect.top, tab.layout.zoom);
+  let entry: PageGeometryCacheEntry;
+  try {
+    entry = await ensureGeometry(tab, pageNo);
+  } catch {
+    return;
+  }
+  const idx = hitTestChar(entry.geometry, pagePoint.x, pagePoint.y);
+  if (idx < 0) return;
+  const chars = entry.geometry.chars;
+  const decoder = new TextDecoder();
+  const textAt = (i: number) => {
+    const b = chars[i];
+    return decoder.decode(entry.bytes.subarray(b.byteOffset, b.byteOffset + b.byteLength));
+  };
+  const isWordChar = (s: string) => /\S/.test(s) && !/[.,;:!?()\[\]{}"']/.test(s);
+  let lo = idx;
+  let hi = idx;
+  if (isWordChar(textAt(idx))) {
+    while (lo > 0 && isWordChar(textAt(lo - 1))) lo--;
+    while (hi + 1 < chars.length && isWordChar(textAt(hi + 1))) hi++;
+  }
+  const sel = selectionForRange(tab, entry, lo, hi);
+  sel.pageNo = pageNo;
+  tab.selection = sel;
+  updateOverlays(tab, slot);
+}
+
+function hideContextMenu(): void {
+  contextMenu.hidden = true;
+}
+
+function showContextMenu(ev: MouseEvent): void {
+  const tab = activeTab();
+  if (!tab) return;
+  ev.preventDefault();
+  hideContextMenu();
+  const copyBtn = contextMenu.querySelector<HTMLButtonElement>('[data-action="copy"]');
+  if (copyBtn) copyBtn.disabled = !tab.selection?.text;
+  contextMenu.hidden = false;
+  const menuRect = contextMenu.getBoundingClientRect();
+  const x = Math.min(ev.clientX, window.innerWidth - menuRect.width - 8);
+  const y = Math.min(ev.clientY, window.innerHeight - menuRect.height - 8);
+  contextMenu.style.left = `${Math.max(8, x)}px`;
+  contextMenu.style.top = `${Math.max(8, y)}px`;
+}
+
+function handleContextAction(action: string): void {
+  const tab = activeTab();
+  hideContextMenu();
+  if (!tab && action !== "toggle-theme") return;
+  switch (action) {
+    case "copy":
+      void copySelection();
+      break;
+    case "select-all":
+      selectAllCurrentPage();
+      break;
+    case "bookmark-add":
+      void addBookmarkForCurrentPage();
+      break;
+    case "bookmark-del":
+      void deleteBookmarkForCurrentPage();
+      break;
+    case "fit-width":
+      setFitWidth();
+      break;
+    case "actual-size":
+      setCustomZoom(1);
+      break;
+    case "toggle-theme":
+      void toggleTheme();
+      break;
+    case "color-theme":
+      void setDocumentColorMode("theme");
+      break;
+    case "color-original":
+      void setDocumentColorMode("original");
+      break;
+  }
+}
+
+function handleMenuCommand(command: string): void {
+  const tab = activeTab();
+  switch (command) {
+    case "CmdOpenFile":
+      void openPicker();
+      break;
+    case "CmdCloseCurrentDocument":
+      if (tab) void closeTab(tab.id);
+      break;
+    case "CmdCopySelection":
+      if (
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement
+      ) {
+        document.execCommand("copy");
+      } else {
+        void copySelection();
+      }
+      break;
+    case "CmdSelectAll":
+      if (document.activeElement instanceof HTMLInputElement) {
+        document.activeElement.select();
+      } else {
+        selectAllCurrentPage();
+      }
+      break;
+    case "CmdFindFirst":
+      openSearchBar();
+      break;
+    case "CmdFindNext":
+      if (tab) gotoSearchHit(tab, 1);
+      break;
+    case "CmdFindPrev":
+      if (tab) gotoSearchHit(tab, -1);
+      break;
+    case "CmdToggleTableOfContents":
+      toggleSidebar();
+      break;
+    case "CmdFavoriteAdd":
+      void addBookmarkForCurrentPage();
+      break;
+    case "CmdFavoriteDel":
+      void deleteBookmarkForCurrentPage();
+      break;
+    case "CmdToggleLightDarkTheme":
+      void toggleTheme();
+      break;
+    case "CmdZoomIn":
+      zoomBy(1.15);
+      break;
+    case "CmdZoomOut":
+      zoomBy(1 / 1.15);
+      break;
+    case "CmdZoomActualSize":
+      setCustomZoom(1);
+      break;
+    case "CmdZoomFitWidth":
+      setFitWidth();
+      break;
+    case "CmdRotateLeft":
+      rotateTab(-90);
+      break;
+    case "CmdRotateRight":
+      rotateTab(90);
+      break;
+    case "CmdAbout":
+      showToast("SumatraPDF Plus · macOS 预览版");
+      break;
+    case "CmdExit":
+      void (async () => {
+        await persistWorkspace();
+        await api.persistWindowBounds().catch(() => undefined);
+        await api.quitApp().catch(() => undefined);
+      })();
+      break;
+  }
+}
+
+async function openPicker(): Promise<void> {
+  try {
+    const files = await api.pickFiles(true);
+    if (files.length > 0) await openPaths(files);
+  } catch (err) {
+    showToast(`打开文件失败：${errorMessage(err)}`);
+  }
+}
+
+function bindUi(): void {
+  $("open-btn").addEventListener("click", () => void openPicker());
+  $("welcome-open").addEventListener("click", () => void openPicker());
+  $("recent-clear").addEventListener("click", async () => {
+    try {
+      await api.recentFilesClear();
+      await refreshRecent();
+      showToast("已清空最近列表");
+    } catch (err) {
+      showToast(`清空失败：${errorMessage(err)}`);
+    }
+  });
+  themeBtn.addEventListener("click", () => void toggleTheme());
+  navBack.addEventListener("click", () => {
+    const tab = activeTab();
+    if (!tab || tab.historyIndex <= 0) return;
+    tab.historyIndex--;
+    navigateToPage(tab, tab.history[tab.historyIndex], false);
+  });
+  navForward.addEventListener("click", () => {
+    const tab = activeTab();
+    if (!tab || tab.historyIndex >= tab.history.length - 1) return;
+    tab.historyIndex++;
+    navigateToPage(tab, tab.history[tab.historyIndex], false);
+  });
+  zoomLabel.addEventListener("click", () => {
+    const tab = activeTab();
+    if (!tab) return;
+    if (tab.zoomMode === "fit-width") setCustomZoom(1);
+    else setFitWidth();
+  });
+  $("zoom-in").addEventListener("click", () => zoomBy(1.15));
+  $("zoom-out").addEventListener("click", () => zoomBy(1 / 1.15));
+
+  document.querySelectorAll<HTMLButtonElement>(".sidebar-tab").forEach((btn) => {
+    btn.addEventListener("click", () => updateSidebarView(btn.dataset.view as SidebarView));
+  });
+
+  findInput.addEventListener("compositionstart", () => {
+    composingSearch = true;
+  });
+  findInput.addEventListener("compositionend", () => {
+    composingSearch = false;
+    const tab = activeTab();
+    if (tab) void applySearchInput(tab, findInput.value, findCase.checked);
+  });
+  findInput.addEventListener("input", () => {
+    if (composingSearch) return;
+    const tab = activeTab();
+    if (tab) void applySearchInput(tab, findInput.value, findCase.checked);
+  });
+  findInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) {
+      ev.preventDefault();
+      const tab = activeTab();
+      if (tab) gotoSearchHit(tab, ev.shiftKey ? -1 : 1);
+    } else if (ev.key === "Escape") {
+      closeSearchBar();
+      viewer.focus();
+    }
+  });
+  findCase.addEventListener("change", () => {
+    const tab = activeTab();
+    if (tab) void applySearchInput(tab, findInput.value, findCase.checked);
+  });
+  $("find-next").addEventListener("click", () => {
+    const tab = activeTab();
+    if (tab) gotoSearchHit(tab, 1);
+  });
+  $("find-prev").addEventListener("click", () => {
+    const tab = activeTab();
+    if (tab) gotoSearchHit(tab, -1);
+  });
+  $("find-close").addEventListener("click", closeSearchBar);
+
+  viewer.addEventListener("scroll", onViewerScroll, { passive: true });
+  viewer.addEventListener("contextmenu", (ev) => showContextMenu(ev));
+  pagesEl.addEventListener("contextmenu", (ev) => showContextMenu(ev));
+  contextMenu.addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>(".menu-item");
+    if (!btn || btn.disabled) return;
+    handleContextAction(btn.dataset.action || "");
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    if (!contextMenu.hidden && !contextMenu.contains(ev.target as Node)) hideContextMenu();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      if (!contextMenu.hidden) hideContextMenu();
+      else if (!findbar.hidden) {
+        closeSearchBar();
+        viewer.focus();
+      }
+    }
+  });
+  viewer.addEventListener("keydown", (ev) => {
+    if (ev.target instanceof HTMLInputElement) return;
+    const tab = activeTab();
+    if (!tab) return;
+    if (ev.key === "PageDown" || ev.key === "ArrowRight" || ev.key === " ") {
+      ev.preventDefault();
+      navigateToPage(tab, tab.currentPage + 1, true);
+    } else if (ev.key === "PageUp" || ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      navigateToPage(tab, tab.currentPage - 1, true);
+    } else if (ev.key === "Home") {
+      ev.preventDefault();
+      navigateToPage(tab, 1, true);
+    } else if (ev.key === "End") {
+      ev.preventDefault();
+      navigateToPage(tab, tab.pageCount, true);
+    }
+  });
+  window.addEventListener("resize", () => {
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(() => {
+      void api.persistWindowBounds().catch(() => undefined);
+      const tab = activeTab();
+      if (!tab) return;
+      if (tab.zoomMode === "fit-width") refreshLayout(true);
+      else {
+        const layout = computeLayout(tab);
+        tab.layout = layout;
+        pagesEl.style.width = `${layout.containerW}px`;
+        for (const slot of activeSlots.values()) {
+          slot.el.style.left = `${(layout.containerW - layout.cssW) / 2}px`;
+        }
+      }
+    }, 140);
+  });
+  window.addEventListener("beforeunload", () => {
+    void api.persistWindowBounds().catch(() => undefined);
+    void persistWorkspace();
+  });
+}
+
+async function init(): Promise<void> {
+  try {
+    state.theme = await api.themeGet();
+  } catch {
+    state.theme = defaultTheme;
+  }
+  applyTheme(state.theme);
+  try {
+    state.sidebarVisible = await api.settingsGetBool("ShowToc");
+  } catch {
+    state.sidebarVisible = true;
+  }
+  renderSidebarTabs();
+  renderSidebar();
+  bindUi();
+  updateStatus();
+  void api.listenMenuCommand(handleMenuCommand);
+  void api.listenOpenFiles((files) => {
+    if (files.length > 0) void openPaths(files);
+  });
+  void api.listenCoreEvent((payload) => {
+    const tab = activeTab();
+    if (tab && (payload.docId === tab.docId || (payload.path && payload.path === tab.path))) {
+      if (payload.event === 1) {
+        tab.loading = true;
+      } else if (payload.event === 2) {
+        tab.loading = false;
+      }
+      updateStatus();
+    }
+  });
+  let pending: string[] = [];
+  try {
+    pending = await api.takePendingFiles();
+  } catch {
+    pending = [];
+  }
+  if (pending.length > 0) {
+    await openPaths(pending);
+  } else {
+    await restoreSession();
+  }
+}
+
+void init();

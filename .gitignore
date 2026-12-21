@@ -58,3 +58,5 @@ docs/md/.obsidian
 /ocr/*.dll
 /ocr/*.pdb
 /out/**/ocr/
+
+macos/web/main.js
