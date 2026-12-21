@@ -2,6 +2,7 @@
 #include "utils/FileUtil.h"
 #include "utils/WinUtil.h"
 #include "AppTools.h"
+#include "OcrOnnx.h"
 #include "coretext_shim.h"
 #include "http_mac.h"
 #include "ocr_models.h"
@@ -160,12 +161,7 @@ pthread_mutex_t gOcrModelsMutex = PTHREAD_MUTEX_INITIALIZER;
 } // namespace
 
 TempStr OcrModelsDirTemp() {
-    const char* envDir = getenv("SUMATRA_OCR_DIR");
-    if (envDir && envDir[0]) {
-        return str::DupTemp(envDir);
-    }
-    TempStr appDir = GetAppDataDirTemp();
-    return path::JoinTemp(appDir, "ocr");
+    return OcrSidecarDirTemp();
 }
 
 TempStr OcrModelsManifestPathTemp() {
@@ -230,7 +226,7 @@ int OcrModelsEnsure(OcrModelProgressFn fn, char** errOut) {
         snprintf(tempName, sizeof(tempName), ".%s.tmp.%d", f.name, (int)getpid());
         TempStr tempPath = path::JoinTemp(dir, tempName);
         MacHttpResult http{};
-        int rc = MacHttpDownload(url, tempPath, 120000, &http);
+        int rc = MacHttpDownload(url, tempPath, 300000, &http);
         if (rc != 0 || http.status < 200 || http.status >= 300) {
             const char* reason = http.error ? http.error : "http error";
             localErr = str::Dup(str::FormatTemp("download %s failed: %s (status %d)", f.name, reason, http.status));

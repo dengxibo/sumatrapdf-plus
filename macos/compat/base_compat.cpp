@@ -701,6 +701,9 @@ struct MacHandle {
     int signalled;
     int manual;
     int closed;
+    int finished;
+    int joined;
+    int refs;
     pthread_t thread;
     pthread_mutex_t mutex;
     pthread_cond_t cond;
@@ -726,6 +729,7 @@ static MacHandle* NewHandle(int kind) {
     MacHandle* h = (MacHandle*)calloc(1, sizeof(MacHandle));
     h->kind = kind;
     h->fd = -1;
+    h->refs = 1;
     return h;
 }
 
@@ -737,31 +741,49 @@ BOOL IsValidHandle(HANDLE h) {
     return IsHandleValid(h);
 }
 
-BOOL CloseHandle(HANDLE h) {
-    if (!IsHandleValid(h)) return FALSE;
-    MacHandle* mh = (MacHandle*)h;
-    if (mh->kind == kHandleFile || mh->kind == kHandleMapping) {
-        if (mh->fd >= 0) close(mh->fd);
-    } else if (mh->kind == kHandleEvent || mh->kind == kHandleSemaphore) {
+static void ReleaseMacHandle(MacHandle* mh) {
+    if (__atomic_sub_fetch(&mh->refs, 1, __ATOMIC_ACQ_REL) != 0) {
+        return;
+    }
+    if (mh->kind == kHandleEvent || mh->kind == kHandleSemaphore || mh->kind == kHandleThread) {
         pthread_cond_destroy(&mh->cond);
         pthread_mutex_destroy(&mh->mutex);
-    } else if (mh->kind == kHandleThread) {
     }
     if (mh->dir) closedir(mh->dir);
     free(mh->pattern);
     free(mh->findDir);
     free(mh);
+}
+
+BOOL CloseHandle(HANDLE h) {
+    if (!IsHandleValid(h)) return FALSE;
+    MacHandle* mh = (MacHandle*)h;
+    if (mh->kind == kHandleFile || mh->kind == kHandleMapping) {
+        if (mh->fd >= 0) close(mh->fd);
+    } else if (mh->kind == kHandleThread) {
+        if (!mh->joined) {
+            pthread_detach(mh->thread);
+        }
+    }
+    ReleaseMacHandle(mh);
     return TRUE;
 }
 
 struct ThreadStartData {
     DWORD(WINAPI* start)(LPVOID);
     LPVOID param;
+    MacHandle* handle;
 };
 
 static void* ThreadEntry(void* arg) {
     ThreadStartData* d = (ThreadStartData*)arg;
     d->start(d->param);
+    MacHandle* h = d->handle;
+    pthread_mutex_lock(&h->mutex);
+    h->finished = 1;
+    pthread_cond_broadcast(&h->cond);
+    pthread_mutex_unlock(&h->mutex);
+    ReleaseMacHandle(h);
     free(d);
     return nullptr;
 }
@@ -771,9 +793,15 @@ HANDLE CreateThread(void* attr, size_t stackSize, DWORD(WINAPI* start)(LPVOID), 
     (void)attr;
     (void)flags;
     MacHandle* h = NewHandle(kHandleThread);
+    pthread_mutex_init(&h->mutex, nullptr);
+    pthread_cond_init(&h->cond, nullptr);
+    // The running thread holds its own reference so CloseHandle on a live
+    // thread handle can't free state ThreadEntry still needs.
+    h->refs = 2;
     ThreadStartData* d = (ThreadStartData*)malloc(sizeof(ThreadStartData));
     d->start = start;
     d->param = param;
+    d->handle = h;
     pthread_attr_t pa;
     pthread_attr_init(&pa);
     if (stackSize > 0) pthread_attr_setstacksize(&pa, stackSize);
@@ -781,6 +809,8 @@ HANDLE CreateThread(void* attr, size_t stackSize, DWORD(WINAPI* start)(LPVOID), 
     pthread_attr_destroy(&pa);
     if (r != 0) {
         free(d);
+        pthread_cond_destroy(&h->cond);
+        pthread_mutex_destroy(&h->mutex);
         free(h);
         return nullptr;
     }
@@ -944,12 +974,43 @@ BOOL ReleaseSemaphore(HANDLE sem, LONG release, LONG* previous) {
     return TRUE;
 }
 
+static bool WaitThreadHandle(MacHandle* mh, DWORD ms) {
+    struct timespec deadline{};
+    bool hasDeadline = ms != INFINITE;
+    if (hasDeadline) {
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += ms / 1000;
+        deadline.tv_nsec += (ms % 1000) * 1000000;
+        if (deadline.tv_nsec >= 1000000000) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000;
+        }
+    }
+    pthread_mutex_lock(&mh->mutex);
+    while (!mh->finished) {
+        if (hasDeadline) {
+            if (pthread_cond_timedwait(&mh->cond, &mh->mutex, &deadline) != 0) {
+                bool done = mh->finished != 0;
+                pthread_mutex_unlock(&mh->mutex);
+                return done;
+            }
+        } else {
+            pthread_cond_wait(&mh->cond, &mh->mutex);
+        }
+    }
+    pthread_mutex_unlock(&mh->mutex);
+    if (!mh->joined) {
+        pthread_join(mh->thread, nullptr);
+        mh->joined = 1;
+    }
+    return true;
+}
+
 DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     if (!IsHandleValid(h)) return WAIT_FAILED;
     MacHandle* mh = (MacHandle*)h;
     if (mh->kind == kHandleThread) {
-        pthread_join(mh->thread, nullptr);
-        return WAIT_OBJECT_0;
+        return WaitThreadHandle(mh, ms) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
     }
     if (mh->kind == kHandleSemaphore) {
         pthread_mutex_lock(&mh->mutex);
@@ -998,12 +1059,101 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     pthread_mutex_unlock(&mh->mutex);
     return WAIT_OBJECT_0;
 }
+static bool HandleIsSignalled(MacHandle* mh) {
+    if (mh->kind == kHandleThread) {
+        pthread_mutex_lock(&mh->mutex);
+        bool done = mh->finished != 0;
+        pthread_mutex_unlock(&mh->mutex);
+        return done;
+    }
+    pthread_mutex_lock(&mh->mutex);
+    bool ok = mh->kind == kHandleSemaphore ? mh->semCount > 0 : mh->signalled != 0;
+    pthread_mutex_unlock(&mh->mutex);
+    return ok;
+}
+
+static void ConsumeHandleSignal(MacHandle* mh) {
+    if (mh->kind == kHandleThread) {
+        WaitThreadHandle(mh, INFINITE);
+        return;
+    }
+    pthread_mutex_lock(&mh->mutex);
+    if (mh->kind == kHandleSemaphore) {
+        if (mh->semCount > 0) mh->semCount--;
+    } else if (!mh->manual) {
+        mh->signalled = 0;
+    }
+    pthread_mutex_unlock(&mh->mutex);
+}
+
 DWORD WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL waitAll, DWORD ms) {
-    (void)count;
-    (void)handles;
-    (void)waitAll;
-    (void)ms;
-    return WAIT_FAILED;
+    if (!handles || count == 0 || count > 64) return WAIT_FAILED;
+    for (DWORD i = 0; i < count; i++) {
+        if (!IsHandleValid(handles[i])) return WAIT_FAILED;
+    }
+    struct timespec deadline{};
+    bool hasDeadline = ms != INFINITE;
+    if (hasDeadline) {
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += ms / 1000;
+        deadline.tv_nsec += (ms % 1000) * 1000000;
+        if (deadline.tv_nsec >= 1000000000) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000;
+        }
+    }
+    if (waitAll) {
+        for (DWORD i = 0; i < count; i++) {
+            MacHandle* mh = (MacHandle*)handles[i];
+            DWORD remaining = INFINITE;
+            if (hasDeadline) {
+                struct timespec now{};
+                clock_gettime(CLOCK_REALTIME, &now);
+                long long remMs = (long long)(deadline.tv_sec - now.tv_sec) * 1000 +
+                                  (deadline.tv_nsec - now.tv_nsec) / 1000000;
+                if (remMs < 0) remMs = 0;
+                remaining = (DWORD)remMs;
+            }
+            if (mh->kind == kHandleThread) {
+                if (!WaitThreadHandle(mh, remaining)) return WAIT_TIMEOUT;
+            } else {
+                for (;;) {
+                    if (HandleIsSignalled(mh)) {
+                        ConsumeHandleSignal(mh);
+                        break;
+                    }
+                    if (hasDeadline && remaining == 0) return WAIT_TIMEOUT;
+                    usleep(1000);
+                    if (hasDeadline) {
+                        struct timespec now{};
+                        clock_gettime(CLOCK_REALTIME, &now);
+                        long long remMs = (long long)(deadline.tv_sec - now.tv_sec) * 1000 +
+                                          (deadline.tv_nsec - now.tv_nsec) / 1000000;
+                        remaining = remMs > 0 ? (DWORD)remMs : 0;
+                    }
+                }
+            }
+        }
+        return WAIT_OBJECT_0;
+    }
+    for (;;) {
+        for (DWORD i = 0; i < count; i++) {
+            MacHandle* mh = (MacHandle*)handles[i];
+            if (HandleIsSignalled(mh)) {
+                ConsumeHandleSignal(mh);
+                return WAIT_OBJECT_0 + i;
+            }
+        }
+        if (hasDeadline) {
+            struct timespec now{};
+            clock_gettime(CLOCK_REALTIME, &now);
+            if (now.tv_sec > deadline.tv_sec ||
+                (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
+                return WAIT_TIMEOUT;
+            }
+        }
+        usleep(2000);
+    }
 }
 
 static char* WideToUtf8Alloc(const WCHAR* s) {

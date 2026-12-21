@@ -117,6 +117,7 @@ cpSync(rustBin, join(macosDir, appName));
 chmodSync(join(macosDir, appName), 0o755);
 writeFileSync(join(contentsDir, "Info.plist"), infoPlist(ver));
 cpSync(join(root, "macos", "resources", "ocr-models.json"), join(resourcesDir, "ocr-models.json"));
+cpSync(join(root, "macos", "resources", "ocr"), join(resourcesDir, "ocr"), { recursive: true });
 cpSync(join(root, "macos", "resources", "icon.icns"), join(resourcesDir, "AppIcon.icns"));
 
 const signIdentity = process.env.SIGN_IDENTITY || "-";
@@ -124,6 +125,7 @@ const signArgs = ["--force", "--sign", signIdentity];
 if (signIdentity !== "-") {
   signArgs.push("--options", "runtime", "--timestamp");
 }
+run("codesign", [...signArgs, join(resourcesDir, "ocr", "libonnxruntime.dylib")]);
 run("codesign", [...signArgs, appPath]);
 run("codesign", ["--verify", "--strict", "--verbose=2", appPath]);
 
@@ -136,7 +138,7 @@ cpSync(appPath, join(stagingDir, `${appName}.app`), { recursive: true });
 symlinkSync("/Applications", join(stagingDir, "Applications"));
 writeFileSync(
   join(stagingDir, "安装说明.txt"),
-  `${appName} ${ver}\n\n1. 将 ${appName}.app 拖到 Applications 文件夹。\n2. 首次打开如被 Gatekeeper 拦截，请在“系统设置 > 隐私与安全性”中允许打开。\n3. OCR 模型可在应用内“工具 > OCR 模型状态”按需下载，也可通过 SUMATRA_OCR_DIR 指定目录。\n`,
+  `${appName} ${ver}\n\n1. 将 ${appName}.app 拖到 Applications 文件夹。\n2. 首次打开如被 Gatekeeper 拦截，请在“系统设置 > 隐私与安全性”中允许打开。\n3. OCR 运行库和 tiny 模型已随应用预置，small 模型可在“工具 > OCR 模型状态”中从 ModelScope 下载。\n`,
 );
 rmSync(dmgPath, { force: true });
 run("hdiutil", [

@@ -2963,12 +2963,14 @@ async function viewCrashLogsAction(): Promise<void> {
 }
 
 let ocrModalUpdater: ((text: string) => void) | null = null;
+let ocrButtonUpdater: ((text: string) => void) | null = null;
 
 function formatOcrStatus(st: Awaited<ReturnType<typeof api.getOcrStatus>>): string {
   const lines = [
     `模型已就绪：${st.modelsReady ? "是" : "否"}`,
     `ONNX Runtime 已安装：${st.runtimeReady ? "是" : "否"}`,
-    `缺失文件数：${st.missingCount}`,
+    `small 模型已就绪：${st.missingCount === 0 ? "是" : "否"}`,
+    `待下载文件数：${st.missingCount}`,
     `模型目录：${st.dir}`,
   ];
   if (st.missing) lines.push(`第一个缺失文件：${st.missing}`);
@@ -2982,22 +2984,26 @@ async function ocrStatusModal(): Promise<void> {
     try {
       const st = await api.getOcrStatus();
       modal.setText(formatOcrStatus(st));
-      if (!st.modelsReady) addDownloadButton(modal);
+      if (!st.modelsReady || st.missingCount > 0) addDownloadButton(modal, st.modelsReady ? "下载 small 模型" : "下载 OCR 模型");
     } catch (err) {
       modal.setText(`读取 OCR 状态失败：${errorMessage(err)}`);
     }
   };
-  const addDownloadButton = (m: InfoModal) => {
+  const addDownloadButton = (m: InfoModal, label: string) => {
     const footer = modalRoot.querySelector<HTMLElement>(".modal .modal-actions");
     if (!footer || footer.querySelector('[data-ocr-download="1"]')) return;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn";
     btn.dataset.ocrDownload = "1";
-    btn.textContent = "下载 OCR 模型";
+    btn.textContent = label;
     btn.addEventListener("click", async () => {
       btn.disabled = true;
+      btn.textContent = "下载中(0%)";
       ocrModalUpdater = (text) => m.setText(text);
+      ocrButtonUpdater = (text) => {
+        btn.textContent = text;
+      };
       try {
         await api.downloadOcrModels();
         showToast("OCR 模型下载完成");
@@ -3005,6 +3011,7 @@ async function ocrStatusModal(): Promise<void> {
         showToast(`下载 OCR 模型失败：${errorMessage(err)}`);
       } finally {
         ocrModalUpdater = null;
+        ocrButtonUpdater = null;
         btn.disabled = false;
         const old = footer.querySelector('[data-ocr-download="1"]');
         old?.remove();
@@ -3022,8 +3029,22 @@ async function ocrRecognizePageAction(): Promise<void> {
     showToast("请先打开文档");
     return;
   }
-  const modal = openInfoModal("OCR 识别", "正在识别当前页…");
+  const modal = openInfoModal("OCR 识别", "正在检查 OCR 模型…");
   try {
+    const st = await api.getOcrStatus();
+    if (!st.modelsReady) {
+      modal.setText("正在下载 OCR 模型…");
+      ocrModalUpdater = (text) => modal.setText(text);
+      try {
+        await api.downloadOcrModels();
+      } catch (err) {
+        modal.setText(`下载 OCR 模型失败：${errorMessage(err)}`);
+        return;
+      } finally {
+        ocrModalUpdater = null;
+      }
+      modal.setText("正在识别当前页…");
+    }
     const lines = await api.ocrPage(tab.docId, tab.currentPage, 2.0);
     if (lines.length === 0) {
       modal.setText("未识别到文字");
@@ -3035,7 +3056,7 @@ async function ocrRecognizePageAction(): Promise<void> {
   } catch (err) {
     const msg = errorMessage(err);
     if (msg.includes("not found") || msg.includes("models") || msg.includes("onnxruntime") || msg.includes("OCR")) {
-      modal.setText(`${msg}\n\n可在“工具 → OCR 模型状态”中下载模型与运行库。`);
+      modal.setText(`${msg}\n\n可在“工具 → OCR 模型状态”中下载模型。`);
     } else {
       modal.setText(`OCR 失败：${msg}`);
     }
@@ -3209,10 +3230,11 @@ async function init(): Promise<void> {
   });
   void api.listenCoreEvent((payload) => {
     handleTtsEvent(payload);
-    if (payload.event === 30 && ocrModalUpdater) {
+    if (payload.event === 30 && (ocrModalUpdater || ocrButtonUpdater)) {
       const percent = Math.max(0, Math.min(100, payload.arg0));
       const label = payload.arg1 === 2 ? "OCR 模型下载失败" : payload.arg1 === 1 ? "正在校验/完成" : "正在下载";
-      ocrModalUpdater(`${label}：${percent}%`);
+      ocrModalUpdater?.(`${label}：${percent}%`);
+      ocrButtonUpdater?.(`下载中(${percent}%)`);
     }
     const tab = activeTab();
     if (tab && (payload.docId === tab.docId || (payload.path && payload.path === tab.path))) {

@@ -167,13 +167,36 @@ char* OcrSidecarDirTemp() {
     }
     const char* home = getenv("HOME");
     TempStr appDir = str::FormatTemp("%s/Library/Application Support/SumatraPDF Plus/ocr", home ? home : "/tmp");
-    if (dir::Exists(appDir)) {
-        return appDir;
-    }
     TempStr exeDir = GetSelfExeDirTemp();
-    TempStr nextToExe = path::JoinTemp(exeDir, "ocr");
-    if (dir::Exists(nextToExe)) {
-        return nextToExe;
+    TempStr candidates[] = {
+        str::FormatTemp("%s/../Resources/ocr", exeDir),
+        str::FormatTemp("%s/ocr", exeDir),
+        str::FormatTemp("%s/../../../resources/ocr", exeDir),
+        str::DupTemp("macos/resources/ocr"),
+    };
+    static const char* kBundleFiles[] = {
+        kOrtLibraryName,
+        "PP-OCRv6_det_tiny.onnx",
+        "PP-OCRv6_rec_tiny.onnx",
+        "ppocrv6_tiny_dict.txt",
+        nullptr,
+    };
+    for (TempStr candidate : candidates) {
+        TempStr runtime = path::JoinTemp(candidate, kOrtLibraryName);
+        if (!file::Exists(runtime)) continue;
+        if (!dir::Exists(appDir)) {
+            dir::CreateAll(appDir);
+        }
+        for (int i = 0; kBundleFiles[i]; i++) {
+            TempStr src = path::JoinTemp(candidate, kBundleFiles[i]);
+            if (!file::Exists(src)) continue;
+            TempStr dst = path::JoinTemp(appDir, kBundleFiles[i]);
+            bool needCopy = !file::Exists(dst) || file::GetSize(dst) != file::GetSize(src);
+            if (needCopy && !file::Copy(dst, src, false)) {
+                logf("OcrOnnx: failed to copy bundled %s to %s\n", kBundleFiles[i], appDir);
+            }
+        }
+        break;
     }
     return appDir;
 #endif
@@ -1188,12 +1211,54 @@ static bool LoadProfileLocked(OcrProfileState* st) {
     return true;
 }
 
+static bool RequestedProfileExactPresent(OcrProfile profile, const char* dir) {
+    switch (profile) {
+        case OcrProfile::Fast:
+            return FastExactPresent(dir);
+        case OcrProfile::Balanced:
+            return BalancedExactPresent(dir);
+        case OcrProfile::Hybrid:
+            return HybridExactPresent(dir);
+    }
+    return false;
+}
+
+static void ResetProfileStateLocked(OcrProfileState* st) {
+    for (auto& bundle : st->bundles) ClearBundleLocked(&bundle);
+    str::Free(st->detPath);
+    str::Free(st->recPath);
+    str::Free(st->dictPath);
+    str::Free(st->clsPath);
+    st->detPath = nullptr;
+    st->recPath = nullptr;
+    st->dictPath = nullptr;
+    st->clsPath = nullptr;
+    st->keys.Reset();
+    st->recClassCount = 0;
+    st->recMaxBatch = 1;
+    st->clsMaxBatch = 1;
+    st->loadMs = 0;
+    st->loadTried = false;
+    st->loadOk = false;
+    st->resolveTried = false;
+    st->resolved = false;
+    st->actual = st->requested;
+}
+
 static OcrProfileState* EnsureProfileReadyLocked(OcrProfile requested) {
     if (!InitRuntimeLocked()) {
         return nullptr;
     }
     OcrProfileState* st = &gProfiles[(int)requested];
     TempStr dir = OcrSidecarDirTemp();
+    if (st->resolved && st->actual != requested && RequestedProfileExactPresent(requested, dir)) {
+        bool busy = false;
+        for (bool slotBusy : st->slotBusy) busy |= slotBusy;
+        if (!busy) {
+            logf("OcrOnnx: %s models now available, reloading profile\n", OcrProfileName(requested));
+            ResetProfileStateLocked(st);
+        }
+    }
     if (!st->resolved && !ResolveProfileLocked(requested, st, dir)) {
         return nullptr;
     }

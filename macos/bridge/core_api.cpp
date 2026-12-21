@@ -1915,7 +1915,7 @@ int OcrRecognizePageOnDispatcher(void* ctx) {
     }
     free(pixels);
     Vec<OcrBox> boxes;
-    bool ok = OcrRecognizeRgb(rgb, w, h, w * 3, boxes, OcrProfile::Fast, nullptr);
+    bool ok = OcrRecognizeRgb(rgb, w, h, w * 3, boxes, GetOcrProfileForOperation(OcrOperation::CurrentPage), nullptr);
     free(rgb);
     if (!ok) {
         FreeOcrBoxes(boxes);
@@ -3303,7 +3303,7 @@ int32_t ocr_get_status(CoreOcrStatus* out) {
     out->error = err ? err : str::Dup("");
     TempStr runtimePath = path::JoinTemp(dir, "libonnxruntime.dylib");
     out->runtimeReady = file::Exists(runtimePath) ? 1 : 0;
-    out->modelsReady = (missingCount == 0 && out->runtimeReady && OcrSidecarLooksPresent()) ? 1 : 0;
+    out->modelsReady = (out->runtimeReady && OcrSidecarLooksPresent()) ? 1 : 0;
     return CORE_OK;
 }
 
