@@ -152,6 +152,35 @@ struct CoreEvent {
     path: [c_char; 1024],
 }
 
+#[repr(C)]
+struct CoreAnnotation {
+    id: i32,
+    page_no: i32,
+    annot_type: i32,
+    color: u32,
+    bounds: CoreRect,
+    rects: *mut CoreRect,
+    rect_count: i32,
+    content: *mut c_char,
+    author: *mut c_char,
+}
+
+#[repr(C)]
+struct CoreAnnotations {
+    items: *mut CoreAnnotation,
+    count: i32,
+}
+
+#[repr(C)]
+struct CoreAnnotationCreate {
+    page_no: i32,
+    annot_type: i32,
+    color: u32,
+    rects: *const CoreRect,
+    rect_count: i32,
+    content: *const c_char,
+}
+
 extern "C" {
     fn core_init() -> i32;
     fn core_last_error() -> *const c_char;
@@ -234,6 +263,18 @@ extern "C" {
     fn session_set(tabs: *const CoreSessionTab, count: i32, active_index: i32) -> i32;
     fn theme_set(name: *const c_char) -> i32;
     fn theme_get_info(out: *mut CoreThemeInfo) -> i32;
+    fn doc_get_annotations(doc_id: i32, out: *mut CoreAnnotations) -> i32;
+    fn core_free_annotations(annotations: *mut CoreAnnotations);
+    fn doc_add_annotation(
+        doc_id: i32,
+        create: *const CoreAnnotationCreate,
+        out_annot_id: *mut i32,
+    ) -> i32;
+    fn doc_update_annotation(doc_id: i32, annot_id: i32, content: *const c_char, color: u32)
+        -> i32;
+    fn doc_delete_annotation(doc_id: i32, annot_id: i32) -> i32;
+    fn doc_has_unsaved_annotations(doc_id: i32) -> i32;
+    fn doc_save_annotations(doc_id: i32) -> i32;
 }
 
 extern "C" {
@@ -326,6 +367,19 @@ struct Bookmark {
     page_no: i32,
     name: String,
     page_label: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Annotation {
+    id: i32,
+    page_no: i32,
+    annot_type: i32,
+    color: u32,
+    bounds: CoreRect,
+    rects: Vec<CoreRect>,
+    content: String,
+    author: String,
 }
 
 #[derive(Serialize)]
@@ -496,6 +550,9 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     let find_prev = MenuItemBuilder::with_id("CmdFindPrev", "查找上一个")
         .accelerator("Cmd+Shift+G")
         .build(app)?;
+    let save_annotations = MenuItemBuilder::with_id("CmdSaveAnnotations", "保存标注")
+        .accelerator("Cmd+S")
+        .build(app)?;
     let edit_menu = SubmenuBuilder::new(app, "编辑")
         .item(&copy)
         .item(&select_all)
@@ -504,6 +561,8 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
         .item(&find)
         .item(&find_next)
         .item(&find_prev)
+        .separator()
+        .item(&save_annotations)
         .build()?;
 
     let sidebar = MenuItemBuilder::with_id("CmdToggleTableOfContents", "显示侧栏")
@@ -868,6 +927,115 @@ fn get_bookmarks(doc_id: i32) -> Result<Vec<Bookmark>, ApiError> {
 fn add_bookmark(doc_id: i32, page_no: i32, name: String) -> Result<(), ApiError> {
     let cname = make_cstring(&name)?;
     let rc = unsafe { doc_add_bookmark(doc_id, page_no, cname.as_ptr()) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_annotations(doc_id: i32) -> Result<Vec<Annotation>, ApiError> {
+    let mut raw: CoreAnnotations = unsafe { std::mem::zeroed() };
+    let rc = unsafe { doc_get_annotations(doc_id, &mut raw) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut items = Vec::new();
+    if !raw.items.is_null() && raw.count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(raw.items, raw.count as usize) };
+        for a in slice {
+            let mut rects = Vec::new();
+            if !a.rects.is_null() && a.rect_count > 0 {
+                rects =
+                    unsafe { std::slice::from_raw_parts(a.rects, a.rect_count as usize) }.to_vec();
+            }
+            items.push(Annotation {
+                id: a.id,
+                page_no: a.page_no,
+                annot_type: a.annot_type,
+                color: a.color,
+                bounds: a.bounds,
+                rects,
+                content: c_ptr_to_string(a.content),
+                author: c_ptr_to_string(a.author),
+            });
+        }
+    }
+    unsafe { core_free_annotations(&mut raw) };
+    Ok(items)
+}
+
+#[tauri::command]
+fn add_annotation(
+    doc_id: i32,
+    page_no: i32,
+    annot_type: i32,
+    color: Option<u32>,
+    rects: Vec<CoreRect>,
+    content: Option<String>,
+) -> Result<i32, ApiError> {
+    let ccontent = make_cstring(content.as_deref().unwrap_or(""))?;
+    let create = CoreAnnotationCreate {
+        page_no,
+        annot_type,
+        color: color.unwrap_or(0xFFFF_FFFF),
+        rects: if rects.is_empty() {
+            std::ptr::null()
+        } else {
+            rects.as_ptr()
+        },
+        rect_count: rects.len() as i32,
+        content: ccontent.as_ptr(),
+    };
+    let mut annot_id = 0i32;
+    let rc = unsafe { doc_add_annotation(doc_id, &create, &mut annot_id) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(annot_id)
+}
+
+#[tauri::command]
+fn update_annotation(
+    doc_id: i32,
+    annot_id: i32,
+    content: Option<String>,
+    color: Option<u32>,
+) -> Result<(), ApiError> {
+    let ccontent = match &content {
+        Some(text) => Some(make_cstring(text)?),
+        None => None,
+    };
+    let content_ptr = match &ccontent {
+        Some(c) => c.as_ptr(),
+        None => std::ptr::null(),
+    };
+    let rc = unsafe {
+        doc_update_annotation(doc_id, annot_id, content_ptr, color.unwrap_or(0xFFFF_FFFF))
+    };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_annotation(doc_id: i32, annot_id: i32) -> Result<(), ApiError> {
+    let rc = unsafe { doc_delete_annotation(doc_id, annot_id) };
+    if rc != CORE_OK && rc != 2 {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn has_unsaved_annotations(doc_id: i32) -> bool {
+    unsafe { doc_has_unsaved_annotations(doc_id) > 0 }
+}
+
+#[tauri::command]
+fn save_annotations(doc_id: i32) -> Result<(), ApiError> {
+    let rc = unsafe { doc_save_annotations(doc_id) };
     if rc != CORE_OK {
         return Err(ApiError::from_rc(rc));
     }
@@ -1285,6 +1453,12 @@ fn main() {
             get_bookmarks,
             add_bookmark,
             delete_bookmark,
+            get_annotations,
+            add_annotation,
+            update_annotation,
+            delete_annotation,
+            has_unsaved_annotations,
+            save_annotations,
             get_saved_state,
             save_doc_state,
             recent_files_get,

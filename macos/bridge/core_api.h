@@ -156,6 +156,34 @@ typedef struct CoreEvent {
     char path[1024];
 } CoreEvent;
 
+typedef struct CoreAnnotation {
+    int32_t id;
+    int32_t pageNo;
+    int32_t type;
+    uint32_t color;
+    CoreRect bounds;
+    CoreRect* rects;
+    int32_t rectCount;
+    char* content;
+    char* author;
+} CoreAnnotation;
+
+typedef struct CoreAnnotations {
+    CoreAnnotation* items;
+    int32_t count;
+} CoreAnnotations;
+
+typedef struct CoreAnnotationCreate {
+    int32_t pageNo;
+    int32_t type;
+    uint32_t color;
+    const CoreRect* rects;
+    int32_t rectCount;
+    const char* content;
+} CoreAnnotationCreate;
+
+#define CORE_ANNOT_COLOR_UNSET 0xFFFFFFFFu
+
 int32_t core_init(void);
 void core_shutdown(void);
 const char* core_last_error(void);
@@ -198,9 +226,13 @@ int32_t settings_get_rect(const char* name, CoreRect* out);
 int32_t settings_set_rect(const char* name, float x, float y, float width, float height);
 char* settings_resolve_font(const char* name);
 
-int32_t doc_get_annotations(int32_t docId, int32_t pageNo, void** outData);
-int32_t doc_add_annotation(int32_t docId, const void* data);
+int32_t doc_get_annotations(int32_t docId, CoreAnnotations* out);
+void core_free_annotations(CoreAnnotations* annotations);
+int32_t doc_add_annotation(int32_t docId, const CoreAnnotationCreate* create, int32_t* outAnnotId);
+int32_t doc_update_annotation(int32_t docId, int32_t annotId, const char* content, uint32_t color);
 int32_t doc_delete_annotation(int32_t docId, int32_t annotId);
+int32_t doc_has_unsaved_annotations(int32_t docId);
+int32_t doc_save_annotations(int32_t docId);
 int32_t doc_get_bookmarks(int32_t docId, CoreBookmarks* out);
 int32_t doc_add_bookmark(int32_t docId, int32_t pageNo, const char* name);
 int32_t doc_delete_bookmark(int32_t docId, int32_t pageNo);

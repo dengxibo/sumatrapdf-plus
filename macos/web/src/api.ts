@@ -1,4 +1,6 @@
 import type {
+  Annotation,
+  AnnotationCreate,
   ApiError,
   Bookmark,
   CoreEventPayload,
@@ -106,6 +108,22 @@ export const api = {
   addBookmark: (docId: number, pageNo: number, name: string) =>
     invoke<void>("add_bookmark", { docId, pageNo, name }),
   deleteBookmark: (docId: number, pageNo: number) => invoke<void>("delete_bookmark", { docId, pageNo }),
+  getAnnotations: (docId: number) => invoke<Annotation[]>("get_annotations", { docId }),
+  addAnnotation: (docId: number, create: AnnotationCreate) =>
+    invoke<number>("add_annotation", {
+      docId,
+      pageNo: create.pageNo,
+      annotType: create.annotType,
+      color: create.color ?? null,
+      rects: create.rects,
+      content: create.content ?? null,
+    }),
+  updateAnnotation: (docId: number, annotId: number, content: string | null, color?: number) =>
+    invoke<void>("update_annotation", { docId, annotId, content, color: color ?? null }),
+  deleteAnnotation: (docId: number, annotId: number) =>
+    invoke<void>("delete_annotation", { docId, annotId }),
+  hasUnsavedAnnotations: (docId: number) => invoke<boolean>("has_unsaved_annotations", { docId }),
+  saveAnnotations: (docId: number) => invoke<void>("save_annotations", { docId }),
   getSavedState: (docId: number) => invoke<PageState>("get_saved_state", { docId }),
   saveDocState: (docId: number, pageNo: number, zoom: string, rotation: number, scrollX: number, scrollY: number) =>
     invoke<void>("save_doc_state", { docId, pageNo, zoom, rotation, scrollX, scrollY }),

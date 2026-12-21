@@ -1,6 +1,7 @@
 import { api, errorMessage, isApiError } from "./api";
 import { buildSelectionText, hitTestChar, inversePoint, selectionLineRects, transformRect } from "./geometry";
 import type {
+  Annotation,
   Bookmark,
   CharBox,
   CoreRect,
@@ -16,7 +17,7 @@ import type {
   TocItem,
 } from "./types";
 
-type SidebarView = "toc" | "bookmarks" | "thumbs" | "search";
+type SidebarView = "toc" | "bookmarks" | "thumbs" | "search" | "annots";
 type ZoomMode = "fit-width" | "custom";
 
 interface Layout {
@@ -54,6 +55,8 @@ interface Tab {
   layout: Layout;
   toc: TocItem[];
   bookmarks: Bookmark[];
+  annotations: Annotation[];
+  annotationsDirty: boolean;
   searchQuery: string;
   searchMatchCase: boolean;
   searchHits: SearchHit[];
@@ -97,6 +100,38 @@ const PAGE_GAP = 16;
 const PAGE_PAD = 16;
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 8;
+
+const ANNOT_TEXT = 0;
+const ANNOT_FREETEXT = 2;
+const ANNOT_HIGHLIGHT = 8;
+const ANNOT_UNDERLINE = 9;
+const ANNOT_SQUIGGLY = 10;
+const ANNOT_STRIKEOUT = 11;
+const ANNOT_COLOR_UNSET = 0xffffffff;
+
+function annotTypeName(type: number): string {
+  switch (type) {
+    case ANNOT_TEXT:
+      return "批注";
+    case ANNOT_FREETEXT:
+      return "文本框";
+    case ANNOT_HIGHLIGHT:
+      return "高亮";
+    case ANNOT_UNDERLINE:
+      return "下划线";
+    case ANNOT_SQUIGGLY:
+      return "波浪线";
+    case ANNOT_STRIKEOUT:
+      return "删除线";
+    default:
+      return "标注";
+  }
+}
+
+function annotColorHex(color: number): string {
+  if (color === ANNOT_COLOR_UNSET) return hex(state.theme.accent);
+  return `#${(color & 0xffffff).toString(16).padStart(6, "0")}`;
+}
 
 const state: AppState = {
   tabs: [],
@@ -385,7 +420,221 @@ function renderSidebar(): void {
   if (state.sidebarView === "toc") renderTocPanel(tab);
   else if (state.sidebarView === "bookmarks") renderBookmarksPanel(tab);
   else if (state.sidebarView === "thumbs") renderThumbsPanel(tab);
+  else if (state.sidebarView === "annots") renderAnnotationsPanel(tab);
   else renderSearchPanel(tab);
+}
+
+function renderAnnotationsPanel(tab: Tab): void {
+  const toolbar = document.createElement("div");
+  toolbar.className = "bm-toolbar";
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn";
+  saveBtn.textContent = tab.annotationsDirty ? "保存标注" : "已保存";
+  saveBtn.disabled = !tab.annotationsDirty;
+  saveBtn.addEventListener("click", () => void saveAnnotationsForTab(tab));
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "btn";
+  addBtn.textContent = "添加批注";
+  addBtn.addEventListener("click", () => void addNoteAnnotation());
+  toolbar.append(saveBtn, addBtn);
+  sidebarContent.appendChild(toolbar);
+  if (tab.annotations.length === 0) {
+    const p = document.createElement("p");
+    p.className = "sidebar-empty";
+    p.textContent = "还没有标注。选中文本后右键可以高亮、加下划线或删除线。";
+    sidebarContent.appendChild(p);
+    return;
+  }
+  const list = document.createElement("div");
+  list.className = "toc-list";
+  const sorted = [...tab.annotations].sort((a, b) => a.pageNo - b.pageNo || a.id - b.id);
+  for (const annot of sorted) {
+    const row = document.createElement("div");
+    row.className = "bookmark-row";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "bookmark-open";
+    const excerpt = annot.content ? annot.content.replace(/\s+/g, " ").slice(0, 36) : "（无内容）";
+    open.textContent = `${annotTypeName(annot.annotType)} · 第 ${annot.pageNo} 页 · ${excerpt}`;
+    open.title = open.textContent;
+    open.addEventListener("click", () => navigateToPage(tab, annot.pageNo, true));
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "bookmark-del";
+    edit.textContent = "改";
+    edit.setAttribute("aria-label", "编辑标注意见");
+    edit.title = "编辑内容";
+    edit.addEventListener("click", () => void editAnnotation(tab, annot));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "bookmark-del";
+    del.textContent = "×";
+    del.setAttribute("aria-label", "删除标注");
+    del.title = "删除标注";
+    del.addEventListener("click", () => void deleteAnnotation(tab, annot));
+    row.append(open, edit, del);
+    list.appendChild(row);
+  }
+  sidebarContent.appendChild(list);
+}
+
+async function loadAnnotations(tab: Tab): Promise<void> {
+  try {
+    tab.annotations = await api.getAnnotations(tab.docId);
+  } catch {
+    tab.annotations = [];
+  }
+}
+
+async function reloadAnnotations(tab: Tab): Promise<void> {
+  await loadAnnotations(tab);
+  refreshOverlaysForTab(tab);
+  if (activeTab()?.id === tab.id && state.sidebarView === "annots") renderSidebar();
+}
+
+async function saveAnnotationsForTab(tab: Tab): Promise<void> {
+  try {
+    await api.saveAnnotations(tab.docId);
+    tab.annotationsDirty = false;
+    tab.geometry.clear();
+    tab.geometryPromises.clear();
+    await loadAnnotations(tab);
+    refreshLayout(true);
+    renderSidebar();
+    showToast("标注已保存到文档");
+  } catch (err) {
+    showToast(`保存标注失败：${errorMessage(err)}`);
+  }
+}
+
+async function deleteAnnotation(tab: Tab, annot: Annotation): Promise<void> {
+  try {
+    await api.deleteAnnotation(tab.docId, annot.id);
+    tab.annotationsDirty = true;
+    await reloadAnnotations(tab);
+    showToast("已删除标注");
+  } catch (err) {
+    showToast(`删除标注失败：${errorMessage(err)}`);
+  }
+}
+
+async function editAnnotation(tab: Tab, annot: Annotation): Promise<void> {
+  const text = await withTextPrompt("编辑标注意见", annot.content, "输入批注或笔记内容");
+  if (text == null) return;
+  try {
+    await api.updateAnnotation(tab.docId, annot.id, text);
+    tab.annotationsDirty = true;
+    await reloadAnnotations(tab);
+    showToast("已更新标注意见");
+  } catch (err) {
+    showToast(`更新标注失败：${errorMessage(err)}`);
+  }
+}
+
+function withTextPrompt(titleText: string, initial: string, placeholder: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    const modal = document.createElement("form");
+    modal.className = "modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    const title = document.createElement("h2");
+    title.textContent = titleText;
+    const input = document.createElement("textarea");
+    input.className = "input annot-input";
+    input.placeholder = placeholder;
+    input.value = initial;
+    input.rows = 4;
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn";
+    cancel.textContent = "取消";
+    const ok = document.createElement("button");
+    ok.type = "submit";
+    ok.className = "btn primary";
+    ok.textContent = "确定";
+    actions.append(cancel, ok);
+    modal.append(title, input, actions);
+    backdrop.appendChild(modal);
+    modalRoot.appendChild(backdrop);
+    const close = (value: string | null) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    cancel.addEventListener("click", () => close(null));
+    modal.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      close(input.value);
+    });
+    input.focus();
+    input.select();
+  });
+}
+
+async function createMarkupAnnotation(type: number): Promise<void> {
+  const tab = activeTab();
+  if (!tab) return;
+  const sel = tab.selection;
+  if (!sel || sel.pageNo < 1 || sel.end < sel.start) {
+    showToast("请先选择要标注的文本");
+    return;
+  }
+  const entry = geometryEntry(tab, sel.pageNo) || (await ensureGeometry(tab, sel.pageNo));
+  const rects = selectionLineRects(entry.geometry.chars, sel.start, sel.end);
+  if (rects.length === 0) {
+    showToast("所选文本没有可标注的位置");
+    return;
+  }
+  try {
+    await api.addAnnotation(tab.docId, {
+      pageNo: sel.pageNo,
+      annotType: type,
+      rects,
+      content: sel.text.slice(0, 2000),
+    });
+    tab.annotationsDirty = true;
+    await reloadAnnotations(tab);
+    showToast(`已添加${annotTypeName(type)}`);
+  } catch (err) {
+    showToast(`添加标注失败：${errorMessage(err)}`);
+  }
+}
+
+async function addNoteAnnotation(): Promise<void> {
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) return;
+  let x = tab.pageSize.width / 2;
+  let y = 48;
+  if (tab.selection?.pageNo === tab.currentPage) {
+    const slot = activeSlots.get(tab.currentPage);
+    const sel = tab.selection;
+    if (slot) {
+      const entry = geometryEntry(tab, tab.currentPage);
+      if (entry && entry.geometry.chars[sel.start]) {
+        const r = entry.geometry.chars[sel.start].rect;
+        x = r.x + r.width + 10;
+        y = r.y;
+      }
+    }
+  }
+  try {
+    await api.addAnnotation(tab.docId, {
+      pageNo: tab.currentPage,
+      annotType: ANNOT_TEXT,
+      rects: [{ x: x - 9, y: y - 9, width: 18, height: 18 }],
+      content: tab.selection?.text?.slice(0, 2000) || "",
+    });
+    tab.annotationsDirty = true;
+    await reloadAnnotations(tab);
+    showToast("已添加批注");
+  } catch (err) {
+    showToast(`添加批注失败：${errorMessage(err)}`);
+  }
 }
 
 function renderTocPanel(tab: Tab): void {
@@ -828,10 +1077,10 @@ async function copySelection(): Promise<void> {
   showToast("已复制");
 }
 
-function drawOverlayRect(overlay: HTMLDivElement, tab: Tab, rect: CoreRect, className: string): void {
+function drawOverlayRect(overlay: HTMLDivElement, tab: Tab, rect: CoreRect, className: string): HTMLDivElement | null {
   const layout = tab.layout;
   const t = transformRect(tab.rotation, tab.pageSize.width, tab.pageSize.height, rect, layout.zoom);
-  if (t.width <= 0 || t.height <= 0) return;
+  if (t.width <= 0 || t.height <= 0) return null;
   const div = document.createElement("div");
   div.className = `overlay-rect ${className}`;
   div.style.left = `${t.x}px`;
@@ -839,6 +1088,24 @@ function drawOverlayRect(overlay: HTMLDivElement, tab: Tab, rect: CoreRect, clas
   div.style.width = `${t.width}px`;
   div.style.height = `${t.height}px`;
   overlay.appendChild(div);
+  return div;
+}
+
+function annotOverlayClass(type: number): string {
+  switch (type) {
+    case ANNOT_HIGHLIGHT:
+      return "annot-highlight";
+    case ANNOT_UNDERLINE:
+      return "annot-underline";
+    case ANNOT_SQUIGGLY:
+      return "annot-squiggly";
+    case ANNOT_STRIKEOUT:
+      return "annot-strikeout";
+    case ANNOT_TEXT:
+      return "annot-note";
+    default:
+      return "annot-shape";
+  }
 }
 
 function updateOverlays(tab: Tab, slot: PageSlot): void {
@@ -848,6 +1115,21 @@ function updateOverlays(tab: Tab, slot: PageSlot): void {
     const hit = hits[i];
     if (hit.pageNo !== slot.pageNo) continue;
     drawOverlayRect(slot.overlay, tab, hit.rect, i === tab.searchIndex ? "overlay-hit current" : "overlay-hit");
+  }
+  for (const annot of tab.annotations) {
+    if (annot.pageNo !== slot.pageNo) continue;
+    const color = annotColorHex(annot.color);
+    const rects = annot.rects.length > 0 ? annot.rects : [annot.bounds];
+    for (const r of rects) {
+      const div = drawOverlayRect(slot.overlay, tab, r, `overlay-annot ${annotOverlayClass(annot.annotType)}`);
+      if (!div) continue;
+      if (annot.annotType === ANNOT_HIGHLIGHT) div.style.backgroundColor = `${color}66`;
+      else if (annot.annotType === ANNOT_UNDERLINE) div.style.borderBottomColor = color;
+      else if (annot.annotType === ANNOT_SQUIGGLY) div.style.textDecorationColor = color;
+      else if (annot.annotType === ANNOT_STRIKEOUT) div.style.backgroundColor = color;
+      else div.style.borderColor = color;
+      if (annot.content) div.title = annot.content;
+    }
   }
   const sel = tab.selection;
   if (sel && sel.pageNo === slot.pageNo) {
@@ -1233,10 +1515,16 @@ async function createTabFromMeta(meta: DocInfo): Promise<Tab> {
   }
   let toc: TocItem[] = [];
   let bookmarks: Bookmark[] = [];
+  let annotations: Annotation[] = [];
   try {
     [toc, bookmarks] = await Promise.all([api.getToc(meta.id), api.getBookmarks(meta.id)]);
   } catch {
     // missing toc/bookmarks should not fail opening
+  }
+  try {
+    annotations = await api.getAnnotations(meta.id);
+  } catch {
+    annotations = [];
   }
   const tab: Tab = {
     id: nextTabId++,
@@ -1262,6 +1550,8 @@ async function createTabFromMeta(meta: DocInfo): Promise<Tab> {
     },
     toc,
     bookmarks,
+    annotations,
+    annotationsDirty: false,
     searchQuery: "",
     searchMatchCase: false,
     searchHits: [],
@@ -1649,6 +1939,13 @@ function showContextMenu(ev: MouseEvent): void {
   hideContextMenu();
   const copyBtn = contextMenu.querySelector<HTMLButtonElement>('[data-action="copy"]');
   if (copyBtn) copyBtn.disabled = !tab.selection?.text;
+  const hasSelection = !!(tab.selection && tab.selection.pageNo >= 1 && tab.selection.text);
+  for (const action of ["annot-highlight", "annot-underline", "annot-strikeout", "annot-squiggly"]) {
+    const btn = contextMenu.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
+    if (btn) btn.disabled = !hasSelection;
+  }
+  const saveBtn = contextMenu.querySelector<HTMLButtonElement>('[data-action="annot-save"]');
+  if (saveBtn) saveBtn.disabled = !tab.annotationsDirty;
   contextMenu.hidden = false;
   const menuRect = contextMenu.getBoundingClientRect();
   const x = Math.min(ev.clientX, window.innerWidth - menuRect.width - 8);
@@ -1673,6 +1970,24 @@ function handleContextAction(action: string): void {
       break;
     case "bookmark-del":
       void deleteBookmarkForCurrentPage();
+      break;
+    case "annot-highlight":
+      void createMarkupAnnotation(ANNOT_HIGHLIGHT);
+      break;
+    case "annot-underline":
+      void createMarkupAnnotation(ANNOT_UNDERLINE);
+      break;
+    case "annot-strikeout":
+      void createMarkupAnnotation(ANNOT_STRIKEOUT);
+      break;
+    case "annot-squiggly":
+      void createMarkupAnnotation(ANNOT_SQUIGGLY);
+      break;
+    case "annot-note":
+      void addNoteAnnotation();
+      break;
+    case "annot-save":
+      void saveAnnotationsForTab(tab);
       break;
     case "fit-width":
       setFitWidth();
@@ -1756,6 +2071,9 @@ function handleMenuCommand(command: string): void {
       break;
     case "CmdRotateRight":
       rotateTab(90);
+      break;
+    case "CmdSaveAnnotations":
+      if (tab) void saveAnnotationsForTab(tab);
       break;
     case "CmdAbout":
       showToast("SumatraPDF Plus · macOS 预览版");

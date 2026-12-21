@@ -56,6 +56,25 @@ export interface Bookmark {
   pageLabel: string;
 }
 
+export interface Annotation {
+  id: number;
+  pageNo: number;
+  annotType: number;
+  color: number;
+  bounds: CoreRect;
+  rects: CoreRect[];
+  content: string;
+  author: string;
+}
+
+export interface AnnotationCreate {
+  pageNo: number;
+  annotType: number;
+  color?: number;
+  rects: CoreRect[];
+  content?: string;
+}
+
 export interface RecentFile {
   path: string;
   pageNo: number;

@@ -128,6 +128,17 @@ int main(int argc, char** argv) {
     int32_t stateRotation = 0;
     bool showRecent = false;
     bool showSession = false;
+    bool showAnnotations = false;
+    int32_t addHighlightPage = 0;
+    CoreRect addHighlightRect{};
+    const char* addHighlightContent = "";
+    int32_t addNotePage = 0;
+    const char* addNoteContent = "";
+    int32_t deleteAnnotId = 0;
+    int32_t updateAnnotId = 0;
+    const char* updateAnnotContent = nullptr;
+    bool saveAnnotations = false;
+    bool hasUnsavedAnnotations = false;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--png") == 0 && i + 1 < argc) {
             pngPath = argv[++i];
@@ -180,6 +191,27 @@ int main(int argc, char** argv) {
             showRecent = true;
         } else if (strcmp(argv[i], "--session") == 0) {
             showSession = true;
+        } else if (strcmp(argv[i], "--annotations") == 0) {
+            showAnnotations = true;
+        } else if (strcmp(argv[i], "--add-highlight") == 0 && i + 5 < argc) {
+            addHighlightPage = atoi(argv[++i]);
+            addHighlightRect.x = (float)atof(argv[++i]);
+            addHighlightRect.y = (float)atof(argv[++i]);
+            addHighlightRect.width = (float)atof(argv[++i]);
+            addHighlightRect.height = (float)atof(argv[++i]);
+            addHighlightContent = argv[++i];
+        } else if (strcmp(argv[i], "--add-note") == 0 && i + 2 < argc) {
+            addNotePage = atoi(argv[++i]);
+            addNoteContent = argv[++i];
+        } else if (strcmp(argv[i], "--delete-annotation") == 0 && i + 1 < argc) {
+            deleteAnnotId = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--update-annotation") == 0 && i + 2 < argc) {
+            updateAnnotId = atoi(argv[++i]);
+            updateAnnotContent = argv[++i];
+        } else if (strcmp(argv[i], "--save-annotations") == 0) {
+            saveAnnotations = true;
+        } else if (strcmp(argv[i], "--annotations-dirty") == 0) {
+            hasUnsavedAnnotations = true;
         }
     }
 
@@ -405,6 +437,61 @@ int main(int argc, char** argv) {
         recent_files_get(&rf);
         printf("recent.after.count=%d\n", rf.count);
         core_free_recent_files(&rf);
+    }
+
+    if (addHighlightPage > 0) {
+        CoreAnnotationCreate create{};
+        create.pageNo = addHighlightPage;
+        create.type = 8;
+        create.color = CORE_ANNOT_COLOR_UNSET;
+        create.rects = &addHighlightRect;
+        create.rectCount = 1;
+        create.content = addHighlightContent;
+        int32_t annotId = 0;
+        int32_t ar = doc_add_annotation(docId, &create, &annotId);
+        printf("annotation.add=%d id=%d\n", ar, annotId);
+    }
+    if (addNotePage > 0) {
+        CoreRect rect{20.f, 20.f, 18.f, 18.f};
+        CoreAnnotationCreate create{};
+        create.pageNo = addNotePage;
+        create.type = 0;
+        create.color = CORE_ANNOT_COLOR_UNSET;
+        create.rects = &rect;
+        create.rectCount = 1;
+        create.content = addNoteContent;
+        int32_t annotId = 0;
+        int32_t ar = doc_add_annotation(docId, &create, &annotId);
+        printf("annotation.add=%d id=%d\n", ar, annotId);
+    }
+    if (updateAnnotId > 0) {
+        int32_t ur = doc_update_annotation(docId, updateAnnotId, updateAnnotContent, CORE_ANNOT_COLOR_UNSET);
+        printf("annotation.update=%d\n", ur);
+    }
+    if (deleteAnnotId > 0) {
+        int32_t dr = doc_delete_annotation(docId, deleteAnnotId);
+        printf("annotation.delete=%d\n", dr);
+    }
+    if (saveAnnotations) {
+        int32_t sr = doc_save_annotations(docId);
+        printf("annotations.save=%d\n", sr);
+    }
+    if (hasUnsavedAnnotations) {
+        int32_t dirty = doc_has_unsaved_annotations(docId);
+        printf("annotations.dirty=%d\n", dirty);
+    }
+    if (showAnnotations) {
+        CoreAnnotations annots{};
+        int32_t ar = doc_get_annotations(docId, &annots);
+        printf("annotations=%d count=%d\n", ar, annots.count);
+        for (int i = 0; i < annots.count; i++) {
+            const CoreAnnotation& a = annots.items[i];
+            printf(
+                "annot[%d]=id:%d page:%d type:%d color:%06x bounds:%.1f,%.1f,%.1f,%.1f rects:%d content:%s author:%s\n",
+                i, a.id, a.pageNo, a.type, a.color, a.bounds.x, a.bounds.y, a.bounds.width, a.bounds.height,
+                a.rectCount, a.content ? a.content : "", a.author ? a.author : "");
+        }
+        core_free_annotations(&annots);
     }
 
     doc_close(docId);

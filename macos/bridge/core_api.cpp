@@ -20,6 +20,7 @@
 #include "DocController.h"
 #include "ProgressUpdateUI.h"
 #include "EngineBase.h"
+#include "Annotation.h"
 #include "TextSelection.h"
 #include "EngineAll.h"
 #include "TextSearch.h"
@@ -1100,6 +1101,278 @@ int SettingsSaveOnDispatcher(void*) {
     return ok ? CORE_OK : CORE_ERR_IO;
 }
 
+uint32_t PdfColorToRgb(PdfColor c) {
+    u8 r = 0, g = 0, b = 0, a = 0;
+    UnpackPdfColor(c, r, g, b, a);
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+PdfColor RgbToPdfColor(uint32_t rgb) {
+    return MkPdfColor((u8)((rgb >> 16) & 0xFF), (u8)((rgb >> 8) & 0xFF), (u8)(rgb & 0xFF), 0xFF);
+}
+
+bool IsMarkupAnnotType(AnnotationType tp) {
+    return tp == AnnotationType::Highlight || tp == AnnotationType::Underline || tp == AnnotationType::Squiggly ||
+           tp == AnnotationType::StrikeOut;
+}
+
+Annotation* FindAnnotationById(DocSession* s, int32_t annotId) {
+    if (!s || !s->engine || annotId <= 0) {
+        return nullptr;
+    }
+    Vec<Annotation*> annots;
+    EngineMupdfGetAnnotations(s->engine, annots);
+    for (Annotation* a : annots) {
+        if (a && EngineMupdfAnnotationId(a) == annotId) {
+            return a;
+        }
+    }
+    return nullptr;
+}
+
+int AnnotationsGetOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    auto* out = (CoreAnnotations*)c->ptr;
+    ZeroMemory(out, sizeof(*out));
+    if (!s->engine) {
+        return CORE_OK;
+    }
+    Vec<Annotation*> annots;
+    EngineMupdfGetAnnotations(s->engine, annots);
+    if (annots.Size() == 0) {
+        return CORE_OK;
+    }
+    out->items = (CoreAnnotation*)calloc((size_t)annots.Size(), sizeof(CoreAnnotation));
+    if (!out->items) {
+        return CORE_ERR_INTERNAL;
+    }
+    int count = 0;
+    for (Annotation* a : annots) {
+        if (!a || a->pageNo < 1) {
+            continue;
+        }
+        CoreAnnotation& dst = out->items[count++];
+        dst.id = EngineMupdfAnnotationId(a);
+        dst.pageNo = a->pageNo;
+        dst.type = (int32_t)a->type;
+        PdfColor col = GetColor(a);
+        dst.color = col == kColorUnset ? CORE_ANNOT_COLOR_UNSET : PdfColorToRgb(col);
+        RectF b = GetBounds(a);
+        dst.bounds.x = b.x;
+        dst.bounds.y = b.y;
+        dst.bounds.width = b.dx;
+        dst.bounds.height = b.dy;
+        TempStr content = Contents(a);
+        dst.content = str::Dup(content ? content : "");
+        const char* author = Author(a);
+        dst.author = str::Dup(author ? author : "");
+        Vec<RectF> quads;
+        if (IsMarkupAnnotType(a->type)) {
+            quads = GetQuadPointsAsRect(a);
+        }
+        if (quads.Size() > 0) {
+            dst.rects = (CoreRect*)calloc((size_t)quads.Size(), sizeof(CoreRect));
+            if (dst.rects) {
+                dst.rectCount = quads.Size();
+                for (int i = 0; i < quads.Size(); i++) {
+                    dst.rects[i].x = quads[i].x;
+                    dst.rects[i].y = quads[i].y;
+                    dst.rects[i].width = quads[i].dx;
+                    dst.rects[i].height = quads[i].dy;
+                }
+            }
+        } else if (dst.bounds.width > 0 && dst.bounds.height > 0) {
+            dst.rects = (CoreRect*)calloc(1, sizeof(CoreRect));
+            if (dst.rects) {
+                dst.rects[0] = dst.bounds;
+                dst.rectCount = 1;
+            }
+        }
+    }
+    out->count = count;
+    if (count == 0) {
+        free(out->items);
+        out->items = nullptr;
+    }
+    return CORE_OK;
+}
+
+struct AddAnnotCtx {
+    int32_t docId;
+    const CoreAnnotationCreate* req;
+    int32_t outId;
+};
+
+int AnnotationsAddOnDispatcher(void* ctx) {
+    auto* c = (AddAnnotCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    const CoreAnnotationCreate* req = c->req;
+    if (!req || req->pageNo < 1 || req->pageNo > s->engine->PageCount()) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    if (!EngineMupdfSupportsAnnotations(s->engine)) {
+        return CORE_ERR_UNSUPPORTED;
+    }
+    int typeInt = req->type;
+    if (typeInt < 0 || typeInt > (int)AnnotationType::Projection) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    AnnotationType tp = (AnnotationType)typeInt;
+    if (tp != AnnotationType::Text && tp != AnnotationType::FreeText && !IsMarkupAnnotType(tp)) {
+        return CORE_ERR_UNSUPPORTED;
+    }
+    AnnotCreateArgs args;
+    args.annotType = tp;
+    uint32_t rgb = req->color;
+    if (rgb == CORE_ANNOT_COLOR_UNSET || rgb == 0) {
+        COLORREF def = FactoryAnnotationColor(tp);
+        u8 r = 0, g = 0, b = 0;
+        UnpackColor(def, r, g, b);
+        rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    }
+    char hex[16]{};
+    snprintf(hex, sizeof(hex), "#%06x", rgb & 0xFFFFFFu);
+    ParseColor(args.col, hex);
+    if (req->content) {
+        args.content = (char*)req->content;
+    }
+    PointF pos{};
+    if (req->rectCount > 0 && req->rects) {
+        const CoreRect& r = req->rects[0];
+        pos = PointF(r.x + r.width / 2.f, r.y + r.height / 2.f);
+    }
+    Annotation* annot = EngineMupdfCreateAnnotation(s->engine, req->pageNo, pos, &args);
+    if (!annot) {
+        SetCoreError("failed to create annotation");
+        return CORE_ERR_INTERNAL;
+    }
+    if (IsMarkupAnnotType(tp) && req->rectCount > 0 && req->rects) {
+        Vec<RectF> rects;
+        for (int32_t i = 0; i < req->rectCount; i++) {
+            const CoreRect& r = req->rects[i];
+            rects.Append(RectF(r.x, r.y, r.width, r.height));
+        }
+        SetQuadPointsAsRect(annot, rects, false);
+    } else if (!IsMarkupAnnotType(tp) && tp != AnnotationType::Text && req->rectCount > 0 && req->rects) {
+        const CoreRect& r = req->rects[0];
+        SetRect(annot, RectF(r.x, r.y, r.width, r.height));
+    }
+    if (tp == AnnotationType::Text && req->content && req->content[0]) {
+        SetContents(annot, req->content);
+    }
+    c->outId = EngineMupdfAnnotationId(annot);
+    return CORE_OK;
+}
+
+struct UpdateAnnotCtx {
+    int32_t docId;
+    int32_t annotId;
+    const char* content;
+    uint32_t color;
+};
+
+int AnnotationsUpdateOnDispatcher(void* ctx) {
+    auto* c = (UpdateAnnotCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    Annotation* annot = FindAnnotationById(s, c->annotId);
+    if (!annot) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    bool changed = false;
+    if (c->content) {
+        changed = SetContents(annot, c->content) || changed;
+    }
+    if (c->color != CORE_ANNOT_COLOR_UNSET) {
+        changed = SetColor(annot, RgbToPdfColor(c->color)) || changed;
+    }
+    if (changed) {
+        SetModificationDate(annot, time(nullptr));
+    }
+    return CORE_OK;
+}
+
+int AnnotationsDeleteOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    Annotation* annot = FindAnnotationById(s, c->i32);
+    if (!annot) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    DeleteAnnotation(annot);
+    return CORE_OK;
+}
+
+int AnnotationsHasUnsavedOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    c->i32 = EngineMupdfHasUnsavedAnnotations(s->engine) ? 1 : 0;
+    return CORE_OK;
+}
+
+bool ReopenSessionEngine(DocSession* s) {
+    if (!s || !s->path) {
+        return false;
+    }
+    EngineBase* fresh = CreateEngineFromFile(s->path, nullptr, true);
+    if (!fresh) {
+        return false;
+    }
+    EngineMupdfSetReflowLoadWhenForeground(fresh, true);
+    EngineBase* old = s->engine;
+    s->engine = fresh;
+    UnregisterEngineDoc(old);
+    RegisterEngineDoc(fresh, s->id);
+    old->Release();
+    return true;
+}
+
+int AnnotationsSaveOnDispatcher(void* ctx) {
+    auto* c = (IdCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    if (!EngineMupdfHasUnsavedPdfChanges(s->engine)) {
+        return CORE_OK;
+    }
+    char* tmp = nullptr;
+    ShowErrorCb onError{};
+    bool ok = EngineMupdfSaveUpdated(s->engine, nullptr, onError, &tmp);
+    if (!ok) {
+        SetCoreError("failed to save annotations");
+        return CORE_ERR_IO;
+    }
+    if (tmp) {
+        if (rename(tmp, s->path) != 0) {
+            str::Free(tmp);
+            SetCoreError("failed to replace saved document");
+            return CORE_ERR_IO;
+        }
+        str::Free(tmp);
+    }
+    if (!ReopenSessionEngine(s)) {
+        SetCoreError("saved but failed to reopen document");
+        return CORE_ERR_INTERNAL;
+    }
+    return CORE_OK;
+}
+
 struct RenderReq {
     int32_t pageNo;
     float zoom;
@@ -1892,16 +2165,94 @@ char* settings_resolve_font(const char* name) {
     return str::Dup(MacResolveFontNameTemp(name));
 }
 
-int32_t doc_get_annotations(int32_t, int32_t, void**) {
-    return CORE_ERR_UNSUPPORTED;
+int32_t doc_get_annotations(int32_t docId, CoreAnnotations* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.ptr = out;
+    DispatchTask task{};
+    task.fn = AnnotationsGetOnDispatcher;
+    task.ctx = &ctx;
+    int32_t r = RunOnDispatcher(&task);
+    if (r != CORE_OK) {
+        ZeroMemory(out, sizeof(*out));
+    }
+    return r;
 }
 
-int32_t doc_add_annotation(int32_t, const void*) {
-    return CORE_ERR_UNSUPPORTED;
+void core_free_annotations(CoreAnnotations* annotations) {
+    if (!annotations) {
+        return;
+    }
+    for (int32_t i = 0; i < annotations->count; i++) {
+        CoreAnnotation& a = annotations->items[i];
+        free(a.rects);
+        free(a.content);
+        free(a.author);
+    }
+    free(annotations->items);
+    ZeroMemory(annotations, sizeof(*annotations));
 }
 
-int32_t doc_delete_annotation(int32_t, int32_t) {
-    return CORE_ERR_UNSUPPORTED;
+int32_t doc_add_annotation(int32_t docId, const CoreAnnotationCreate* create, int32_t* outAnnotId) {
+    if (!create) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    if (outAnnotId) {
+        *outAnnotId = 0;
+    }
+    AddAnnotCtx ctx{docId, create, 0};
+    DispatchTask task{};
+    task.fn = AnnotationsAddOnDispatcher;
+    task.ctx = &ctx;
+    int32_t r = RunOnDispatcher(&task);
+    if (r == CORE_OK && outAnnotId) {
+        *outAnnotId = ctx.outId;
+    }
+    return r;
+}
+
+int32_t doc_update_annotation(int32_t docId, int32_t annotId, const char* content, uint32_t color) {
+    UpdateAnnotCtx ctx{docId, annotId, content, color};
+    DispatchTask task{};
+    task.fn = AnnotationsUpdateOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t doc_delete_annotation(int32_t docId, int32_t annotId) {
+    IdCtx ctx{};
+    ctx.docId = docId;
+    ctx.i32 = annotId;
+    DispatchTask task{};
+    task.fn = AnnotationsDeleteOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t doc_has_unsaved_annotations(int32_t docId) {
+    IdCtx ctx{};
+    ctx.docId = docId;
+    DispatchTask task{};
+    task.fn = AnnotationsHasUnsavedOnDispatcher;
+    task.ctx = &ctx;
+    int32_t r = RunOnDispatcher(&task);
+    if (r != CORE_OK) {
+        return r;
+    }
+    return ctx.i32;
+}
+
+int32_t doc_save_annotations(int32_t docId) {
+    IdCtx ctx{};
+    ctx.docId = docId;
+    DispatchTask task{};
+    task.fn = AnnotationsSaveOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
 }
 
 int32_t doc_get_bookmarks(int32_t docId, CoreBookmarks* out) {

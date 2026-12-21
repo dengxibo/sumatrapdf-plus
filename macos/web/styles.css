@@ -507,6 +507,46 @@ input:focus-visible,
   background: rgba(55, 125, 255, 0.32);
 }
 
+.overlay-annot {
+  pointer-events: auto;
+  cursor: default;
+}
+
+.overlay-annot.annot-highlight {
+  mix-blend-mode: multiply;
+}
+
+.overlay-annot.annot-underline {
+  border-bottom: 2px solid #e0b400;
+}
+
+.overlay-annot.annot-strikeout {
+  height: 2px !important;
+  opacity: 0.85;
+}
+
+.overlay-annot.annot-squiggly {
+  border-bottom: 2px dashed #e07000;
+}
+
+.overlay-annot.annot-note {
+  border: 1.5px solid #e0a000;
+  background: rgba(255, 235, 150, 0.55);
+  border-radius: 3px;
+}
+
+.overlay-annot.annot-shape {
+  border: 1.5px solid #d03030;
+  border-radius: 2px;
+}
+
+.modal .annot-input {
+  width: 100%;
+  min-height: 96px;
+  resize: vertical;
+  font-family: var(--font-ui);
+}
+
 .welcome {
   display: flex;
   flex-direction: column;
