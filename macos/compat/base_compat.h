@@ -1059,8 +1059,18 @@ DWORD GetModuleFileNameA(HMODULE mod, char* buf, DWORD bufLen);
 DWORD GetTempPathW(DWORD bufLen, WCHAR* buf);
 HMODULE LoadLibraryW(const WCHAR* path);
 HMODULE LoadLibraryA(const char* path);
+HMODULE LoadLibraryExW(const WCHAR* path, HANDLE file, DWORD flags);
 void* GetProcAddress(HMODULE mod, const char* name);
 BOOL FreeLibrary(HMODULE mod);
+
+#define LOAD_WITH_ALTERED_SEARCH_PATH 0x00000008
+#define ERROR_PROC_NOT_FOUND 127
+#define ERROR_DLL_INIT_FAILED 1114
+#define WT_EXECUTEDEFAULT 0x00000000
+typedef void (*WAITORTIMERCALLBACK)(void* parameter, BOOLEAN timerOrWaitFired);
+BOOL CreateTimerQueueTimer(HANDLE* newTimer, HANDLE timerQueue, WAITORTIMERCALLBACK callback, void* parameter,
+                           DWORD dueTime, DWORD period, ULONG flags);
+BOOL DeleteTimerQueueTimer(HANDLE timerQueue, HANDLE timer, HANDLE completionEvent);
 int GetSystemMetrics(int idx);
 HDC GetDC(HWND hwnd);
 HDC GetWindowDC(HWND hwnd);

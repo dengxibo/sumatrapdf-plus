@@ -141,7 +141,14 @@ static const char* kClsNames[] = {"cls.onnx", "ch_ppocr_mobile_v2.0_cls_infer.on
 static bool InitRuntimeLocked();
 static bool EnsureOrientationLocked();
 
+#if OS_WIN
+static const char* kOrtLibraryName = "onnxruntime.dll";
+#else
+static const char* kOrtLibraryName = "libonnxruntime.dylib";
+#endif
+
 char* OcrSidecarDirTemp() {
+#if OS_WIN
     TempStr exeDir = GetSelfExeDirTemp();
     TempStr nextToExe = path::JoinTemp(exeDir, "ocr");
     if (dir::Exists(nextToExe)) {
@@ -153,6 +160,23 @@ char* OcrSidecarDirTemp() {
         return path::NormalizeTemp(repoOcr);
     }
     return nextToExe;
+#else
+    const char* envDir = getenv("SUMATRA_OCR_DIR");
+    if (envDir && envDir[0]) {
+        return str::Dup(envDir);
+    }
+    const char* home = getenv("HOME");
+    TempStr appDir = str::FormatTemp("%s/Library/Application Support/SumatraPDF Plus/ocr", home ? home : "/tmp");
+    if (dir::Exists(appDir)) {
+        return appDir;
+    }
+    TempStr exeDir = GetSelfExeDirTemp();
+    TempStr nextToExe = path::JoinTemp(exeDir, "ocr");
+    if (dir::Exists(nextToExe)) {
+        return nextToExe;
+    }
+    return appDir;
+#endif
 }
 
 static bool FileInDir(const char* dir, const char* name) {
@@ -382,7 +406,12 @@ static OrtSession* LoadSession(const char* pathUtf8) {
         return nullptr;
     }
     OrtSession* session = nullptr;
+#if OS_WIN
     OrtStatus* st = gApi->CreateSession(gEnv, wpath, gOpts, &session);
+#else
+    (void)wpath;
+    OrtStatus* st = gApi->CreateSession(gEnv, pathUtf8, gOpts, &session);
+#endif
     if (st) {
         OrtFail(st, pathUtf8);
         return nullptr;
@@ -937,7 +966,7 @@ static bool EnsureOrtRuntimeLocked() {
     TempStr dir = OcrSidecarDirTemp();
     SetMissingHint(dir);
 
-    TempStr dllPath = path::JoinTemp(dir, "onnxruntime.dll");
+    TempStr dllPath = path::JoinTemp(dir, kOrtLibraryName);
     if (!file::Exists(dllPath)) {
         logf("OcrOnnx: missing %s\n", dllPath);
         return InitFail("missing dll");
@@ -1176,7 +1205,7 @@ static OcrProfileState* EnsureProfileReadyLocked(OcrProfile requested) {
 
 bool OcrSidecarLooksPresent() {
     TempStr dir = OcrSidecarDirTemp();
-    TempStr dllPath = path::JoinTemp(dir, "onnxruntime.dll");
+    TempStr dllPath = path::JoinTemp(dir, kOrtLibraryName);
     if (!file::Exists(dllPath)) {
         return false;
     }

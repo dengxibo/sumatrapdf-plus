@@ -230,6 +230,8 @@
       "src/MdConvert.h",
       "src/MobiDoc.cpp",
       "src/MobiDoc.h",
+      "src/OcrOnnx.cpp",
+      "src/OcrOnnx.h",
       "src/OcrTextMerge.cpp",
       "src/OcrTextMerge.h",
       "src/OfflineVoiceCatalog.h",

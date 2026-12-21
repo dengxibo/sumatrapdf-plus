@@ -7,6 +7,7 @@ import type {
   CoreRect,
   DocInfo,
   MediaOverlayPar,
+  OcrLine,
   PageGeometryCacheEntry,
   PageSize,
   RecentFile,
@@ -60,6 +61,7 @@ interface Tab {
   annotations: Annotation[];
   annotationsDirty: boolean;
   mediaOverlays: MediaOverlayPar[];
+  ocrLines: Map<number, OcrLine[]>;
   searchQuery: string;
   searchMatchCase: boolean;
   searchHits: SearchHit[];
@@ -1147,6 +1149,13 @@ function updateOverlays(tab: Tab, slot: PageSlot): void {
       if (annot.content) div.title = annot.content;
     }
   }
+  const ocrLines = tab.ocrLines.get(slot.pageNo);
+  if (ocrLines) {
+    for (const line of ocrLines) {
+      const div = drawOverlayRect(slot.overlay, tab, line.rect, "overlay-ocr");
+      if (div) div.title = line.text;
+    }
+  }
   const sel = tab.selection;
   if (sel && sel.pageNo === slot.pageNo) {
     const entry = geometryEntry(tab, slot.pageNo);
@@ -1591,6 +1600,7 @@ async function createTabFromMeta(meta: DocInfo): Promise<Tab> {
     annotations,
     annotationsDirty: false,
     mediaOverlays,
+    ocrLines: new Map<number, OcrLine[]>(),
     searchQuery: "",
     searchMatchCase: false,
     searchHits: [],
@@ -2135,6 +2145,12 @@ function handleMenuCommand(command: string): void {
       break;
     case "CmdCheckForUpdates":
       void checkUpdatesAction();
+      break;
+    case "CmdOcrPage":
+      void ocrRecognizePageAction();
+      break;
+    case "CmdOcrStatus":
+      void ocrStatusModal();
       break;
     case "CmdAbout":
       showToast("SumatraPDF Plus · macOS 预览版");
@@ -2766,6 +2782,86 @@ async function checkUpdatesAction(): Promise<void> {
   }
 }
 
+let ocrModalUpdater: ((text: string) => void) | null = null;
+
+function formatOcrStatus(st: Awaited<ReturnType<typeof api.getOcrStatus>>): string {
+  const lines = [
+    `模型已就绪：${st.modelsReady ? "是" : "否"}`,
+    `ONNX Runtime 已安装：${st.runtimeReady ? "是" : "否"}`,
+    `缺失文件数：${st.missingCount}`,
+    `模型目录：${st.dir}`,
+  ];
+  if (st.missing) lines.push(`第一个缺失文件：${st.missing}`);
+  if (st.error) lines.push(`错误：${st.error}`);
+  return lines.join("\n");
+}
+
+async function ocrStatusModal(): Promise<void> {
+  const modal = openInfoModal("OCR 模型状态", "正在检查…");
+  const refresh = async () => {
+    try {
+      const st = await api.getOcrStatus();
+      modal.setText(formatOcrStatus(st));
+      if (!st.modelsReady) addDownloadButton(modal);
+    } catch (err) {
+      modal.setText(`读取 OCR 状态失败：${errorMessage(err)}`);
+    }
+  };
+  const addDownloadButton = (m: InfoModal) => {
+    const footer = modalRoot.querySelector<HTMLElement>(".modal .modal-actions");
+    if (!footer || footer.querySelector('[data-ocr-download="1"]')) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn";
+    btn.dataset.ocrDownload = "1";
+    btn.textContent = "下载 OCR 模型";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      ocrModalUpdater = (text) => m.setText(text);
+      try {
+        await api.downloadOcrModels();
+        showToast("OCR 模型下载完成");
+      } catch (err) {
+        showToast(`下载 OCR 模型失败：${errorMessage(err)}`);
+      } finally {
+        ocrModalUpdater = null;
+        btn.disabled = false;
+        const old = footer.querySelector('[data-ocr-download="1"]');
+        old?.remove();
+        void refresh();
+      }
+    });
+    footer?.insertBefore(btn, footer.lastElementChild);
+  };
+  await refresh();
+}
+
+async function ocrRecognizePageAction(): Promise<void> {
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) {
+    showToast("请先打开文档");
+    return;
+  }
+  const modal = openInfoModal("OCR 识别", "正在识别当前页…");
+  try {
+    const lines = await api.ocrPage(tab.docId, tab.currentPage, 2.0);
+    if (lines.length === 0) {
+      modal.setText("未识别到文字");
+      return;
+    }
+    tab.ocrLines.set(tab.currentPage, lines);
+    refreshOverlaysForTab(tab);
+    modal.setText(lines.map((l) => l.text).join("\n"));
+  } catch (err) {
+    const msg = errorMessage(err);
+    if (msg.includes("not found") || msg.includes("models") || msg.includes("onnxruntime") || msg.includes("OCR")) {
+      modal.setText(`${msg}\n\n可在“工具 → OCR 模型状态”中下载模型与运行库。`);
+    } else {
+      modal.setText(`OCR 失败：${msg}`);
+    }
+  }
+}
+
 function bindUi(): void {
   $("open-btn").addEventListener("click", () => void openPicker());
   $("tts-toggle").addEventListener("click", () => void openTtsBar());
@@ -2932,6 +3028,11 @@ async function init(): Promise<void> {
   });
   void api.listenCoreEvent((payload) => {
     handleTtsEvent(payload);
+    if (payload.event === 30 && ocrModalUpdater) {
+      const percent = Math.max(0, Math.min(100, payload.arg0));
+      const label = payload.arg1 === 2 ? "OCR 模型下载失败" : payload.arg1 === 1 ? "正在校验/完成" : "正在下载";
+      ocrModalUpdater(`${label}：${percent}%`);
+    }
     const tab = activeTab();
     if (tab && (payload.docId === tab.docId || (payload.path && payload.path === tab.path))) {
       if (payload.event === 1) {

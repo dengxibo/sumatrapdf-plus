@@ -4,6 +4,8 @@ import type {
   ApiError,
   Bookmark,
   MediaOverlayPar,
+  OcrLine,
+  OcrStatus,
   TtsVoice,
   UpdateInfo,
   WordLookupResult,
@@ -162,6 +164,10 @@ export const api = {
   checkForUpdate: (feedUrl: string | null) => invoke<UpdateInfo>("check_for_update", { feedUrl }),
   defaultDownloadPath: (filename: string) => invoke<string>("default_download_path", { filename }),
   downloadUpdate: (url: string, destPath: string) => invoke<void>("download_update", { url, destPath }),
+  getOcrStatus: () => invoke<OcrStatus>("get_ocr_status"),
+  downloadOcrModels: () => invoke<void>("download_ocr_models"),
+  ocrPage: (docId: number, pageNo: number, scale: number) =>
+    invoke<OcrLine[]>("ocr_page", { docId, pageNo, scale }),
   getSavedState: (docId: number) => invoke<PageState>("get_saved_state", { docId }),
   saveDocState: (docId: number, pageNo: number, zoom: string, rotation: number, scrollX: number, scrollY: number) =>
     invoke<void>("save_doc_state", { docId, pageNo, zoom, rotation, scrollX, scrollY }),

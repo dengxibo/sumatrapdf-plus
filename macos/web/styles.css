@@ -545,6 +545,11 @@ input:focus-visible,
   mix-blend-mode: multiply;
 }
 
+.overlay-ocr {
+  border: 1px solid rgba(0, 150, 136, 0.7);
+  background: rgba(0, 150, 136, 0.08);
+}
+
 .ttsbar {
   display: flex;
   align-items: center;

@@ -190,6 +190,28 @@ struct CoreUpdateInfo {
 }
 
 #[repr(C)]
+struct CoreOcrStatus {
+    models_ready: i32,
+    runtime_ready: i32,
+    missing_count: i32,
+    dir: *mut c_char,
+    missing: *mut c_char,
+    error: *mut c_char,
+}
+
+#[repr(C)]
+struct CoreOcrLine {
+    rect: CoreRect,
+    text: *mut c_char,
+}
+
+#[repr(C)]
+struct CoreOcrResult {
+    lines: *mut CoreOcrLine,
+    count: i32,
+}
+
+#[repr(C)]
 struct CoreAnnotation {
     id: i32,
     page_no: i32,
@@ -360,6 +382,11 @@ extern "C" {
     ) -> i32;
     fn core_free_update_info(info: *mut CoreUpdateInfo);
     fn core_current_version() -> *mut c_char;
+    fn ocr_get_status(out: *mut CoreOcrStatus) -> i32;
+    fn core_free_ocr_status(status: *mut CoreOcrStatus);
+    fn ocr_download_models() -> i32;
+    fn ocr_recognize_page(doc_id: i32, page_no: i32, scale: f32, out: *mut CoreOcrResult) -> i32;
+    fn core_free_ocr_result(result: *mut CoreOcrResult);
 }
 
 extern "C" {
@@ -511,6 +538,24 @@ struct WordLookupResult {
     word: String,
     translation: String,
     entries: Vec<WordLookupEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OcrStatus {
+    models_ready: bool,
+    runtime_ready: bool,
+    missing_count: i32,
+    dir: String,
+    missing: String,
+    error: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OcrLine {
+    rect: CoreRect,
+    text: String,
 }
 
 #[derive(Serialize)]
@@ -755,10 +800,15 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     let ai_toc = MenuItemBuilder::with_id("CmdAiGenerateToc", "AI 生成目录").build(app)?;
     let ai_settings = MenuItemBuilder::with_id("CmdAiSettings", "AI 与翻译设置…").build(app)?;
     let check_update = MenuItemBuilder::with_id("CmdCheckForUpdates", "检查更新…").build(app)?;
+    let ocr_page_item = MenuItemBuilder::with_id("CmdOcrPage", "OCR 识别当前页").build(app)?;
+    let ocr_status_item = MenuItemBuilder::with_id("CmdOcrStatus", "OCR 模型状态…").build(app)?;
     let tools_menu = SubmenuBuilder::new(app, "工具")
         .item(&translate)
         .item(&word_lookup)
         .item(&ai_toc)
+        .separator()
+        .item(&ocr_page_item)
+        .item(&ocr_status_item)
         .separator()
         .item(&ai_settings)
         .separator()
@@ -1674,6 +1724,55 @@ fn check_for_update(feed_url: Option<String>) -> Result<UpdateInfo, ApiError> {
 }
 
 #[tauri::command]
+fn get_ocr_status() -> Result<OcrStatus, ApiError> {
+    let mut raw: CoreOcrStatus = unsafe { std::mem::zeroed() };
+    let rc = unsafe { ocr_get_status(&mut raw) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let status = OcrStatus {
+        models_ready: raw.models_ready != 0,
+        runtime_ready: raw.runtime_ready != 0,
+        missing_count: raw.missing_count,
+        dir: c_ptr_to_string(raw.dir),
+        missing: c_ptr_to_string(raw.missing),
+        error: c_ptr_to_string(raw.error),
+    };
+    unsafe { core_free_ocr_status(&mut raw) };
+    Ok(status)
+}
+
+#[tauri::command]
+fn download_ocr_models() -> Result<(), ApiError> {
+    let rc = unsafe { ocr_download_models() };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn ocr_page(doc_id: i32, page_no: i32, scale: f32) -> Result<Vec<OcrLine>, ApiError> {
+    let mut raw: CoreOcrResult = unsafe { std::mem::zeroed() };
+    let rc = unsafe { ocr_recognize_page(doc_id, page_no, scale, &mut raw) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut lines = Vec::new();
+    if !raw.lines.is_null() && raw.count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(raw.lines, raw.count as usize) };
+        for line in slice {
+            lines.push(OcrLine {
+                rect: line.rect,
+                text: c_ptr_to_string(line.text),
+            });
+        }
+    }
+    unsafe { core_free_ocr_result(&mut raw) };
+    Ok(lines)
+}
+
+#[tauri::command]
 fn default_download_path(filename: String) -> String {
     let clean: String = filename
         .chars()
@@ -2149,6 +2248,9 @@ fn main() {
             word_lookup,
             current_app_version,
             check_for_update,
+            get_ocr_status,
+            download_ocr_models,
+            ocr_page,
             default_download_path,
             download_update,
             get_saved_state,

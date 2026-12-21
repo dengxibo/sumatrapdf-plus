@@ -28,6 +28,7 @@
 #include "EpubMediaOverlay.h"
 #include "utils/Archive.h"
 #include "Version.h"
+#include "OcrOnnx.h"
 
 #define CORE_STRINGIFY2(x) #x
 #define CORE_STRINGIFY(x) CORE_STRINGIFY2(x)
@@ -39,6 +40,7 @@
 #include "../platform/tts_mac.h"
 #include "../platform/media_overlay_mac.h"
 #include "../platform/http_mac.h"
+#include "../platform/ocr_models.h"
 
 #include <pthread.h>
 #include <unistd.h>
@@ -1767,6 +1769,95 @@ int MediaPlayOnDispatcher(void* ctx) {
     return rc == 0 ? CORE_OK : CORE_ERR_INTERNAL;
 }
 
+static void OcrProgressBridge(int percent, int state, const char* name) {
+    (void)name;
+    CoreHostEmitSimpleEvent(CORE_EVENT_OCR_PROGRESS, percent, state);
+}
+
+struct OcrPageCtx {
+    int32_t docId;
+    int32_t pageNo;
+    float scale;
+    CoreOcrResult* out;
+};
+
+int OcrRecognizePageOnDispatcher(void* ctx) {
+    auto* c = (OcrPageCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    if (c->pageNo < 1 || c->pageNo > s->engine->PageCount()) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(c->out, sizeof(*c->out));
+    if (!OcrModelsAvailable()) {
+        const char* err = OcrLastError();
+        SetCoreError(err && err[0] ? err : OcrModelsMissingHint());
+        return CORE_ERR_UNSUPPORTED;
+    }
+    float scale = c->scale;
+    if (scale <= 0.f) scale = 2.0f;
+    if (scale < 0.5f) scale = 0.5f;
+    if (scale > 3.0f) scale = 3.0f;
+    RenderReq req{};
+    req.pageNo = c->pageNo;
+    req.zoom = scale;
+    req.rotation = 0;
+    s->engine->AddRef();
+    req.engine = s->engine;
+    int w = 0, h = 0;
+    u8* pixels = RenderTilePixels(s->engine, &req, &w, &h);
+    s->engine->Release();
+    if (!pixels || w <= 0 || h <= 0) {
+        free(pixels);
+        SetCoreError("failed to render page for OCR");
+        return CORE_ERR_INTERNAL;
+    }
+    u8* rgb = (u8*)malloc((size_t)w * h * 3);
+    if (!rgb) {
+        free(pixels);
+        return CORE_ERR_INTERNAL;
+    }
+    for (int i = 0; i < w * h; i++) {
+        rgb[i * 3 + 0] = pixels[i * 4 + 2];
+        rgb[i * 3 + 1] = pixels[i * 4 + 1];
+        rgb[i * 3 + 2] = pixels[i * 4 + 0];
+    }
+    free(pixels);
+    Vec<OcrBox> boxes;
+    bool ok = OcrRecognizeRgb(rgb, w, h, w * 3, boxes, OcrProfile::Fast, nullptr);
+    free(rgb);
+    if (!ok) {
+        FreeOcrBoxes(boxes);
+        const char* err = OcrLastError();
+        SetCoreError(err && err[0] ? err : "OCR failed");
+        return CORE_ERR_INTERNAL;
+    }
+    if (boxes.Size() > 0) {
+        c->out->lines = (CoreOcrLine*)calloc((size_t)boxes.Size(), sizeof(CoreOcrLine));
+        if (c->out->lines) {
+            int count = 0;
+            for (OcrBox& b : boxes) {
+                if (!b.text || !b.text[0]) continue;
+                CoreOcrLine& line = c->out->lines[count++];
+                line.rect.x = (float)b.rect.x / scale;
+                line.rect.y = (float)b.rect.y / scale;
+                line.rect.width = (float)b.rect.dx / scale;
+                line.rect.height = (float)b.rect.dy / scale;
+                line.text = str::Dup(b.text);
+            }
+            c->out->count = count;
+            if (count == 0) {
+                free(c->out->lines);
+                c->out->lines = nullptr;
+            }
+        }
+    }
+    FreeOcrBoxes(boxes);
+    return CORE_OK;
+}
+
 int MediaOverlaysGetOnDispatcher(void* ctx) {
     auto* c = (IdCtx*)ctx;
     DocSession* s = FindSession(c->docId);
@@ -3021,6 +3112,69 @@ int32_t update_check_fetch(const char* feedUrl, const char* currentVersion, Core
 
 char* core_current_version(void) {
     return str::Dup(CORE_CURRENT_VERSION);
+}
+
+int32_t ocr_get_status(CoreOcrStatus* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    TempStr dir = OcrModelsDirTemp();
+    out->dir = str::Dup(dir);
+    char* missing = nullptr;
+    char* err = nullptr;
+    int missingCount = OcrModelsCheckMissing(&missing, &err);
+    out->missingCount = missingCount < 0 ? 0 : missingCount;
+    out->missing = missing ? missing : str::Dup("");
+    out->error = err ? err : str::Dup("");
+    TempStr runtimePath = path::JoinTemp(dir, "libonnxruntime.dylib");
+    out->runtimeReady = file::Exists(runtimePath) ? 1 : 0;
+    out->modelsReady = (missingCount == 0 && out->runtimeReady && OcrSidecarLooksPresent()) ? 1 : 0;
+    return CORE_OK;
+}
+
+void core_free_ocr_status(CoreOcrStatus* status) {
+    if (!status) return;
+    free(status->dir);
+    free(status->missing);
+    free(status->error);
+    ZeroMemory(status, sizeof(*status));
+}
+
+int32_t ocr_download_models(void) {
+    char* err = nullptr;
+    int rc = OcrModelsEnsure(OcrProgressBridge, &err);
+    if (rc != 0) {
+        SetCoreError(err && err[0] ? err : "OCR model download failed");
+        str::Free(err);
+        return CORE_ERR_IO;
+    }
+    return CORE_OK;
+}
+
+int32_t ocr_recognize_page(int32_t docId, int32_t pageNo, float scale, CoreOcrResult* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    OcrPageCtx ctx{docId, pageNo, scale, out};
+    DispatchTask task{};
+    task.fn = OcrRecognizePageOnDispatcher;
+    task.ctx = &ctx;
+    int32_t rc = RunOnDispatcher(&task);
+    if (rc != CORE_OK) {
+        ZeroMemory(out, sizeof(*out));
+    }
+    return rc;
+}
+
+void core_free_ocr_result(CoreOcrResult* result) {
+    if (!result) return;
+    for (int32_t i = 0; i < result->count; i++) {
+        free(result->lines[i].text);
+    }
+    free(result->lines);
+    ZeroMemory(result, sizeof(*result));
 }
 
 } // extern "C"

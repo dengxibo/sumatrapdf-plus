@@ -152,6 +152,10 @@ int main(int argc, char** argv) {
     const char* updateCheckUrl = nullptr;
     const char* updateCurrent = nullptr;
     const char* httpHeaders = nullptr;
+    bool ocrStatus = false;
+    bool ocrDownload = false;
+    int32_t ocrPage = 0;
+    float ocrScale = 2.f;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--png") == 0 && i + 1 < argc) {
             pngPath = argv[++i];
@@ -245,6 +249,15 @@ int main(int argc, char** argv) {
             httpDownloadPath = argv[++i];
         } else if (strcmp(argv[i], "--http-headers") == 0 && i + 1 < argc) {
             httpHeaders = argv[++i];
+        } else if (strcmp(argv[i], "--ocr-status") == 0) {
+            ocrStatus = true;
+        } else if (strcmp(argv[i], "--ocr-download") == 0) {
+            ocrDownload = true;
+        } else if (strcmp(argv[i], "--ocr-page") == 0 && i + 1 < argc) {
+            ocrPage = atoi(argv[++i]);
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                ocrScale = (float)atof(argv[++i]);
+            }
         } else if (strcmp(argv[i], "--update-check") == 0 && i + 1 < argc) {
             updateCheckUrl = argv[++i];
             if (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -582,6 +595,29 @@ int main(int argc, char** argv) {
         int32_t r = http_download_file(httpDownloadUrl, httpDownloadPath, 10000, &resp);
         printf("http.download=%d status=%d error=%s\n", r, resp.status, resp.error ? resp.error : "");
         core_free_http_response(&resp);
+    }
+    if (ocrStatus) {
+        CoreOcrStatus st{};
+        int32_t r = ocr_get_status(&st);
+        printf("ocr.status=%d modelsReady=%d runtimeReady=%d missingCount=%d dir=%s missing=%s error=%s\n", r,
+               st.modelsReady, st.runtimeReady, st.missingCount, st.dir ? st.dir : "", st.missing ? st.missing : "",
+               st.error ? st.error : "");
+        core_free_ocr_status(&st);
+    }
+    if (ocrDownload) {
+        int32_t r = ocr_download_models();
+        printf("ocr.download=%d error=%s\n", r, core_last_error());
+    }
+    if (ocrPage > 0) {
+        CoreOcrResult res{};
+        int32_t r = ocr_recognize_page(docId, ocrPage, ocrScale, &res);
+        printf("ocr.recognize=%d count=%d error=%s\n", r, res.count, core_last_error());
+        for (int i = 0; i < res.count; i++) {
+            const CoreOcrLine& line = res.lines[i];
+            printf("ocr.line[%d]=text:%s rect:%.1f,%.1f,%.1f,%.1f\n", i, line.text ? line.text : "", line.rect.x,
+                   line.rect.y, line.rect.width, line.rect.height);
+        }
+        core_free_ocr_result(&res);
     }
     if (updateCheckUrl) {
         CoreUpdateInfo info{};

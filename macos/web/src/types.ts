@@ -142,6 +142,20 @@ export interface UpdateInfo {
   notesZh: string;
 }
 
+export interface OcrStatus {
+  modelsReady: boolean;
+  runtimeReady: boolean;
+  missingCount: number;
+  dir: string;
+  missing: string;
+  error: string;
+}
+
+export interface OcrLine {
+  rect: CoreRect;
+  text: string;
+}
+
 export interface WordLookupResult {
   word: string;
   translation: string;

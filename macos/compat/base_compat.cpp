@@ -1399,6 +1399,103 @@ HMODULE LoadLibraryA(const char* path) {
     return (HMODULE)h;
 }
 
+HMODULE LoadLibraryExW(const WCHAR* path, HANDLE file, DWORD flags) {
+    (void)file;
+    (void)flags;
+    if (!path) return nullptr;
+    char buf[2048]{};
+    int n = WideCharToMultiByte(CP_UTF8, 0, path, -1, buf, (int)sizeof(buf), nullptr, nullptr);
+    if (n <= 0) return nullptr;
+    return (HMODULE)dlopen(buf, RTLD_LAZY | RTLD_LOCAL);
+}
+
+struct MacTimerEntry {
+    pthread_t thread;
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    WAITORTIMERCALLBACK callback;
+    void* parameter;
+    DWORD dueMs;
+    DWORD periodMs;
+    bool stop;
+    bool started;
+};
+
+static void* MacTimerThread(void* arg) {
+    MacTimerEntry* e = (MacTimerEntry*)arg;
+    pthread_mutex_lock(&e->mutex);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += (time_t)(e->dueMs / 1000);
+    ts.tv_nsec += (long)(e->dueMs % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    while (!e->stop) {
+        int rc = pthread_cond_timedwait(&e->cond, &e->mutex, &ts);
+        if (e->stop) break;
+        if (rc == ETIMEDOUT) {
+            WAITORTIMERCALLBACK cb = e->callback;
+            void* param = e->parameter;
+            pthread_mutex_unlock(&e->mutex);
+            if (cb) cb(param, TRUE);
+            pthread_mutex_lock(&e->mutex);
+            if (e->periodMs == 0) break;
+            struct timespec next;
+            clock_gettime(CLOCK_REALTIME, &next);
+            next.tv_sec += (time_t)(e->periodMs / 1000);
+            next.tv_nsec += (long)(e->periodMs % 1000) * 1000000L;
+            if (next.tv_nsec >= 1000000000L) {
+                next.tv_sec++;
+                next.tv_nsec -= 1000000000L;
+            }
+            ts = next;
+        }
+    }
+    pthread_mutex_unlock(&e->mutex);
+    return nullptr;
+}
+
+BOOL CreateTimerQueueTimer(HANDLE* newTimer, HANDLE timerQueue, WAITORTIMERCALLBACK callback, void* parameter,
+                           DWORD dueTime, DWORD period, ULONG flags) {
+    (void)timerQueue;
+    (void)flags;
+    if (!newTimer) return FALSE;
+    *newTimer = nullptr;
+    MacTimerEntry* e = (MacTimerEntry*)calloc(1, sizeof(MacTimerEntry));
+    if (!e) return FALSE;
+    pthread_mutex_init(&e->mutex, nullptr);
+    pthread_cond_init(&e->cond, nullptr);
+    e->callback = callback;
+    e->parameter = parameter;
+    e->dueMs = dueTime;
+    e->periodMs = period;
+    if (pthread_create(&e->thread, nullptr, MacTimerThread, e) != 0) {
+        free(e);
+        return FALSE;
+    }
+    e->started = true;
+    *newTimer = (HANDLE)e;
+    return TRUE;
+}
+
+BOOL DeleteTimerQueueTimer(HANDLE timerQueue, HANDLE timer, HANDLE completionEvent) {
+    (void)timerQueue;
+    (void)completionEvent;
+    if (!timer) return TRUE;
+    MacTimerEntry* e = (MacTimerEntry*)timer;
+    pthread_mutex_lock(&e->mutex);
+    e->stop = true;
+    pthread_cond_signal(&e->cond);
+    pthread_mutex_unlock(&e->mutex);
+    if (e->started) pthread_join(e->thread, nullptr);
+    pthread_mutex_destroy(&e->mutex);
+    pthread_cond_destroy(&e->cond);
+    free(e);
+    return TRUE;
+}
+
 void* GetProcAddress(HMODULE mod, const char* name) {
     return dlsym((void*)mod, name);
 }

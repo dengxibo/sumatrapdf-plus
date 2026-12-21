@@ -330,6 +330,31 @@ int32_t update_check_parse(const char* text, const char* currentVersion, CoreUpd
 void core_free_update_info(CoreUpdateInfo* info);
 char* core_current_version(void);
 
+typedef struct CoreOcrStatus {
+    int32_t modelsReady;
+    int32_t runtimeReady;
+    int32_t missingCount;
+    char* dir;
+    char* missing;
+    char* error;
+} CoreOcrStatus;
+
+typedef struct CoreOcrLine {
+    CoreRect rect;
+    char* text;
+} CoreOcrLine;
+
+typedef struct CoreOcrResult {
+    CoreOcrLine* lines;
+    int32_t count;
+} CoreOcrResult;
+
+int32_t ocr_get_status(CoreOcrStatus* out);
+void core_free_ocr_status(CoreOcrStatus* status);
+int32_t ocr_download_models(void);
+int32_t ocr_recognize_page(int32_t docId, int32_t pageNo, float scale, CoreOcrResult* out);
+void core_free_ocr_result(CoreOcrResult* result);
+
 typedef void (*CoreEventCallback)(void* ctx, int32_t event, const void* data, size_t len);
 void core_set_event_callback(CoreEventCallback cb, void* ctx);
 

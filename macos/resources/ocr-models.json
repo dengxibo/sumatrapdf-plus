@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "baseUrl": "https://github.com/dengxibo/sumatrapdf-plus/releases/download/ocr-models-v1",
+  "files": [
+    {
+      "name": "libonnxruntime.dylib",
+      "url": "libonnxruntime.dylib",
+      "sha256": "",
+      "size": 0
+    },
+    {
+      "name": "PP-OCRv6_det_tiny.onnx",
+      "url": "PP-OCRv6_det_tiny.onnx",
+      "sha256": "",
+      "size": 0
+    },
+    {
+      "name": "PP-OCRv6_rec_tiny.onnx",
+      "url": "PP-OCRv6_rec_tiny.onnx",
+      "sha256": "",
+      "size": 0
+    },
+    {
+      "name": "ppocrv6_tiny_dict.txt",
+      "url": "ppocrv6_tiny_dict.txt",
+      "sha256": "",
+      "size": 0
+    },
+    {
+      "name": "PP-OCRv6_det_small.onnx",
+      "url": "PP-OCRv6_det_small.onnx",
+      "sha256": "",
+      "size": 0
+    },
+    {
+      "name": "PP-OCRv6_rec_small.onnx",
+      "url": "PP-OCRv6_rec_small.onnx",
+      "sha256": "",
+      "size": 0
+    },
+    {
+      "name": "ppocrv6_dict.txt",
+      "url": "ppocrv6_dict.txt",
+      "sha256": "",
+      "size": 0
+    }
+  ]
+}
