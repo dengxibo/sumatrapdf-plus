@@ -1,11 +1,9 @@
 name: macOS
 
 on:
-  push:
-    branches: ['**']
-    paths-ignore:
-      - 'update-check.txt'
-  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
 
 jobs:
   macos:
