@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SumatraPDF Plus</title>
+    <style>
+      body { margin: 0; background: #2b2b2b; color: #eee; font-family: -apple-system, sans-serif; }
+      header { padding: 8px 12px; display: flex; gap: 8px; align-items: center; background: #1e1e1e; }
+      canvas { display: block; margin: 16px auto; background: #fff; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <input id="path" size="60" value="/tmp/text.pdf" />
+      <button id="open">Open</button>
+      <span id="status"></span>
+    </header>
+    <canvas id="page"></canvas>
+    <script>
+      const { invoke } = window.__TAURI__.core;
+      const canvas = document.querySelector("#page");
+      const status = document.querySelector("#status");
+      let docId = null;
+      let size = { width: 0, height: 0 };
+
+      async function render(zoom = 1.5) {
+        if (docId == null) return;
+        const raw = await invoke("render_page_tile", { docId, pageNo: 1, zoom });
+        const bytes = new Uint8Array(raw);
+        const dv = new DataView(bytes.buffer);
+        const width = dv.getInt32(4, true);
+        const height = dv.getInt32(8, true);
+        const stride = dv.getInt32(12, true);
+        const pixels = bytes.subarray(16);
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        const image = ctx.createImageData(width, height);
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const s = y * stride + x * 4;
+            const d = (y * width + x) * 4;
+            image.data[d] = pixels[s + 2];
+            image.data[d + 1] = pixels[s + 1];
+            image.data[d + 2] = pixels[s];
+            image.data[d + 3] = 255;
+          }
+        }
+        ctx.putImageData(image, 0, 0);
+      }
+
+      document.querySelector("#open").addEventListener("click", async () => {
+        try {
+          const info = await invoke("open_document", { path: document.querySelector("#path").value });
+          docId = info.id;
+          while (await invoke("is_loading", { docId })) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          const count = await invoke("get_page_count", { docId });
+          size = await invoke("get_page_size", { docId, pageNo: 1 });
+          status.textContent = `${info.title || info.file_path} · ${count} 页 · ${size.width}x${size.height}`;
+          await render();
+        } catch (e) {
+          status.textContent = String(e);
+        }
+      });
+    </script>
+  </body>
+</html>
