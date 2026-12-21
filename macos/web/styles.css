@@ -111,6 +111,17 @@ input:focus-visible,
   color: #fff;
 }
 
+.btn-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.btn.large .btn-icon {
+  width: 18px;
+  height: 18px;
+}
+
 .btn.primary:hover:not(:disabled) {
   filter: brightness(1.08);
   background: var(--color-accent);

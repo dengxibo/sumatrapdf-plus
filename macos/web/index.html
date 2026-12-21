@@ -10,7 +10,13 @@
     <div id="app">
       <header class="topbar">
         <div class="brand" aria-label="SumatraPDF Plus">SumatraPDF Plus</div>
-        <button id="open-btn" class="btn primary" type="button" aria-label="打开文件">打开</button>
+        <button id="open-btn" class="btn primary" type="button" aria-label="打开文件">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1" />
+            <path d="M3 9h18l-2 9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9z" />
+          </svg>
+          <span>打开</span>
+        </button>
         <div id="tabs" class="tabs" role="tablist" aria-label="文档标签页"></div>
         <div class="grow"></div>
         <button id="theme-btn" class="btn icon theme-toggle" type="button" aria-label="切换深色或浅色主题" title="切换深色或浅色主题">
@@ -48,7 +54,13 @@
           <div id="welcome" class="welcome">
             <h1>打开一本书开始阅读</h1>
             <p class="muted">支持 PDF、EPUB、MOBI、XPS、DjVu、CHM、CBZ 与常见图片格式。</p>
-            <button id="welcome-open" class="btn primary large" type="button">打开文件…</button>
+            <button id="welcome-open" class="btn primary large" type="button">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1" />
+                <path d="M3 9h18l-2 9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9z" />
+              </svg>
+              <span>打开文件…</span>
+            </button>
             <div class="recent-head">
               <h2>最近阅读</h2>
               <button id="recent-clear" class="btn link" type="button">清空列表</button>
