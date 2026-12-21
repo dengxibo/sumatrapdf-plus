@@ -190,6 +190,24 @@ struct CoreUpdateInfo {
 }
 
 #[repr(C)]
+struct CoreImageSaveOptions {
+    format: i32,
+    crop_x: f32,
+    crop_y: f32,
+    crop_w: f32,
+    crop_h: f32,
+    scale: f32,
+    quality: i32,
+}
+
+#[repr(C)]
+struct CoreCrashLogs {
+    dir: *mut c_char,
+    names: *mut *mut c_char,
+    count: i32,
+}
+
+#[repr(C)]
 struct CoreOcrStatus {
     models_ready: i32,
     runtime_ready: i32,
@@ -382,6 +400,15 @@ extern "C" {
     ) -> i32;
     fn core_free_update_info(info: *mut CoreUpdateInfo);
     fn core_current_version() -> *mut c_char;
+    fn doc_save_page_image(
+        doc_id: i32,
+        page_no: i32,
+        options: *const CoreImageSaveOptions,
+        dest_path: *const c_char,
+    ) -> i32;
+    fn crash_logs_list(out: *mut CoreCrashLogs) -> i32;
+    fn core_free_crash_logs(logs: *mut CoreCrashLogs);
+    fn crash_logs_read(name: *const c_char) -> *mut c_char;
     fn ocr_get_status(out: *mut CoreOcrStatus) -> i32;
     fn core_free_ocr_status(status: *mut CoreOcrStatus);
     fn ocr_download_models() -> i32;
@@ -538,6 +565,25 @@ struct WordLookupResult {
     word: String,
     translation: String,
     entries: Vec<WordLookupEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageSaveOptions {
+    format: i32,
+    crop_x: f32,
+    crop_y: f32,
+    crop_w: f32,
+    crop_h: f32,
+    scale: f32,
+    quality: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CrashLogs {
+    dir: String,
+    names: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -800,18 +846,24 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     let ai_toc = MenuItemBuilder::with_id("CmdAiGenerateToc", "AI 生成目录").build(app)?;
     let ai_settings = MenuItemBuilder::with_id("CmdAiSettings", "AI 与翻译设置…").build(app)?;
     let check_update = MenuItemBuilder::with_id("CmdCheckForUpdates", "检查更新…").build(app)?;
+    let export_image_item =
+        MenuItemBuilder::with_id("CmdExportPageImage", "导出当前页为图片…").build(app)?;
     let ocr_page_item = MenuItemBuilder::with_id("CmdOcrPage", "OCR 识别当前页").build(app)?;
     let ocr_status_item = MenuItemBuilder::with_id("CmdOcrStatus", "OCR 模型状态…").build(app)?;
+    let crash_logs_item =
+        MenuItemBuilder::with_id("CmdViewCrashLogs", "查看崩溃日志…").build(app)?;
     let tools_menu = SubmenuBuilder::new(app, "工具")
         .item(&translate)
         .item(&word_lookup)
         .item(&ai_toc)
         .separator()
+        .item(&export_image_item)
         .item(&ocr_page_item)
         .item(&ocr_status_item)
         .separator()
         .item(&ai_settings)
         .separator()
+        .item(&crash_logs_item)
         .item(&check_update)
         .build()?;
 
@@ -1724,6 +1776,63 @@ fn check_for_update(feed_url: Option<String>) -> Result<UpdateInfo, ApiError> {
 }
 
 #[tauri::command]
+fn save_page_image(
+    doc_id: i32,
+    page_no: i32,
+    options: ImageSaveOptions,
+    dest_path: String,
+) -> Result<(), ApiError> {
+    let cdest = make_cstring(&dest_path)?;
+    let opts = CoreImageSaveOptions {
+        format: options.format,
+        crop_x: options.crop_x,
+        crop_y: options.crop_y,
+        crop_w: options.crop_w,
+        crop_h: options.crop_h,
+        scale: options.scale,
+        quality: options.quality,
+    };
+    let rc = unsafe { doc_save_page_image(doc_id, page_no, &opts, cdest.as_ptr()) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_crash_logs() -> Result<CrashLogs, ApiError> {
+    let mut raw: CoreCrashLogs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { crash_logs_list(&mut raw) };
+    if rc != CORE_OK {
+        return Err(ApiError::from_rc(rc));
+    }
+    let mut names = Vec::new();
+    if !raw.names.is_null() && raw.count > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(raw.names, raw.count as usize) };
+        for name in slice {
+            names.push(c_ptr_to_string(*name));
+        }
+    }
+    let dir = c_ptr_to_string(raw.dir);
+    unsafe { core_free_crash_logs(&mut raw) };
+    Ok(CrashLogs { dir, names })
+}
+
+#[tauri::command]
+fn read_crash_log(name: String) -> String {
+    let Ok(cname) = make_cstring(&name) else {
+        return String::new();
+    };
+    let ptr = unsafe { crash_logs_read(cname.as_ptr()) };
+    if ptr.is_null() {
+        return String::new();
+    }
+    let text = c_ptr_to_string(ptr);
+    unsafe { core_free(ptr as *mut c_void) };
+    text
+}
+
+#[tauri::command]
 fn get_ocr_status() -> Result<OcrStatus, ApiError> {
     let mut raw: CoreOcrStatus = unsafe { std::mem::zeroed() };
     let rc = unsafe { ocr_get_status(&mut raw) };
@@ -2248,6 +2357,9 @@ fn main() {
             word_lookup,
             current_app_version,
             check_for_update,
+            save_page_image,
+            get_crash_logs,
+            read_crash_log,
             get_ocr_status,
             download_ocr_models,
             ocr_page,

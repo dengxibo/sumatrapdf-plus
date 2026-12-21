@@ -2146,11 +2146,17 @@ function handleMenuCommand(command: string): void {
     case "CmdCheckForUpdates":
       void checkUpdatesAction();
       break;
+    case "CmdExportPageImage":
+      openExportImageModal();
+      break;
     case "CmdOcrPage":
       void ocrRecognizePageAction();
       break;
     case "CmdOcrStatus":
       void ocrStatusModal();
+      break;
+    case "CmdViewCrashLogs":
+      void viewCrashLogsAction();
       break;
     case "CmdAbout":
       showToast("SumatraPDF Plus · macOS 预览版");
@@ -2779,6 +2785,146 @@ async function checkUpdatesAction(): Promise<void> {
     footer?.insertBefore(downloadBtn, footer.lastElementChild);
   } catch (err) {
     modal.setText(`检查更新失败：${errorMessage(err)}`);
+  }
+}
+
+function openExportImageModal(): void {
+  const tab = activeTab();
+  if (!tab || tab.pageCount <= 0) {
+    showToast("请先打开文档");
+    return;
+  }
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  const form = document.createElement("form");
+  form.className = "modal wide";
+  const title = document.createElement("h2");
+  title.textContent = `导出第 ${tab.currentPage} 页为图片`;
+  const makeField = (labelText: string, value: string, placeholder = "") => {
+    const label = document.createElement("label");
+    label.className = "form-field";
+    const span = document.createElement("span");
+    span.textContent = labelText;
+    const input = document.createElement("input");
+    input.className = "input";
+    input.value = value;
+    input.placeholder = placeholder;
+    input.autocomplete = "off";
+    label.append(span, input);
+    form.appendChild(label);
+    return input;
+  };
+  form.appendChild(title);
+  const formatSelect = document.createElement("select");
+  formatSelect.className = "select";
+  for (const [value, label] of [
+    ["0", "PNG"],
+    ["1", "JPEG"],
+    ["2", "TIFF"],
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = label;
+    formatSelect.appendChild(opt);
+  }
+  const formatLabel = document.createElement("label");
+  formatLabel.className = "form-field";
+  const formatSpan = document.createElement("span");
+  formatSpan.textContent = "格式";
+  formatLabel.append(formatSpan, formatSelect);
+  form.appendChild(formatLabel);
+  const scaleInput = makeField("缩放倍数（1 = 72dpi）", "2");
+  const cropXInput = makeField("裁剪起点 X（页面坐标，可留空）", "");
+  const cropYInput = makeField("裁剪起点 Y", "");
+  const cropWInput = makeField("裁剪宽度", "");
+  const cropHInput = makeField("裁剪高度", "");
+  const qualityInput = makeField("JPEG 质量（1-100）", "90");
+  const destInput = makeField("保存路径", "");
+  const actions = document.createElement("div");
+  actions.className = "modal-actions";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn";
+  cancelBtn.textContent = "取消";
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "submit";
+  saveBtn.className = "btn primary";
+  saveBtn.textContent = "导出";
+  actions.append(cancelBtn, saveBtn);
+  form.appendChild(actions);
+  backdrop.appendChild(form);
+  modalRoot.appendChild(backdrop);
+  cancelBtn.addEventListener("click", () => backdrop.remove());
+  void (async () => {
+    try {
+      const ext = formatSelect.value === "1" ? "jpg" : formatSelect.value === "2" ? "tiff" : "png";
+      const defaultPath = await api.defaultDownloadPath(`SumatraPDF-Plus-page-${tab.currentPage}.${ext}`);
+      if (!destInput.value) destInput.value = defaultPath;
+    } catch {
+      if (!destInput.value) destInput.value = `/tmp/SumatraPDF-Plus-page-${tab.currentPage}.png`;
+    }
+  })();
+  formatSelect.addEventListener("change", () => {
+    if (!destInput.value) return;
+    const ext = formatSelect.value === "1" ? "jpg" : formatSelect.value === "2" ? "tiff" : "png";
+    destInput.value = destInput.value.replace(/\.(png|jpg|jpeg|tiff)$/i, `.${ext}`);
+  });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const dest = destInput.value.trim();
+    if (!dest) {
+      showToast("请填写保存路径");
+      return;
+    }
+    const num = (input: HTMLInputElement, fallback: number) => {
+      if (!input.value.trim()) return fallback;
+      const v = Number.parseFloat(input.value);
+      return Number.isFinite(v) ? v : fallback;
+    };
+    saveBtn.disabled = true;
+    try {
+      await api.savePageImage(
+        tab.docId,
+        tab.currentPage,
+        {
+          format: Number.parseInt(formatSelect.value, 10) || 0,
+          cropX: num(cropXInput, 0),
+          cropY: num(cropYInput, 0),
+          cropW: num(cropWInput, 0),
+          cropH: num(cropHInput, 0),
+          scale: num(scaleInput, 2),
+          quality: Math.trunc(num(qualityInput, 90)),
+        },
+        dest,
+      );
+      backdrop.remove();
+      showToast(`已导出到 ${dest}`);
+    } catch (err) {
+      saveBtn.disabled = false;
+      showToast(`导出失败：${errorMessage(err)}`);
+    }
+  });
+  destInput.focus();
+  destInput.select();
+}
+
+async function viewCrashLogsAction(): Promise<void> {
+  const modal = openInfoModal("崩溃日志", "正在读取…");
+  try {
+    const logs = await api.getCrashLogs();
+    if (logs.names.length === 0) {
+      modal.setText(`没有崩溃日志。\n日志目录：${logs.dir}`);
+      return;
+    }
+    const names = [...logs.names].reverse();
+    const latest = names[0];
+    const content = await api.readCrashLog(latest);
+    const list = names.slice(0, 20).join("\n");
+    modal.setText(
+      `日志目录：${logs.dir}\n\n最近的日志：\n${list}\n\n===== ${latest} =====\n${content.slice(0, 64000)}`,
+    );
+  } catch (err) {
+    modal.setText(`读取崩溃日志失败：${errorMessage(err)}`);
   }
 }
 

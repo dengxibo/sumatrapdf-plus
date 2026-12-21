@@ -1,3 +1,4 @@
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -156,6 +157,11 @@ int main(int argc, char** argv) {
     bool ocrDownload = false;
     int32_t ocrPage = 0;
     float ocrScale = 2.f;
+    int32_t imagePage = 0;
+    const char* imageDest = nullptr;
+    CoreImageSaveOptions imageOpts{};
+    bool crashTest = false;
+    bool crashLogs = false;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--png") == 0 && i + 1 < argc) {
             pngPath = argv[++i];
@@ -249,6 +255,10 @@ int main(int argc, char** argv) {
             httpDownloadPath = argv[++i];
         } else if (strcmp(argv[i], "--http-headers") == 0 && i + 1 < argc) {
             httpHeaders = argv[++i];
+        } else if (strcmp(argv[i], "--crash-test") == 0) {
+            crashTest = true;
+        } else if (strcmp(argv[i], "--crash-logs") == 0) {
+            crashLogs = true;
         } else if (strcmp(argv[i], "--ocr-status") == 0) {
             ocrStatus = true;
         } else if (strcmp(argv[i], "--ocr-download") == 0) {
@@ -258,6 +268,16 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 ocrScale = (float)atof(argv[++i]);
             }
+        } else if (strcmp(argv[i], "--save-image") == 0 && i + 8 < argc) {
+            imagePage = atoi(argv[++i]);
+            imageDest = argv[++i];
+            imageOpts.format = atoi(argv[++i]);
+            imageOpts.scale = (float)atof(argv[++i]);
+            imageOpts.cropX = (float)atof(argv[++i]);
+            imageOpts.cropY = (float)atof(argv[++i]);
+            imageOpts.cropW = (float)atof(argv[++i]);
+            imageOpts.cropH = (float)atof(argv[++i]);
+            imageOpts.quality = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--update-check") == 0 && i + 1 < argc) {
             updateCheckUrl = argv[++i];
             if (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -595,6 +615,27 @@ int main(int argc, char** argv) {
         int32_t r = http_download_file(httpDownloadUrl, httpDownloadPath, 10000, &resp);
         printf("http.download=%d status=%d error=%s\n", r, resp.status, resp.error ? resp.error : "");
         core_free_http_response(&resp);
+    }
+    if (crashTest) {
+        raise(SIGSEGV);
+    }
+    if (crashLogs) {
+        CoreCrashLogs logs{};
+        int32_t r = crash_logs_list(&logs);
+        printf("crash.list=%d count=%d dir=%s\n", r, logs.count, logs.dir ? logs.dir : "");
+        for (int i = 0; i < logs.count; i++) {
+            printf("crash[%d]=%s\n", i, logs.names[i]);
+        }
+        if (logs.count > 0) {
+            char* text = crash_logs_read(logs.names[logs.count - 1]);
+            printf("crash.content=%s\n", text ? text : "");
+            free(text);
+        }
+        core_free_crash_logs(&logs);
+    }
+    if (imagePage > 0 && imageDest) {
+        int32_t r = doc_save_page_image(docId, imagePage, &imageOpts, imageDest);
+        printf("image.save=%d error=%s\n", r, core_last_error());
     }
     if (ocrStatus) {
         CoreOcrStatus st{};

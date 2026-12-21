@@ -3,7 +3,13 @@ use std::path::PathBuf;
 fn main() {
     tauri_build::build();
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let lib_dir = manifest.join("../../out/macos-dbg64/lib");
+    let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
+    let out_sub = if profile == "release" {
+        "macos-rel64"
+    } else {
+        "macos-dbg64"
+    };
+    let lib_dir = manifest.join("../../out").join(out_sub).join("lib");
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     for lib in [
         "sumatra-bridge",
@@ -36,5 +42,5 @@ fn main() {
     }
     println!("cargo:rustc-link-lib=dylib=c++");
     println!("cargo:rustc-link-lib=dylib=iconv");
-    println!("cargo:rerun-if-changed=../../out/macos-dbg64/lib");
+    println!("cargo:rerun-if-changed={}", lib_dir.display());
 }

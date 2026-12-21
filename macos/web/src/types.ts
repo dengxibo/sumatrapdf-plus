@@ -142,6 +142,16 @@ export interface UpdateInfo {
   notesZh: string;
 }
 
+export interface ImageSaveOptions {
+  format: number;
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+  scale: number;
+  quality: number;
+}
+
 export interface OcrStatus {
   modelsReady: boolean;
   runtimeReady: boolean;

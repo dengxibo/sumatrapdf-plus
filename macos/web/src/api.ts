@@ -3,6 +3,7 @@ import type {
   AnnotationCreate,
   ApiError,
   Bookmark,
+  ImageSaveOptions,
   MediaOverlayPar,
   OcrLine,
   OcrStatus,
@@ -164,6 +165,15 @@ export const api = {
   checkForUpdate: (feedUrl: string | null) => invoke<UpdateInfo>("check_for_update", { feedUrl }),
   defaultDownloadPath: (filename: string) => invoke<string>("default_download_path", { filename }),
   downloadUpdate: (url: string, destPath: string) => invoke<void>("download_update", { url, destPath }),
+  savePageImage: (docId: number, pageNo: number, options: ImageSaveOptions, destPath: string) =>
+    invoke<void>("save_page_image", {
+      docId,
+      pageNo,
+      options,
+      destPath,
+    }),
+  getCrashLogs: () => invoke<{ dir: string; names: string[] }>("get_crash_logs"),
+  readCrashLog: (name: string) => invoke<string>("read_crash_log", { name }),
   getOcrStatus: () => invoke<OcrStatus>("get_ocr_status"),
   downloadOcrModels: () => invoke<void>("download_ocr_models"),
   ocrPage: (docId: number, pageNo: number, scale: number) =>

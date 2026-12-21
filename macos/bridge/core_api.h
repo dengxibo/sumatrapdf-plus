@@ -330,6 +330,18 @@ int32_t update_check_parse(const char* text, const char* currentVersion, CoreUpd
 void core_free_update_info(CoreUpdateInfo* info);
 char* core_current_version(void);
 
+typedef struct CoreImageSaveOptions {
+    int32_t format;
+    float cropX;
+    float cropY;
+    float cropW;
+    float cropH;
+    float scale;
+    int32_t quality;
+} CoreImageSaveOptions;
+
+int32_t doc_save_page_image(int32_t docId, int32_t pageNo, const CoreImageSaveOptions* options, const char* destPath);
+
 typedef struct CoreOcrStatus {
     int32_t modelsReady;
     int32_t runtimeReady;
@@ -348,6 +360,16 @@ typedef struct CoreOcrResult {
     CoreOcrLine* lines;
     int32_t count;
 } CoreOcrResult;
+
+typedef struct CoreCrashLogs {
+    char* dir;
+    char** names;
+    int32_t count;
+} CoreCrashLogs;
+
+int32_t crash_logs_list(CoreCrashLogs* out);
+void core_free_crash_logs(CoreCrashLogs* logs);
+char* crash_logs_read(const char* name);
 
 int32_t ocr_get_status(CoreOcrStatus* out);
 void core_free_ocr_status(CoreOcrStatus* status);

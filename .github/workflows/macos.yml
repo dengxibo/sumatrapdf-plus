@@ -1,0 +1,48 @@
+name: macOS
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - 'update-check.txt'
+  pull_request:
+
+jobs:
+  macos:
+    name: Build and test macOS
+    runs-on: macos-15
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v6
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          clang --version
+          cargo --version
+          bun --version
+      - name: Build debug
+        run: bun macos/build.ts
+      - name: Build Rust backend
+        run: cargo build --offline --features custom-protocol --manifest-path macos/src-tauri/Cargo.toml
+      - name: Run core tests
+        run: |
+          bun macos/tests/core_step3_test.ts
+          bun macos/tests/settings_compat_test.ts
+          bun macos/tests/frontend_utils_test.ts
+          bun macos/tests/core_step4_test.ts
+          bun macos/tests/core_step4_tts_test.ts
+          bun macos/tests/core_step4_http_test.ts
+          bun macos/tests/core_step5_ocr_test.ts
+          bun macos/tests/core_step5_image_test.ts
+          bun macos/tests/core_step5_crash_test.ts
+          cargo test --offline --features custom-protocol --manifest-path macos/src-tauri/Cargo.toml
+      - name: Package release
+        run: bun macos/package.ts
+      - name: Upload DMG
+        uses: actions/upload-artifact@v6
+        with:
+          name: SumatraPDF-Plus-macos-arm64
+          path: dist/macos/*.dmg
+          if-no-files-found: error

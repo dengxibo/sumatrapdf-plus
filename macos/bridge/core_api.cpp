@@ -41,6 +41,9 @@
 #include "../platform/media_overlay_mac.h"
 #include "../platform/http_mac.h"
 #include "../platform/ocr_models.h"
+#include "../platform/image_io.h"
+#include "../platform/crash_mac.h"
+#include <dirent.h>
 
 #include <pthread.h>
 #include <unistd.h>
@@ -1774,6 +1777,92 @@ static void OcrProgressBridge(int percent, int state, const char* name) {
     CoreHostEmitSimpleEvent(CORE_EVENT_OCR_PROGRESS, percent, state);
 }
 
+struct SaveImageCtx {
+    int32_t docId;
+    int32_t pageNo;
+    const CoreImageSaveOptions* opts;
+    const char* destPath;
+    char error[256];
+};
+
+int SavePageImageOnDispatcher(void* ctx) {
+    auto* c = (SaveImageCtx*)ctx;
+    DocSession* s = FindSession(c->docId);
+    if (!s) {
+        return CORE_ERR_NOT_FOUND;
+    }
+    int pageCount = s->engine->PageCount();
+    if (c->pageNo < 1 || c->pageNo > pageCount) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    const CoreImageSaveOptions* opts = c->opts;
+    if (!opts || !c->destPath || !c->destPath[0]) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    if (opts->format < 0 || opts->format > 2) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    float zoom = opts->scale > 0.f ? opts->scale : 2.f;
+    if (zoom < 0.25f) zoom = 0.25f;
+    if (zoom > 4.f) zoom = 4.f;
+    RectF mb = s->engine->PageMediabox(c->pageNo);
+    if (mb.dx <= 0.f || mb.dy <= 0.f) {
+        return CORE_ERR_INTERNAL;
+    }
+    float maxDim = mb.dx > mb.dy ? mb.dx : mb.dy;
+    if (maxDim * zoom > 4000.f) {
+        zoom = 4000.f / maxDim;
+    }
+    RenderReq req{};
+    req.pageNo = c->pageNo;
+    req.zoom = zoom;
+    req.rotation = 0;
+    s->engine->AddRef();
+    req.engine = s->engine;
+    int w = 0, h = 0;
+    u8* pixels = RenderTilePixels(s->engine, &req, &w, &h);
+    s->engine->Release();
+    if (!pixels || w <= 0 || h <= 0) {
+        free(pixels);
+        SetCoreError("failed to render page image");
+        return CORE_ERR_INTERNAL;
+    }
+    MacImageSaveRequest saveReq{};
+    saveReq.format = opts->format;
+    saveReq.quality = opts->quality > 0 ? opts->quality : 90;
+    saveReq.cropW = w;
+    saveReq.cropH = h;
+    saveReq.outW = w;
+    saveReq.outH = h;
+    if (opts->cropW > 0.f && opts->cropH > 0.f) {
+        int cx = (int)((opts->cropX - mb.x) * zoom);
+        int cy = (int)((opts->cropY - mb.y) * zoom);
+        int cw = (int)(opts->cropW * zoom);
+        int ch = (int)(opts->cropH * zoom);
+        if (cx < 0) cx = 0;
+        if (cy < 0) cy = 0;
+        if (cx + cw > w) cw = w - cx;
+        if (cy + ch > h) ch = h - cy;
+        if (cw <= 0 || ch <= 0) {
+            free(pixels);
+            return CORE_ERR_INVALID_ARG;
+        }
+        saveReq.cropX = cx;
+        saveReq.cropY = cy;
+        saveReq.cropW = cw;
+        saveReq.cropH = ch;
+        saveReq.outW = cw;
+        saveReq.outH = ch;
+    }
+    int rc = MacWriteImageFromBgra(pixels, w, h, w * 4, &saveReq, c->destPath, c->error, sizeof(c->error));
+    free(pixels);
+    if (rc != 0) {
+        SetCoreError(c->error[0] ? c->error : "image save failed");
+        return CORE_ERR_IO;
+    }
+    return CORE_OK;
+}
+
 struct OcrPageCtx {
     int32_t docId;
     int32_t pageNo;
@@ -1888,6 +1977,7 @@ int32_t core_init(void) {
     RunOnDispatcher(&ready);
     MacTtsSetEventHandler(TtsBridgeEvent);
     MacMediaSetEventHandler(MediaBridgeEvent);
+    MacCrashInstallHandler();
 
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     int workerCount = ncpu > 4 ? 4 : (ncpu > 0 ? (int)ncpu : 1);
@@ -3112,6 +3202,90 @@ int32_t update_check_fetch(const char* feedUrl, const char* currentVersion, Core
 
 char* core_current_version(void) {
     return str::Dup(CORE_CURRENT_VERSION);
+}
+
+int32_t doc_save_page_image(int32_t docId, int32_t pageNo, const CoreImageSaveOptions* options, const char* destPath) {
+    if (!options || !destPath) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    SaveImageCtx ctx{docId, pageNo, options, destPath, {}};
+    DispatchTask task{};
+    task.fn = SavePageImageOnDispatcher;
+    task.ctx = &ctx;
+    return RunOnDispatcher(&task);
+}
+
+int32_t crash_logs_list(CoreCrashLogs* out) {
+    if (!out) {
+        return CORE_ERR_INVALID_ARG;
+    }
+    ZeroMemory(out, sizeof(*out));
+    TempStr dir = MacCrashLogDirTemp();
+    out->dir = str::Dup(dir);
+    DIR* d = opendir(dir);
+    if (!d) {
+        return CORE_OK;
+    }
+    Vec<char*> names;
+    struct dirent* ent = nullptr;
+    while ((ent = readdir(d)) != nullptr) {
+        if (strncmp(ent->d_name, "crash-", 6) != 0) continue;
+        size_t len = strlen(ent->d_name);
+        if (len < 5 || strcmp(ent->d_name + len - 4, ".log") != 0) continue;
+        names.Append(str::Dup(ent->d_name));
+    }
+    closedir(d);
+    for (int i = 0; i < names.Size(); i++) {
+        for (int j = i + 1; j < names.Size(); j++) {
+            if (strcmp(names[i], names[j]) < 0) {
+                char* tmp = names[i];
+                names[i] = names[j];
+                names[j] = tmp;
+            }
+        }
+    }
+    if (names.Size() > 0) {
+        out->names = (char**)calloc((size_t)names.Size(), sizeof(char*));
+        if (!out->names) {
+            for (char* n : names) str::Free(n);
+            return CORE_ERR_INTERNAL;
+        }
+        out->count = names.Size();
+        for (int i = 0; i < names.Size(); i++) {
+            out->names[i] = names[i];
+        }
+    } else {
+        for (char* n : names) str::Free(n);
+    }
+    return CORE_OK;
+}
+
+void core_free_crash_logs(CoreCrashLogs* logs) {
+    if (!logs) return;
+    free(logs->dir);
+    for (int32_t i = 0; i < logs->count; i++) {
+        free(logs->names[i]);
+    }
+    free(logs->names);
+    ZeroMemory(logs, sizeof(*logs));
+}
+
+char* crash_logs_read(const char* name) {
+    if (!name || !name[0]) return nullptr;
+    TempStr dir = MacCrashLogDirTemp();
+    TempStr path = path::JoinTemp(dir, name);
+    ByteSlice data = file::ReadFile(path);
+    if (!data.data()) {
+        return nullptr;
+    }
+    size_t len = data.size();
+    char* text = (char*)malloc(len + 1);
+    if (text) {
+        memcpy(text, data.data(), len);
+        text[len] = 0;
+    }
+    data.Free();
+    return text;
 }
 
 int32_t ocr_get_status(CoreOcrStatus* out) {
