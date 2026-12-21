@@ -758,10 +758,16 @@ void DisplayModel::RepaintDisplay() {
     cb->Repaint();
 }
 
+#if !OS_WIN
+extern "C" bool CoreHostDisplayModelAlive(const DisplayModel* dm);
+extern "C" bool CoreHostDisplayModelCurrent(const DisplayModel* dm);
+#endif
+
 bool DisplayModelIsAlive(const DisplayModel* dm) {
     if (!dm) {
         return false;
     }
+#if OS_WIN
     for (MainWindow* win : gWindows) {
         if (GetPdfSplitDisplayModel(win) == dm) return true;
         for (WindowTab* tab : win->Tabs()) {
@@ -771,6 +777,9 @@ bool DisplayModelIsAlive(const DisplayModel* dm) {
         }
     }
     return false;
+#else
+    return CoreHostDisplayModelAlive(dm);
+#endif
 }
 
 static bool IsDisplayModelValid(DisplayModel* dm) {
@@ -778,6 +787,7 @@ static bool IsDisplayModelValid(DisplayModel* dm) {
 }
 
 static bool IsDisplayModelCurrentTab(DisplayModel* dm) {
+#if OS_WIN
     for (MainWindow* win : gWindows) {
         WindowTab* tab = win->CurrentTab();
         if ((tab && tab->AsFixed() == dm) || GetPdfSplitDisplayModel(win) == dm) {
@@ -785,6 +795,9 @@ static bool IsDisplayModelCurrentTab(DisplayModel* dm) {
         }
     }
     return false;
+#else
+    return CoreHostDisplayModelCurrent(dm);
+#endif
 }
 
 static void RenderFinishedOnUIThread(PageRenderRequest* req) {

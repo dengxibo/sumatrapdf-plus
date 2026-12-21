@@ -1,5 +1,14 @@
 #pragma once
 
+#ifndef OS_WIN
+#if defined(WIN32) || defined(_WIN32)
+#define OS_WIN 1
+#else
+#define OS_WIN 0
+#endif
+#endif
+
+#if OS_WIN
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
@@ -12,16 +21,29 @@
 // is set, which collides with our StrDup(Arena*, Str) function.
 #undef StrDup
 
+#include <io.h>
+#else
+#include "../../macos/compat/base_compat.h"
+#endif
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <io.h>
 #include <fcntl.h>
 #include <string.h>
 #include <new>     // for placement new
 #include <utility> // for std::forward
 
+#if OS_WIN
 typedef unsigned __int64 u64;
+#else
+typedef uint64_t u64;
+typedef uint32_t u32;
+typedef uint16_t u16;
+typedef uint8_t u8;
+typedef int32_t i32;
+typedef int64_t i64;
+#endif
 
 using AtomicBool = volatile LONG;
 using AtomicInt = volatile LONG;
