@@ -45663,3 +45663,39 @@ tw:權限解密...
 :Failed to remove PDF permissions.
 cn:无法去除 PDF 权限限制。
 tw:無法去除 PDF 權限限制。
+
+:Change Password
+cn:修改密码
+tw:修改密碼
+
+:Change Password...
+cn:修改密码...
+tw:修改密碼...
+
+:Remove Password
+cn:去除密码
+tw:去除密碼
+
+:Remove Password...
+cn:去除密码...
+tw:去除密碼...
+
+:New password:
+cn:新密码：
+tw:新密碼：
+
+:Confirm password:
+cn:确认密码：
+tw:確認密碼：
+
+:The two passwords do not match.
+cn:两次输入的密码不一致。
+tw:兩次輸入的密碼不一致。
+
+:Failed to change the password.
+cn:无法修改密码。
+tw:無法修改密碼。
+
+:Failed to remove the password.
+cn:无法去除密码。
+tw:無法去除密碼。

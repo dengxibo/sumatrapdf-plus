@@ -140,6 +140,14 @@ static MenuDef menuDefFile[] = {
         CmdSaveAs,
     },
     {
+        _TRN("Change Password..."),
+        CmdOfficeChangePassword,
+    },
+    {
+        _TRN("Remove Password..."),
+        CmdOfficeRemovePassword,
+    },
+    {
         _TRN("Compress PDF..."),
         CmdPdfCompress,
     },

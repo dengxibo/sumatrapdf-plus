@@ -328,6 +328,8 @@ static SeqStrings gCommandNames =
     "CmdGoToPrevAnnotation\0"
     "CmdGoToNextAnnotation\0"
     "CmdPdfRemovePermissions\0"
+    "CmdOfficeChangePassword\0"
+    "CmdOfficeRemovePassword\0"
     "CmdNone\0"
     "\0";
 
@@ -646,6 +648,8 @@ static i32 gCommandIds[] = {
     CmdGoToPrevAnnotation,
     CmdGoToNextAnnotation,
     CmdPdfRemovePermissions,
+    CmdOfficeChangePassword,
+    CmdOfficeRemovePassword,
     CmdNone,
 };
 
@@ -964,6 +968,8 @@ SeqStrings gCommandDescriptions =
     "Previous Annotation\0"
     "Next Annotation\0"
     "Remove PDF Permissions\0"
+    "Change Password\0"
+    "Remove Password\0"
     "Do nothing\0"
     "\0";
 // clang-format on

@@ -40,6 +40,7 @@ int fz_epub_fragment_rects(fz_context* ctx, fz_document* doc, int chapter, const
 #include "EngineBase.h"
 #include "MdConvert.h"
 #include "OfficeConvert.h"
+#include "OfficeCrypto.h"
 #include "OcrTextMerge.h"
 #include "TextSelection.h"
 #include "WordToc.h"
@@ -3988,6 +3989,7 @@ EngineMupdf::~EngineMupdf() {
     fz_drop_context(ctx);
 
     str::Free(pdfPassword);
+    str::Free(officePassword);
     delete pageLabels;
     delete tocTree;
     WordTocModelFree(wordToc);
@@ -4060,6 +4062,8 @@ EngineBase* EngineMupdf::Clone() {
         if (ok) {
             clone->SetFilePath(FilePath());
             str::ReplaceWithCopy(&clone->defaultExt, path::GetExtTemp(FilePath()));
+            clone->officePasswordProtected = officePasswordProtected;
+            str::ReplaceWithCopy(&clone->officePassword, officePassword);
         }
     } else {
         ok = clone->Load(FilePath(), pwdUI);
@@ -4901,6 +4905,55 @@ static bool IsClassicOleWordDocPath(const char* path) {
            str::EqI(ext, ".dps");
 }
 
+static bool IsNativeOoxmlPath(const char* path) {
+    TempStr ext = path::GetExtTemp(path);
+    return str::EqI(ext, ".docx") || str::EqI(ext, ".docm") || str::EqI(ext, ".xlsx") || str::EqI(ext, ".xlsm") ||
+           str::EqI(ext, ".hwpx");
+}
+
+static bool DecryptOfficePackageWithPassword(const ByteSlice& encrypted, const char* displayPath, PasswordUI* pwdUI,
+                                             ByteSlice& plainOut, char** passwordOut) {
+    plainOut = {};
+    if (passwordOut) {
+        *passwordOut = nullptr;
+    }
+    if (!pwdUI) {
+        return false;
+    }
+    for (int attempt = 0; attempt < 64; attempt++) {
+        bool saveKey = false;
+        AutoFreeStr pwd(pwdUI->GetPassword(displayPath, nullptr, nullptr, &saveKey));
+        if (!pwd) {
+            return false;
+        }
+        if (OfficeCryptoDecrypt(encrypted.data(), encrypted.size(), pwd, plainOut)) {
+            if (passwordOut) {
+                *passwordOut = str::Dup(pwd);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static char* WriteDecryptedOfficeTemp(const ByteSlice& plain, const char* srcPath) {
+    TempStr base = GetTempFilePathTemp("smof");
+    if (!base) {
+        return nullptr;
+    }
+    TempStr ext = path::GetExtTemp(srcPath);
+    if (str::IsEmpty(ext)) {
+        ext = (TempStr) ".docx";
+    }
+    char* out = str::Join(base, ext);
+    file::Delete(base);
+    if (!out || !file::WriteFile(out, plain)) {
+        str::Free(out);
+        return nullptr;
+    }
+    return out;
+}
+
 bool EngineMupdf::Load(const char* path, PasswordUI* pwdUI) {
     bool ok;
     const char* pathA = path;
@@ -4927,6 +4980,33 @@ bool EngineMupdf::Load(const char* path, PasswordUI* pwdUI) {
         }
         convertedOfficeTempPath = converted;
         loadPath = convertedOfficeTempPath;
+    } else if (IsNativeOoxmlPath(pathA)) {
+        char magic[8]{};
+        if (file::ReadN(pathA, magic, sizeof(magic)) == (int)sizeof(magic) &&
+            memcmp(magic, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) == 0) {
+            ByteSlice encrypted = file::ReadFile(pathA);
+            if (OfficeCryptoIsEncryptedPackage(encrypted.data(), encrypted.size())) {
+                ByteSlice plain;
+                char* openedPassword = nullptr;
+                bool unlocked = DecryptOfficePackageWithPassword(encrypted, pathA, pwdUI, plain, &openedPassword);
+                encrypted.Free();
+                if (!unlocked) {
+                    str::Free(openedPassword);
+                    return false;
+                }
+                str::ReplacePtr(&officePassword, openedPassword);
+                officePasswordProtected = true;
+                char* temp = WriteDecryptedOfficeTemp(plain, pathA);
+                plain.Free();
+                if (!temp) {
+                    return false;
+                }
+                convertedOfficeTempPath = temp;
+                loadPath = convertedOfficeTempPath;
+            } else {
+                encrypted.Free();
+            }
+        }
     }
 
     int streamNo = -1;
@@ -5056,20 +5136,46 @@ bool EngineMupdf::Load(IStream* stream, const char* nameHint, PasswordUI* pwdUI,
         return false;
     }
 
+    if (filePath) {
+        SetFilePath(filePath);
+    }
+
     fz_stream* stm = nullptr;
     fz_var(stm);
-    fz_try(ctx) {
-        stm = FzOpenIStream(ctx, stream);
-    }
-    fz_catch(ctx) {
-        fz_report_error(ctx);
-        stm = nullptr;
+    ByteSlice ownedPlain;
+    if (IsNativeOoxmlPath(nameHint) || (filePath && IsNativeOoxmlPath(filePath))) {
+        ByteSlice encrypted = GetDataFromStream(stream, nullptr);
+        if (encrypted.empty()) {
+            return false;
+        }
+        if (OfficeCryptoIsEncryptedPackage(encrypted.data(), encrypted.size())) {
+            const char* displayPath = FilePath() ? FilePath() : nameHint;
+            char* openedPassword = nullptr;
+            if (!DecryptOfficePackageWithPassword(encrypted, displayPath, pwdUI, ownedPlain, &openedPassword)) {
+                encrypted.Free();
+                str::Free(openedPassword);
+                return false;
+            }
+            str::ReplacePtr(&officePassword, openedPassword);
+            officePasswordProtected = true;
+            encrypted.Free();
+            stm = FzStreamFromData(ctx, ownedPlain.data(), ownedPlain.Size());
+            ownedPlain.Free();
+        } else {
+            stm = FzStreamFromData(ctx, encrypted.data(), encrypted.Size());
+            encrypted.Free();
+        }
+    } else {
+        fz_try(ctx) {
+            stm = FzOpenIStream(ctx, stream);
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            stm = nullptr;
+        }
     }
     if (!stm) {
         return false;
-    }
-    if (filePath) {
-        SetFilePath(filePath);
     }
     if (!LoadFromStream(stm, nameHint, pwdUI)) {
         return false;
@@ -16249,6 +16355,19 @@ const char* EngineMupdfGetPassword(EngineBase* engine) {
         return nullptr;
     }
     return epdf->pdfPassword;
+}
+
+bool EngineMupdfIsOfficePasswordProtected(EngineBase* engine) {
+    EngineMupdf* epdf = AsEngineMupdf(engine);
+    return epdf && epdf->officePasswordProtected;
+}
+
+const char* EngineMupdfGetOfficePassword(EngineBase* engine) {
+    EngineMupdf* epdf = AsEngineMupdf(engine);
+    if (!epdf) {
+        return nullptr;
+    }
+    return epdf->officePassword;
 }
 
 static bool PdfSaveDocumentToPath(fz_context* ctx, pdf_document* doc, const char* dest, pdf_write_options* opts,

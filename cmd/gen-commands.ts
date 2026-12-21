@@ -318,6 +318,8 @@ export const commands = [
     "CmdGoToPrevAnnotation", "Previous Annotation",
     "CmdGoToNextAnnotation", "Next Annotation",
     "CmdPdfRemovePermissions", "Remove PDF Permissions",
+    "CmdOfficeChangePassword", "Change Password",
+    "CmdOfficeRemovePassword", "Remove Password",
     "CmdNone", "Do nothing",
 ];
 

@@ -119,6 +119,8 @@ bool EngineMupdfIsPdfTocModified(EngineBase*);
 void EngineMupdfSetPdfTocModified(EngineBase*, bool modified);
 bool EngineMupdfSupportsAnnotations(EngineBase*);
 bool EngineMupdfIsEncrypted(EngineBase* engine);
+bool EngineMupdfIsOfficePasswordProtected(EngineBase* engine);
+const char* EngineMupdfGetOfficePassword(EngineBase* engine);
 // Includes both in-session OCR and a PDF's existing invisible text over images.
 bool EngineMupdfPageUsesOcrText(EngineBase* engine, int pageNo);
 bool EngineMupdfTextRunsDownward(EngineBase* engine, int pageNo, RectF rect);

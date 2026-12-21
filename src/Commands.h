@@ -323,7 +323,9 @@ enum {
     CmdGoToPrevAnnotation = 512,
     CmdGoToNextAnnotation = 513,
     CmdPdfRemovePermissions = 514,
-    CmdNone = 515,
+    CmdOfficeChangePassword = 515,
+    CmdOfficeRemovePassword = 516,
+    CmdNone = 517,
 
     /* range for file history */
     CmdFileHistoryFirst,

@@ -222,6 +222,9 @@ class EngineMupdf : public EngineBase {
 
     // password used to decrypt the document (needed for re-encryption/decryption)
     char* pdfPassword = nullptr;
+    // Password used to open an encrypted OOXML file. The viewing copy is a temp ZIP.
+    char* officePassword = nullptr;
+    bool officePasswordProtected = false;
 
     // reflowable (EPUB etc.) progressive open
     float reflowLayoutW = 612.f;

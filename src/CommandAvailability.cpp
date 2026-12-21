@@ -638,6 +638,16 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
     if (ctx.isPdf && !ctx.isPdfEncrypted && (cmdId == CmdPdfDecrypt || cmdId == CmdPdfRemovePermissions)) {
         return CommandVisibility::Hide;
     }
+    if (cmdId == CmdOfficeChangePassword || cmdId == CmdOfficeRemovePassword) {
+        WindowTab* tab = ctx.tab;
+        if (!tab && ctx.win) {
+            tab = ctx.win->CurrentTab();
+        }
+        EngineBase* engine = tab ? tab->GetEngine() : nullptr;
+        if (!EngineMupdfIsOfficePasswordProtected(engine)) {
+            return CommandVisibility::Hide;
+        }
+    }
 
     if (!ctx.hasToc && cmdId == CmdDocumentShowOutline) {
         return CommandVisibility::Hide;

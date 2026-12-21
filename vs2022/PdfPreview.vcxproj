@@ -983,6 +983,7 @@
     <ClCompile Include="..\src\EngineEbook.cpp" />
     <ClCompile Include="..\src\EngineImages.cpp" />
     <ClCompile Include="..\src\EngineMupdf.cpp" />
+    <ClCompile Include="..\src\OfficeCrypto.cpp" />
     <ClCompile Include="..\src\EbookImagePaper.cpp" />
     <ClCompile Include="..\src\FlattenedCutout.cpp" />
     <ClCompile Include="..\src\EpubFlattenedCutout.cpp" />

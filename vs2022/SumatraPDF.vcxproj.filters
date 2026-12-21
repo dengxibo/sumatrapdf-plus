@@ -267,6 +267,12 @@
     <ClInclude Include="..\src\OfficeConvert.h">
       <Filter>src</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\OfficeCrypto.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\OfficePasswordDlg.h">
+      <Filter>src</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\OfficeConvert.h">
       <Filter>src</Filter>
     </ClInclude>
@@ -724,6 +730,12 @@
       <Filter>src</Filter>
     </ClCompile>
     <ClCompile Include="..\src\OfficeConvert.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\OfficeCrypto.cpp">
+      <Filter>src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\OfficePasswordDlg.cpp">
       <Filter>src</Filter>
     </ClCompile>
     <ClCompile Include="..\src\WordToc.cpp">

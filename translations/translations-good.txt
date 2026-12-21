@@ -49998,3 +49998,660 @@ tr:Failed to remove PDF permissions.
 tw:無法去除 PDF 權限限制。
 uk:Failed to remove PDF permissions.
 vn:Failed to remove PDF permissions.
+:Change Password
+af:Change Password
+sq:Change Password
+ar:Change Password
+am:Change Password
+az:Change Password
+eu:Change Password
+by:Change Password
+bn:Change Password
+bs:Change Password
+bg:Change Password
+mm:Change Password
+ca:Change Password
+ca-xv:Change Password
+cn:修改密码
+tw:修改密碼
+kw:Change Password
+co:Change Password
+hr:Change Password
+cz:Change Password
+dk:Change Password
+nl:Change Password
+et:Change Password
+fo:Change Password
+fi:Change Password
+fr:Change Password
+fy-nl:Change Password
+gl:Change Password
+ka:Change Password
+de:Change Password
+el:Change Password
+he:Change Password
+hi:Change Password
+hu:Change Password
+id:Change Password
+ga:Change Password
+it:Change Password
+ja:Change Password
+jv:Change Password
+kr:Change Password
+ku:Change Password
+lv:Change Password
+lt:Change Password
+mk:Change Password
+ml:Change Password
+my:Change Password
+ne:Change Password
+no:Change Password
+nn:Change Password
+fa:Change Password
+pl:Change Password
+br:Change Password
+pt:Change Password
+pa:Change Password
+ro:Change Password
+ru:Change Password
+sat:Change Password
+sr-rs:Change Password
+sp-rs:Change Password
+sn:Change Password
+si:Change Password
+sk:Change Password
+sl:Change Password
+es:Change Password
+sv:Change Password
+tl:Change Password
+ta:Change Password
+th:Change Password
+tr:Change Password
+uk:Change Password
+uz:Change Password
+vn:Change Password
+cy:Change Password
+:Change Password...
+af:Change Password...
+sq:Change Password...
+ar:Change Password...
+am:Change Password...
+az:Change Password...
+eu:Change Password...
+by:Change Password...
+bn:Change Password...
+bs:Change Password...
+bg:Change Password...
+mm:Change Password...
+ca:Change Password...
+ca-xv:Change Password...
+cn:修改密码...
+tw:修改密碼...
+kw:Change Password...
+co:Change Password...
+hr:Change Password...
+cz:Change Password...
+dk:Change Password...
+nl:Change Password...
+et:Change Password...
+fo:Change Password...
+fi:Change Password...
+fr:Change Password...
+fy-nl:Change Password...
+gl:Change Password...
+ka:Change Password...
+de:Change Password...
+el:Change Password...
+he:Change Password...
+hi:Change Password...
+hu:Change Password...
+id:Change Password...
+ga:Change Password...
+it:Change Password...
+ja:Change Password...
+jv:Change Password...
+kr:Change Password...
+ku:Change Password...
+lv:Change Password...
+lt:Change Password...
+mk:Change Password...
+ml:Change Password...
+my:Change Password...
+ne:Change Password...
+no:Change Password...
+nn:Change Password...
+fa:Change Password...
+pl:Change Password...
+br:Change Password...
+pt:Change Password...
+pa:Change Password...
+ro:Change Password...
+ru:Change Password...
+sat:Change Password...
+sr-rs:Change Password...
+sp-rs:Change Password...
+sn:Change Password...
+si:Change Password...
+sk:Change Password...
+sl:Change Password...
+es:Change Password...
+sv:Change Password...
+tl:Change Password...
+ta:Change Password...
+th:Change Password...
+tr:Change Password...
+uk:Change Password...
+uz:Change Password...
+vn:Change Password...
+cy:Change Password...
+:Remove Password
+af:Remove Password
+sq:Remove Password
+ar:Remove Password
+am:Remove Password
+az:Remove Password
+eu:Remove Password
+by:Remove Password
+bn:Remove Password
+bs:Remove Password
+bg:Remove Password
+mm:Remove Password
+ca:Remove Password
+ca-xv:Remove Password
+cn:去除密码
+tw:去除密碼
+kw:Remove Password
+co:Remove Password
+hr:Remove Password
+cz:Remove Password
+dk:Remove Password
+nl:Remove Password
+et:Remove Password
+fo:Remove Password
+fi:Remove Password
+fr:Remove Password
+fy-nl:Remove Password
+gl:Remove Password
+ka:Remove Password
+de:Remove Password
+el:Remove Password
+he:Remove Password
+hi:Remove Password
+hu:Remove Password
+id:Remove Password
+ga:Remove Password
+it:Remove Password
+ja:Remove Password
+jv:Remove Password
+kr:Remove Password
+ku:Remove Password
+lv:Remove Password
+lt:Remove Password
+mk:Remove Password
+ml:Remove Password
+my:Remove Password
+ne:Remove Password
+no:Remove Password
+nn:Remove Password
+fa:Remove Password
+pl:Remove Password
+br:Remove Password
+pt:Remove Password
+pa:Remove Password
+ro:Remove Password
+ru:Remove Password
+sat:Remove Password
+sr-rs:Remove Password
+sp-rs:Remove Password
+sn:Remove Password
+si:Remove Password
+sk:Remove Password
+sl:Remove Password
+es:Remove Password
+sv:Remove Password
+tl:Remove Password
+ta:Remove Password
+th:Remove Password
+tr:Remove Password
+uk:Remove Password
+uz:Remove Password
+vn:Remove Password
+cy:Remove Password
+:Remove Password...
+af:Remove Password...
+sq:Remove Password...
+ar:Remove Password...
+am:Remove Password...
+az:Remove Password...
+eu:Remove Password...
+by:Remove Password...
+bn:Remove Password...
+bs:Remove Password...
+bg:Remove Password...
+mm:Remove Password...
+ca:Remove Password...
+ca-xv:Remove Password...
+cn:去除密码...
+tw:去除密碼...
+kw:Remove Password...
+co:Remove Password...
+hr:Remove Password...
+cz:Remove Password...
+dk:Remove Password...
+nl:Remove Password...
+et:Remove Password...
+fo:Remove Password...
+fi:Remove Password...
+fr:Remove Password...
+fy-nl:Remove Password...
+gl:Remove Password...
+ka:Remove Password...
+de:Remove Password...
+el:Remove Password...
+he:Remove Password...
+hi:Remove Password...
+hu:Remove Password...
+id:Remove Password...
+ga:Remove Password...
+it:Remove Password...
+ja:Remove Password...
+jv:Remove Password...
+kr:Remove Password...
+ku:Remove Password...
+lv:Remove Password...
+lt:Remove Password...
+mk:Remove Password...
+ml:Remove Password...
+my:Remove Password...
+ne:Remove Password...
+no:Remove Password...
+nn:Remove Password...
+fa:Remove Password...
+pl:Remove Password...
+br:Remove Password...
+pt:Remove Password...
+pa:Remove Password...
+ro:Remove Password...
+ru:Remove Password...
+sat:Remove Password...
+sr-rs:Remove Password...
+sp-rs:Remove Password...
+sn:Remove Password...
+si:Remove Password...
+sk:Remove Password...
+sl:Remove Password...
+es:Remove Password...
+sv:Remove Password...
+tl:Remove Password...
+ta:Remove Password...
+th:Remove Password...
+tr:Remove Password...
+uk:Remove Password...
+uz:Remove Password...
+vn:Remove Password...
+cy:Remove Password...
+:New password:
+af:New password:
+sq:New password:
+ar:New password:
+am:New password:
+az:New password:
+eu:New password:
+by:New password:
+bn:New password:
+bs:New password:
+bg:New password:
+mm:New password:
+ca:New password:
+ca-xv:New password:
+cn:新密码：
+tw:新密碼：
+kw:New password:
+co:New password:
+hr:New password:
+cz:New password:
+dk:New password:
+nl:New password:
+et:New password:
+fo:New password:
+fi:New password:
+fr:New password:
+fy-nl:New password:
+gl:New password:
+ka:New password:
+de:New password:
+el:New password:
+he:New password:
+hi:New password:
+hu:New password:
+id:New password:
+ga:New password:
+it:New password:
+ja:New password:
+jv:New password:
+kr:New password:
+ku:New password:
+lv:New password:
+lt:New password:
+mk:New password:
+ml:New password:
+my:New password:
+ne:New password:
+no:New password:
+nn:New password:
+fa:New password:
+pl:New password:
+br:New password:
+pt:New password:
+pa:New password:
+ro:New password:
+ru:New password:
+sat:New password:
+sr-rs:New password:
+sp-rs:New password:
+sn:New password:
+si:New password:
+sk:New password:
+sl:New password:
+es:New password:
+sv:New password:
+tl:New password:
+ta:New password:
+th:New password:
+tr:New password:
+uk:New password:
+uz:New password:
+vn:New password:
+cy:New password:
+:Confirm password:
+af:Confirm password:
+sq:Confirm password:
+ar:Confirm password:
+am:Confirm password:
+az:Confirm password:
+eu:Confirm password:
+by:Confirm password:
+bn:Confirm password:
+bs:Confirm password:
+bg:Confirm password:
+mm:Confirm password:
+ca:Confirm password:
+ca-xv:Confirm password:
+cn:确认密码：
+tw:確認密碼：
+kw:Confirm password:
+co:Confirm password:
+hr:Confirm password:
+cz:Confirm password:
+dk:Confirm password:
+nl:Confirm password:
+et:Confirm password:
+fo:Confirm password:
+fi:Confirm password:
+fr:Confirm password:
+fy-nl:Confirm password:
+gl:Confirm password:
+ka:Confirm password:
+de:Confirm password:
+el:Confirm password:
+he:Confirm password:
+hi:Confirm password:
+hu:Confirm password:
+id:Confirm password:
+ga:Confirm password:
+it:Confirm password:
+ja:Confirm password:
+jv:Confirm password:
+kr:Confirm password:
+ku:Confirm password:
+lv:Confirm password:
+lt:Confirm password:
+mk:Confirm password:
+ml:Confirm password:
+my:Confirm password:
+ne:Confirm password:
+no:Confirm password:
+nn:Confirm password:
+fa:Confirm password:
+pl:Confirm password:
+br:Confirm password:
+pt:Confirm password:
+pa:Confirm password:
+ro:Confirm password:
+ru:Confirm password:
+sat:Confirm password:
+sr-rs:Confirm password:
+sp-rs:Confirm password:
+sn:Confirm password:
+si:Confirm password:
+sk:Confirm password:
+sl:Confirm password:
+es:Confirm password:
+sv:Confirm password:
+tl:Confirm password:
+ta:Confirm password:
+th:Confirm password:
+tr:Confirm password:
+uk:Confirm password:
+uz:Confirm password:
+vn:Confirm password:
+cy:Confirm password:
+:The two passwords do not match.
+af:The two passwords do not match.
+sq:The two passwords do not match.
+ar:The two passwords do not match.
+am:The two passwords do not match.
+az:The two passwords do not match.
+eu:The two passwords do not match.
+by:The two passwords do not match.
+bn:The two passwords do not match.
+bs:The two passwords do not match.
+bg:The two passwords do not match.
+mm:The two passwords do not match.
+ca:The two passwords do not match.
+ca-xv:The two passwords do not match.
+cn:两次输入的密码不一致。
+tw:兩次輸入的密碼不一致。
+kw:The two passwords do not match.
+co:The two passwords do not match.
+hr:The two passwords do not match.
+cz:The two passwords do not match.
+dk:The two passwords do not match.
+nl:The two passwords do not match.
+et:The two passwords do not match.
+fo:The two passwords do not match.
+fi:The two passwords do not match.
+fr:The two passwords do not match.
+fy-nl:The two passwords do not match.
+gl:The two passwords do not match.
+ka:The two passwords do not match.
+de:The two passwords do not match.
+el:The two passwords do not match.
+he:The two passwords do not match.
+hi:The two passwords do not match.
+hu:The two passwords do not match.
+id:The two passwords do not match.
+ga:The two passwords do not match.
+it:The two passwords do not match.
+ja:The two passwords do not match.
+jv:The two passwords do not match.
+kr:The two passwords do not match.
+ku:The two passwords do not match.
+lv:The two passwords do not match.
+lt:The two passwords do not match.
+mk:The two passwords do not match.
+ml:The two passwords do not match.
+my:The two passwords do not match.
+ne:The two passwords do not match.
+no:The two passwords do not match.
+nn:The two passwords do not match.
+fa:The two passwords do not match.
+pl:The two passwords do not match.
+br:The two passwords do not match.
+pt:The two passwords do not match.
+pa:The two passwords do not match.
+ro:The two passwords do not match.
+ru:The two passwords do not match.
+sat:The two passwords do not match.
+sr-rs:The two passwords do not match.
+sp-rs:The two passwords do not match.
+sn:The two passwords do not match.
+si:The two passwords do not match.
+sk:The two passwords do not match.
+sl:The two passwords do not match.
+es:The two passwords do not match.
+sv:The two passwords do not match.
+tl:The two passwords do not match.
+ta:The two passwords do not match.
+th:The two passwords do not match.
+tr:The two passwords do not match.
+uk:The two passwords do not match.
+uz:The two passwords do not match.
+vn:The two passwords do not match.
+cy:The two passwords do not match.
+:Failed to change the password.
+af:Failed to change the password.
+sq:Failed to change the password.
+ar:Failed to change the password.
+am:Failed to change the password.
+az:Failed to change the password.
+eu:Failed to change the password.
+by:Failed to change the password.
+bn:Failed to change the password.
+bs:Failed to change the password.
+bg:Failed to change the password.
+mm:Failed to change the password.
+ca:Failed to change the password.
+ca-xv:Failed to change the password.
+cn:无法修改密码。
+tw:無法修改密碼。
+kw:Failed to change the password.
+co:Failed to change the password.
+hr:Failed to change the password.
+cz:Failed to change the password.
+dk:Failed to change the password.
+nl:Failed to change the password.
+et:Failed to change the password.
+fo:Failed to change the password.
+fi:Failed to change the password.
+fr:Failed to change the password.
+fy-nl:Failed to change the password.
+gl:Failed to change the password.
+ka:Failed to change the password.
+de:Failed to change the password.
+el:Failed to change the password.
+he:Failed to change the password.
+hi:Failed to change the password.
+hu:Failed to change the password.
+id:Failed to change the password.
+ga:Failed to change the password.
+it:Failed to change the password.
+ja:Failed to change the password.
+jv:Failed to change the password.
+kr:Failed to change the password.
+ku:Failed to change the password.
+lv:Failed to change the password.
+lt:Failed to change the password.
+mk:Failed to change the password.
+ml:Failed to change the password.
+my:Failed to change the password.
+ne:Failed to change the password.
+no:Failed to change the password.
+nn:Failed to change the password.
+fa:Failed to change the password.
+pl:Failed to change the password.
+br:Failed to change the password.
+pt:Failed to change the password.
+pa:Failed to change the password.
+ro:Failed to change the password.
+ru:Failed to change the password.
+sat:Failed to change the password.
+sr-rs:Failed to change the password.
+sp-rs:Failed to change the password.
+sn:Failed to change the password.
+si:Failed to change the password.
+sk:Failed to change the password.
+sl:Failed to change the password.
+es:Failed to change the password.
+sv:Failed to change the password.
+tl:Failed to change the password.
+ta:Failed to change the password.
+th:Failed to change the password.
+tr:Failed to change the password.
+uk:Failed to change the password.
+uz:Failed to change the password.
+vn:Failed to change the password.
+cy:Failed to change the password.
+:Failed to remove the password.
+af:Failed to remove the password.
+sq:Failed to remove the password.
+ar:Failed to remove the password.
+am:Failed to remove the password.
+az:Failed to remove the password.
+eu:Failed to remove the password.
+by:Failed to remove the password.
+bn:Failed to remove the password.
+bs:Failed to remove the password.
+bg:Failed to remove the password.
+mm:Failed to remove the password.
+ca:Failed to remove the password.
+ca-xv:Failed to remove the password.
+cn:无法去除密码。
+tw:無法去除密碼。
+kw:Failed to remove the password.
+co:Failed to remove the password.
+hr:Failed to remove the password.
+cz:Failed to remove the password.
+dk:Failed to remove the password.
+nl:Failed to remove the password.
+et:Failed to remove the password.
+fo:Failed to remove the password.
+fi:Failed to remove the password.
+fr:Failed to remove the password.
+fy-nl:Failed to remove the password.
+gl:Failed to remove the password.
+ka:Failed to remove the password.
+de:Failed to remove the password.
+el:Failed to remove the password.
+he:Failed to remove the password.
+hi:Failed to remove the password.
+hu:Failed to remove the password.
+id:Failed to remove the password.
+ga:Failed to remove the password.
+it:Failed to remove the password.
+ja:Failed to remove the password.
+jv:Failed to remove the password.
+kr:Failed to remove the password.
+ku:Failed to remove the password.
+lv:Failed to remove the password.
+lt:Failed to remove the password.
+mk:Failed to remove the password.
+ml:Failed to remove the password.
+my:Failed to remove the password.
+ne:Failed to remove the password.
+no:Failed to remove the password.
+nn:Failed to remove the password.
+fa:Failed to remove the password.
+pl:Failed to remove the password.
+br:Failed to remove the password.
+pt:Failed to remove the password.
+pa:Failed to remove the password.
+ro:Failed to remove the password.
+ru:Failed to remove the password.
+sat:Failed to remove the password.
+sr-rs:Failed to remove the password.
+sp-rs:Failed to remove the password.
+sn:Failed to remove the password.
+si:Failed to remove the password.
+sk:Failed to remove the password.
+sl:Failed to remove the password.
+es:Failed to remove the password.
+sv:Failed to remove the password.
+tl:Failed to remove the password.
+ta:Failed to remove the password.
+th:Failed to remove the password.
+tr:Failed to remove the password.
+uk:Failed to remove the password.
+uz:Failed to remove the password.
+vn:Failed to remove the password.
+cy:Failed to remove the password.

@@ -1145,6 +1145,8 @@ cd ../out/rel64_prefast_asan &amp; ..\..\bin\MakeLZSA.exe InstallerData.dat libm
     <ClInclude Include="..\src\Md4cHtml.h" />
     <ClInclude Include="..\src\MdConvert.h" />
     <ClInclude Include="..\src\OfficeConvert.h" />
+    <ClInclude Include="..\src\OfficeCrypto.h" />
+    <ClInclude Include="..\src\OfficePasswordDlg.h" />
     <ClInclude Include="..\src\Menu.h" />
     <ClInclude Include="..\src\MobiDoc.h" />
     <ClInclude Include="..\src\Notifications.h" />
@@ -1332,6 +1334,8 @@ cd ../out/rel64_prefast_asan &amp; ..\..\bin\MakeLZSA.exe InstallerData.dat libm
     <ClCompile Include="..\src\MuPDF_Exports.cpp" />
     <ClCompile Include="..\src\Notifications.cpp" />
     <ClCompile Include="..\src\OfficeConvert.cpp" />
+    <ClCompile Include="..\src\OfficeCrypto.cpp" />
+    <ClCompile Include="..\src\OfficePasswordDlg.cpp" />
     <ClCompile Include="..\src\WordToc.cpp" />
     <ClCompile Include="..\src\OverlayScrollbar.cpp" />
     <ClCompile Include="..\src\PalmDbReader.cpp" />

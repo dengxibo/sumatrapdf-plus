@@ -364,6 +364,8 @@ CmdPdfExtractPages,,Extract Pages From PDF,"Extract pages from a PDF file using 
 CmdPdfEncrypt,,Encrypt PDF,"Encrypt a PDF file with a password using AES-256 encryption, ver 3.7+"
 CmdPdfDecrypt,,Decrypt PDF,"Decrypt an encrypted PDF file, removing password protection, ver 3.7+"
 CmdPdfRemovePermissions,,Remove PDF Permissions,"Remove PDF permission restrictions and write an unrestricted copy. Works for a PDF that opens without a user password but still limits printing, copying, or editing, and for a password-protected PDF after it has been opened, ver 3.7+"
+CmdOfficeChangePassword,,Change Password,"Change the password of an opened encrypted Word or Excel document and save a new file, ver 3.7+"
+CmdOfficeRemovePassword,,Remove Password,"Remove the password from an opened encrypted Word or Excel document and save an unprotected copy, ver 3.7+"
 CmdSetScreenshotHotkey,,Set Screenshot Hotkey,"Open dialog to set or remove a global hotkey for taking screenshots, ver 3.7+"
 ```
 

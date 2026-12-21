@@ -43,6 +43,7 @@
 #include "Annotation.h"
 #include "PdfCreator.h"
 #include "PdfTools.h"
+#include "OfficePasswordDlg.h"
 #include "GlobalPrefs.h"
 #include "ChmModel.h"
 #include "PalmDbReader.h"
@@ -15298,6 +15299,14 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdPdfRemovePermissions:
             ShowPdfRemovePermissionsDialog(win);
+            break;
+
+        case CmdOfficeChangePassword:
+            ShowOfficeChangePasswordDialog(win);
+            break;
+
+        case CmdOfficeRemovePassword:
+            ShowOfficeRemovePasswordDialog(win);
             break;
 
         case CmdDocumentExtractText:
