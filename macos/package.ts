@@ -57,7 +57,7 @@ function infoPlist(ver: string): string {
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleExecutable</key>
-  <string>sumatra-reader</string>
+  <string>${appName}</string>
   <key>CFBundleIdentifier</key>
   <string>com.sumatrapdf.plus</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -113,8 +113,8 @@ const macosDir = join(contentsDir, "MacOS");
 const resourcesDir = join(contentsDir, "Resources");
 mkdirSync(macosDir, { recursive: true });
 mkdirSync(resourcesDir, { recursive: true });
-cpSync(rustBin, join(macosDir, "sumatra-reader"));
-chmodSync(join(macosDir, "sumatra-reader"), 0o755);
+cpSync(rustBin, join(macosDir, appName));
+chmodSync(join(macosDir, appName), 0o755);
 writeFileSync(join(contentsDir, "Info.plist"), infoPlist(ver));
 cpSync(join(root, "macos", "resources", "ocr-models.json"), join(resourcesDir, "ocr-models.json"));
 cpSync(join(root, "macos", "resources", "icon.icns"), join(resourcesDir, "AppIcon.icns"));

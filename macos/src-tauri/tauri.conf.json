@@ -19,7 +19,7 @@
   "bundle": {
     "active": false,
     "targets": [],
-    "icon": [],
+    "icon": ["icons/icon.icns", "icons/icon.png"],
     "fileAssociations": [
       {
         "ext": ["pdf"],

@@ -43,4 +43,12 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=c++");
     println!("cargo:rustc-link-lib=dylib=iconv");
     println!("cargo:rerun-if-changed={}", lib_dir.display());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let plist = manifest.join("Info.plist");
+        println!(
+            "cargo:rustc-link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+            plist.display()
+        );
+        println!("cargo:rerun-if-changed={}", plist.display());
+    }
 }

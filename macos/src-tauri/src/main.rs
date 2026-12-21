@@ -3,7 +3,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
 use std::sync::Mutex;
 use tauri::ipc::Response;
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{AboutMetadata, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{Emitter, Manager, State, WindowEvent};
 
 const CORE_OK: i32 = 0;
@@ -737,10 +737,23 @@ extern "C" fn core_event_callback(ctx: *mut c_void, _event: i32, data: *const c_
 }
 
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let about = MenuItemBuilder::with_id("CmdAbout", "关于 SumatraPDF Plus").build(app)?;
-    let quit = MenuItemBuilder::with_id("CmdExit", "退出 SumatraPDF Plus")
-        .accelerator("Cmd+Q")
-        .build(app)?;
+    let mut version = current_app_version();
+    if version.is_empty() {
+        version = app.package_info().version.to_string();
+    }
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")).ok();
+    let about = PredefinedMenuItem::about(
+        app,
+        Some("关于 SumatraPDF Plus"),
+        Some(AboutMetadata {
+            name: Some("SumatraPDF Plus".to_string()),
+            version: Some(version.clone()),
+            short_version: Some(version),
+            icon,
+            ..Default::default()
+        }),
+    )?;
+    let quit = PredefinedMenuItem::quit(app, Some("退出 SumatraPDF Plus"))?;
     let app_menu = SubmenuBuilder::new(app, "SumatraPDF Plus")
         .item(&about)
         .separator()
@@ -2268,6 +2281,23 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+#[cfg(target_os = "macos")]
+fn set_app_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../icons/icon.icns"));
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    unsafe { app.setApplicationIconImage(Some(&image)) };
+}
+
 fn push_and_emit(app: &tauri::AppHandle, files: Vec<String>) {
     if files.is_empty() {
         return;
@@ -2284,6 +2314,8 @@ fn main() {
                 core_init();
                 settings_load();
             }
+            #[cfg(target_os = "macos")]
+            set_app_icon();
             let handle = app.handle().clone();
             let ctx = Box::into_raw(Box::new(handle.clone()));
             unsafe {
