@@ -5,6 +5,8 @@
 
 namespace Gdiplus {
 
+struct PrivateFontCollection;
+
 typedef uint32_t ARGB;
 typedef int PixelFormat;
 
@@ -107,9 +109,12 @@ enum ImageLockMode {
 
 typedef int PixelFormat;
 const PixelFormat PixelFormat32bppARGB = 0x26200A;
+const PixelFormat PixelFormat32bppPARGB = 0xE200B;
 const PixelFormat PixelFormat32bppRGB = 0x22009;
 const PixelFormat PixelFormat24bppRGB = 0x21808;
 const PixelFormat PixelFormat8bppIndexed = 0x30803;
+const PixelFormat PixelFormatGDI = 0x00020000;
+const PixelFormat PixelFormatUndefined = 0;
 
 struct Color {
     ARGB value = 0;
@@ -122,7 +127,15 @@ struct Color {
     Color(uint8_t a, uint8_t r, uint8_t g, uint8_t b)
         : value(((ARGB)a << 24) | ((ARGB)r << 16) | ((ARGB)g << 8) | (ARGB)b) {}
 
+    void SetValue(ARGB v) { value = v; }
     ARGB GetValue() const { return value; }
+    operator ARGB() const { return value; }
+    static const Color White;
+    static const Color Black;
+    static const Color Red;
+    static const Color Green;
+    static const Color Blue;
+    static const Color Transparent;
     uint8_t GetA() const { return (uint8_t)(value >> 24); }
     uint8_t GetR() const { return (uint8_t)(value >> 16); }
     uint8_t GetG() const { return (uint8_t)(value >> 8); }
@@ -130,6 +143,13 @@ struct Color {
     bool operator==(const Color& o) const { return value == o.value; }
     bool operator!=(const Color& o) const { return value != o.value; }
 };
+
+inline const Color Color::White((ARGB)0xFFFFFFFF);
+inline const Color Color::Black((ARGB)0xFF000000);
+inline const Color Color::Red((ARGB)0xFFFF0000);
+inline const Color Color::Green((ARGB)0xFF00FF00);
+inline const Color Color::Blue((ARGB)0xFF0000FF);
+inline const Color Color::Transparent((ARGB)0x00000000);
 
 struct Point {
     int X = 0;
@@ -170,6 +190,12 @@ struct Rect {
     int GetTop() const { return Y; }
     int GetRight() const { return X + Width; }
     int GetBottom() const { return Y + Height; }
+    void Inflate(int dx, int dy) {
+        X -= dx;
+        Y -= dy;
+        Width += dx * 2;
+        Height += dy * 2;
+    }
 };
 
 struct RectF {
@@ -183,6 +209,12 @@ struct RectF {
     float GetTop() const { return Y; }
     float GetRight() const { return X + Width; }
     float GetBottom() const { return Y + Height; }
+    void Inflate(float dx, float dy) {
+        X -= dx;
+        Y -= dy;
+        Width += dx * 2;
+        Height += dy * 2;
+    }
 };
 
 struct Matrix {
@@ -196,21 +228,12 @@ struct Matrix {
         m[4] = dx;
         m[5] = dy;
     }
-    Status Translate(float dx, float dy) {
-        m[4] += dx;
-        m[5] += dy;
-        return Ok;
-    }
-    Status Scale(float sx, float sy) {
-        m[0] *= sx;
-        m[1] *= sy;
-        m[2] *= sx;
-        m[3] *= sy;
-        m[4] *= sx;
-        m[5] *= sy;
-        return Ok;
-    }
+    Status Translate(float dx, float dy);
+    Status Translate(float dx, float dy, MatrixOrder order);
+    Status Scale(float sx, float sy);
+    Status Scale(float sx, float sy, MatrixOrder order);
     Status Rotate(float degrees);
+    Status Rotate(float degrees, MatrixOrder order);
     Status Reset() {
         m[0] = 1;
         m[1] = 0;
@@ -303,8 +326,10 @@ struct Graphics {
     TextRenderingHint hint = TextRenderingHintSystemDefault;
     int contrast = 0;
     Status lastStatus = Ok;
-    Graphics() = default;
-    explicit Graphics(void* hdc) { (void)hdc; }
+    void* macImpl = nullptr;
+    Graphics();
+    explicit Graphics(void* hdc);
+    ~Graphics();
     Status SetTextRenderingHint(TextRenderingHint h) {
         hint = h;
         return Ok;
@@ -320,12 +345,12 @@ struct Graphics {
     Status GetLastStatus() const { return lastStatus; }
     float GetDpiX() const { return 96.f; }
     float GetDpiY() const { return 96.f; }
-    void SetTransform(const Matrix*) {}
-    void GetTransform(Matrix*) const {}
-    void TranslateTransform(float, float, int order = 0) { (void)order; }
-    void ScaleTransform(float, float, int order = 0) { (void)order; }
-    void RotateTransform(float, int order = 0) { (void)order; }
-    void ResetTransform() {}
+    void SetTransform(const Matrix* m);
+    void GetTransform(Matrix* m) const;
+    void TranslateTransform(float dx, float dy, int order = 0);
+    void ScaleTransform(float sx, float sy, int order = 0);
+    void RotateTransform(float degrees, int order = 0);
+    void ResetTransform();
     Status MeasureString(const WCHAR* s, int len, const Font* font, const RectF& layout, RectF* out) const;
     Status MeasureString(const WCHAR* s, int len, const Font* font, const PointF& origin, RectF* out) const;
     Status DrawString(const WCHAR* s, int len, const Font* font, const PointF& origin, const Brush* brush) const;
@@ -343,8 +368,20 @@ struct Graphics {
     }
     Status DrawRectangle(const Pen* pen, const Rect& rect) const;
     Status DrawRectangle(const Pen* pen, const RectF& rect) const;
+    Status DrawRectangle(const Pen* pen, int x, int y, int w, int h) const {
+        return DrawRectangle(pen, Rect(x, y, w, h));
+    }
+    Status DrawRectangle(const Pen* pen, float x, float y, float w, float h) const {
+        return DrawRectangle(pen, RectF(x, y, w, h));
+    }
     Status FillRectangle(const Brush* brush, const Rect& rect) const;
     Status FillRectangle(const Brush* brush, const RectF& rect) const;
+    Status FillRectangle(const Brush* brush, int x, int y, int w, int h) const {
+        return FillRectangle(brush, Rect(x, y, w, h));
+    }
+    Status FillRectangle(const Brush* brush, float x, float y, float w, float h) const {
+        return FillRectangle(brush, RectF(x, y, w, h));
+    }
     Status FillPolygon(const Brush* brush, const PointF* points, int count) const;
     Status DrawPolygon(const Pen* pen, const PointF* points, int count) const;
     void* GetHDC() { return nullptr; }
@@ -373,20 +410,26 @@ struct Image {
         if (out) *out = SizeF((float)width, (float)height);
         return Ok;
     }
+    float GetHorizontalResolution() const { return 96.f; }
+    float GetVerticalResolution() const { return 96.f; }
+    Status SetResolution(float, float) { return Ok; }
     Status Save(const WCHAR* filename, const void* clsid, const void* encoderParams = nullptr) const;
 };
 
 struct Bitmap : Image {
-    Bitmap() = default;
-    Bitmap(int w, int h, int format = PixelFormat32bppARGB) : Image(w, h) { (void)format; }
-    Bitmap(void* hbitmap, void* palette) {
-        (void)hbitmap;
-        (void)palette;
-    }
-    Status LockBits(const Rect& rect, uint32_t flags, int format, BitmapData* data);
+    void* macBits = nullptr;
+    int macStride = 0;
+    int macFormat = 0;
+    bool macOwnsBits = false;
+    Bitmap();
+    Bitmap(int w, int h, int format = PixelFormat32bppARGB);
+    Bitmap(void* hbitmap, void* palette);
+    ~Bitmap();
+    Status LockBits(const Rect* rect, uint32_t flags, int format, BitmapData* data);
     Status UnlockBits(const BitmapData* data);
-    void* GetHBITMAP(const Color& background, void** out) const;
-    void* GetHBITMAP(void* out) const;
+    Bitmap* Clone(int x, int y, int w, int h, int format) const;
+    Status GetHBITMAP(const Color& background, void** out) const;
+    Status GetHBITMAP(void* out) const;
 };
 
 struct PrivateFontCollection {
@@ -418,3 +461,12 @@ Status GdiplusStartup(uintptr_t* token, const GdiplusStartupInput* input, Gdiplu
 void GdiplusShutdown(uintptr_t token);
 
 } // namespace Gdiplus
+
+using Gdiplus::PixelFormat24bppRGB;
+using Gdiplus::PixelFormat32bppARGB;
+using Gdiplus::PixelFormat32bppPARGB;
+using Gdiplus::PixelFormatGDI;
+using Gdiplus::PixelFormatUndefined;
+using Gdiplus::ImageLockModeRead;
+using Gdiplus::ImageLockModeWrite;
+using Gdiplus::ImageLockModeUserInputBuf;

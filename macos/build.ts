@@ -146,6 +146,7 @@ const mupdfLibs: LibDef = {
     "ext/freetype/include", "ext/lcms2/include", "ext/harfbuzz/src/hb-ucdn", "ext/mujs",
     "ext/gumbo-parser/include", "ext/extract/include",
     "ext/brotli/c/include", "ext/zlib", "ext/cmark-gfm/src", "ext/cmark-gfm/extensions",
+    "ext/md4c/src", "mupdf/include", "mupdf/generated",
   ],
   files: [
     {
@@ -238,6 +239,89 @@ const mupdfLibs: LibDef = {
     { dir: "ext/brotli/c/common", patterns: ["*.c"] },
     { dir: "ext/brotli/c/dec", patterns: ["*.c"] },
     { dir: "ext/brotli/c/enc", patterns: ["*.c"] },
+    { dir: "ext/md4c/src", patterns: ["md4c.c", "md4c-html.c", "entity.c"] },
+    { dir: "mupdf/source/tools", patterns: ["pdfinfo.c"] },
+  ],
+};
+
+const libarchive: LibDef = {
+  name: "libarchive",
+  alwaysOptimize: true,
+  defines: ['PLATFORM_CONFIG_H="libarchive_config_mac.h"', "HAVE_CONFIG_H"],
+  includes: ["ext/libarchive/libarchive", "ext/libarchive", "ext/zlib", "macos/compat"],
+  files: [
+    {
+      dir: "ext/libarchive/libarchive",
+      patterns: [
+        "archive_acl.c", "archive_check_magic.c", "archive_cmdline.c", "archive_cryptor.c", "archive_digest.c",
+        "archive_entry.c", "archive_entry_copy_stat.c", "archive_entry_link_resolver.c", "archive_entry_sparse.c",
+        "archive_entry_stat.c", "archive_entry_strmode.c", "archive_entry_xattr.c", "archive_hmac.c",
+        "archive_match.c", "archive_options.c", "archive_pack_dev.c", "archive_pathmatch.c", "archive_ppmd7.c",
+        "archive_ppmd8.c", "archive_random.c", "archive_rb.c", "archive_string.c", "archive_string_sprintf.c",
+        "archive_time.c", "archive_util.c", "archive_version_details.c", "archive_virtual.c",
+        "archive_blake2s_ref.c", "archive_blake2sp_ref.c", "archive_read.c", "archive_read_add_passphrase.c",
+        "archive_read_append_filter.c", "archive_read_data_into_fd.c", "archive_read_extract.c",
+        "archive_read_extract2.c", "archive_read_open_fd.c", "archive_read_open_file.c",
+        "archive_read_open_filename.c", "archive_read_open_memory.c", "archive_read_set_format.c",
+        "archive_read_set_options.c", "archive_read_support_filter_all.c", "archive_read_support_filter_by_code.c",
+        "archive_read_support_filter_bzip2.c", "archive_read_support_filter_compress.c",
+        "archive_read_support_filter_grzip.c", "archive_read_support_filter_gzip.c",
+        "archive_read_support_filter_lrzip.c", "archive_read_support_filter_lz4.c",
+        "archive_read_support_filter_lzop.c", "archive_read_support_filter_none.c",
+        "archive_read_support_filter_program.c", "archive_read_support_filter_rpm.c",
+        "archive_read_support_filter_uu.c", "archive_read_support_filter_xz.c",
+        "archive_read_support_filter_zstd.c", "archive_read_support_format_7zip.c",
+        "archive_read_support_format_all.c", "archive_read_support_format_ar.c",
+        "archive_read_support_format_by_code.c", "archive_read_support_format_cab.c",
+        "archive_read_support_format_cpio.c", "archive_read_support_format_empty.c",
+        "archive_read_support_format_iso9660.c", "archive_read_support_format_lha.c",
+        "archive_read_support_format_mtree.c", "archive_read_support_format_rar.c",
+        "archive_read_support_format_rar5.c", "archive_read_support_format_raw.c",
+        "archive_read_support_format_tar.c", "archive_read_support_format_warc.c",
+        "archive_read_support_format_xar.c", "archive_read_support_format_zip.c", "xxhash.c",
+        "archive_read_disk_posix.c", "archive_read_disk_set_standard_lookup.c", "archive_parse_date.c",
+        "filter_fork_posix.c",
+      ],
+    },
+  ],
+};
+
+const libchm: LibDef = {
+  name: "libchm",
+  alwaysOptimize: true,
+  defines: ["_stricmp=strcasecmp", "_strnicmp=strncasecmp"],
+  extraCflags: ["-include", "limits.h"],
+  includes: ["ext/CHMLib"],
+  files: [{ dir: "ext/CHMLib", patterns: ["chm_lib.c", "lzx.c"] }],
+};
+
+const libdjvu: LibDef = {
+  name: "libdjvu",
+  alwaysOptimize: true,
+  exceptions: true,
+  defines: [
+    "NEED_JPEG_DECODER", "HAVE_PTHREAD=1", "UNIX=1", "DDJVUAPI=/**/", "MINILISPAPI=/**/", "DEBUGLVL=0",
+    "HAS_WCHAR=1", "HAS_WCTYPE=1", "HAS_MBSTATE=1", "HAVE_WCHAR_H=1", "MAX_PATH=1024",
+  ],
+  includes: ["ext/libdjvu", "ext/libjpeg-turbo"],
+  extraCflags: ["-include", "errno.h"],
+  files: [
+    {
+      dir: "ext/libdjvu",
+      patterns: [
+        "Arrays.cpp", "atomic.cpp", "BSByteStream.cpp", "BSEncodeByteStream.cpp", "ByteStream.cpp",
+        "DataPool.cpp", "ddjvuapi.cpp", "debug.cpp", "DjVmDir.cpp", "DjVmDir0.cpp", "DjVmDoc.cpp",
+        "DjVmNav.cpp", "DjVuAnno.cpp", "DjVuDocEditor.cpp", "DjVuDocument.cpp", "DjVuDumpHelper.cpp",
+        "DjVuErrorList.cpp", "DjVuFile.cpp", "DjVuFileCache.cpp", "DjVuGlobal.cpp", "DjVuGlobalMemory.cpp",
+        "DjVuImage.cpp", "DjVuInfo.cpp", "DjVuMessage.cpp", "DjVuMessageLite.cpp", "DjVuNavDir.cpp",
+        "DjVuPalette.cpp", "DjVuPort.cpp", "DjVuText.cpp", "DjVuToPS.cpp", "GBitmap.cpp", "GContainer.cpp",
+        "GException.cpp", "GIFFManager.cpp", "GMapAreas.cpp", "GOS.cpp", "GPixmap.cpp", "GRect.cpp",
+        "GScaler.cpp", "GSmartPointer.cpp", "GString.cpp", "GThreads.cpp", "GUnicode.cpp", "GURL.cpp",
+        "IFFByteStream.cpp", "IW44EncodeCodec.cpp", "IW44Image.cpp", "JB2EncodeCodec.cpp", "JB2Image.cpp",
+        "JPEGDecoder.cpp", "miniexp.cpp", "MMRDecoder.cpp", "MMX.cpp", "UnicodeByteStream.cpp",
+        "XMLParser.cpp", "XMLTags.cpp", "ZPCodec.cpp",
+      ],
+    },
   ],
 };
 
@@ -418,7 +502,7 @@ function macCppIncludeFlags(extra: string[] = []): string[] {
     "macos/compat/win", "macos/compat", ".", "src", "mupdf/include", "ext/zlib", "ext/lzma/C",
     "ext/unarr", "ext/CHMLib", "ext/libdjvu", "ext/libheif/libheif/api", "ext/libwebp/src",
     "ext/dav1d/include", "ext/synctex", "ext/mujs", "ext/gumbo-parser/src", "ext/extract/include",
-    "ext/libarchive", "ext/unrar",
+    "ext/libarchive", "ext/unrar", "ext/md4c/src",
     ...extra,
   ];
   return dirs.map((d) => `-I${d}`);
@@ -439,13 +523,19 @@ function cppUnits(
   const optFlags = release ? ["-Os", "-DNDEBUG"] : ["-O0", "-g", "-DDEBUG"];
   const defineFlags = [...MAC_CPP_DEFINES, ...extraDefines].map((d) => `-D${d}`);
   const includeFlags = macCppIncludeFlags(extraIncludes);
-  const langFlags = ["-std=c++23", "-fshort-wchar", "-fno-rtti", "-fno-exceptions"];
+  const langFlags = ["-std=gnu++23", "-fshort-wchar", "-fno-rtti", "-fno-exceptions"];
   return sources.map((src) => {
     const obj = objPath(outDir, lib, src);
-    const args = [
-      CXX, ...ARCH_ARGS, MACOS_MIN, ...optFlags, ...defineFlags, ...includeFlags, "-w", ...langFlags, "-c", src,
-      "-o", obj,
-    ];
+    const isC = extname(src).toLowerCase() === ".c";
+    const args = isC
+      ? [
+          CC, ...ARCH_ARGS, MACOS_MIN, ...optFlags, ...defineFlags, ...includeFlags, "-w", "-include", "stddef.h",
+          "-c", src, "-o", obj,
+        ]
+      : [
+          CXX, ...ARCH_ARGS, MACOS_MIN, ...optFlags, ...defineFlags, ...includeFlags, "-w", ...langFlags, "-c", src,
+          "-o", obj,
+        ];
     return { src, obj, args };
   });
 }
@@ -457,6 +547,15 @@ interface CoreFiles {
 
 function loadCoreFiles(): CoreFiles {
   return JSON.parse(readFileSync("macos/core-files.json", "utf8")) as CoreFiles;
+}
+
+async function buildCore(outDir: string, release: boolean): Promise<string> {
+  const list = loadCoreFiles();
+  const isSource = (p: string) => /\.(cpp|c|cc|mm|m)$/.test(p);
+  const sources = [...list.core.compile, ...list.core.modified].filter(isSource);
+  const units = cppUnits(outDir, "core", sources, [], [], release);
+  await compileAll(units, outDir, "core");
+  return archive("sumatra-core-mac", outDir, units.map((u) => u.obj));
 }
 
 async function buildCompatAndUtils(outDir: string, release: boolean): Promise<string[]> {
@@ -502,6 +601,47 @@ async function buildHeadless(outDir: string, archives: string[], release: boolea
   console.log(`Built ${exe}`);
 }
 
+async function buildBridgeAndVerify(outDir: string, release: boolean): Promise<void> {
+  const bridgeSources: string[] = [];
+  const bridgeGlob = new Glob("macos/bridge/*.cpp");
+  for await (const p of bridgeGlob.scan(".")) bridgeSources.push(p);
+  const bridgeUnits = cppUnits(outDir, "bridge", bridgeSources, [], [], release);
+  await compileAll(bridgeUnits, outDir, "bridge");
+  const bridgeArchive = await archive("sumatra-bridge", outDir, bridgeUnits.map((u) => u.obj));
+
+  const verifyUnits = cppUnits(outDir, "verify", ["macos/headless/verify.cpp"], [], [], release);
+  await compileAll(verifyUnits, outDir, "verify");
+  const exe = join(outDir, "sumatra-core-verify");
+  const archives = [
+    bridgeArchive,
+    join(outDir, "lib", "libsumatra-core-mac.a"),
+    join(outDir, "lib", "libsumatra-mac-compat.a"),
+    join(outDir, "lib", "libmupdf.a"),
+    join(outDir, "lib", "libmupdf-libs.a"),
+    join(outDir, "lib", "liblibdjvu.a"),
+    join(outDir, "lib", "liblibarchive.a"),
+    join(outDir, "lib", "liblibchm.a"),
+    join(outDir, "lib", "libmupdf-fonts.a"),
+    join(outDir, "lib", "libzlib.a"),
+    join(outDir, "lib", "libsumatra-core-mac.a"),
+    join(outDir, "lib", "libsumatra-mac-compat.a"),
+  ];
+  const frameworks = [
+    "-framework", "CoreFoundation", "-framework", "CoreGraphics", "-framework", "CoreText", "-framework", "Foundation",
+    "-framework", "ImageIO", "-framework", "CoreServices", "-framework", "Security",
+  ];
+  const args = [
+    CXX, ...ARCH_ARGS, MACOS_MIN, "-o", exe, verifyUnits[0].obj, ...archives, ...frameworks, "-lc++", "-lpthread",
+    "-liconv",
+  ];
+  const res = await run(args);
+  if (!res.ok) {
+    console.error(res.stderr);
+    throw new Error("core verify link failed");
+  }
+  console.log(`Built ${exe}`);
+}
+
 async function buildVerticalSlice(outDir: string, archives: string[], release: boolean): Promise<void> {
   const sliceSources = ["src/EngineMupdf.cpp", "src/DisplayModel.cpp", "src/HtmlFormatter.cpp"];
   const units = cppUnits(outDir, "slice", sliceSources);
@@ -535,16 +675,21 @@ async function main() {
   archives.push(await buildLibrary(zlib, outDir, release));
   archives.push(await buildLibrary(mupdfLibs, outDir, release));
   archives.push(await buildLibrary(mupdf, outDir, release));
+  archives.push(await buildLibrary(libdjvu, outDir, release));
+  archives.push(await buildLibrary(libarchive, outDir, release));
+  archives.push(await buildLibrary(libchm, outDir, release));
   const fontObj = buildFontAssembly(outDir);
   archives.push(await archive("mupdf-fonts", outDir, [fontObj]));
 
   if (!onlyHeadless) {
     archives.push(...(await buildCompatAndUtils(outDir, release)));
+    archives.push(await buildCore(outDir, release));
   }
   archives.sort(() => 0);
   await buildHeadless(outDir, archives, release);
   if (!onlyHeadless) {
     await buildVerticalSlice(outDir, archives, release);
+    await buildBridgeAndVerify(outDir, release);
   }
 
   const elapsed = ((performance.now() - start) / 1000).toFixed(1);

@@ -684,16 +684,20 @@ struct MacHandle {
     pthread_cond_t cond;
     DIR* dir;
     char* pattern;
+    char* findDir;
     WIN32_FIND_DATAW findData;
     int findStarted;
     size_t mapSize;
+    LONG semCount;
+    LONG semMax;
 };
 
 enum {
     kHandleFile = 1,
     kHandleEvent = 2,
     kHandleThread = 3,
-    kHandleMapping = 4
+    kHandleMapping = 4,
+    kHandleSemaphore = 5
 };
 
 static MacHandle* NewHandle(int kind) {
@@ -716,13 +720,14 @@ BOOL CloseHandle(HANDLE h) {
     MacHandle* mh = (MacHandle*)h;
     if (mh->kind == kHandleFile || mh->kind == kHandleMapping) {
         if (mh->fd >= 0) close(mh->fd);
-    } else if (mh->kind == kHandleEvent) {
+    } else if (mh->kind == kHandleEvent || mh->kind == kHandleSemaphore) {
         pthread_cond_destroy(&mh->cond);
         pthread_mutex_destroy(&mh->mutex);
     } else if (mh->kind == kHandleThread) {
     }
     if (mh->dir) closedir(mh->dir);
     free(mh->pattern);
+    free(mh->findDir);
     free(mh);
     return TRUE;
 }
@@ -761,13 +766,21 @@ HANDLE CreateThread(void* attr, size_t stackSize, DWORD(WINAPI* start)(LPVOID), 
     return (HANDLE)h;
 }
 
+static void InitRecursiveMutex(pthread_mutex_t* mutex) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
 void InitializeCriticalSection(CRITICAL_SECTION* cs) {
-    pthread_mutex_init(&cs->mutex, nullptr);
+    InitRecursiveMutex(&cs->mutex);
 }
 void InitializeCriticalSectionEx(CRITICAL_SECTION* cs, DWORD spin, DWORD flags) {
     (void)spin;
     (void)flags;
-    pthread_mutex_init(&cs->mutex, nullptr);
+    InitRecursiveMutex(&cs->mutex);
 }
 void DeleteCriticalSection(CRITICAL_SECTION* cs) {
     pthread_mutex_destroy(&cs->mutex);
@@ -885,11 +898,59 @@ BOOL ResetEvent(HANDLE h) {
     pthread_mutex_unlock(&mh->mutex);
     return TRUE;
 }
+HANDLE CreateSemaphoreW(void* attr, LONG initial, LONG max, const WCHAR* name) {
+    (void)attr;
+    (void)name;
+    MacHandle* h = NewHandle(kHandleSemaphore);
+    pthread_mutex_init(&h->mutex, nullptr);
+    pthread_cond_init(&h->cond, nullptr);
+    h->semCount = initial;
+    h->semMax = max;
+    return (HANDLE)h;
+}
+
+BOOL ReleaseSemaphore(HANDLE sem, LONG release, LONG* previous) {
+    if (!IsHandleValid(sem)) return FALSE;
+    MacHandle* mh = (MacHandle*)sem;
+    if (mh->kind != kHandleSemaphore) return FALSE;
+    pthread_mutex_lock(&mh->mutex);
+    if (previous) *previous = mh->semCount;
+    mh->semCount += release;
+    if (mh->semCount > mh->semMax) mh->semCount = mh->semMax;
+    pthread_cond_broadcast(&mh->cond);
+    pthread_mutex_unlock(&mh->mutex);
+    return TRUE;
+}
+
 DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     if (!IsHandleValid(h)) return WAIT_FAILED;
     MacHandle* mh = (MacHandle*)h;
     if (mh->kind == kHandleThread) {
         pthread_join(mh->thread, nullptr);
+        return WAIT_OBJECT_0;
+    }
+    if (mh->kind == kHandleSemaphore) {
+        pthread_mutex_lock(&mh->mutex);
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        if (ms != INFINITE) {
+            ts.tv_sec += ms / 1000;
+            ts.tv_nsec += (ms % 1000) * 1000000;
+            if (ts.tv_nsec >= 1000000000) {
+                ts.tv_sec++;
+                ts.tv_nsec -= 1000000000;
+            }
+        }
+        while (mh->semCount <= 0) {
+            int r = ms == INFINITE ? pthread_cond_wait(&mh->cond, &mh->mutex)
+                                   : pthread_cond_timedwait(&mh->cond, &mh->mutex, &ts);
+            if (r != 0) {
+                pthread_mutex_unlock(&mh->mutex);
+                return WAIT_TIMEOUT;
+            }
+        }
+        mh->semCount--;
+        pthread_mutex_unlock(&mh->mutex);
         return WAIT_OBJECT_0;
     }
     pthread_mutex_lock(&mh->mutex);
@@ -1166,14 +1227,15 @@ HANDLE FindFirstFileW(const WCHAR* pattern, WIN32_FIND_DATAW* data) {
     }
     free(p);
     DIR* dir = opendir(dirPath);
-    free(dirPath);
     if (!dir) {
+        free(dirPath);
         free(pat);
         return INVALID_HANDLE_VALUE;
     }
     MacHandle* h = NewHandle(kHandleFile);
     h->dir = dir;
     h->pattern = pat;
+    h->findDir = dirPath;
     h->findStarted = 0;
     if (!FindNextFileW((HANDLE)h, data)) {
         CloseHandle((HANDLE)h);
@@ -1198,7 +1260,7 @@ BOOL FindNextFileW(HANDLE handle, WIN32_FIND_DATAW* data) {
             free(wname);
         }
         char full[4096];
-        snprintf(full, sizeof(full), "%s", e->d_name);
+        snprintf(full, sizeof(full), "%s/%s", h->findDir ? h->findDir : ".", e->d_name);
         struct stat st;
         if (stat(full, &st) == 0) {
             data->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
@@ -1580,6 +1642,89 @@ LPWSTR* CommandLineToArgvW(const WCHAR* cmdLine, int* argcOut) {
     }
     *argcOut = argc;
     return argv;
+}
+
+BOOL InitOnceExecuteOnce(PINIT_ONCE once, PINIT_ONCE_FN fn, PVOID param, PVOID* context) {
+    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    if (!once || !fn) return FALSE;
+    pthread_mutex_lock(&mutex);
+    if (!once->done) {
+        fn(once, param, context);
+        once->done = 1;
+    }
+    pthread_mutex_unlock(&mutex);
+    return TRUE;
+}
+
+BOOL IsCharAlphaNumericW(WCHAR c) {
+    if (c >= L'0' && c <= L'9') return TRUE;
+    if (c >= L'A' && c <= L'Z') return TRUE;
+    if (c >= L'a' && c <= L'z') return TRUE;
+    if (c >= 0x00C0 && c < 0x3000) return TRUE;
+    if (c >= 0x4E00 && c <= 0x9FFF) return TRUE;
+    return FALSE;
+}
+
+BOOL IsCharAlphaNumericA(char c) {
+    return IsCharAlphaNumericW((WCHAR)(unsigned char)c);
+}
+
+BOOL IsCharAlphaW(WCHAR c) {
+    return IsCharAlphaNumericW(c) && !(c >= L'0' && c <= L'9');
+}
+
+BOOL IsCharLowerW(WCHAR c) {
+    return c >= L'a' && c <= L'z';
+}
+
+BOOL IsCharUpperW(WCHAR c) {
+    return c >= L'A' && c <= L'Z';
+}
+
+BOOL PeekMessageW(MSG* msg, HWND hwnd, UINT msgFilterMin, UINT msgFilterMax, UINT removeMsg) {
+    (void)msg;
+    (void)hwnd;
+    (void)msgFilterMin;
+    (void)msgFilterMax;
+    (void)removeMsg;
+    return FALSE;
+}
+
+BOOL PeekMessageA(MSG* msg, HWND hwnd, UINT msgFilterMin, UINT msgFilterMax, UINT removeMsg) {
+    return PeekMessageW(msg, hwnd, msgFilterMin, msgFilterMax, removeMsg);
+}
+
+HWND GetForegroundWindow(void) {
+    return nullptr;
+}
+
+BOOL IsWindowVisible(HWND hwnd) {
+    (void)hwnd;
+    return FALSE;
+}
+
+BOOL InvalidateRect(HWND hwnd, const RECT* rect, BOOL erase) {
+    (void)hwnd;
+    (void)rect;
+    (void)erase;
+    return TRUE;
+}
+
+UINT_PTR SetTimer(HWND hwnd, UINT_PTR id, UINT elapse, void* proc) {
+    (void)hwnd;
+    (void)elapse;
+    (void)proc;
+    return id;
+}
+
+BOOL SystemParametersInfoW(UINT action, UINT param, void* vparam, UINT winini) {
+    (void)param;
+    (void)winini;
+    if (action == SPI_GETCLIENTAREAANIMATION && vparam) {
+        *(BOOL*)vparam = TRUE;
+        return TRUE;
+    }
+    return FALSE;
 }
 
 } // extern "C"

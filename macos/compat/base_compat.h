@@ -19,6 +19,10 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+#if defined(__cplusplus)
+#include <cmath>
+#endif
+
 #ifndef WINAPI
 #define WINAPI
 #endif
@@ -95,6 +99,8 @@ typedef uint16_t LANGID;
 typedef void VOID;
 typedef const void* LPCVOID;
 typedef void* LPVOID;
+typedef void* PVOID;
+typedef unsigned char byte;
 typedef char* LPSTR;
 typedef const char* LPCSTR;
 typedef WCHAR* LPWSTR;
@@ -172,6 +178,17 @@ typedef HINSTANCE HMODULE;
 #endif
 #ifndef E_OUTOFMEMORY
 #define E_OUTOFMEMORY ((HRESULT)0x8007000E)
+#endif
+#ifndef E_POINTER
+#define E_POINTER ((HRESULT)0x80004003)
+#endif
+#ifndef CSIDL_PERSONAL
+#define CSIDL_PERSONAL 0x0005
+#define CSIDL_PROFILE 0x0028
+#define CSIDL_APPDATA 0x001a
+#define CSIDL_LOCAL_APPDATA 0x001c
+#define CSIDL_PROGRAM_FILES 0x0026
+#define CSIDL_PROGRAM_FILESX86 0x002a
 #endif
 #ifndef SUCCEEDED
 #define SUCCEEDED(hr) (((HRESULT)(hr)) >= 0)
@@ -371,8 +388,11 @@ typedef CONDITION_VARIABLE* PCONDITION_VARIABLE;
 
 typedef struct {
     pthread_once_t once;
+    int done;
 } INIT_ONCE;
 typedef INIT_ONCE* PINIT_ONCE;
+#define INIT_ONCE_STATIC_INIT {PTHREAD_ONCE_INIT, 0}
+typedef BOOL(CALLBACK* PINIT_ONCE_FN)(PINIT_ONCE, PVOID, PVOID*);
 
 typedef struct {
     LONG lfHeight;
@@ -460,6 +480,12 @@ typedef struct {
     LOGFONTW lfMessageFont;
 } NONCLIENTMETRICSW;
 typedef NONCLIENTMETRICSW NONCLIENTMETRICS;
+
+typedef struct {
+    UINT lopnStyle;
+    POINT lopnWidth;
+    COLORREF lopnColor;
+} LOGPEN;
 
 typedef struct {
     uint32_t biSize;
@@ -649,9 +675,11 @@ WCHAR* _wcsupr(WCHAR* s);
 #define FILE_ATTRIBUTE_SYSTEM 0x4
 #define FILE_ATTRIBUTE_DIRECTORY 0x10
 #define FILE_ATTRIBUTE_ARCHIVE 0x20
+#define FILE_ATTRIBUTE_DEVICE 0x40
 #define FILE_ATTRIBUTE_NORMAL 0x80
 #define FILE_ATTRIBUTE_TEMPORARY 0x100
 #define FILE_ATTRIBUTE_REPARSE_POINT 0x400
+#define FILE_ATTRIBUTE_OFFLINE 0x1000
 #define FILE_FLAG_OVERLAPPED 0x40000000
 #define FILE_FLAG_RANDOM_ACCESS 0x10000000
 #define FILE_FLAG_SEQUENTIAL_SCAN 0x08000000
@@ -850,6 +878,59 @@ typedef DIBSECTION* LPDIBSECTION;
 #define LB_SETTOPINDEX 0x0197
 #define LB_GETTOPINDEX 0x018E
 #define MB_ICONQUESTION 0x20
+#define HWND_DESKTOP ((HWND)0)
+#define PM_NOREMOVE 0x0000
+#define PM_REMOVE 0x0001
+#define PM_QS_SENDMESSAGE 0x00400000
+#define MOVEFILE_REPLACE_EXISTING 0x1
+#define MOVEFILE_COPY_ALLOWED 0x2
+#define MOVEFILE_WRITE_THROUGH 0x8
+#define SPI_GETCLIENTAREAANIMATION 0x1042
+#define SM_REMOTESESSION 0x1000
+#define PS_SOLID 0
+#define HALFTONE 4
+#define AC_SRC_OVER 0x00
+#define AC_SRC_ALPHA 0x01
+#define ERROR 0
+#define TRANSPARENT 1
+#define OPAQUE 2
+#define DT_LEFT 0x0000
+#define DT_CENTER 0x0001
+#define DT_RIGHT 0x0002
+#define DT_WORDBREAK 0x0010
+#define DT_EDITCONTROL 0x2000
+#define DT_NOPREFIX 0x0800
+#define DEFAULT_CHARSET 1
+#define SYMBOL_CHARSET 2
+#define SHIFTJIS_CHARSET 128
+#define HANGUL_CHARSET 129
+#define JOHAB_CHARSET 130
+#define GB2312_CHARSET 134
+#define CHINESEBIG5_CHARSET 136
+#define FW_DONTCARE 0
+#define FW_THIN 100
+#define FW_EXTRALIGHT 200
+#define FW_LIGHT 300
+#define FW_NORMAL 400
+#define FW_MEDIUM 500
+#define FW_SEMIBOLD 600
+#define FW_BOLD 700
+#define FW_EXTRABOLD 800
+#define FW_HEAVY 900
+#define OUT_DEFAULT_PRECIS 0
+#define CLIP_DEFAULT_PRECIS 0
+#define DEFAULT_QUALITY 0
+#define CLEARTYPE_QUALITY 5
+#define DEFAULT_PITCH 0
+#define FIXED_PITCH 1
+#define VARIABLE_PITCH 2
+#define FF_DONTCARE 0
+#define TRUETYPE_FONTTYPE 0x0004
+#define FVIRTKEY 0x01
+#define FNOINVERT 0x02
+#define FSHIFT 0x04
+#define FCONTROL 0x08
+#define FALT 0x10
 #define MessageBoxW(hwnd, text, caption, type) (IDOK)
 #define MessageBoxA(hwnd, text, caption, type) (IDOK)
 #define MessageBox MessageBoxA
@@ -1006,6 +1087,47 @@ BOOL GetWindowRect(HWND hwnd, RECT* rect);
 BOOL IsWindow(HWND hwnd);
 LRESULT SendMessageW(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 BOOL PostMessageW(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+BOOL InitOnceExecuteOnce(PINIT_ONCE once, PINIT_ONCE_FN fn, PVOID param, PVOID* context);
+HWND GetForegroundWindow(void);
+BOOL IsWindowVisible(HWND hwnd);
+BOOL InvalidateRect(HWND hwnd, const RECT* rect, BOOL erase);
+UINT_PTR SetTimer(HWND hwnd, UINT_PTR id, UINT elapse, void* proc);
+BOOL SystemParametersInfoW(UINT action, UINT param, void* vparam, UINT winini);
+BOOL PeekMessageW(MSG* msg, HWND hwnd, UINT msgFilterMin, UINT msgFilterMax, UINT removeMsg);
+BOOL PeekMessageA(MSG* msg, HWND hwnd, UINT msgFilterMin, UINT msgFilterMax, UINT removeMsg);
+HANDLE CreateSemaphoreW(void* attr, LONG initial, LONG max, const WCHAR* name);
+BOOL ReleaseSemaphore(HANDLE sem, LONG release, LONG* previous);
+HFONT CreateFontW(int cHeight, int cWidth, int cEscapement, int cOrientation, int cWeight, DWORD bItalic,
+                  DWORD bUnderline, DWORD bStrikeOut, DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision,
+                  DWORD iQuality, DWORD iPitchAndFamily, const WCHAR* pszFaceName);
+HFONT CreateFontIndirectW(const LOGFONTW* lf);
+int GetTextFaceW(HDC hdc, int count, WCHAR* name);
+HPEN CreatePen(int style, int width, COLORREF color);
+HBRUSH CreateSolidBrush(COLORREF color);
+int SetStretchBltMode(HDC hdc, int mode);
+int SetBkMode(HDC hdc, int mode);
+COLORREF SetTextColor(HDC hdc, COLORREF color);
+BOOL SetViewportOrgEx(HDC hdc, int x, int y, POINT* old);
+int DrawTextW(HDC hdc, const WCHAR* text, int count, RECT* rect, UINT format);
+int GetClipBox(HDC hdc, RECT* rect);
+BOOL AlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx, int sy, int sw, int sh, void* blend);
+BOOL GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx, int sy, int sw, int sh, void* blend);
+BOOL IsCharAlphaNumericW(WCHAR c);
+BOOL IsCharAlphaNumericA(char c);
+BOOL IsCharAlphaW(WCHAR c);
+BOOL IsCharLowerW(WCHAR c);
+BOOL IsCharUpperW(WCHAR c);
+#define GetObjectW GetObject
+#define CreateFont CreateFontW
+#define CreateFontIndirect CreateFontIndirectW
+#define GetTextFace GetTextFaceW
+#define IsCharAlphaNumeric IsCharAlphaNumericW
+#define PeekMessage PeekMessageW
+#define IsCharAlpha IsCharAlphaW
+#define IsCharLower IsCharLowerW
+#define IsCharUpper IsCharUpperW
+#define DeleteFont(f) DeleteObject(f)
+#define DeletePen(p) DeleteObject(p)
 
 HANDLE CreateFileMappingW(HANDLE file, void* sec, DWORD protect, DWORD maxHigh, DWORD maxLow, const WCHAR* name);
 HANDLE CreateFileMappingA(HANDLE file, void* sec, DWORD protect, DWORD maxHigh, DWORD maxLow, const char* name);
@@ -1037,6 +1159,21 @@ DWORD GetTempPathA(DWORD bufLen, char* buf);
 #endif
 
 #if defined(__cplusplus)
+inline int _dupenv_s(char** out, size_t* len, const char* name) {
+    if (!out) return EINVAL;
+    const char* v = getenv(name);
+    *out = nullptr;
+    if (len) *len = 0;
+    if (!v) return 0;
+    size_t n = strlen(v);
+    char* copy = (char*)malloc(n + 1);
+    if (!copy) return ENOMEM;
+    memcpy(copy, v, n + 1);
+    *out = copy;
+    if (len) *len = n;
+    return 0;
+}
+
 inline int MacVsprintf_s(char* buf, size_t size, const char* fmt, va_list ap) {
     return vsnprintf(buf, size, fmt, ap);
 }
@@ -1249,5 +1386,23 @@ typedef struct {
     NMHDR hdr;
     void* item;
 } NMLINK;
+
+typedef struct {
+    NMHDR hdr;
+} NMTBCUSTOMDRAW;
+
+typedef struct {
+    BYTE fVirt;
+    WORD key;
+    WORD cmd;
+} ACCEL;
+typedef ACCEL* LPACCEL;
+
+typedef struct {
+    BYTE BlendOp;
+    BYTE BlendFlags;
+    BYTE SourceConstantAlpha;
+    BYTE AlphaFormat;
+} BLENDFUNCTION;
 
 #endif
