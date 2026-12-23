@@ -114,7 +114,8 @@
     "format": "cpp",
     "stop_token": "cpp",
     "MAE.C": "cpp",
-    "MAR.C": "cpp"
+    "MAR.C": "cpp",
+    "__config": "cpp"
   },
   "C_Cpp.loggingLevel": "Debug"
 }

@@ -14,6 +14,7 @@ HWND CreateAppDialogModeless(int dlgId, HWND parent, DLGPROC dlgProc, LPARAM dat
 bool Dialog_ChangeScrollbar(HWND hwnd);
 // pages in the order of the category list
 constexpr int kSettingsPageInterface = 1;
+constexpr int kSettingsPageReading = 2;
 constexpr int kSettingsPageReadAloud = 3;
 constexpr int kSettingsPageAi = 5;
 INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage = 0);

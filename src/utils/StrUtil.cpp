@@ -1568,7 +1568,7 @@ char& StrBuilder::operator[](int idx) const {
     return at((size_t)idx);
 }
 
-#if defined(_WIN64)
+#if defined(_WIN64) || defined(__LP64__)
 char& StrBuilder::at(u32 idx) const {
     return at((size_t)idx);
 }
@@ -1928,11 +1928,12 @@ WCHAR& WStrBuilder::operator[](int idx) const {
     return at((size_t)idx);
 }
 
-#if defined(_WIN64)
+#if defined(_WIN64) || defined(__LP64__)
 WCHAR& WStrBuilder::at(u32 idx) const {
     return at((size_t)idx);
 }
-
+#endif
+#if defined(_WIN64)
 WCHAR& WStrBuilder::operator[](u32 idx) const {
     return at((size_t)idx);
 }

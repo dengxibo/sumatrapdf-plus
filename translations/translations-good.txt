@@ -46685,6 +46685,9 @@ vn:Viết ghi chú…
 :Write bookmarks
 cn:写入书签
 tw:寫入書籤
+:OFD documents
+cn:OFD 文档
+tw:OFD 文件
 :XPS documents
 am:XPS ֆայլեր
 br:Documentos XPS

@@ -1224,6 +1224,11 @@ void AppDialogAlignFieldLabels(HWND dialog) {
         if (GetWindowTextLengthW(label) <= 0) {
             continue;
         }
+        // Hidden pages share this dialog's coordinates. A label must line up
+        // with a field on the page that is actually showing.
+        if ((GetWindowLongPtrW(label, GWL_STYLE) & WS_VISIBLE) == 0) {
+            continue;
+        }
         HDC dc = GetDC(label);
         if (!dc) {
             continue;
@@ -1253,12 +1258,17 @@ void AppDialogAlignFieldLabels(HWND dialog) {
             continue;
         }
         int bestGap = INT_MAX;
+        int bestDelta = INT_MAX;
         RECT best{};
         bool found = false;
+        int labelCy = (labelRc.top + labelRc.bottom) / 2;
         int slop = DpiScale(dialog, 8);
         int maxGap = DpiScale(dialog, 28);
         for (HWND field = GetWindow(dialog, GW_CHILD); field; field = GetWindow(field, GW_HWNDNEXT)) {
             if (field == label) {
+                continue;
+            }
+            if ((GetWindowLongPtrW(field, GWL_STYLE) & WS_VISIBLE) == 0) {
                 continue;
             }
             RECT fieldRc{};
@@ -1284,8 +1294,11 @@ void AppDialogAlignFieldLabels(HWND dialog) {
             if (minH < 1 || overlap * 2 < minH) {
                 continue;
             }
-            if (gap < bestGap) {
+            int fieldCy = (fieldRc.top + fieldRc.bottom) / 2;
+            int delta = std::abs(labelCy - fieldCy);
+            if (gap < bestGap || (gap == bestGap && delta < bestDelta)) {
                 bestGap = gap;
+                bestDelta = delta;
                 best = fieldRc;
                 found = true;
             }

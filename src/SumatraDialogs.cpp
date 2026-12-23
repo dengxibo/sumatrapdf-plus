@@ -1231,9 +1231,19 @@ struct SettingsScrollItem {
     Rect rect;
     Rect layoutRect;
     int resizeHeight;
+    int id = 0;
+    bool isGroup = false;
+    bool visible = false;
+    Rect clip{-1, -1, 0, 0};
 };
 
 static Vec<SettingsScrollItem> gSettingsScrollItems;
+static struct {
+    int current = -1;
+    bool treeFonts = false;
+    bool ebookFonts = false;
+    bool readAloud = false;
+} gSettingsPages;
 static Vec<Rect> gAppearanceSavedRects;
 static Vec<int> gAppearanceSavedHeights;
 static bool gAppearanceLayoutReady = false;
@@ -1246,7 +1256,6 @@ static Rect gSettingsCancelRect;
 static int gSettingsScrollPos = 0;
 static int gSettingsScrollMax = 0;
 static int gSettingsWheelRemainder = 0;
-static int gSettingsWindowWidth = 0;
 static int gSettingsClientWidth = 0;
 static bool gSettingsScrollLayout = false;
 static int gSettingsLayoutDpi = 96;
@@ -1264,6 +1273,7 @@ static void ScaleSettingsLayout(int dpi) {
     for (auto& item : gSettingsScrollItems) {
         scaleRect(item.rect);
         item.resizeHeight = MulDiv(item.resizeHeight, dpi, oldDpi);
+        item.clip = {-1, -1, 0, 0};
     }
     for (int i = 0; i < gAppearanceSavedRects.Size(); i++) {
         scaleRect(gAppearanceSavedRects[i]);
@@ -1275,21 +1285,16 @@ static void ScaleSettingsLayout(int dpi) {
     scaleRect(gSettingsCancelRect);
     gSettingsScrollPos = MulDiv(gSettingsScrollPos, dpi, oldDpi);
     gSettingsClientWidth = MulDiv(gSettingsClientWidth, dpi, oldDpi);
-    gSettingsWindowWidth = MulDiv(gSettingsWindowWidth, dpi, oldDpi);
     gSettingsLayoutDpi = dpi;
-}
-
-static bool IsSettingsGroup(HWND hwnd) {
-    WCHAR cls[32]{};
-    GetClassNameW(hwnd, cls, dimof(cls));
-    return str::EqI(cls, L"Button") && (GetWindowLongPtr(hwnd, GWL_STYLE) & BS_TYPEMASK) == BS_GROUPBOX;
 }
 
 static void CompactSettingsPage(HWND hwnd) {
     int firstGroupTop = INT_MAX;
     for (auto& item : gSettingsScrollItems) {
+        // The dialog itself may still be hidden during WM_INITDIALOG.
+        item.visible = (GetWindowLongPtrW(item.hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
         item.layoutRect = item.rect;
-        if (IsWindowVisible(item.hwnd) && IsSettingsGroup(item.hwnd)) {
+        if (item.visible && item.isGroup) {
             firstGroupTop = std::min(firstGroupTop, item.rect.y);
         }
     }
@@ -1300,14 +1305,14 @@ static void CompactSettingsPage(HWND hwnd) {
     for (;;) {
         SettingsScrollItem* group = nullptr;
         for (auto& item : gSettingsScrollItems) {
-            if (!IsWindowVisible(item.hwnd) || !IsSettingsGroup(item.hwnd) || item.rect.y < originalBottom) continue;
+            if (!item.visible || !item.isGroup || item.rect.y < originalBottom) continue;
             if (!group || item.rect.y < group->rect.y) group = &item;
         }
         if (!group) break;
         int y = compactBottom + std::min(pad, group->rect.y - originalBottom);
         int bottom = group->rect.y;
         for (auto& item : gSettingsScrollItems) {
-            if (&item == group || !IsWindowVisible(item.hwnd)) continue;
+            if (&item == group || !item.visible) continue;
             if (item.rect.y >= group->rect.y && item.rect.y < group->rect.Bottom()) {
                 item.layoutRect.y = item.rect.y + y - group->rect.y;
                 bottom = std::max(bottom, item.rect.Bottom());
@@ -1322,12 +1327,12 @@ static void CompactSettingsPage(HWND hwnd) {
     // last visible group, so hiding that group leaves no empty section.
     int trailingTop = INT_MAX;
     for (const auto& item : gSettingsScrollItems) {
-        if (IsWindowVisible(item.hwnd) && item.rect.y >= originalBottom) {
+        if (item.visible && item.rect.y >= originalBottom) {
             trailingTop = std::min(trailingTop, item.rect.y);
         }
     }
     for (auto& item : gSettingsScrollItems) {
-        if (!IsWindowVisible(item.hwnd)) continue;
+        if (!item.visible) continue;
         if (item.rect.y >= originalBottom && trailingTop != INT_MAX) {
             item.layoutRect.y = compactBottom + pad + item.rect.y - trailingTop;
         }
@@ -1335,6 +1340,9 @@ static void CompactSettingsPage(HWND hwnd) {
 }
 
 static void WidenSettingsPage(HWND hwnd, int extraWidth) {
+    if (extraWidth == 0) {
+        return;
+    }
     // Keep label columns and compact numeric fields at their original widths.
     // Buttons beside a field follow the right edge; the field fills the space.
     static const int rightIds[] = {IDC_TREE_FONT_SIZE_LABEL, IDC_TREE_FONT_SIZE,   IDC_TRANSLATE_VOLC_TEST,
@@ -1345,12 +1353,14 @@ static void WidenSettingsPage(HWND hwnd, int extraWidth) {
                                      IDC_AI_CHAT_MODEL};
     int right = 0;
     for (const auto& item : gSettingsScrollItems) {
-        int id = GetDlgCtrlID(item.hwnd);
+        int id = item.id;
         if (id >= IDC_SHORTCUT_GROUP_ALL && id <= IDC_SHORTCUT_GROUP_BOOKMARKS) continue;
-        if (!IsSettingsGroup(item.hwnd)) right = std::max(right, item.rect.Right());
+        if (!item.isGroup) right = std::max(right, item.rect.Right());
     }
+    int stretchFrom = right - DpiScale(hwnd, 4);
     for (auto& item : gSettingsScrollItems) {
-        int id = GetDlgCtrlID(item.hwnd);
+        if (!item.visible) continue;
+        int id = item.id;
         if (id >= IDC_SHORTCUT_GROUP_ALL && id <= IDC_SHORTCUT_GROUP_BOOKMARKS) continue;
         bool anchored = false;
         for (int rightId : rightIds) {
@@ -1360,21 +1370,88 @@ static void WidenSettingsPage(HWND hwnd, int extraWidth) {
             break;
         }
         if (anchored) continue;
-        bool stretch = IsSettingsGroup(item.hwnd) || item.rect.Right() >= right - DpiScale(hwnd, 4);
+        bool stretch = item.isGroup || item.rect.Right() >= stretchFrom;
         for (int stretchId : stretchIds) {
             if (id == stretchId) stretch = true;
         }
-        if (stretch) item.layoutRect.dx += extraWidth;
+        if (stretch) {
+            item.layoutRect.dx = std::max(DpiScale(hwnd, 40), item.layoutRect.dx + extraWidth);
+        }
     }
 }
 
-static void LayoutSettingsViewport(HWND hwnd, int pos, bool fromScroll = false) {
+static int SettingsMinTrackWidth(HWND hwnd) {
+    Rect window = WindowRect(hwnd);
+    Rect client = ClientRect(hwnd);
+    int nc = std::max(0, window.dx - client.dx);
+    int pad = DpiScale(hwnd, 12);
+    int contentMin = gSettingsCategoryRect.Right() + pad + DpiScale(hwnd, 240);
+    int buttonsMin = pad + gSettingsOkRect.dx + DpiScale(hwnd, 8) + gSettingsCancelRect.dx + pad;
+    int minClient = std::max(contentMin, buttonsMin) + GetSystemMetrics(SM_CXVSCROLL);
+    int minW = std::max(minClient + nc, DpiScale(hwnd, 360));
+    Rect work = GetWorkAreaRect(window, hwnd);
+    if (work.dx > 0) {
+        minW = std::min(minW, work.dx);
+    }
+    return minW;
+}
+
+static void PositionSettingsControls(bool scrolling) {
+    DeferWinPosHelper moves;
+    for (auto& item : gSettingsScrollItems) {
+        if (!item.visible) {
+            continue;
+        }
+        Rect r = item.layoutRect;
+        r.y -= gSettingsScrollPos;
+        Rect clip = r.Intersect(gSettingsViewport);
+        // Only controls crossing the viewport edges need new window regions.
+        // Regions are local to the child, so a fully visible control keeps its clip.
+        if (!clip.IsEmpty()) {
+            clip.Offset(-r.x, -r.y);
+        } else if (scrolling && item.clip.IsEmpty()) {
+            continue;
+        }
+        if (clip != item.clip) {
+            HRGN region =
+                clip.IsEmpty() ? CreateRectRgn(0, 0, 0, 0) : CreateRectRgn(clip.x, clip.y, clip.Right(), clip.Bottom());
+            if (SetWindowRgn(item.hwnd, region, FALSE)) {
+                item.clip = clip;
+            } else {
+                DeleteObject(region);
+            }
+        }
+        UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS;
+        if (scrolling || (!item.isGroup && r.dx == WindowRect(item.hwnd).dx)) {
+            flags |= SWP_NOSIZE;
+        }
+        // A combo's closed face is shorter than its drop-down list.
+        int height = item.isGroup ? r.dy : item.resizeHeight;
+        moves.SetWindowPos(item.hwnd, nullptr, r.x, r.y, r.dx, height, flags);
+    }
+}
+
+static void ScrollSettingsViewport(HWND hwnd, int pos) {
+    pos = limitValue(pos, 0, gSettingsScrollMax);
+    if (!gSettingsScrollbar || gSettingsScrollLayout || pos == gSettingsScrollPos) {
+        return;
+    }
+    gSettingsScrollLayout = true;
+    gSettingsScrollPos = pos;
+    PositionSettingsControls(true);
+    SetScrollPos(gSettingsScrollbar, SB_CTL, pos, TRUE);
+    gSettingsScrollLayout = false;
+    // Coalesce wheel and thumb updates. Leave the stationary navigation and
+    // footer out of the erase pass; the scrollbar invalidates itself.
+    RECT repaint = ToRECT(gSettingsViewport);
+    RedrawWindow(hwnd, &repaint, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+static void LayoutSettingsViewport(HWND hwnd, int pos) {
     if (!gSettingsScrollbar || gSettingsScrollLayout) {
         return;
     }
     gSettingsScrollLayout = true;
-    Rect oldViewport = gSettingsViewport;
-    int oldPos = gSettingsScrollPos;
     Rect client = ClientRect(hwnd);
     int pad = DpiScale(hwnd, 12);
     Size okSize = AppDialogButtonSize(GetDlgItem(hwnd, IDOK), gSettingsLayoutDpi);
@@ -1389,56 +1466,29 @@ static void LayoutSettingsViewport(HWND hwnd, int pos, bool fromScroll = false) 
     gSettingsViewport.dx = std::max(1, client.dx - barW - gSettingsViewport.x);
     UpdateShortcutGroupMode(hwnd, std::min(gSettingsViewport.dx - pad, client.dx - gSettingsViewport.x - pad));
     CompactSettingsPage(hwnd);
-    WidenSettingsPage(hwnd, std::max(0, client.dx - gSettingsClientWidth - barW));
+    // extraWidth is negative when the window is narrower than the original
+    // layout, so groups and stretch fields follow a horizontal shrink.
+    WidenSettingsPage(hwnd, client.dx - gSettingsClientWidth - barW);
     int bottom = gSettingsViewport.y;
     for (const auto& item : gSettingsScrollItems) {
-        if (IsWindowVisible(item.hwnd)) {
+        if (item.visible) {
             bottom = std::max(bottom, item.layoutRect.Bottom());
         }
     }
     gSettingsScrollMax = std::max(0, bottom - gSettingsViewport.Bottom());
     gSettingsScrollPos = limitValue(pos, 0, gSettingsScrollMax);
-    bool viewportSame = oldViewport.x == gSettingsViewport.x && oldViewport.y == gSettingsViewport.y &&
-                        oldViewport.dx == gSettingsViewport.dx && oldViewport.dy == gSettingsViewport.dy;
-    // Wheel/scrollbar at the end used to call layout with an unchanged pos, then
-    // fall through to a full-dialog RDW_ERASE and make the window shake.
-    if (fromScroll && gSettingsScrollPos == oldPos && viewportSame) {
-        gSettingsScrollLayout = false;
-        return;
-    }
-    bool scrollOnly = fromScroll && gSettingsScrollPos != oldPos && viewportSame;
-    // Keep controls parented to the dialog for its existing notifications and
-    // keyboard navigation. Window regions clip them to the content viewport.
-    for (const auto& item : gSettingsScrollItems) {
-        Rect r = item.layoutRect;
-        r.y -= gSettingsScrollPos;
-        // A combo's visible rectangle excludes its drop-down list. Moving it
-        // with that height would also shrink the list, so only resize groups.
-        UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS;
-        if (!IsSettingsGroup(item.hwnd) && r.dx == WindowRect(item.hwnd).dx) {
-            flags |= SWP_NOSIZE;
-        }
-        int height = IsSettingsGroup(item.hwnd) ? r.dy : item.resizeHeight;
-        SetWindowPos(item.hwnd, nullptr, r.x, r.y, r.dx, height, flags);
-        Rect clip = r.Intersect(gSettingsViewport);
-        HRGN region = clip.IsEmpty()
-                          ? CreateRectRgn(0, 0, 0, 0)
-                          : CreateRectRgn(clip.x - r.x, clip.y - r.y, clip.Right() - r.x, clip.Bottom() - r.y);
-        SetWindowRgn(item.hwnd, region, FALSE);
-    }
-    if (!scrollOnly) {
-        MoveWindow(GetDlgItem(hwnd, IDC_SETTINGS_CATEGORY), gSettingsCategoryRect.x, gSettingsCategoryRect.y,
-                   gSettingsCategoryRect.dx, std::max(1, gSettingsViewport.Bottom() - gSettingsCategoryRect.y), FALSE);
-        // Keep an opaque footer above content painting, with its buttons on top.
-        SetWindowPos(gSettingsFooter, HWND_TOP, 0, gSettingsViewport.Bottom(), client.dx,
-                     client.dy - gSettingsViewport.Bottom(), SWP_NOACTIVATE | SWP_NOREDRAW);
-        SetWindowPos(GetDlgItem(hwnd, IDCANCEL), HWND_TOP, client.dx - pad - gSettingsCancelRect.dx, footerY,
-                     gSettingsCancelRect.dx, gSettingsCancelRect.dy, SWP_NOACTIVATE | SWP_NOREDRAW);
-        SetWindowPos(GetDlgItem(hwnd, IDOK), HWND_TOP,
-                     client.dx - pad - DpiScale(hwnd, 8) - gSettingsCancelRect.dx - gSettingsOkRect.dx, footerY,
-                     gSettingsOkRect.dx, gSettingsOkRect.dy, SWP_NOACTIVATE | SWP_NOREDRAW);
-        MoveWindow(gSettingsScrollbar, client.dx - barW, gSettingsViewport.y, barW, gSettingsViewport.dy, FALSE);
-    }
+    PositionSettingsControls(false);
+    MoveWindow(GetDlgItem(hwnd, IDC_SETTINGS_CATEGORY), gSettingsCategoryRect.x, gSettingsCategoryRect.y,
+               gSettingsCategoryRect.dx, std::max(1, gSettingsViewport.Bottom() - gSettingsCategoryRect.y), FALSE);
+    // Keep an opaque footer above content painting, with its buttons on top.
+    SetWindowPos(gSettingsFooter, HWND_TOP, 0, gSettingsViewport.Bottom(), client.dx,
+                 client.dy - gSettingsViewport.Bottom(), SWP_NOACTIVATE | SWP_NOREDRAW);
+    SetWindowPos(GetDlgItem(hwnd, IDCANCEL), HWND_TOP, client.dx - pad - gSettingsCancelRect.dx, footerY,
+                 gSettingsCancelRect.dx, gSettingsCancelRect.dy, SWP_NOACTIVATE | SWP_NOREDRAW);
+    SetWindowPos(GetDlgItem(hwnd, IDOK), HWND_TOP,
+                 client.dx - pad - DpiScale(hwnd, 8) - gSettingsCancelRect.dx - gSettingsOkRect.dx, footerY,
+                 gSettingsOkRect.dx, gSettingsOkRect.dy, SWP_NOACTIVATE | SWP_NOREDRAW);
+    MoveWindow(gSettingsScrollbar, client.dx - barW, gSettingsViewport.y, barW, gSettingsViewport.dy, FALSE);
     SCROLLINFO si{sizeof(si)};
     si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
     si.nMax = gSettingsViewport.dy + gSettingsScrollMax - 1;
@@ -1447,30 +1497,22 @@ static void LayoutSettingsViewport(HWND hwnd, int pos, bool fromScroll = false) 
     SetScrollInfo(gSettingsScrollbar, SB_CTL, &si, TRUE);
     ShowWindow(gSettingsScrollbar, gSettingsScrollMax ? SW_SHOWNA : SW_HIDE);
     gSettingsScrollLayout = false;
-    // Scrolling only changes the content viewport and its scrollbar. Leave the
-    // stationary navigation/footer out of the erase pass to avoid flicker.
-    RECT repaint{gSettingsViewport.x, gSettingsViewport.y, client.dx, gSettingsViewport.Bottom()};
-    // Transparent labels and group boxes need the old position erased too.
-    UINT redraw = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
-    if (scrollOnly) {
-        redraw |= RDW_UPDATENOW;
-    }
-    RedrawWindow(hwnd, scrollOnly ? &repaint : nullptr, nullptr, redraw);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
 static void EnsureSettingsFocusVisible(HWND hwnd) {
     HWND focus = GetFocus();
     for (const auto& item : gSettingsScrollItems) {
-        if (focus != item.hwnd && !IsChild(item.hwnd, focus)) continue;
+        if (!item.visible || (focus != item.hwnd && !IsChild(item.hwnd, focus))) continue;
         // Combo windows are sized to their dropped height for the list popup.
         // Use the closed face (layoutRect) so focusing a combo does not scroll
         // as if a 300px-tall control were suddenly on screen.
         Rect r = item.layoutRect;
         r.y -= gSettingsScrollPos;
         if (r.y < gSettingsViewport.y) {
-            LayoutSettingsViewport(hwnd, gSettingsScrollPos + r.y - gSettingsViewport.y);
+            ScrollSettingsViewport(hwnd, gSettingsScrollPos + r.y - gSettingsViewport.y);
         } else if (r.Bottom() > gSettingsViewport.Bottom()) {
-            LayoutSettingsViewport(hwnd, gSettingsScrollPos + r.Bottom() - gSettingsViewport.Bottom());
+            ScrollSettingsViewport(hwnd, gSettingsScrollPos + r.Bottom() - gSettingsViewport.Bottom());
         }
         break;
     }
@@ -1478,11 +1520,90 @@ static void EnsureSettingsFocusVisible(HWND hwnd) {
 
 static void SnapshotAppearanceLayout();
 static void UpdateWarmIntensityAvailability(HWND hDlg);
+static SettingsScrollItem* FindSettingsScrollItem(HWND hwnd);
+
+static void RefreshSettingsComboScrollItem(HWND combo) {
+    SettingsScrollItem* item = FindSettingsScrollItem(combo);
+    if (!item) {
+        return;
+    }
+    RECT dropped{};
+    if (!SendMessageW(combo, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&dropped)) {
+        return;
+    }
+    item->resizeHeight = dropped.bottom - dropped.top;
+    RECT faceRect{};
+    AppDialogComboClosedFaceRect(combo, &faceRect);
+    if (faceRect.bottom > 0) {
+        POINT origin{0, 0};
+        ClientToScreen(combo, &origin);
+        RECT windowRc = ToRECT(WindowRect(combo));
+        int face = (origin.y - windowRc.top) + faceRect.bottom;
+        if (face > 0) {
+            item->rect.dy = face;
+            item->layoutRect.dy = face;
+        }
+    }
+    item->clip = {-1, -1, 0, 0};
+}
+
+static void UpdateWarmIntensityAvailability(HWND hDlg);
+static void AlignSettingsLabelsToModelRects(HWND hDlg);
+
+static void SetSettingsPageControlsVisible(HWND hDlg, int page) {
+    struct PageControls {
+        const int* ids;
+        int count;
+    } pages[] = {{gSettingsGeneralControls, dimof(gSettingsGeneralControls)},
+                 {gSettingsInterfaceControls, dimof(gSettingsInterfaceControls)},
+                 {gSettingsReadingControls, dimof(gSettingsReadingControls)},
+                 {gSettingsReadAloudControls, dimof(gSettingsReadAloudControls)},
+                 {gSettingsOcrControls, dimof(gSettingsOcrControls)},
+                 {gSettingsAiControls, dimof(gSettingsAiControls)},
+                 {gSettingsShortcutControls, dimof(gSettingsShortcutControls)},
+                 {gSettingsAdvancedControls, dimof(gSettingsAdvancedControls)}};
+    auto* prefs = (GlobalPrefs*)GetWindowLongPtr(hDlg, GWLP_USERDATA);
+    bool showInverseSearch = prefs && prefs->enableTeXEnhancements && CanAccessDisk();
+    for (int i = 0; i < dimof(pages); i++) {
+        for (int j = 0; j < pages[i].count; j++) {
+            int id = pages[i].ids[j];
+            bool isInverseSearch = id == IDC_SECTION_INVERSESEARCH || id == IDC_CMDLINE_LABEL || id == IDC_CMDLINE;
+            bool show = i == page && (!isInverseSearch || showInverseSearch);
+            HWND child = GetDlgItem(hDlg, id);
+            if (!child) {
+                continue;
+            }
+            bool visible = (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0;
+            if (show != visible) {
+                ShowWindow(child, show ? SW_SHOWNA : SW_HIDE);
+            }
+        }
+    }
+}
+
+// Labels on hidden pages sit on the same coordinates. Align one page at a time
+// so each label centers on its own field.
+static void AlignAllSettingsPageLabels(HWND hDlg) {
+    int current = gSettingsPages.current;
+    for (int page = 0; page < 8; page++) {
+        SetSettingsPageControlsVisible(hDlg, page);
+        if (page == kSettingsPageInterface) {
+            UpdateWarmIntensityAvailability(hDlg);
+        }
+        AppDialogAlignFieldLabels(hDlg);
+    }
+    if (current >= 0) {
+        SetSettingsPageControlsVisible(hDlg, current);
+        if (current == kSettingsPageInterface) {
+            UpdateWarmIntensityAvailability(hDlg);
+        }
+    }
+}
 
 static void InitSettingsViewport(HWND hwnd) {
     // Do this before the scroll regions are captured. Later layout restores
     // those rects, so a label moved afterwards would jump back.
-    AppDialogAlignFieldLabels(hwnd);
+    AlignAllSettingsPageLabels(hwnd);
     gSettingsLayoutDpi = DpiGet(hwnd);
     gSettingsScrollItems.Reset();
     gSettingsScrollPos = gSettingsScrollMax = gSettingsWheelRemainder = 0;
@@ -1492,7 +1613,10 @@ static void InitSettingsViewport(HWND hwnd) {
     gSettingsCancelRect = MapRectToWindow(WindowRect(GetDlgItem(hwnd, IDCANCEL)), HWND_DESKTOP, hwnd);
     Rect firstGroup = MapRectToWindow(WindowRect(GetDlgItem(hwnd, IDC_GROUP_UPDATE)), HWND_DESKTOP, hwnd);
     gSettingsViewport =
-        Rect(firstGroup.x, gSettingsCategoryRect.y, ClientRect(hwnd).dx - firstGroup.x, gSettingsCategoryRect.dy);
+        Rect(firstGroup.x, gSettingsCategoryRect.y, gSettingsClientWidth - firstGroup.x, gSettingsCategoryRect.dy);
+    HFONT labelFont = nullptr;
+    int labelHeight = 0;
+    DeferWinPosHelper positions;
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
         int id = GetDlgCtrlID(child);
         if (id == IDOK || id == IDCANCEL || id == IDC_SETTINGS_CATEGORY) continue;
@@ -1503,15 +1627,22 @@ static void InitSettingsViewport(HWND hwnd) {
         // Resource labels can be shorter than the selected UI font. Their
         // viewport regions must include the full line, even without scrolling.
         if (str::EqI(cls, L"Static")) {
-            HDC dc = GetDC(child);
-            HGDIOBJ oldFont = SelectObject(dc, GetWindowFont(child));
-            TEXTMETRICW tm{};
-            GetTextMetricsW(dc, &tm);
-            SelectObject(dc, oldFont);
-            ReleaseDC(child, dc);
-            r.dy = std::max(r.dy, (int)(tm.tmHeight + tm.tmExternalLeading));
-            height = r.dy;
-            SetWindowPos(child, nullptr, 0, 0, r.dx, r.dy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            HFONT font = GetWindowFont(child);
+            if (font != labelFont || !labelHeight) {
+                labelFont = font;
+                HDC dc = GetDC(child);
+                HGDIOBJ oldFont = SelectObject(dc, font);
+                TEXTMETRICW tm{};
+                GetTextMetricsW(dc, &tm);
+                SelectObject(dc, oldFont);
+                ReleaseDC(child, dc);
+                labelHeight = tm.tmHeight + tm.tmExternalLeading;
+            }
+            if (r.dy < labelHeight) {
+                height = r.dy = labelHeight;
+                positions.SetWindowPos(child, nullptr, 0, 0, r.dx, r.dy,
+                                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            }
         }
         RECT dropped{};
         if (str::EqI(cls, L"SumatraCombo") && SendMessageW(child, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&dropped)) {
@@ -1530,31 +1661,139 @@ static void InitSettingsViewport(HWND hwnd) {
                 }
             }
         }
-        gSettingsScrollItems.Append({child, r, r, height});
-    }
-    // The footer must clip every content control's DC, including themed
-    // painting. Group boxes overlap their sibling controls, so put them behind
-    // the fields before enabling sibling clipping. They have no tab stops.
-    for (const auto& item : gSettingsScrollItems) {
-        SetWindowLongPtr(item.hwnd, GWL_STYLE, GetWindowLongPtr(item.hwnd, GWL_STYLE) | WS_CLIPSIBLINGS);
-        if (IsSettingsGroup(item.hwnd)) {
-            SetWindowPos(item.hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // Clip content behind the footer. Move group boxes behind their fields
+        // as a batch after walking the dialog's original sibling order.
+        LONG_PTR style = GetWindowLongPtrW(child, GWL_STYLE);
+        if (!(style & WS_CLIPSIBLINGS)) {
+            SetWindowLongPtrW(child, GWL_STYLE, style | WS_CLIPSIBLINGS);
         }
+        bool group = str::EqI(cls, L"Button") && (style & BS_TYPEMASK) == BS_GROUPBOX;
+        if (group) {
+            positions.SetWindowPos(child, HWND_BOTTOM, 0, 0, 0, 0,
+                                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+        }
+        gSettingsScrollItems.Append({child, r, r, height, id, group});
     }
+    positions.End();
     // Reserve the scrollbar outside the existing controls, without narrowing
     // translated labels or changing each page's established geometry.
     Rect window = WindowRect(hwnd);
-    Rect work = GetWorkAreaRect(window, GetParent(hwnd));
-    gSettingsWindowWidth = window.dx + GetSystemMetrics(SM_CXVSCROLL);
-    int height = std::min(window.dy, work.dy - DpiScale(hwnd, 16));
+    Rect work = GetWorkAreaRect(window, hwnd);
+    int margin = DpiScale(hwnd, 16);
+    int maxW = work.dx > margin ? work.dx - margin : work.dx;
+    int maxH = work.dy > margin ? work.dy - margin : work.dy;
+    int width = window.dx + GetSystemMetrics(SM_CXVSCROLL);
+    int height = window.dy;
+    if (maxW > 0) {
+        width = std::min(width, maxW);
+    }
+    if (maxH > 0) {
+        height = std::min(height, maxH);
+    }
+    int minW = SettingsMinTrackWidth(hwnd);
+    if (maxW > 0) {
+        minW = std::min(minW, maxW);
+    }
+    width = std::max(width, minW);
     gSettingsScrollbar = CreateWindowExW(0, RegisterCustomScrollbar(), nullptr, WS_CHILD | SBS_VERT, 0, 0, 0, 0, hwnd,
                                          nullptr, GetModuleHandleW(nullptr), nullptr);
     gSettingsFooter = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 0, 0, hwnd,
                                       nullptr, GetModuleHandleW(nullptr), nullptr);
-    SetWindowPos(hwnd, nullptr, 0, 0, gSettingsWindowWidth, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    // SetWindowPos sends WM_SIZE synchronously. Lay out just once at the final size.
+    gSettingsScrollLayout = true;
+    SetWindowPos(hwnd, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    gSettingsScrollLayout = false;
     SnapshotAppearanceLayout();
     UpdateWarmIntensityAvailability(hwnd);
     LayoutSettingsViewport(hwnd, 0);
+}
+
+static void InitSettingsTreeFonts(HWND hDlg, const GlobalPrefs* prefs) {
+    if (!prefs) {
+        return;
+    }
+    HWND treeFont = GetDlgItem(hDlg, IDC_TREE_FONT_NAME);
+    CbAddString(treeFont, _TRA("Automatic"));
+    Vec<char*> fontFamilies;
+    CollectInstalledLatinFontFamilies(&fontFamilies);
+    Vec<char*> cjkFontFamilies;
+    CollectInstalledCjkFontFamilies(&cjkFontFamilies);
+    for (char* family : cjkFontFamilies) {
+        bool exists = false;
+        for (char* existing : fontFamilies) {
+            if (str::EqI(existing, family)) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            fontFamilies.Append(str::Dup(family));
+        }
+    }
+    int treeFontSelection = 0;
+    int treeFontIndex = 1;
+    for (char* family : fontFamilies) {
+        CbAddString(treeFont, family);
+        if (prefs->treeFontName && str::EqI(family, prefs->treeFontName)) {
+            treeFontSelection = treeFontIndex;
+        }
+        treeFontIndex++;
+    }
+    if (prefs->treeFontName &&
+        (str::EqI(prefs->treeFontName, "automatic") || str::Eq(prefs->treeFontName, _TRA("Automatic")))) {
+        treeFontSelection = 0;
+    }
+    CbSetCurrentSelection(treeFont, treeFontSelection);
+    DeleteVecMembers(fontFamilies);
+    DeleteVecMembers(cjkFontFamilies);
+}
+
+static void InitSettingsEbookFonts(HWND hDlg, const GlobalPrefs* prefs) {
+    if (!prefs) {
+        return;
+    }
+    Vec<char*> ebookLatinFamilies;
+    Vec<char*> ebookCjkFamilies;
+    CollectEbookFontFamilies(&ebookLatinFamilies, &ebookCjkFamilies);
+    HWND ebookLatinFont = GetDlgItem(hDlg, IDC_EBOOK_LATIN_FONT);
+    HWND ebookCjkFont = GetDlgItem(hDlg, IDC_EBOOK_CJK_FONT);
+    int ebookLatinSelection = 0;
+    int ebookCjkSelection = 0;
+    bool ebookLatinFound = false;
+    bool ebookCjkFound = false;
+    for (int i = 0; i < ebookLatinFamilies.Size(); i++) {
+        char* family = ebookLatinFamilies[i];
+        CbAddString(ebookLatinFont, family);
+        if (EbookLatinFontFamiliesEquivalent(family, prefs->eBookUI.fontFamily)) {
+            ebookLatinSelection = i;
+            ebookLatinFound = true;
+        }
+    }
+    for (int i = 0; i < ebookCjkFamilies.Size(); i++) {
+        char* family = ebookCjkFamilies[i];
+        CbAddString(ebookCjkFont, family);
+        if (EbookCjkFontFamiliesEquivalent(family, prefs->eBookUI.cjkFontFamily)) {
+            ebookCjkSelection = i;
+            ebookCjkFound = true;
+        }
+    }
+    if (!ebookLatinFound && prefs->eBookUI.fontFamily) {
+        ebookLatinSelection = ebookLatinFamilies.Size();
+        CbAddString(ebookLatinFont, prefs->eBookUI.fontFamily);
+    }
+    if (!ebookCjkFound && prefs->eBookUI.cjkFontFamily) {
+        ebookCjkSelection = ebookCjkFamilies.Size();
+        CbAddString(ebookCjkFont, prefs->eBookUI.cjkFontFamily);
+    }
+    CbSetCurrentSelection(ebookLatinFont, ebookLatinSelection);
+    CbSetCurrentSelection(ebookCjkFont, ebookCjkSelection);
+    InitEbookFontCombo(ebookLatinFont);
+    InitEbookFontCombo(ebookCjkFont);
+    HWND heightRef = GetDlgItem(hDlg, IDC_DEFAULT_LAYOUT);
+    LayoutEbookFontCombo(ebookLatinFont, heightRef);
+    LayoutEbookFontCombo(ebookCjkFont, heightRef);
+    DeleteVecMembers(ebookLatinFamilies);
+    DeleteVecMembers(ebookCjkFamilies);
 }
 
 static void ShowSettingsPage(HWND hDlg, int page) {
@@ -1571,16 +1810,48 @@ static void ShowSettingsPage(HWND hDlg, int page) {
                  {gSettingsAdvancedControls, dimof(gSettingsAdvancedControls)}};
     page = limitValue(page, 0, dimof(pages) - 1);
     auto* prefs = (GlobalPrefs*)GetWindowLongPtr(hDlg, GWLP_USERDATA);
+    if (gSettingsPages.current == page) {
+        return;
+    }
+    // Populate expensive controls once, while the new page is still hidden.
+    if (page == kSettingsPageInterface && !gSettingsPages.treeFonts) {
+        InitSettingsTreeFonts(hDlg, prefs);
+        RefreshSettingsComboScrollItem(GetDlgItem(hDlg, IDC_TREE_FONT_NAME));
+        gSettingsPages.treeFonts = true;
+    } else if (page == kSettingsPageReading && !gSettingsPages.ebookFonts) {
+        InitSettingsEbookFonts(hDlg, prefs);
+        RefreshSettingsComboScrollItem(GetDlgItem(hDlg, IDC_EBOOK_LATIN_FONT));
+        RefreshSettingsComboScrollItem(GetDlgItem(hDlg, IDC_EBOOK_CJK_FONT));
+        gSettingsPages.ebookFonts = true;
+    } else if (page == kSettingsPageReadAloud && !gSettingsPages.readAloud) {
+        ReadAloudSettingsPageInit(hDlg);
+        RefreshSettingsComboScrollItem(GetDlgItem(hDlg, IDC_RA_VOICE_MODE));
+        RefreshSettingsComboScrollItem(GetDlgItem(hDlg, IDC_RA_VOICE_PICK));
+        gSettingsPages.readAloud = true;
+    }
     bool showInverseSearch = prefs && prefs->enableTeXEnhancements && CanAccessDisk();
+    DeferWinPosHelper visibility;
     for (int i = 0; i < dimof(pages); i++) {
+        if (gSettingsPages.current >= 0 && i != gSettingsPages.current && i != page) {
+            continue;
+        }
         for (int j = 0; j < pages[i].count; j++) {
             int id = pages[i].ids[j];
             bool isInverseSearch = id == IDC_SECTION_INVERSESEARCH || id == IDC_CMDLINE_LABEL || id == IDC_CMDLINE;
             bool show = i == page && (!isInverseSearch || showInverseSearch);
-            ShowWindow(GetDlgItem(hDlg, id), show ? SW_SHOW : SW_HIDE);
+            HWND child = GetDlgItem(hDlg, id);
+            if (show == ((GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0)) {
+                continue;
+            }
+            UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
+            visibility.SetWindowPos(child, nullptr, 0, 0, 0, 0, flags | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
         }
     }
-    if (page == 1) UpdateWarmIntensityAvailability(hDlg);
+    visibility.End();
+    gSettingsPages.current = page;
+    if (page == kSettingsPageInterface) {
+        UpdateWarmIntensityAvailability(hDlg);
+    }
     if (page == 6) {
         UpdateShortcutGroupMode(hDlg, WindowRect(GetDlgItem(hDlg, IDC_SHORTCUT_SEARCH)).dx);
         UpdateShortcutEditor(hDlg);
@@ -3222,6 +3493,76 @@ static SettingsScrollItem* FindSettingsScrollItem(HWND hwnd) {
     return nullptr;
 }
 
+static bool SettingsModelItemIsField(const SettingsScrollItem& item) {
+    WCHAR cls[32]{};
+    GetClassNameW(item.hwnd, cls, dimof(cls));
+    if (str::EqI(cls, L"Edit") || str::EqI(cls, L"SumatraCombo") || str::EqI(cls, L"msctls_trackbar32")) {
+        return true;
+    }
+    if (!str::EqI(cls, L"Button")) {
+        return false;
+    }
+    UINT type = (UINT)GetWindowLongPtrW(item.hwnd, GWL_STYLE) & BS_TYPEMASK;
+    return type != BS_GROUPBOX && type != BS_CHECKBOX && type != BS_AUTOCHECKBOX && type != BS_3STATE &&
+           type != BS_AUTO3STATE && type != BS_RADIOBUTTON && type != BS_AUTORADIOBUTTON;
+}
+
+// Theme changes move appearance rows in item.rect. Center each visible label on
+// that model rect. Window positions may already be scrolled, so they are not
+// written back into item.rect.
+static void AlignSettingsLabelsToModelRects(HWND hDlg) {
+    if (gSettingsScrollItems.Size() == 0) {
+        return;
+    }
+    int maxGap = DpiScale(hDlg, 28);
+    int maxCenterDelta = DpiScale(hDlg, 20);
+    for (auto& label : gSettingsScrollItems) {
+        if ((GetWindowLongPtrW(label.hwnd, GWL_STYLE) & WS_VISIBLE) == 0) {
+            continue;
+        }
+        WCHAR cls[32]{};
+        GetClassNameW(label.hwnd, cls, dimof(cls));
+        if (!str::EqI(cls, L"Static") || GetWindowTextLengthW(label.hwnd) <= 0) {
+            continue;
+        }
+        if (label.rect.dy > DpiScale(hDlg, 22)) {
+            continue;
+        }
+        SettingsScrollItem* best = nullptr;
+        int bestGap = INT_MAX;
+        int bestDelta = INT_MAX;
+        int labelCy = label.rect.y + label.rect.dy / 2;
+        for (auto& field : gSettingsScrollItems) {
+            if (&field == &label || (GetWindowLongPtrW(field.hwnd, GWL_STYLE) & WS_VISIBLE) == 0) {
+                continue;
+            }
+            if (!SettingsModelItemIsField(field)) {
+                continue;
+            }
+            int gap = field.rect.x - label.rect.Right();
+            if (gap < -DpiScale(hDlg, 8) || gap > maxGap) {
+                continue;
+            }
+            int fieldCy = field.rect.y + field.rect.dy / 2;
+            int delta = std::abs(labelCy - fieldCy);
+            if (delta > maxCenterDelta) {
+                continue;
+            }
+            if (gap < bestGap || (gap == bestGap && delta < bestDelta)) {
+                bestGap = gap;
+                bestDelta = delta;
+                best = &field;
+            }
+        }
+        if (!best) {
+            continue;
+        }
+        int fieldCy = best->rect.y + best->rect.dy / 2;
+        label.rect.y = fieldCy - label.rect.dy / 2;
+        label.layoutRect.y = label.rect.y;
+    }
+}
+
 static void SnapshotAppearanceLayout() {
     gAppearanceSavedRects.Reset();
     gAppearanceSavedHeights.Reset();
@@ -3288,6 +3629,15 @@ static void PlaceAppearanceLabel(HWND hDlg, int labelId, int fieldId) {
     int fieldH = field->resizeHeight > 0 ? field->resizeHeight : field->rect.dy;
     int labelH = label->rect.dy;
     SetSettingsItemY(hDlg, labelId, fieldY + (fieldH - labelH) / 2);
+}
+
+static bool SettingsControlOnInterfacePage(int id) {
+    for (int controlId : gSettingsInterfaceControls) {
+        if (controlId == id) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Page and margin rows sit under the rows this theme actually shows. Warm keeps
@@ -3373,7 +3723,12 @@ static void PlaceAppearanceColorRows(HWND hDlg, bool custom, bool warm, bool dar
     if (newBottom > oldBottom) {
         int extra = newBottom - oldBottom;
         group->rect.dy += extra;
+        // Other pages share the same Y band as this group. Shifting every
+        // control below it pulls later rows out of their own groups.
         for (int i = 0; i < gSettingsScrollItems.Size(); i++) {
+            if (!SettingsControlOnInterfacePage(gSettingsScrollItems[i].id)) {
+                continue;
+            }
             if (gAppearanceSavedRects[i].y >= oldBottom) {
                 gSettingsScrollItems[i].rect.y += extra;
             }
@@ -3412,6 +3767,9 @@ static void UpdateWarmIntensityAvailability(HWND hDlg) {
     }
     if (gAppearanceLayoutReady) {
         PlaceAppearanceColorRows(hDlg, custom, enabled, dark);
+    }
+    if (appearanceVisible) {
+        AlignSettingsLabelsToModelRects(hDlg);
     }
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY_LABEL), enabled || custom);
     EnableWindow(GetDlgItem(hDlg, IDC_LIGHT_WARM_INTENSITY), enabled);
@@ -3818,6 +4176,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             prefs = (GlobalPrefs*)lp;
             SetWindowLongPtr(hDlg, GWLP_USERDATA, (LONG_PTR)prefs);
             gSettingsDialogHwnd = hDlg;
+            gSettingsPages = {};
             gSettingsDialogBrushes.Create();
             // Apply fonts before measuring labels, combo faces and viewport clips.
             AppDialogUseStandardControls(hDlg);
@@ -3948,81 +4307,6 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             CbAddString(documentColors, _TRA("Keep original document colors"));
             CbAddString(documentColors, _TRA("Match the current theme"));
             CbSetCurrentSelection(documentColors, str::EqI(prefs->documentColorMode, "original") ? 0 : 1);
-
-            HWND treeFont = GetDlgItem(hDlg, IDC_TREE_FONT_NAME);
-            CbAddString(treeFont, _TRA("Automatic"));
-            Vec<char*> fontFamilies;
-            CollectInstalledLatinFontFamilies(&fontFamilies);
-            Vec<char*> cjkFontFamilies;
-            CollectInstalledCjkFontFamilies(&cjkFontFamilies);
-            for (char* family : cjkFontFamilies) {
-                bool exists = false;
-                for (char* existing : fontFamilies) {
-                    if (str::EqI(existing, family)) {
-                        exists = true;
-                        break;
-                    }
-                }
-                if (!exists) {
-                    fontFamilies.Append(str::Dup(family));
-                }
-            }
-            int treeFontSelection = 0;
-            int treeFontIndex = 1;
-            for (char* family : fontFamilies) {
-                CbAddString(treeFont, family);
-                if (prefs->treeFontName && str::EqI(family, prefs->treeFontName)) {
-                    treeFontSelection = treeFontIndex;
-                }
-                treeFontIndex++;
-            }
-            if (prefs->treeFontName &&
-                (str::EqI(prefs->treeFontName, "automatic") || str::Eq(prefs->treeFontName, _TRA("Automatic")))) {
-                treeFontSelection = 0;
-            }
-            CbSetCurrentSelection(treeFont, treeFontSelection);
-            DeleteVecMembers(fontFamilies);
-            DeleteVecMembers(cjkFontFamilies);
-
-            Vec<char*> ebookLatinFamilies;
-            Vec<char*> ebookCjkFamilies;
-            CollectEbookFontFamilies(&ebookLatinFamilies, &ebookCjkFamilies);
-            HWND ebookLatinFont = GetDlgItem(hDlg, IDC_EBOOK_LATIN_FONT);
-            HWND ebookCjkFont = GetDlgItem(hDlg, IDC_EBOOK_CJK_FONT);
-            int ebookLatinSelection = 0;
-            int ebookCjkSelection = 0;
-            bool ebookLatinFound = false;
-            bool ebookCjkFound = false;
-            for (int i = 0; i < ebookLatinFamilies.Size(); i++) {
-                char* family = ebookLatinFamilies[i];
-                CbAddString(ebookLatinFont, family);
-                if (EbookLatinFontFamiliesEquivalent(family, prefs->eBookUI.fontFamily)) {
-                    ebookLatinSelection = i;
-                    ebookLatinFound = true;
-                }
-            }
-            for (int i = 0; i < ebookCjkFamilies.Size(); i++) {
-                char* family = ebookCjkFamilies[i];
-                CbAddString(ebookCjkFont, family);
-                if (EbookCjkFontFamiliesEquivalent(family, prefs->eBookUI.cjkFontFamily)) {
-                    ebookCjkSelection = i;
-                    ebookCjkFound = true;
-                }
-            }
-            if (!ebookLatinFound && prefs->eBookUI.fontFamily) {
-                ebookLatinSelection = ebookLatinFamilies.Size();
-                CbAddString(ebookLatinFont, prefs->eBookUI.fontFamily);
-            }
-            if (!ebookCjkFound && prefs->eBookUI.cjkFontFamily) {
-                ebookCjkSelection = ebookCjkFamilies.Size();
-                CbAddString(ebookCjkFont, prefs->eBookUI.cjkFontFamily);
-            }
-            CbSetCurrentSelection(ebookLatinFont, ebookLatinSelection);
-            CbSetCurrentSelection(ebookCjkFont, ebookCjkSelection);
-            InitEbookFontCombo(ebookLatinFont);
-            InitEbookFontCombo(ebookCjkFont);
-            DeleteVecMembers(ebookLatinFamilies);
-            DeleteVecMembers(ebookCjkFamilies);
 
             HWND engineering = GetDlgItem(hDlg, IDC_ENGINEERING_ENHANCE);
             CbAddString(engineering, _TRA("Off"));
@@ -4235,18 +4519,11 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                 ShowWindow(GetDlgItem(hDlg, IDC_CMDLINE), SW_HIDE);
             }
 
-            ReadAloudSettingsPageInit(hDlg);
             FitSettingsInterfaceLabels(hDlg);
             FitSettingsReadingLabels(hDlg);
             FitSettingsReadAloudLabels(hDlg);
             FitSettingsOcrLabels(hDlg);
             FitSettingsAiLabels(hDlg);
-            // Closed ComboBox height is CB_SETITEMHEIGHT(-1), not the window rect.
-            {
-                HWND heightRef = GetDlgItem(hDlg, IDC_DEFAULT_LAYOUT);
-                LayoutEbookFontCombo(GetDlgItem(hDlg, IDC_EBOOK_LATIN_FONT), heightRef);
-                LayoutEbookFontCombo(GetDlgItem(hDlg, IDC_EBOOK_CJK_FONT), heightRef);
-            }
             ClearSettingsComboEditSelections(hDlg);
             ShowSettingsPage(hDlg, gSettingsInitialPage);
             UpdateSettingsDependencies(hDlg);
@@ -4286,7 +4563,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
         case WM_GETMINMAXINFO:
             if (gSettingsScrollbar) {
                 auto info = (MINMAXINFO*)lp;
-                info->ptMinTrackSize.x = gSettingsWindowWidth;
+                info->ptMinTrackSize.x = SettingsMinTrackWidth(hDlg);
                 info->ptMinTrackSize.y = DpiScale(hDlg, 220);
                 return TRUE;
             }
@@ -4323,7 +4600,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                         pos = si.nTrackPos;
                         break;
                 }
-                LayoutSettingsViewport(hDlg, pos, true);
+                ScrollSettingsViewport(hDlg, pos);
                 return TRUE;
             }
             return FALSE;
@@ -4341,7 +4618,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                 if (steps == 0) {
                     return TRUE;
                 }
-                LayoutSettingsViewport(hDlg, gSettingsScrollPos - steps * DpiScale(hDlg, 48), true);
+                ScrollSettingsViewport(hDlg, gSettingsScrollPos - steps * DpiScale(hDlg, 48));
                 return TRUE;
             }
             return FALSE;
@@ -4430,6 +4707,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             gSettingsScrollbar = nullptr;
             gSettingsFooter = nullptr;
             gSettingsScrollItems.Reset();
+            gSettingsPages = {};
             gAppearanceSavedRects.Reset();
             gAppearanceSavedHeights.Reset();
             gAppearanceLayoutReady = false;
@@ -4539,8 +4817,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     BOOL wheelLinesOk = FALSE;
                     int wheelLines = (int)GetDlgItemInt(hDlg, IDC_WHEEL_SCROLL_LINES, &wheelLinesOk, FALSE);
                     if (!wheelLinesOk || wheelLines < 0 || wheelLines > 100) {
-                        ListBox_SetCurSel(GetDlgItem(hDlg, IDC_SETTINGS_CATEGORY), 2);
-                        ShowSettingsPage(hDlg, 2);
+                        ListBox_SetCurSel(GetDlgItem(hDlg, IDC_SETTINGS_CATEGORY), kSettingsPageReading);
+                        ShowSettingsPage(hDlg, kSettingsPageReading);
                         MessageBoxWarning(hDlg,
                                           _TRA("Wheel scroll lines must be between 0 and 100 (0 follows Windows)."),
                                           _TRA("Invalid value"));
@@ -4673,17 +4951,20 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     if (themeName) {
                         str::ReplaceWithCopy(&prefs->theme, themeName);
                     }
-                    const char* ebookLatinFontName = EbookFontComboSelection(GetDlgItem(hDlg, IDC_EBOOK_LATIN_FONT));
-                    const char* ebookCjkFontName = EbookFontComboSelection(GetDlgItem(hDlg, IDC_EBOOK_CJK_FONT));
-                    const char* ebookLatinFont = NormalizeEbookLatinFontFamily(ebookLatinFontName);
-                    const char* ebookCjkFont = NormalizeEbookCjkFontFamily(ebookCjkFontName);
-                    if (!EbookLatinFontFamiliesEquivalent(prefs->eBookUI.fontFamily, ebookLatinFont)) {
-                        str::ReplaceWithCopy(&prefs->eBookUI.fontFamily, ebookLatinFont);
-                    }
-                    if (!EbookCjkFontFamiliesEquivalent(prefs->eBookUI.cjkFontFamily, ebookCjkFont)) {
-                        str::ReplaceWithCopy(&prefs->eBookUI.cjkFontFamily, ebookCjkFont);
-                        str::Free(prefs->eBookUI.cjkFontFile);
-                        prefs->eBookUI.cjkFontFile = nullptr;
+                    if (gSettingsPages.ebookFonts) {
+                        const char* ebookLatinFontName =
+                            EbookFontComboSelection(GetDlgItem(hDlg, IDC_EBOOK_LATIN_FONT));
+                        const char* ebookCjkFontName = EbookFontComboSelection(GetDlgItem(hDlg, IDC_EBOOK_CJK_FONT));
+                        const char* ebookLatinFont = NormalizeEbookLatinFontFamily(ebookLatinFontName);
+                        const char* ebookCjkFont = NormalizeEbookCjkFontFamily(ebookCjkFontName);
+                        if (!EbookLatinFontFamiliesEquivalent(prefs->eBookUI.fontFamily, ebookLatinFont)) {
+                            str::ReplaceWithCopy(&prefs->eBookUI.fontFamily, ebookLatinFont);
+                        }
+                        if (!EbookCjkFontFamiliesEquivalent(prefs->eBookUI.cjkFontFamily, ebookCjkFont)) {
+                            str::ReplaceWithCopy(&prefs->eBookUI.cjkFontFamily, ebookCjkFont);
+                            str::Free(prefs->eBookUI.cjkFontFile);
+                            prefs->eBookUI.cjkFontFile = nullptr;
+                        }
                     }
                     prefs->eBookUI.overrideBookFont =
                         (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_EBOOK_OVERRIDE_FONT));
@@ -4698,13 +4979,15 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     int providerIdx = (int)SendDlgItemMessage(hDlg, IDC_AI_PROVIDER, CB_GETCURSEL, 0, 0);
                     const char* provider = providerIdx == 1 ? "deepseek" : providerIdx == 2 ? "chatgpt" : "doubao";
                     str::ReplaceWithCopy(&prefs->aiChatProvider, provider);
-                    int treeFontIdx = (int)SendDlgItemMessage(hDlg, IDC_TREE_FONT_NAME, CB_GETCURSEL, 0, 0);
-                    if (treeFontIdx <= 0) {
-                        str::ReplaceWithCopy(&prefs->treeFontName, "automatic");
-                    } else {
-                        char* treeFontName = HwndGetTextTemp(GetDlgItem(hDlg, IDC_TREE_FONT_NAME));
-                        str::ReplaceWithCopy(&prefs->treeFontName,
-                                             str::IsEmptyOrWhiteSpace(treeFontName) ? "automatic" : treeFontName);
+                    if (gSettingsPages.treeFonts) {
+                        int treeFontIdx = (int)SendDlgItemMessage(hDlg, IDC_TREE_FONT_NAME, CB_GETCURSEL, 0, 0);
+                        if (treeFontIdx <= 0) {
+                            str::ReplaceWithCopy(&prefs->treeFontName, "automatic");
+                        } else {
+                            char* treeFontName = HwndGetTextTemp(GetDlgItem(hDlg, IDC_TREE_FONT_NAME));
+                            str::ReplaceWithCopy(&prefs->treeFontName,
+                                                 str::IsEmptyOrWhiteSpace(treeFontName) ? "automatic" : treeFontName);
+                        }
                     }
                     char* defaultAuthor = HwndGetTextTemp(GetDlgItem(hDlg, IDC_DEFAULT_AUTHOR));
                     str::TrimWSInPlace(defaultAuthor, str::TrimOpt::Both);

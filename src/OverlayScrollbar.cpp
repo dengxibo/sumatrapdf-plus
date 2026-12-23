@@ -1825,22 +1825,21 @@ static int RichEditDocumentHeight(HWND hwnd) {
     return std::max(0, (int)scroll.y + (int)anchor + pitch);
 }
 
+static void SetTextScrollbarFormatRect(HWND hwnd, int right, int bottom) {
+    RECT text{};
+    SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&text);
+    if (text.right == right && text.bottom == bottom) {
+        return;
+    }
+    text.right = std::max((int)text.left + 1, right);
+    text.bottom = bottom;
+    SendMessageW(hwnd, EM_SETRECTNP, 0, (LPARAM)&text);
+}
+
 static void SyncTextScrollbar(TextScrollbarState* s) {
     if (s->updating) return;
     s->updating = true;
     Rect client = ClientRect(s->hwnd);
-    if (client.dx > 16 && client.dy > 0) {
-        RECT text{};
-        SendMessageW(s->hwnd, EM_GETRECT, 0, (LPARAM)&text);
-        int right = std::max((int)text.left + 1, client.dx - DpiScale(s->hwnd, 16));
-        if (text.right > right || s->width != client.dx || s->height != client.dy) {
-            text.right = right;
-            if (s->height != client.dy) text.bottom = client.dy;
-            SendMessageW(s->hwnd, EM_SETRECTNP, 0, (LPARAM)&text);
-        }
-        s->width = client.dx;
-        s->height = client.dy;
-    }
     HDC dc = GetDC(s->hwnd);
     HFONT font = (HFONT)SendMessageW(s->hwnd, WM_GETFONT, 0, 0);
     HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
@@ -1849,7 +1848,32 @@ static void SyncTextScrollbar(TextScrollbarState* s) {
     if (old) SelectObject(dc, old);
     ReleaseDC(s->hwnd, dc);
     int lineHeight = std::max(1, (int)metrics.tmHeight);
+    int bar = DpiScale(s->hwnd, 16);
+    // Reserve the gutter only when the text does not fit at the full width.
+    // Narrowing first can wrap a line that already fit and then show a bar
+    // for text that had room.
+    if (client.dx > 0 && client.dy > 0) {
+        SetTextScrollbarFormatRect(s->hwnd, client.dx, client.dy);
+    }
     int lines = std::max(1, (int)SendMessageW(s->hwnd, EM_GETLINECOUNT, 0, 0));
+    bool needsScroll = false;
+    if (s->rich) {
+        int total = s->contentHeight >= 0 ? s->contentHeight : lines * lineHeight;
+        int live = RichEditDocumentHeight(s->hwnd);
+        if (live > total) {
+            total = live;
+        }
+        int page = s->viewportHeight >= 0 ? s->viewportHeight : client.dy;
+        needsScroll = total > page;
+    } else {
+        needsScroll = lines > std::max(1, client.dy / lineHeight);
+    }
+    if (needsScroll && client.dx > bar && client.dy > 0) {
+        SetTextScrollbarFormatRect(s->hwnd, client.dx - bar, client.dy);
+        lines = std::max(1, (int)SendMessageW(s->hwnd, EM_GETLINECOUNT, 0, 0));
+    }
+    s->width = client.dx;
+    s->height = client.dy;
     SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS};
     if (s->rich) {
         POINT pos{};
@@ -1868,7 +1892,7 @@ static void SyncTextScrollbar(TextScrollbarState* s) {
         info.nPage = std::max(1, client.dy / lineHeight);
         info.nPos = (int)SendMessageW(s->hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
     }
-    SidebarScrollbarSetInfo(s->hwnd, info, DpiScale(s->hwnd, 16));
+    SidebarScrollbarSetInfo(s->hwnd, info, bar);
     s->updating = false;
 }
 

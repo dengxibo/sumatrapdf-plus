@@ -8445,6 +8445,8 @@ static bool AppendFileFilterForDoc(DocController* ctrl, StrBuilder& fileFilter) 
     auto ext = ctrl->GetDefaultFileExt();
     if (str::EqI(ext, ".xps")) {
         fileFilter.Append(_TRA("XPS documents"));
+    } else if (str::EqI(ext, ".ofd")) {
+        fileFilter.Append(_TRA("OFD documents"));
     } else if (str::EqI(ext, ".md") || str::EqI(ext, ".markdown")) {
         fileFilter.Append(_TRA("Markdown documents"));
     } else if (str::EqI(ext, ".doc") || str::EqI(ext, ".docx") || str::EqI(ext, ".xlsx") || str::EqI(ext, ".pptx") ||
@@ -9359,6 +9361,7 @@ static TempWStr GetFileFilterTemp() {
     } fileFormats[] = {
         {_TRA("PDF documents"), "*.pdf;*.p7m", true},
         {_TRA("XPS documents"), "*.xps;*.oxps", true},
+        {_TRA("OFD documents"), "*.ofd", true},
         {_TRA("DjVu documents"), "*.djvu", true},
         {_TRA("Postscript documents"), "*.ps;*.eps", IsEnginePsAvailable()},
         {_TRA("Comic books"), "*.cbz;*.cbr;*.cb7;*.cbt", true},

@@ -3,6 +3,7 @@
 
 extern "C" {
 #include <mupdf/fitz.h>
+void fz_register_ofd_handler(fz_context* ctx);
 #include <mupdf/pdf.h>
 #include <mupdf/helpers/pkcs7-windows.h>
 #include "../mupdf/source/fitz/color-imp.h"
@@ -3897,6 +3898,7 @@ EngineMupdf::EngineMupdf() {
 
     install_load_windows_font_funcs(_ctx);
     fz_register_document_handlers(_ctx);
+    fz_register_ofd_handler(_ctx);
 
     darkModeEngineCache = PdfDarkModeEngineCacheCreate();
 }
@@ -5070,6 +5072,12 @@ bool EngineMupdf::Load(const char* path, PasswordUI* pwdUI) {
     fz_stream* file = FzOpenOrReadFile(ctx, fnCopy);
     // nameHint extension drives MuPDF's handler; converted .doc must look like .docx.
     const char* nameHint = convertedOfficeTempPath ? convertedOfficeTempPath : FilePath();
+    Kind nameKind = GuessFileTypeFromName(pathA);
+    if (nameKind == kindFileOfd || ((nameKind == kindFileZip || nameKind == kindFileCbz || !nameKind) &&
+                                    GuessFileTypeFromContent(pathA) == kindFileOfd)) {
+        nameHint = "file.ofd";
+        str::ReplaceWithCopy(&defaultExt, ".ofd");
+    }
     ok = LoadFromStream(file, nameHint, pwdUI);
     if (!ok) {
         return false;
@@ -16606,7 +16614,7 @@ bool EngineMupdfIsFixedPageDocument(EngineBase* engine) {
         return true;
     }
     const char* ext = engine->defaultExt;
-    return ext && (str::EqI(ext, ".pdf") || str::EqI(ext, ".xps") || str::EqI(ext, ".oxps"));
+    return ext && (str::EqI(ext, ".pdf") || str::EqI(ext, ".xps") || str::EqI(ext, ".oxps") || str::EqI(ext, ".ofd"));
 }
 
 bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErrorCb& showErrorFunc,
@@ -18381,7 +18389,7 @@ bool IsEngineMupdfSupportedFileType(Kind kind) {
     if (kind == kindFileSvg) {
         return true;
     }
-    if (kind == kindFileXps) {
+    if (kind == kindFileXps || kind == kindFileOfd) {
         return true;
     }
     if (kind == kindFileTxt) {
@@ -18833,6 +18841,7 @@ TempStr EngineMupdfGetPdfOutline(const char* path) {
         return nullptr;
     }
     fz_register_document_handlers(ctx);
+    fz_register_ofd_handler(ctx);
     TempStr res = nullptr;
     fz_document* doc = nullptr;
     fz_outline* outline = nullptr;
@@ -18870,6 +18879,7 @@ TempStr EngineMupdfGetPdfInfo(const char* path) {
         return nullptr;
     }
     fz_register_document_handlers(ctx);
+    fz_register_ofd_handler(ctx);
     TempStr res = nullptr;
     fz_buffer* buf = nullptr;
     fz_try(ctx) {

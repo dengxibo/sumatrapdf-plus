@@ -288,7 +288,7 @@ struct StrBuilder {
     char& operator[](size_t idx) const;
     char& operator[](long idx) const;
     char& operator[](int idx) const;
-#if defined(_WIN64)
+#if defined(_WIN64) || defined(__LP64__)
     char& at(u32 idx) const;
     char& operator[](u32 idx) const;
 #endif
@@ -347,8 +347,10 @@ struct WStrBuilder {
     WCHAR& operator[](long idx) const;
     WCHAR& operator[](ULONG idx) const;
     WCHAR& operator[](int idx) const;
-#if defined(_WIN64)
+#if defined(_WIN64) || defined(__LP64__)
     WCHAR& at(u32 idx) const;
+#endif
+#if defined(_WIN64)
     WCHAR& operator[](u32 idx) const;
 #endif
     size_t size() const;

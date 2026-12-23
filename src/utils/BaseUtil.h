@@ -33,7 +33,7 @@
 #define IS_INTEL_64 1
 #define IS_INTEL_32 0
 #define IS_ARM_64 0
-#elif defined(_M_ARM64)
+#elif defined(_M_ARM64) || defined(__aarch64__)
 #define IS_INTEL_64 0
 #define IS_INTEL_32 0
 #define IS_ARM_64 1
@@ -79,10 +79,13 @@
 #endif
 
 // Windows headers use _unused
+#if OS_WIN
 #define __unused [[maybe_unused]]
+#endif
 
 #include "BuildConfig.h"
 
+#if OS_WIN
 // GDI+ SDK headers gate on WINAPI_FAMILY; define before any Windows include.
 #if !defined(WINAPI_FAMILY)
 #define WINAPI_FAMILY 100 /* WINAPI_FAMILY_DESKTOP_APP */
@@ -122,6 +125,10 @@
 #undef max
 
 #include <io.h>
+#else
+#include "../../macos/compat/base_compat.h"
+#include <gdiplus.h>
+#endif
 
 // Most common C includes
 #include <stdlib.h>

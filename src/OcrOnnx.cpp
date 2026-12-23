@@ -141,7 +141,14 @@ static const char* kClsNames[] = {"cls.onnx", "ch_ppocr_mobile_v2.0_cls_infer.on
 static bool InitRuntimeLocked();
 static bool EnsureOrientationLocked();
 
+#if OS_WIN
+static const char* kOrtLibraryName = "onnxruntime.dll";
+#else
+static const char* kOrtLibraryName = "libonnxruntime.dylib";
+#endif
+
 char* OcrSidecarDirTemp() {
+#if OS_WIN
     TempStr exeDir = GetSelfExeDirTemp();
     TempStr nextToExe = path::JoinTemp(exeDir, "ocr");
     if (dir::Exists(nextToExe)) {
@@ -153,6 +160,42 @@ char* OcrSidecarDirTemp() {
         return path::NormalizeTemp(repoOcr);
     }
     return nextToExe;
+#else
+    const char* envDir = getenv("SUMATRA_OCR_DIR");
+    if (envDir && envDir[0]) {
+        return str::Dup(envDir);
+    }
+    const char* home = getenv("HOME");
+    TempStr appDir = str::FormatTemp("%s/Library/Application Support/SumatraPDF Plus/ocr", home ? home : "/tmp");
+    TempStr exeDir = GetSelfExeDirTemp();
+    TempStr candidates[] = {
+        str::FormatTemp("%s/../Resources/ocr", exeDir),
+        str::FormatTemp("%s/ocr", exeDir),
+        str::FormatTemp("%s/../../../resources/ocr", exeDir),
+        str::DupTemp("macos/resources/ocr"),
+    };
+    static const char* kBundleFiles[] = {
+        kOrtLibraryName, "PP-OCRv6_det_tiny.onnx", "PP-OCRv6_rec_tiny.onnx", "ppocrv6_tiny_dict.txt", nullptr,
+    };
+    for (TempStr candidate : candidates) {
+        TempStr runtime = path::JoinTemp(candidate, kOrtLibraryName);
+        if (!file::Exists(runtime)) continue;
+        if (!dir::Exists(appDir)) {
+            dir::CreateAll(appDir);
+        }
+        for (int i = 0; kBundleFiles[i]; i++) {
+            TempStr src = path::JoinTemp(candidate, kBundleFiles[i]);
+            if (!file::Exists(src)) continue;
+            TempStr dst = path::JoinTemp(appDir, kBundleFiles[i]);
+            bool needCopy = !file::Exists(dst) || file::GetSize(dst) != file::GetSize(src);
+            if (needCopy && !file::Copy(dst, src, false)) {
+                logf("OcrOnnx: failed to copy bundled %s to %s\n", kBundleFiles[i], appDir);
+            }
+        }
+        break;
+    }
+    return appDir;
+#endif
 }
 
 static bool FileInDir(const char* dir, const char* name) {
@@ -382,7 +425,12 @@ static OrtSession* LoadSession(const char* pathUtf8) {
         return nullptr;
     }
     OrtSession* session = nullptr;
+#if OS_WIN
     OrtStatus* st = gApi->CreateSession(gEnv, wpath, gOpts, &session);
+#else
+    (void)wpath;
+    OrtStatus* st = gApi->CreateSession(gEnv, pathUtf8, gOpts, &session);
+#endif
     if (st) {
         OrtFail(st, pathUtf8);
         return nullptr;
@@ -937,7 +985,7 @@ static bool EnsureOrtRuntimeLocked() {
     TempStr dir = OcrSidecarDirTemp();
     SetMissingHint(dir);
 
-    TempStr dllPath = path::JoinTemp(dir, "onnxruntime.dll");
+    TempStr dllPath = path::JoinTemp(dir, kOrtLibraryName);
     if (!file::Exists(dllPath)) {
         logf("OcrOnnx: missing %s\n", dllPath);
         return InitFail("missing dll");
@@ -1159,12 +1207,54 @@ static bool LoadProfileLocked(OcrProfileState* st) {
     return true;
 }
 
+static bool RequestedProfileExactPresent(OcrProfile profile, const char* dir) {
+    switch (profile) {
+        case OcrProfile::Fast:
+            return FastExactPresent(dir);
+        case OcrProfile::Balanced:
+            return BalancedExactPresent(dir);
+        case OcrProfile::Hybrid:
+            return HybridExactPresent(dir);
+    }
+    return false;
+}
+
+static void ResetProfileStateLocked(OcrProfileState* st) {
+    for (auto& bundle : st->bundles) ClearBundleLocked(&bundle);
+    str::Free(st->detPath);
+    str::Free(st->recPath);
+    str::Free(st->dictPath);
+    str::Free(st->clsPath);
+    st->detPath = nullptr;
+    st->recPath = nullptr;
+    st->dictPath = nullptr;
+    st->clsPath = nullptr;
+    st->keys.Reset();
+    st->recClassCount = 0;
+    st->recMaxBatch = 1;
+    st->clsMaxBatch = 1;
+    st->loadMs = 0;
+    st->loadTried = false;
+    st->loadOk = false;
+    st->resolveTried = false;
+    st->resolved = false;
+    st->actual = st->requested;
+}
+
 static OcrProfileState* EnsureProfileReadyLocked(OcrProfile requested) {
     if (!InitRuntimeLocked()) {
         return nullptr;
     }
     OcrProfileState* st = &gProfiles[(int)requested];
     TempStr dir = OcrSidecarDirTemp();
+    if (st->resolved && st->actual != requested && RequestedProfileExactPresent(requested, dir)) {
+        bool busy = false;
+        for (bool slotBusy : st->slotBusy) busy |= slotBusy;
+        if (!busy) {
+            logf("OcrOnnx: %s models now available, reloading profile\n", OcrProfileName(requested));
+            ResetProfileStateLocked(st);
+        }
+    }
     if (!st->resolved && !ResolveProfileLocked(requested, st, dir)) {
         return nullptr;
     }
@@ -1176,7 +1266,7 @@ static OcrProfileState* EnsureProfileReadyLocked(OcrProfile requested) {
 
 bool OcrSidecarLooksPresent() {
     TempStr dir = OcrSidecarDirTemp();
-    TempStr dllPath = path::JoinTemp(dir, "onnxruntime.dll");
+    TempStr dllPath = path::JoinTemp(dir, kOrtLibraryName);
     if (!file::Exists(dllPath)) {
         return false;
     }

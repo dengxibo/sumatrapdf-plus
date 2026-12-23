@@ -7,6 +7,9 @@
     <Filter Include="mupdf">
       <UniqueIdentifier>{2181F50F-8D95-1DC1-5617-C120C2EA19F2}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\mupdf">
+      <UniqueIdentifier>{7C3E1A90-4B2D-4F18-9A61-2E8C5D0B1746}</UniqueIdentifier>
+    </Filter>
     <Filter Include="mupdf\include">
       <UniqueIdentifier>{94397EE8-00FA-F91E-C934-439C35B43EFB}</UniqueIdentifier>
     </Filter>
@@ -1156,6 +1159,18 @@
     </ClCompile>
     <ClCompile Include="..\mupdf\source\tools\pdftrim.c">
       <Filter>mupdf\source\tools</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mupdf\ofd.c">
+      <Filter>src\mupdf</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mupdf\ofd-crypto.c">
+      <Filter>src\mupdf</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mupdf\ofd-decrypt.c">
+      <Filter>src\mupdf</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mupdf\ofd-seal.c">
+      <Filter>src\mupdf</Filter>
     </ClCompile>
     <ClCompile Include="..\mupdf\source\xps\xps-common.c">
       <Filter>mupdf\source\xps</Filter>

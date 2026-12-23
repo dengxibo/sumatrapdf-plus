@@ -1,0 +1,91 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SumatraPDF Plus",
+  "version": "0.1.0",
+  "identifier": "com.sumatrapdf.plus",
+  "build": {
+    "frontendDist": "../web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "SumatraPDF Plus",
+        "width": 960,
+        "height": 720
+      }
+    ]
+  },
+  "bundle": {
+    "active": false,
+    "targets": [],
+    "icon": ["icons/icon.icns", "icons/icon.png"],
+    "fileAssociations": [
+      {
+        "ext": ["pdf"],
+        "name": "PDF 文档",
+        "description": "PDF 文档",
+        "role": "Viewer",
+        "mimeType": "application/pdf"
+      },
+      {
+        "ext": ["ofd"],
+        "name": "OFD 文档",
+        "description": "OFD 文档",
+        "role": "Viewer",
+        "mimeType": "application/ofd"
+      },
+      {
+        "ext": ["epub"],
+        "name": "EPUB 电子书",
+        "description": "EPUB 电子书",
+        "role": "Viewer",
+        "mimeType": "application/epub+zip"
+      },
+      {
+        "ext": ["xps", "oxps"],
+        "name": "XPS 文档",
+        "description": "XPS 文档",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["mobi", "azw", "azw3", "prc"],
+        "name": "MOBI 电子书",
+        "description": "MOBI 电子书",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["djvu", "djv"],
+        "name": "DjVu 文档",
+        "description": "DjVu 文档",
+        "role": "Viewer",
+        "mimeType": "image/vnd.djvu"
+      },
+      {
+        "ext": ["cbz", "cbr"],
+        "name": "漫画归档",
+        "description": "漫画归档",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["chm"],
+        "name": "CHM 帮助文件",
+        "description": "CHM 帮助文件",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"],
+        "name": "图片",
+        "description": "图片",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["txt", "md"],
+        "name": "文本文件",
+        "description": "文本文件",
+        "role": "Viewer",
+        "mimeType": "text/plain"
+      }
+    ]
+  }
+}

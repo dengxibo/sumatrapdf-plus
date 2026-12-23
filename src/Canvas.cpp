@@ -3885,9 +3885,46 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
         RECT inner{0, 0, editW, textH};
         SendMessageW(note->edit, EM_SETRECT, 0, (LPARAM)&inner);
         gEbookNoteEditProc = (WNDPROC)SetWindowLongPtrW(note->edit, GWLP_WNDPROC, (LONG_PTR)EbookNoteEditProc);
-        if (note->scrolls) {
-            TextScrollbarSetTrackColor(note->edit, MarkupNoteSurface());
+        // The IME hook attaches the custom bar to every multiline edit, including
+        // a note that fits. Theme it even when this first measurement said the
+        // text would not scroll.
+        TextScrollbarSetTrackColor(note->edit, MarkupNoteSurface());
+        UpdateTextScrollbar(note->edit);
+        int lines = std::max(1, (int)SendMessageW(note->edit, EM_GETLINECOUNT, 0, 0));
+        int needed = lines * lineH;
+        if (needed > textH) {
+            note->scrolls = needed > cap;
+            textH = note->scrolls ? cap : needed;
+            height = headerH + textH + lineGap + 1 + lineGap + actionH + bottomPad;
+            RECT wr{};
+            GetWindowRect(note->hwnd, &wr);
+            left = wr.left;
+            top = wr.top;
+            RECT work{};
+            HMONITOR monitor = MonitorFromWindow(note->hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{sizeof(mi)};
+            if (GetMonitorInfoW(monitor, &mi)) {
+                work = mi.rcWork;
+                if (top + height > work.bottom) {
+                    top = std::max((int)work.top, (int)work.bottom - height);
+                }
+            }
+            SetWindowPos(note->hwnd, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+            UpdateFloatingPopupWindowRgn(note->hwnd, 12, false);
+            client = ClientRect(note->hwnd);
+            note->sepY = headerH + textH + lineGap;
+            actionY = note->sepY + 1 + lineGap;
+            right = client.dx - pad;
+            note->copyRc = Rect(right - copyW, actionY, copyW, actionH);
+            if (note->canGo) {
+                note->goRc = Rect(note->copyRc.x - actionGap - goW, actionY, goW, actionH);
+            }
+            MoveWindow(note->edit, editX, headerH, editW, textH, TRUE);
+            inner = {0, 0, editW, textH};
+            SendMessageW(note->edit, EM_SETRECT, 0, (LPARAM)&inner);
             UpdateTextScrollbar(note->edit);
+        } else {
+            note->scrolls = TextScrollbarNeedsScrolling(note->edit);
         }
     }
     ShowWindow(note->hwnd, SW_SHOWNA);
