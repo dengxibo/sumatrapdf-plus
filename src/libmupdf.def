@@ -983,3 +983,21 @@ EXPORTS
 	pdf_filter_page_contents
 	pdf_add_new_dict
 	pdf_add_cjk_font
+	fz_expand_irect
+	fz_text_aa_level
+	fz_font_flags
+	fz_quadto
+	fz_image_resolution
+	fz_register_ofd_handler
+	fz_get_unscaled_pixmap_from_image
+	fz_epub_preserve_palette_page_counts
+	fz_epub_chapter_path
+	pdf_dict_put_text_string
+	pdf_dict_put_rect
+	pdf_dict_put_array
+	pdf_dict_get_real_default
+	pdf_graft_mapped_page
+	pdf_subset_annotation_fonts
+	pdf_annot_has_quad_points
+	pdf_update_page
+	pdf_default_write_options DATA

@@ -235,6 +235,7 @@ ACCEL gBuiltInAccelerators[] = {
     {FCONTROL | FVIRTKEY, VK_INSERT, CmdCopySelection},
     {FCONTROL | FVIRTKEY, 'V', CmdPasteClipboardImage},
     {FCONTROL | FVIRTKEY, 'D', CmdProperties},
+    {FSHIFT | FCONTROL | FVIRTKEY, 'D', CmdDeleteCurrentPage},
     {FCONTROL | FVIRTKEY, 'F', CmdFindFirst},
     {FCONTROL | FVIRTKEY, 'G', CmdGoToPage},
     {FVIRTKEY, 'G', CmdGoToPage},

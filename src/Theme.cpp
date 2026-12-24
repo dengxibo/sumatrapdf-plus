@@ -83,19 +83,28 @@ static BOOL CALLBACK RefreshTooltipTheme(HWND hwnd, LPARAM) {
 preserve those translations:
 _TRN("Set theme 'Light-Warm'")
 _TRN("Set theme 'Light-White'")
+_TRN("Set theme 'Light-Paper'")
+_TRN("Set theme 'Light-Green'")
+_TRN("Set theme 'Light-Mist'")
 _TRN("Set theme 'Dark-Dracula'")
 _TRN("Set theme 'Dark-Black'")
 */
 
 constexpr const char* kThemeLightWarm = "Light-Warm";
 constexpr const char* kThemeLightWhite = "Light-White";
+constexpr const char* kThemeLightPaper = "Light-Paper";
+constexpr const char* kThemeLightGreen = "Light-Green";
+constexpr const char* kThemeLightMist = "Light-Mist";
 constexpr const char* kThemeDarkDracula = "Dark-Dracula";
 constexpr const char* kThemeDarkBlack = "Dark-Black";
 static constexpr int kThemeIdxLightWarm = 0;
 static constexpr int kThemeIdxLightWhite = 1;
-static constexpr int kThemeIdxDarkDracula = 2;
-static constexpr int kThemeIdxDarkBlack = 3;
-static constexpr int kThemeIdxLightCustom = 4;
+static constexpr int kThemeIdxLightPaper = 2;
+static constexpr int kThemeIdxLightGreen = 3;
+static constexpr int kThemeIdxLightMist = 4;
+static constexpr int kThemeIdxDarkDracula = 5;
+static constexpr int kThemeIdxDarkBlack = 6;
+static constexpr int kThemeIdxLightCustom = 7;
 static constexpr int kFirstImportedDarkTheme = kThemeIdxLightCustom + 1;
 static int GetResolvedThemeIndex();
 
@@ -213,7 +222,19 @@ static COLORREF WarmSurfaceBrightness(COLORREF color) {
 
 COLORREF ThemeWarmPageBackgroundColor() {
     if (GetResolvedThemeIndex() == kThemeIdxLightCustom) return CustomLightTint(32, 255);
+    // Paper, green, and mist keep their own page tint. Warm still follows the intensity curve.
+    if (GetResolvedThemeIndex() == kThemeIdxLightPaper) return RGB(0xf7, 0xf2, 0xe8);
+    if (GetResolvedThemeIndex() == kThemeIdxLightGreen) return RGB(0xe9, 0xf2, 0xe4);
+    if (GetResolvedThemeIndex() == kThemeIdxLightMist) return RGB(0xf3, 0xf5, 0xf6);
     return WarmSurfaceBrightness(WarmColor(RGB(247, 243, 232), RGB(242, 235, 204)));
+}
+
+COLORREF ThemeFrameBorderColor() {
+    if (ThemeUsesOriginalPageColors()) {
+        // Mid gray reads on both a white desktop and the #f5f5f5 chrome.
+        return RGB(0x8a, 0x8a, 0x8a);
+    }
+    return ThemeChromeBackgroundColor();
 }
 constexpr COLORREF kColEyeCareText = RgbToCOLORREF(0x333333);
 constexpr COLORREF kColReadingText = RgbToCOLORREF(0xe6e1d8);
@@ -234,6 +255,30 @@ static const char* themesTxt = R"(Themes [
         ControlBackgroundColor = #ffffff
         LinkColor = #0020a0
         ColorizeControls = false
+    ]
+    [
+        Name = Light-Paper
+        TextColor = #3c3832
+        BackgroundColor = #e7e0d4
+        ControlBackgroundColor = #f4efe6
+        LinkColor = #4a6274
+        ColorizeControls = true
+    ]
+    [
+        Name = Light-Green
+        TextColor = #2d3a2f
+        BackgroundColor = #d5e3d0
+        ControlBackgroundColor = #e8f0e4
+        LinkColor = #3d6b52
+        ColorizeControls = true
+    ]
+    [
+        Name = Light-Mist
+        TextColor = #2f3539
+        BackgroundColor = #dde2e6
+        ControlBackgroundColor = #eef1f3
+        LinkColor = #4a6578
+        ColorizeControls = true
     ]
     [
         Name = Dark-Dracula
@@ -386,19 +431,28 @@ static int GetPreferredDarkThemeIndex() {
     return DarkThemeIndexFromPrefs();
 }
 
+static bool IsBuiltInLightThemeIndex(int themeIdx) {
+    return themeIdx == kThemeIdxLightWarm || themeIdx == kThemeIdxLightWhite || themeIdx == kThemeIdxLightPaper ||
+           themeIdx == kThemeIdxLightGreen || themeIdx == kThemeIdxLightMist || themeIdx == kThemeIdxLightCustom;
+}
+
 static int LightThemeIndexFromPrefs() {
-    if (gGlobalPrefs && str::EqI(gGlobalPrefs->lastLightTheme, "Light-Custom")) return kThemeIdxLightCustom;
-    if (gGlobalPrefs &&
-        (str::EqI(gGlobalPrefs->lastLightTheme, kThemeLightWhite) ||
-         str::EqI(gGlobalPrefs->lastLightTheme, "Original") || str::EqI(gGlobalPrefs->lastLightTheme, "Light-White"))) {
+    if (!gGlobalPrefs || !gGlobalPrefs->lastLightTheme) {
+        return kThemeIdxLightWarm;
+    }
+    if (str::EqI(gGlobalPrefs->lastLightTheme, "Light-Custom")) return kThemeIdxLightCustom;
+    if (str::EqI(gGlobalPrefs->lastLightTheme, kThemeLightWhite) ||
+        str::EqI(gGlobalPrefs->lastLightTheme, "Original") || str::EqI(gGlobalPrefs->lastLightTheme, "Light-White")) {
         return kThemeIdxLightWhite;
     }
+    if (str::EqI(gGlobalPrefs->lastLightTheme, kThemeLightPaper)) return kThemeIdxLightPaper;
+    if (str::EqI(gGlobalPrefs->lastLightTheme, kThemeLightGreen)) return kThemeIdxLightGreen;
+    if (str::EqI(gGlobalPrefs->lastLightTheme, kThemeLightMist)) return kThemeIdxLightMist;
     return kThemeIdxLightWarm;
 }
 
 static void UpdateLastLightThemePref(int themeIdx) {
-    if (!gGlobalPrefs ||
-        (themeIdx != kThemeIdxLightWarm && themeIdx != kThemeIdxLightWhite && themeIdx != kThemeIdxLightCustom)) {
+    if (!gGlobalPrefs || !IsBuiltInLightThemeIndex(themeIdx)) {
         return;
     }
     const char* name = GetThemeName(themeIdx);
@@ -494,6 +548,8 @@ void UpdateWindowCaptionTheme(HWND hwnd) {
     }
     if (ThemeUsesDarkChrome()) {
         dwm::SetWindowBorderColor(hwnd, AccentColor(ThemeWindowLinkColor(), -20));
+    } else if (ThemeUsesOriginalPageColors()) {
+        dwm::SetWindowBorderColor(hwnd, ThemeFrameBorderColor());
     } else {
         dwm::SetWindowBorderColor(hwnd, (COLORREF)DWMWA_COLOR_DEFAULT);
     }
@@ -654,9 +710,13 @@ void SetThemeByIndex(int themeIdx) {
         DarkMode::setLinkTextColor(ThemeWindowLinkColor());
         DarkMode::setEdgeColor(edgeCol);
         // Keep dialog / popup DWM borders from falling back to a bright system edge.
-        DarkMode::setBorderColorConfig((ThemeUsesDarkChrome() || ThemeUsesEyeCareChrome())
-                                           ? ThemeChromeBackgroundColor()
-                                           : (COLORREF)DWMWA_COLOR_DEFAULT);
+        COLORREF dialogBorder = (COLORREF)DWMWA_COLOR_DEFAULT;
+        if (ThemeUsesDarkChrome() || ThemeUsesEyeCareChrome()) {
+            dialogBorder = ThemeChromeBackgroundColor();
+        } else if (ThemeUsesOriginalPageColors()) {
+            dialogBorder = ThemeFrameBorderColor();
+        }
+        DarkMode::setBorderColorConfig(dialogBorder);
         DarkMode::updateThemeBrushesAndPens();
 
         DarkMode::setViewTextColor(ThemeUsesDarkChrome() ? ThemeReadingTextColor() : ThemeWindowTextColor());
@@ -725,6 +785,15 @@ static int GetThemeByName(const char* name) {
     if (str::EqI(name, kThemeLightWhite) || str::EqI(name, "Original")) {
         return kThemeIdxLightWhite;
     }
+    if (str::EqI(name, kThemeLightPaper)) {
+        return kThemeIdxLightPaper;
+    }
+    if (str::EqI(name, kThemeLightGreen)) {
+        return kThemeIdxLightGreen;
+    }
+    if (str::EqI(name, kThemeLightMist)) {
+        return kThemeIdxLightMist;
+    }
     if (str::EqI(name, "Dark") || str::EqI(name, "dark-dracula") || str::EqI(name, kThemeDarkDracula)) {
         return kThemeIdxDarkDracula;
     }
@@ -736,6 +805,15 @@ static int GetThemeByName(const char* name) {
     }
     if (str::FindI(name, "light-white") || str::FindI(name, "white")) {
         return kThemeIdxLightWhite;
+    }
+    if (str::FindI(name, "light-paper") || str::FindI(name, "paper")) {
+        return kThemeIdxLightPaper;
+    }
+    if (str::FindI(name, "light-green") || str::FindI(name, "green")) {
+        return kThemeIdxLightGreen;
+    }
+    if (str::FindI(name, "light-mist") || str::FindI(name, "mist")) {
+        return kThemeIdxLightMist;
     }
     if (str::FindI(name, "light-warm") || str::FindI(name, "warm")) {
         return kThemeIdxLightWarm;
@@ -809,7 +887,7 @@ void SetCurrentThemeFromSettings() {
     MigrateThemePrefName(&gGlobalPrefs->lastDarkTheme);
     MigrateThemePrefName(&gGlobalPrefs->lastLightTheme);
     SetTheme(gGlobalPrefs->theme);
-    if (gCurrThemeIndex == kThemeIdxLightWarm || gCurrThemeIndex == kThemeIdxLightWhite) {
+    if (IsBuiltInLightThemeIndex(gCurrThemeIndex)) {
         UpdateLastLightThemePref(gCurrThemeIndex);
     }
     ParsedColor* bgParsed = GetPrefsColor(gGlobalPrefs->mainWindowBackground);
@@ -911,7 +989,11 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
             !ThemeUsesDarkChrome() && !ThemeUsesOriginalPageColors() && text == kColBlack && bg == kColWhite;
         if (allowEyeCare && (!respectPdfDocColorMode || docMode == PdfDocumentColorMode::Auto ||
                              docMode == PdfDocumentColorMode::Black)) {
-            text = ThemeUsesEyeCareChrome() ? WarmColor(kColEyeCareText, kColEyeCareText) : kColEyeCareText;
+            int idx = GetResolvedThemeIndex();
+            bool namedPaper = idx == kThemeIdxLightPaper || idx == kThemeIdxLightGreen || idx == kThemeIdxLightMist;
+            text = namedPaper
+                       ? ThemeWindowTextColor()
+                       : (ThemeUsesEyeCareChrome() ? WarmColor(kColEyeCareText, kColEyeCareText) : kColEyeCareText);
             bg = ThemeWarmPageBackgroundColor();
         }
         return text;
@@ -930,7 +1012,10 @@ COLORREF ThemePageRenderColors(COLORREF& bg, bool respectPdfDocColorMode) {
 
     // default colors
     if (!ThemePageUsesDarkPaper()) {
-        text = ThemeUsesEyeCareChrome() ? WarmColor(kColEyeCareText, kColEyeCareText) : kColEyeCareText;
+        int idx = GetResolvedThemeIndex();
+        bool namedPaper = idx == kThemeIdxLightPaper || idx == kThemeIdxLightGreen || idx == kThemeIdxLightMist;
+        text = namedPaper ? ThemeWindowTextColor()
+                          : (ThemeUsesEyeCareChrome() ? WarmColor(kColEyeCareText, kColEyeCareText) : kColEyeCareText);
         bg = ThemeWarmPageBackgroundColor();
         return text;
     }

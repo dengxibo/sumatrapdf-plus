@@ -7,7 +7,7 @@ async function main() {
   const { msbuildPath } = detectVisualStudio2026();
   const sln = String.raw`vs2022\SumatraPDF.sln`;
   const p = `/p:Configuration=Release;Platform=x64`;
-  await runLogged(msbuildPath, [sln, `/t:SumatraPDF`, p, `/m`]);
+  await runLogged(msbuildPath, [sln, `/t:SumatraPDF;PdfPreview`, p, `/m`]);
   copyDistributionFonts(join("out", "rel64"));
   copyOpenccData(join("out", "rel64"));
   copyOcrSidecar(join("out", "rel64"));

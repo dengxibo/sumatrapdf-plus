@@ -2417,6 +2417,9 @@ static void DrawThumbnailCard(HDC hdc, const Rect& page, FileState* fs, Rendered
         }
         showPlaceholder = fs->thumbnailIsBlank;
     }
+    if (showPlaceholder) {
+        RequestHomePageThumbnail(fs);
+    }
     Rect imageRect = page;
     if (!showPlaceholder) {
         Size size = thumbImg->GetSize();
@@ -2520,6 +2523,9 @@ static void DrawListItemRow(HWND hwnd, HDC hdc, const ThumbnailLayout& item, Str
     int thumbRadius = DpiScale(hwnd, 5);
     FillRoundedRect(hdc, thumbBox, thumbRadius, ThemeThumbnailBackgroundColor());
     RenderedBitmap* thumbImg = LoadThumbnail(fs);
+    if (!thumbImg) {
+        RequestHomePageThumbnail(fs);
+    }
     if (thumbImg) {
         int savedDC = SaveDC(hdc);
         HRGN clip = CreateRoundRectRgn(thumbBox.x, thumbBox.y, thumbBox.x + thumbBox.dx, thumbBox.y + thumbBox.dy,

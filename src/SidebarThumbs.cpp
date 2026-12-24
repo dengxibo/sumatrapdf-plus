@@ -863,10 +863,14 @@ static void ThumbStartAction(SidebarThumbsWnd* t, int action, int at) {
         SetTimer(t->hwnd, kThumbRenderTimerId + 1, 25, nullptr);
         return;
     }
-    if (action == ThumbDelete &&
-        AppMessageBoxW(t->hwnd, ToWStrTemp(str::FormatTemp(_TRA("Delete %d selected page(s)?"), t->selected.Size())),
-                       _TRW("Delete pages"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
-        return;
+    if (action == ThumbDelete && !gGlobalPrefs->skipDeletePageConfirm) {
+        TempStr prompt = t->selected.Size() == 1
+                             ? str::FormatTemp(_TRA("Delete page %d?"), t->selected[0])
+                             : str::FormatTemp(_TRA("Delete %d selected page(s)?"), t->selected.Size());
+        if (AppMessageBoxW(t->hwnd, ToWStrTemp(prompt), _TRW("Delete pages"),
+                           MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+            return;
+    }
     HWND sourceHwnd = t->hwnd;
     MainWindow* sourceWin = t->win;
     AbortFinding(sourceWin, true, true, true);
@@ -1564,6 +1568,34 @@ static void OnThumbRotate(MainWindow* win) {
 
 static void OnThumbDelete(MainWindow* win) {
     if (SidebarThumbsWnd* t = ThumbsFromWin(win)) ThumbStartAction(t, ThumbDelete);
+}
+
+static bool PageDeleteBlockedByTextFocus() {
+    HWND focus = GetFocus();
+    if (!focus) {
+        return false;
+    }
+    WCHAR cls[64]{};
+    GetClassNameW(focus, cls, dimof(cls));
+    return str::EqI(cls, L"Edit") || str::EqI(cls, L"RichEdit20W") || str::EqI(cls, L"RICHEDIT50W");
+}
+
+void DeleteCurrentPdfPage(MainWindow* win) {
+    if (!win || !win->ctrl || !win->AsFixed() || PageDeleteBlockedByTextFocus()) {
+        return;
+    }
+    CreateSidebarThumbs(win);
+    SidebarThumbsWnd* t = ThumbsFromWin(win);
+    if (!t || t->busy) {
+        return;
+    }
+    int page = win->ctrl->CurrentPageNo();
+    if (page < 1) {
+        return;
+    }
+    t->selected.Reset();
+    t->selected.Append(page);
+    ThumbStartAction(t, ThumbDelete);
 }
 
 static void OnThumbInsert(MainWindow* win) {

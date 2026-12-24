@@ -320,6 +320,7 @@ export const commands = [
     "CmdPdfRemovePermissions", "Remove PDF Permissions",
     "CmdOfficeChangePassword", "Change Password",
     "CmdOfficeRemovePassword", "Remove Password",
+    "CmdDeleteCurrentPage", "Delete Current Page",
     "CmdNone", "Do nothing",
 ];
 

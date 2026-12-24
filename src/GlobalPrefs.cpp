@@ -22,6 +22,7 @@ FileState* NewFileState(const char* filePath) {
     fs->thumbnailDarkTheme = false;
     fs->thumbnailBlankKnown = false;
     fs->thumbnailIsBlank = false;
+    fs->thumbnailGenRequested = false;
     return fs;
 }
 

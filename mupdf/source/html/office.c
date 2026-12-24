@@ -47,10 +47,10 @@ typedef struct {
     int output_sheet_names;
     int output_cell_markers;
     int output_cell_row_markers;
-	int output_cell_names;
-	int output_formatting;
-	int output_filenames;
-	int output_errors;
+    int output_cell_names;
+    int output_formatting;
+    int output_filenames;
+    int output_errors;
 } fz_office_to_html_opts;
 
 typedef struct {
@@ -84,42 +84,42 @@ typedef struct {
 } word_nid_slot;
 
 typedef struct {
-	fz_office_to_html_opts opts;
+    fz_office_to_html_opts opts;
 
     fz_output* out;
 
-	int page;
+    int page;
 
-	/* State for if we are parsing a sheet. */
-	/* The last column label we have to send. */
+    /* State for if we are parsing a sheet. */
+    /* The last column label we have to send. */
     char* label;
-	/* Columns are numbered from 1. */
-	/* The column we are at. */
-	int col_at;
-	/* The column we last signalled. If this is 0, then we haven't
-	 * even started a row yet. */
-	int col_signalled;
+    /* Columns are numbered from 1. */
+    /* The column we are at. */
+    int col_at;
+    /* The column we last signalled. If this is 0, then we haven't
+     * even started a row yet. */
+    int col_signalled;
 
-	/* If we are currently processing a spreadsheet, store the current
-	 * sheets name here. */
+    /* If we are currently processing a spreadsheet, store the current
+     * sheets name here. */
     const char* sheet_name;
 
-	int shared_string_max;
-	int shared_string_len;
+    int shared_string_max;
+    int shared_string_len;
     char** shared_strings;
 
-	int footnotes_max;
+    int footnotes_max;
     char** footnotes;
 
     char* title;
 
-	/* Word document context for resolving images etc. */
+    /* Word document context for resolving images etc. */
     fz_archive* arch;
     const char* doc_file;
     fz_xml* doc_rels;
-	int do_pages;
-	/* 0 = none, 1 = <ul>, 2 = <ol> */
-	int list_kind;
+    int do_pages;
+    /* 0 = none, 1 = <ul>, 2 = <ol> */
+    int list_kind;
     /* >0 while emitting a table — skip text-outline inference (cell noise). */
     int in_table;
     /* >0 while emitting a paragraph/heading — do not inject page <div>s mid-flow. */
@@ -175,6 +175,8 @@ typedef struct {
     float page_content_pt;
     /* docGrid charSpace, in pt added to each character advance (公文 often ~-0.2pt). */
     float grid_track_pt;
+    /* docGrid linePitch in pt. Word snaps auto line spacing to this grid. */
+    float grid_line_pitch_pt;
     /* Current section paper (pt). A later sectPr may switch to landscape. */
     float sect_pw, sect_ph, sect_mt, sect_mr, sect_mb, sect_ml;
     float next_pw, next_ph, next_mt, next_mr, next_mb, next_ml;
@@ -280,7 +282,7 @@ static void word_styles_set(fz_context* ctx, doc_info* info, const char* style_i
         if (!strcmp(info->style_ids[i], style_id)) {
             /* Prefer the stronger (already set) level; keep first. */
             if (info->style_levels[i] == 0) info->style_levels[i] = (unsigned char)level;
-		return;
+            return;
         }
     }
     if (info->style_len == info->style_cap) {
@@ -690,8 +692,8 @@ static int word_structural_heading_depth(const char* text) {
             break;
         }
         /* "1.2 标题" / "1.2. 标题" are sections; "1." / "1. 标题" is a list item. */
-        if (comps >= 2 && (*q == 0 || *q == ' ' || *q == '\t' || word_utf8_eq(q, "　") ||
-                           ((unsigned char)*q >= 0x80))) {
+        if (comps >= 2 &&
+            (*q == 0 || *q == ' ' || *q == '\t' || word_utf8_eq(q, "　") || ((unsigned char)*q >= 0x80))) {
             q = word_skip_leading_space(q);
             if (q[0]) return comps;
         }
@@ -1104,6 +1106,63 @@ static float word_doc_grid_track_pt(fz_context* ctx, fz_archive* arch, const cha
     }
     if (track > 2.0f || track < -2.0f) return 0;
     return track;
+}
+
+/* docGrid linePitch is twips. type=lines / linesAndChars is the Word line grid. */
+static float word_doc_grid_line_pitch_pt(fz_context* ctx, fz_archive* arch, const char* doc_file) {
+    fz_xml* xml = NULL;
+    fz_xml* n;
+    const char* type;
+    const char* v;
+    float pitch = 0;
+
+    if (!arch || !doc_file || !doc_file[0]) return 0;
+    fz_var(xml);
+    fz_try(ctx) {
+        xml = try_parse_xml_archive_entry(ctx, arch, doc_file, 0);
+        n = xml ? fz_xml_find_dfs(xml, "docGrid", NULL, NULL) : NULL;
+        type = n ? fz_xml_att_alt(n, "w:type", "type") : NULL;
+        v = n ? fz_xml_att_alt(n, "w:linePitch", "linePitch") : NULL;
+        if (v && v[0] && type && (!strcmp(type, "lines") || !strcmp(type, "linesAndChars")))
+            pitch = word_measure_twips(v) / 20.0f;
+    }
+    fz_always(ctx) {
+        fz_drop_xml(ctx, xml);
+    }
+    fz_catch(ctx) {
+        fz_ignore_error(ctx);
+    }
+    if (pitch < 6.0f || pitch > 48.0f) return 0;
+    return pitch;
+}
+
+/* Word single spacing snaps up to the document line grid, then multiplies.
+ * 宋体/仿宋 single spacing is the font line box (~1.14em), so 14pt already
+ * exceeds a 15.6pt grid and occupies two lines. */
+static float word_grid_line_height_pt(float font_pt, float mult, float pitch_pt, int cjk) {
+    float single;
+    float natural;
+    if (pitch_pt < 0.5f || font_pt < 0.5f) return 0;
+    if (mult < 0.05f) mult = 1.0f;
+    natural = cjk ? font_pt * (292.0f / 256.0f) : font_pt;
+    single = pitch_pt;
+    while (single + 0.05f < natural) single += pitch_pt;
+    return single * mult;
+}
+
+static int word_face_is_cjk(const char* name) {
+    const unsigned char* p;
+    if (!name || !name[0]) return 0;
+    for (p = (const unsigned char*)name; *p; p++) {
+        if (*p >= 0x80) return 1;
+    }
+    if (!strcmp(name, "FangSong") || !strcmp(name, "FangSong_GB2312") || !strcmp(name, "STFangsong")) return 1;
+    if (!strcmp(name, "SimSun") || !strcmp(name, "NSimSun") || !strcmp(name, "SimHei") || !strcmp(name, "KaiTi"))
+        return 1;
+    if (!strcmp(name, "Microsoft YaHei") || !strcmp(name, "DengXian") || !strcmp(name, "STSong") ||
+        !strcmp(name, "STKaiti") || !strcmp(name, "STZhongsong"))
+        return 1;
+    return 0;
 }
 
 /* Language placeholders Word writes when the real face comes from the theme. */
@@ -1908,8 +1967,10 @@ static void paragraph_collect_bookmark(doc_info* info, fz_xml* n, const char** t
                 *toc_hit = name;
                 return;
             }
-            if (!strncmp(name, "_Toc", 4)) *fallback = name;
-            else if (name[0] != '_' && !*fallback) *fallback = name;
+            if (!strncmp(name, "_Toc", 4))
+                *fallback = name;
+            else if (name[0] != '_' && !*fallback)
+                *fallback = name;
             continue;
         }
         /* Runs are the bulk of a table cell. Bookmarks are siblings, or the run's own children. */
@@ -2314,52 +2375,52 @@ static void show_text(fz_context* ctx, fz_xml* top, doc_info* info, const char* 
                 if (preserve)
                     fz_write_string(ctx, info->out, "&nbsp;&nbsp;&nbsp;&nbsp;");
                 else if (!(info && info->signoff_emit))
-			fz_write_string(ctx, info->out, "\t");
-		}
+                    fz_write_string(ctx, info->out, "\t");
+            }
         } else if (fz_xml_is_tag(pos, "lastRenderedPageBreak")) {
-			info->page++;
-		}
+            info->page++;
+        }
 
-		/* Always try to move down. */
-		next = fz_xml_down(pos);
+        /* Always try to move down. */
+        next = fz_xml_down(pos);
         if (next) {
-			pos = next;
-			continue;
-		}
+            pos = next;
+            continue;
+        }
 
         if (pos == top) break;
 
-		next = fz_xml_next(pos);
+        next = fz_xml_next(pos);
         if (next) {
-			pos = next;
-			continue;
-		}
+            pos = next;
+            continue;
+        }
 
         while (1) {
-			pos = fz_xml_up(pos);
+            pos = fz_xml_up(pos);
             if (pos == top) pos = NULL;
             if (pos == NULL) break;
             if (fz_xml_is_tag(pos, "p")) {
-				fz_write_string(ctx, info->out, "\n");
-			}
-			next = fz_xml_next(pos);
+                fz_write_string(ctx, info->out, "\n");
+            }
+            next = fz_xml_next(pos);
             if (next) {
-				pos = next;
-				break;
-			}
-		}
+                pos = next;
+                break;
+            }
+        }
     }
 }
 
 static void show_footnote(fz_context* ctx, fz_xml* v, doc_info* info) {
-	int n = fz_atoi(fz_xml_att(v, "w:id"));
+    int n = fz_atoi(fz_xml_att(v, "w:id"));
 
     if (n < 0 || n >= info->footnotes_max) return;
 
     if (info->footnotes[n] == NULL || info->footnotes[n][0] == 0) return;
 
-	/* Then send the strings. */
-	doc_escape(ctx, info->out, info->footnotes[n]);
+    /* Then send the strings. */
+    doc_escape(ctx, info->out, info->footnotes[n]);
 }
 
 static char* lookup_rel(fz_context* ctx, fz_xml* rels, const char* id);
@@ -2372,11 +2433,11 @@ static int rpr_flag_on(fz_xml* rpr, const char* tag) {
     const char* val;
 
     if (!rpr) return 0;
-	n = fz_xml_find_down(rpr, tag);
+    n = fz_xml_find_down(rpr, tag);
     if (!n) return 0;
-	val = fz_xml_att_alt(n, "w:val", "val");
+    val = fz_xml_att_alt(n, "w:val", "val");
     if (val && (!strcmp(val, "0") || !strcmp(val, "false") || !strcmp(val, "off") || !strcmp(val, "none"))) return 0;
-	return 1;
+    return 1;
 }
 
 static const char* jc_to_css_align(const char* jc) {
@@ -2385,7 +2446,7 @@ static const char* jc_to_css_align(const char* jc) {
     if (!strcmp(jc, "right") || !strcmp(jc, "end")) return "right";
     if (!strcmp(jc, "both") || !strcmp(jc, "distribute")) return "justify";
     if (!strcmp(jc, "left") || !strcmp(jc, "start")) return "left";
-	return NULL;
+    return NULL;
 }
 
 /* Word w:spacing → CSS margin-top/bottom + line-height. */
@@ -2742,11 +2803,11 @@ static int word_paragraph_is_signoff(fz_xml* p, doc_info* info) {
 }
 
 static void close_word_list(fz_context* ctx, doc_info* info) {
-	if (info->list_kind == 1)
-		fz_write_string(ctx, info->out, "</ul>\n");
-	else if (info->list_kind == 2)
-		fz_write_string(ctx, info->out, "</ol>\n");
-	info->list_kind = 0;
+    if (info->list_kind == 1)
+        fz_write_string(ctx, info->out, "</ul>\n");
+    else if (info->list_kind == 2)
+        fz_write_string(ctx, info->out, "</ol>\n");
+    info->list_kind = 0;
 }
 
 static void emit_page_break(fz_context* ctx, doc_info* info) {
@@ -2759,8 +2820,8 @@ static void emit_page_break(fz_context* ctx, doc_info* info) {
     if (info->in_table > 0) return;
     if (info->in_paragraph > 0) return;
     if (info->page) fz_write_string(ctx, info->out, "\n</div>\n");
-	info->page++;
-	fz_write_printf(ctx, info->out, "<div id=\"page%d\">\n", info->page);
+    info->page++;
+    fz_write_printf(ctx, info->out, "<div id=\"page%d\">\n", info->page);
 }
 
 static void emit_drawing(fz_context* ctx, fz_xml* drawing, doc_info* info) {
@@ -2769,21 +2830,21 @@ static void emit_drawing(fz_context* ctx, fz_xml* drawing, doc_info* info) {
     const char* embed;
     char* target;
     char* path = NULL;
-	int wpx = 0, hpx = 0;
+    int wpx = 0, hpx = 0;
 
-	blip = fz_xml_find_dfs(drawing, "blip", NULL, NULL);
+    blip = fz_xml_find_dfs(drawing, "blip", NULL, NULL);
     if (!blip) return;
 
-	embed = fz_xml_att_alt(blip, "r:embed", "embed");
+    embed = fz_xml_att_alt(blip, "r:embed", "embed");
     if (!embed || !info->doc_rels || !info->doc_file) return;
 
-	target = lookup_rel(ctx, info->doc_rels, embed);
+    target = lookup_rel(ctx, info->doc_rels, embed);
     if (!target) return;
 
-	path = make_absolute_path(ctx, info->doc_file, target);
+    path = make_absolute_path(ctx, info->doc_file, target);
 
     fz_try(ctx) {
-		extent = fz_xml_find_dfs(drawing, "extent", NULL, NULL);
+        extent = fz_xml_find_dfs(drawing, "extent", NULL, NULL);
         if (extent) {
             const char* cx_s = fz_xml_att(extent, "cx");
             const char* cy_s = fz_xml_att(extent, "cy");
@@ -2792,11 +2853,11 @@ static void emit_drawing(fz_context* ctx, fz_xml* drawing, doc_info* info) {
              * and pushes 落款 onto the next page. */
             if (cx_s) wpx = (int)((fz_atoi64(cx_s) * 96) / 914400);
             if (cy_s) hpx = (int)((fz_atoi64(cy_s) * 96) / 914400);
-		}
+        }
 
-		fz_write_string(ctx, info->out, "<img src=\"");
-		doc_escape(ctx, info->out, path);
-		fz_write_string(ctx, info->out, "\" alt=\"\"");
+        fz_write_string(ctx, info->out, "<img src=\"");
+        doc_escape(ctx, info->out, path);
+        fz_write_string(ctx, info->out, "\" alt=\"\"");
         if (wpx > 0 && hpx > 0) {
             float wpt = (float)wpx * 72.0f / 96.0f;
             float hpt = (float)hpx * 72.0f / 96.0f;
@@ -3176,6 +3237,26 @@ static fz_xml* word_adjacent_text_run(fz_xml* r, int forward) {
     return NULL;
 }
 
+static int word_run_ascii_space_count(fz_xml* r) {
+    fz_xml* c;
+    int n = 0;
+
+    if (!r) return 0;
+    for (c = fz_xml_down(r); c; c = fz_xml_next(c)) {
+        fz_xml* td;
+        const char* tx;
+        if (!fz_xml_is_tag(c, "t")) continue;
+        td = fz_xml_down(c);
+        tx = td ? fz_xml_text(td) : NULL;
+        if (!tx) continue;
+        while (*tx == ' ') {
+            n++;
+            tx++;
+        }
+    }
+    return n;
+}
+
 static int word_run_is_cjk_linebreak_space(fz_xml* r) {
     int sp;
     int left_c = 0;
@@ -3184,6 +3265,9 @@ static int word_run_is_cjk_linebreak_space(fz_xml* r) {
     fz_xml* right;
 
     if (!word_run_is_ascii_space_only(r)) return 0;
+    /* A single space between Han can be a WPS saved wrap. Two or more spaces
+     * are form padding, as in 单    位, and Word draws them. */
+    if (word_run_ascii_space_count(r) > 1) return 0;
     sp = word_run_spacing_twips(r);
     /* Large negative spacing is a tracking shim (already dropped). A wide
      * positive gap is intentional, not a saved line end. */
@@ -3262,12 +3346,10 @@ static float word_page_number_width(fz_xml* run, fz_xml* tab, float font_pt) {
         w += word_width_until_tab(n, font_pt, &stop);
         if (stop) return w;
     }
-    for (n = fz_xml_next(run); n && !stop; n = fz_xml_next(n))
-        w += word_width_until_tab(n, font_pt, &stop);
+    for (n = fz_xml_next(run); n && !stop; n = fz_xml_next(n)) w += word_width_until_tab(n, font_pt, &stop);
     parent = fz_xml_up(run);
     if (!stop && parent && !fz_xml_is_tag(parent, "p")) {
-        for (n = fz_xml_next(parent); n && !stop; n = fz_xml_next(n))
-            w += word_width_until_tab(n, font_pt, &stop);
+        for (n = fz_xml_next(parent); n && !stop; n = fz_xml_next(n)) w += word_width_until_tab(n, font_pt, &stop);
     }
     return w;
 }
@@ -3301,8 +3383,7 @@ static void emit_word_tab(fz_context* ctx, doc_info* info, fz_xml* run, fz_xml* 
     }
     ch = (char)info->para_leader;
     if (ch != '.' && ch != '-' && ch != '_') ch = '.';
-    for (i = 0; i < n; i++)
-        fz_write_byte(ctx, info->out, (unsigned char)ch);
+    for (i = 0; i < n; i++) fz_write_byte(ctx, info->out, (unsigned char)ch);
     info->para_advance_pt += n * dot_w;
 }
 
@@ -3327,32 +3408,28 @@ static void emit_run(fz_context* ctx, fz_xml* r, doc_info* info) {
      * A modest space run between CJK is WPS's saved line end, not a word space. */
     if (word_run_is_collapsed_space(r) || word_run_is_cjk_linebreak_space(r)) return;
 
-	rpr = fz_xml_find_down(r, "rPr");
+    rpr = fz_xml_find_down(r, "rPr");
     if (rpr) {
-        fz_xml *rstyle = fz_xml_find_down(rpr, "rStyle");
+        fz_xml* rstyle = fz_xml_find_down(rpr, "rStyle");
         bold = rpr_flag_on(rpr, "b") || rpr_flag_on(rpr, "bCs");
         italic = rpr_flag_on(rpr, "i") || rpr_flag_on(rpr, "iCs");
         underline = rpr_flag_on(rpr, "u");
         strike = rpr_flag_on(rpr, "strike") || rpr_flag_on(rpr, "dstrike");
         if (rstyle) {
-            const char *val = fz_xml_att_alt(rstyle, "w:val", "val");
-            if (val && !strcmp(val, "VerbatimChar"))
-                inline_style = "tt";
+            const char* val = fz_xml_att_alt(rstyle, "w:val", "val");
+            if (val && !strcmp(val, "VerbatimChar")) inline_style = "tt";
         }
         font_pt = word_rpr_font_pt(rpr);
         if (font_pt < 0.5f && rstyle)
-            font_pt = word_style_resolve_font_pt(
-                info, fz_xml_att_alt(rstyle, "w:val", "val"));
+            font_pt = word_style_resolve_font_pt(info, fz_xml_att_alt(rstyle, "w:val", "val"));
         color_n = fz_xml_find_down(rpr, "color");
-        if (color_n)
-            color_hex = fz_xml_att_alt(color_n, "w:val", "val");
+        if (color_n) color_hex = fz_xml_att_alt(color_n, "w:val", "val");
         word_rpr_font_names(info, rpr, &east, &latin);
     }
 
     /* Run omitted w:sz — use paragraph style / pPr size (e.g. 公文 recipient).
      */
-    if (font_pt < 0.5f && info && info->run_default_font_pt > 0.5f)
-        font_pt = info->run_default_font_pt;
+    if (font_pt < 0.5f && info && info->run_default_font_pt > 0.5f) font_pt = info->run_default_font_pt;
     /* Run omitted w:rFonts — inherit paragraph / style eastAsia (仿宋、小标宋).
      */
     if (info) {
@@ -3471,7 +3548,7 @@ static void emit_run(fz_context* ctx, fz_xml* r, doc_info* info) {
             show_footnote(ctx, n, info);
         else if (fz_xml_is_tag(n, "lastRenderedPageBreak"))
             emit_page_break(ctx, info);
-	}
+    }
 
     if (strike) fz_write_string(ctx, info->out, "</s>");
     if (underline) fz_write_string(ctx, info->out, "</u>");
@@ -3509,27 +3586,27 @@ static void emit_paragraph_children(fz_context* ctx, fz_xml* parent, doc_info* i
 
     for (n = fz_xml_down(parent); n; n = fz_xml_next(n)) {
         if (fz_xml_is_tag(n, "pPr") || fz_xml_is_tag(n, "bookmarkStart") || fz_xml_is_tag(n, "bookmarkEnd") ||
-			fz_xml_is_tag(n, "proofErr"))
-			continue;
-		if (fz_xml_is_tag(n, "r"))
-			emit_run(ctx, n, info);
+            fz_xml_is_tag(n, "proofErr"))
+            continue;
+        if (fz_xml_is_tag(n, "r"))
+            emit_run(ctx, n, info);
         else if (fz_xml_is_tag(n, "hyperlink")) {
             const char* anchor = fz_xml_att_alt(n, "w:anchor", "anchor");
             int opened = emit_word_anchor(ctx, info, anchor);
             emit_paragraph_children(ctx, n, info);
             if (opened) fz_write_string(ctx, info->out, "</a>");
         } else if (fz_xml_is_tag(n, "ins") || fz_xml_is_tag(n, "del") || fz_xml_is_tag(n, "smartTag") ||
-                 fz_xml_is_tag(n, "sdt") || fz_xml_is_tag(n, "sdtContent"))
-			emit_paragraph_children(ctx, n, info);
-		else if (fz_xml_is_tag(n, "drawing"))
-			emit_drawing(ctx, n, info);
+                   fz_xml_is_tag(n, "sdt") || fz_xml_is_tag(n, "sdtContent"))
+            emit_paragraph_children(ctx, n, info);
+        else if (fz_xml_is_tag(n, "drawing"))
+            emit_drawing(ctx, n, info);
         else if (fz_xml_is_tag(n, "pict") || fz_xml_is_tag(n, "object"))
             emit_pict(ctx, n, info);
-		else if (fz_xml_is_tag(n, "footnoteReference"))
-			show_footnote(ctx, n, info);
-		else if (fz_xml_is_tag(n, "lastRenderedPageBreak"))
-			emit_page_break(ctx, info);
-	}
+        else if (fz_xml_is_tag(n, "footnoteReference"))
+            show_footnote(ctx, n, info);
+        else if (fz_xml_is_tag(n, "lastRenderedPageBreak"))
+            emit_page_break(ctx, info);
+    }
     if (opened_field) fz_write_string(ctx, info->out, "</a>");
 }
 
@@ -3732,7 +3809,8 @@ static int word_style_page_break_before(doc_info* info, const char* style_id) {
 }
 
 /* TOC style, and numbering inherited from the style (numId 0 stops the walk). */
-static void word_style_fact(fz_context* ctx, doc_info* info, const char* style_id, int* is_toc, int* num_id, int* ilvl) {
+static void word_style_fact(fz_context* ctx, doc_info* info, const char* style_id, int* is_toc, int* num_id,
+                            int* ilvl) {
     int i;
     int toc = 0;
     int nid = 0;
@@ -3830,8 +3908,7 @@ static void word_begin_para_leader(doc_info* info, fz_xml* ppr, const char* styl
     info->para_tab_pt = 0;
     info->para_origin_pt = 0;
     info->para_advance_pt = 0;
-    if (info->para_font_pt < 0.5f)
-        info->para_font_pt = info->doc_body_font_pt > 0.5f ? info->doc_body_font_pt : 12.0f;
+    if (info->para_font_pt < 0.5f) info->para_font_pt = info->doc_body_font_pt > 0.5f ? info->doc_body_font_pt : 12.0f;
     if (ppr) word_paragraph_tab_leader(ppr, &leader, &tab_pt);
     if (word_name_is_toc(style_id)) is_toc = 1;
     while (sid && sid[0] && guard < 8) {
@@ -4021,12 +4098,12 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
     }
 
     marker[0] = 0;
-	ppr = fz_xml_find_down(p, "pPr");
+    ppr = fz_xml_find_down(p, "pPr");
     if (ppr) {
-		pstyle = fz_xml_find_down(ppr, "pStyle");
+        pstyle = fz_xml_find_down(ppr, "pStyle");
         if (pstyle) style_val = fz_xml_att_alt(pstyle, "w:val", "val");
         if (info && style_val) word_collect_printed_toc(ctx, info, p, style_val);
-		jc = fz_xml_find_down(ppr, "jc");
+        jc = fz_xml_find_down(ppr, "jc");
         if (jc) align = jc_to_css_align(fz_xml_att_alt(jc, "w:val", "val"));
         if (info && info->in_table == 0) {
             int explicit_break = 0;
@@ -4073,8 +4150,7 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
 
     /* Inherit firstLine/left from paragraph style (e.g. Normal firstLineChars=200).
      * Table cells throw this indent away; resolving it walks styles for every cell. */
-    if (!(info && info->in_table) && indent_em < 0.01f && indent_pt < 0.01f && left_pt < 0.01f &&
-        hanging_pt < 0.01f) {
+    if (!(info && info->in_table) && indent_em < 0.01f && indent_pt < 0.01f && left_pt < 0.01f && hanging_pt < 0.01f) {
         const char* sid = style_val ? style_val : (info ? info->default_pstyle : NULL);
         /* Centered/right titles should not pick up Normal firstLine. */
         if (!(align && (!strcmp(align, "center") || !strcmp(align, "right")))) {
@@ -4328,28 +4404,28 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
     } else if (style_val) {
         if (!strcmp(style_val, "Heading1") || !strcmp(style_val, "heading 1") || !strcmp(style_val, "标题1") ||
             !strcmp(style_val, "标题 1"))
-			tag = "h1";
+            tag = "h1";
         else if (!strcmp(style_val, "Heading2") || !strcmp(style_val, "heading 2") || !strcmp(style_val, "标题2") ||
                  !strcmp(style_val, "标题 2"))
-			tag = "h2";
+            tag = "h2";
         else if (!strcmp(style_val, "Heading3") || !strcmp(style_val, "heading 3") || !strcmp(style_val, "标题3") ||
                  !strcmp(style_val, "标题 3"))
-			tag = "h3";
+            tag = "h3";
         else if (!strcmp(style_val, "Heading4") || !strcmp(style_val, "heading 4") || !strcmp(style_val, "标题4") ||
                  !strcmp(style_val, "标题 4"))
-			tag = "h4";
+            tag = "h4";
         else if (!strcmp(style_val, "Heading5") || !strcmp(style_val, "heading 5") || !strcmp(style_val, "标题5") ||
                  !strcmp(style_val, "标题 5"))
-			tag = "h5";
+            tag = "h5";
         else if (!strcmp(style_val, "Heading6") || !strcmp(style_val, "heading 6") || !strcmp(style_val, "标题6") ||
                  !strcmp(style_val, "标题 6"))
-			tag = "h6";
-		else if (!strcmp(style_val, "SourceCode"))
-			tag = "pre";
+            tag = "h6";
+        else if (!strcmp(style_val, "SourceCode"))
+            tag = "pre";
         else if (!strcmp(style_val, "ListBullet") || !strcmp(style_val, "ListParagraph"))
-			list = 1;
-		else if (!strcmp(style_val, "ListNumber"))
-			list = 2;
+            list = 1;
+        else if (!strcmp(style_val, "ListNumber"))
+            list = 2;
         else if (!strcmp(style_val, "Title") || !strcmp(style_val, "标题")) {
             char plain[512];
             word_paragraph_plain_text(p, plain, (int)sizeof plain);
@@ -4365,9 +4441,9 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
                 if (info) info->skip_leading_ws = 1;
             }
         } else if (!strcmp(style_val, "BodyText") || !strcmp(style_val, "Normal") || !strcmp(style_val, "正文"))
-			cls = NULL;
-		else
-			cls = style_val;
+            cls = NULL;
+        else
+            cls = style_val;
     }
 
     /* Named Word bookmark (Insert → Bookmark) without a heading style: TOC entry. */
@@ -4410,24 +4486,24 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             }
         } else if (list == 0 && !strcmp(tag, "p")) {
             /* numbering.xml missing/unresolved: keep old list fallback. */
-		list = 1;
+            list = 1;
         }
     }
 
     if (list && !have_marker) {
         if (info->list_kind != list) {
-			close_word_list(ctx, info);
-			if (list == 1)
-				fz_write_string(ctx, info->out, "<ul>\n");
-			else
-				fz_write_string(ctx, info->out, "<ol>\n");
-			info->list_kind = list;
-		}
+            close_word_list(ctx, info);
+            if (list == 1)
+                fz_write_string(ctx, info->out, "<ul>\n");
+            else
+                fz_write_string(ctx, info->out, "<ol>\n");
+            info->list_kind = list;
+        }
         if (info && info->pending_page_break && !word_consume_section_page(ctx, info)) {
             fz_write_string(ctx, info->out, "<li style=\"page-break-before:always\">");
             info->pending_page_break = 0;
         } else
-		fz_write_string(ctx, info->out, "<li>");
+            fz_write_string(ctx, info->out, "<li>");
         if (bm_name && !is_user_word_bookmark_name(bm_name)) {
             fz_write_string(ctx, info->out, "<a id=\"");
             doc_escape(ctx, info->out, bm_name);
@@ -4440,7 +4516,7 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             word_note_field_anchor(info, p);
             word_begin_para_leader(info, ppr, style_val, left_pt, hanging_pt, right_pt);
         }
-		emit_paragraph_children(ctx, p, info);
+        emit_paragraph_children(ctx, p, info);
         word_end_para_leader(info);
         if (info && info->in_paragraph > 0) info->in_paragraph--;
         if (info) {
@@ -4449,11 +4525,11 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             info->run_default_ea[0] = 0;
             info->run_default_latin[0] = 0;
         }
-		fz_write_string(ctx, info->out, "</li>\n");
-		return;
-	}
+        fz_write_string(ctx, info->out, "</li>\n");
+        return;
+    }
 
-	close_word_list(ctx, info);
+    close_word_list(ctx, info);
 
     /* 一、/二、 are indented with four spaces; 三、 uses w:ind firstLine.
      * Headings strip those spaces (TOC). Put the width back.
@@ -4567,7 +4643,7 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
             style_n += fz_snprintf(style_css + style_n, (int)sizeof style_css - style_n,
                                    "%sfont-size:1em;font-weight:normal", style_n ? ";" : "");
     }
-        if (align)
+    if (align)
         style_n += fz_snprintf(style_css + style_n, (int)sizeof style_css - style_n, "%stext-align:%s",
                                style_n ? ";" : "", align);
     if (signoff && info && info->signoff_pad_em > 0.01f)
@@ -4605,6 +4681,24 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
         }
     }
 
+    if (info && info->grid_line_pitch_pt > 0.5f && line_pt < 0.5f) {
+        fz_xml* sp = ppr ? fz_xml_find_down(ppr, "spacing") : NULL;
+        const char* rule = sp ? fz_xml_att_alt(sp, "w:lineRule", "lineRule") : NULL;
+        fz_xml* snap = ppr ? fz_xml_find_down(ppr, "snapToGrid") : NULL;
+        const char* snap_v = snap ? fz_xml_att_alt(snap, "w:val", "val") : NULL;
+        int snap_off = snap_v && (!strcmp(snap_v, "0") || !strcmp(snap_v, "false") || !strcmp(snap_v, "off"));
+        int auto_line = !rule || !strcmp(rule, "auto");
+        if (!snap_off && auto_line) {
+            float font_pt = info->run_default_font_pt > 0.5f ? info->run_default_font_pt : info->doc_body_font_pt;
+            const char* ea = info->run_default_ea[0] ? info->run_default_ea : info->doc_default_ea;
+            float grid_pt = word_grid_line_height_pt(font_pt, line_mult > 0.05f ? line_mult : 1.0f,
+                                                     info->grid_line_pitch_pt, word_face_is_cjk(ea));
+            if (grid_pt > 0.5f) {
+                line_pt = grid_pt;
+                line_mult = 0;
+            }
+        }
+    }
     if (line_mult > 0.05f && (line_mult < 0.95f || line_mult > 1.05f)) {
         /* MuPDF treats line-height < 1 as overlapping glyphs; Word's slight
          * tighten (e.g. 217/240) must not crush table form labels. */
@@ -4641,7 +4735,7 @@ static void emit_paragraph(fz_context* ctx, fz_xml* p, doc_info* info) {
         }
         fz_write_byte(ctx, info->out, '\'');
     }
-	fz_write_string(ctx, info->out, ">");
+    fz_write_string(ctx, info->out, ">");
     emit_extra_bookmark_anchors(ctx, p, info, bm_name);
     if (info) {
         word_note_field_anchor(info, p);
@@ -5006,6 +5100,8 @@ static float word_cell_margin_pt(fz_xml* cell, fz_xml* row, fz_xml* table, const
         const char* width = fz_xml_att_alt(margin, "w:w", "w");
         if (width && (!type || !strcmp(type, "dxa"))) return fz_max(0, word_measure_twips(width)) / 20.0f;
     }
+    /* Word default cell margin is 0.19 cm (108 twips) on the left and right. */
+    if (!strcmp(edge, "left") || !strcmp(edge, "start") || !strcmp(edge, "right") || !strcmp(edge, "end")) return 5.4f;
     return 0;
 }
 
@@ -5134,7 +5230,7 @@ static void emit_table_row(fz_context* ctx, fz_xml* tr, doc_info* info, int row_
     int col = 0;
     float row_h = word_tr_min_height_pt(tr);
 
-	fz_write_string(ctx, info->out, "<tr>");
+    fz_write_string(ctx, info->out, "<tr>");
     for (n = fz_xml_down(tr); n; n = fz_xml_next(n)) {
         int vm;
         int gs;
@@ -5146,13 +5242,13 @@ static void emit_table_row(fz_context* ctx, fz_xml* tr, doc_info* info, int row_
         if (vm == 2) {
             /* Continuation of a vertical merge — already covered by rowspan. */
             col += gs;
-			continue;
+            continue;
         }
         rs = (vm == 1) ? word_vmerge_rowspan(tr, col) : 1;
         emit_table_cell(ctx, n, info, rs, gs, col, row_i, n_rows, n_cols, table_b, grid_w, ngrid, grid_sum, row_h);
         col += gs;
-	}
-	fz_write_string(ctx, info->out, "</tr>\n");
+    }
+    fz_write_string(ctx, info->out, "</tr>\n");
 }
 
 static int word_tbl_grid_widths(fz_xml* tbl, int* widths, int max_n, int* sum_out) {
@@ -5189,7 +5285,7 @@ static void emit_table(fz_context* ctx, fz_xml* tbl, doc_info* info) {
     word_tbl_border_set table_b;
     const char* dump_geo = getenv("SUMATRA_DUMP_TABLE_GEOMETRY");
 
-	close_word_list(ctx, info);
+    close_word_list(ctx, info);
     if (info) info->in_table++;
     ngrid = word_tbl_grid_widths(tbl, grid_w, (int)(sizeof grid_w / sizeof grid_w[0]), &grid_sum);
     n_rows = word_tbl_count_rows(tbl);
@@ -5205,11 +5301,37 @@ static void emit_table(fz_context* ctx, fz_xml* tbl, doc_info* info) {
                             grid_sum > 0 ? 100.0 * grid_w[gi] / (double)grid_sum : 0);
     }
 
-    if (info && info->pending_page_break && !word_consume_section_page(ctx, info)) {
-        fz_write_string(ctx, info->out, "<table style=\"page-break-before:always\">\n");
-        info->pending_page_break = 0;
-    } else
-	fz_write_string(ctx, info->out, "<table>\n");
+    {
+        char tstyle[192];
+        int tn = 0;
+        fz_xml* tblpr = fz_xml_find_down(tbl, "tblPr");
+        fz_xml* tblw = tblpr ? fz_xml_find_down(tblpr, "tblW") : NULL;
+        fz_xml* tblind = tblpr ? fz_xml_find_down(tblpr, "tblInd") : NULL;
+        const char* wtype = tblw ? fz_xml_att_alt(tblw, "w:type", "type") : NULL;
+        const char* wv = tblw ? fz_xml_att_alt(tblw, "w:w", "w") : NULL;
+        const char* itype = tblind ? fz_xml_att_alt(tblind, "w:type", "type") : NULL;
+        const char* iv = tblind ? fz_xml_att_alt(tblind, "w:w", "w") : NULL;
+        float width_pt = 0;
+        float indent_pt = 0;
+        tstyle[0] = 0;
+        if (wv && wv[0] && (!wtype || !strcmp(wtype, "dxa"))) width_pt = word_measure_twips(wv) / 20.0f;
+        if (iv && iv[0] && (!itype || !strcmp(itype, "dxa"))) indent_pt = word_measure_twips(iv) / 20.0f;
+        if (info && info->pending_page_break && !word_consume_section_page(ctx, info)) {
+            tn += fz_snprintf(tstyle + tn, (int)sizeof tstyle - tn, "page-break-before:always");
+            info->pending_page_break = 0;
+        }
+        /* A Word table can be wider than the text area and sit left of the margin. */
+        if (width_pt > 1.0f)
+            tn += fz_snprintf(tstyle + tn, (int)sizeof tstyle - tn, "%swidth:%.1fpt", tn ? ";" : "", width_pt);
+        /* Word tables sit directly under the previous paragraph. */
+        tn += fz_snprintf(tstyle + tn, (int)sizeof tstyle - tn, "%smargin-top:0;margin-bottom:0", tn ? ";" : "");
+        if (indent_pt > 0.05f || indent_pt < -0.05f)
+            tn += fz_snprintf(tstyle + tn, (int)sizeof tstyle - tn, ";margin-left:%.1fpt", indent_pt);
+        if (tn)
+            fz_write_printf(ctx, info->out, "<table style=\"%s\">\n", tstyle);
+        else
+            fz_write_string(ctx, info->out, "<table>\n");
+    }
     row_i = 0;
     for (n = fz_xml_down(tbl); n; n = fz_xml_next(n)) {
         if (fz_xml_is_tag(n, "tblPr") || fz_xml_is_tag(n, "tblGrid")) continue;
@@ -5228,7 +5350,7 @@ static void emit_table(fz_context* ctx, fz_xml* tbl, doc_info* info) {
                         fz_write_printf(ctx, fz_stddbg(ctx), "  cell col=%d span=%d vMerge=continue (skip td)\n", col,
                                         gs);
                         col += gs;
-			continue;
+                        continue;
                     }
                     rs = (vm == 1) ? word_vmerge_rowspan(n, col) : 1;
                     for (ii = 0; ii < gs && col + ii < ngrid; ii++) wsum += grid_w[col + ii];
@@ -5328,18 +5450,18 @@ static void emit_word_body(fz_context* ctx, fz_xml* body, doc_info* info) {
                         info->signoff_pad_em = 0;
                     }
                     n = paras[count - 1];
-			continue;
+                    continue;
                 }
             }
-                        emit_paragraph(ctx, n, info);
+            emit_paragraph(ctx, n, info);
         } else if (fz_xml_is_tag(n, "tbl"))
             emit_table(ctx, n, info);
         else if (fz_xml_is_tag(n, "sdt")) {
             fz_xml* content = fz_xml_find_down(n, "sdtContent");
             if (content) emit_word_body(ctx, content, info);
-		}
+        }
     }
-        close_word_list(ctx, info);
+    close_word_list(ctx, info);
 }
 
 /* Fallback DFS walker for non-Word packages (pptx slides, hwpx, etc.). */
@@ -5349,106 +5471,106 @@ static void process_doc_stream_fallback(fz_context* ctx, fz_xml* xml, doc_info* 
     const char* paragraph_style = NULL;
     const char* inline_style = NULL;
 
-	/* First off, see if we can do page numbers. */
+    /* First off, see if we can do page numbers. */
     if (do_pages) {
-		pos = fz_xml_find_dfs(xml, "lastRenderedPageBreak", NULL, NULL);
+        pos = fz_xml_find_dfs(xml, "lastRenderedPageBreak", NULL, NULL);
         if (pos) {
-			fz_write_string(ctx, info->out, "<div id=\"page1\">\n");
-			info->page = 1;
-		}
-	}
+            fz_write_string(ctx, info->out, "<div id=\"page1\">\n");
+            info->page = 1;
+        }
+    }
 
-	pos = xml;
+    pos = xml;
     while (pos) {
         if (fz_xml_is_tag(pos, "t")) {
             show_text(ctx, pos, info, NULL, 0);
         } else if (fz_xml_is_tag(pos, "br")) {
-			if (paragraph_style && strcmp(paragraph_style, "pre"))
-				fz_write_printf(ctx, info->out, "<br/>\n");
-			else
-				fz_write_printf(ctx, info->out, "\n");
+            if (paragraph_style && strcmp(paragraph_style, "pre"))
+                fz_write_printf(ctx, info->out, "<br/>\n");
+            else
+                fz_write_printf(ctx, info->out, "\n");
         } else if (fz_xml_is_tag(pos, "footnoteReference")) {
-			show_footnote(ctx, pos, info);
+            show_footnote(ctx, pos, info);
         } else if (fz_xml_is_tag(pos, "tabs")) {
-			/* Skip tab definitions. */
+            /* Skip tab definitions. */
         } else if (fz_xml_is_tag(pos, "pStyle")) {
-			paragraph_style = fz_xml_att(pos, "w:val");
+            paragraph_style = fz_xml_att(pos, "w:val");
             if (paragraph_style) {
-				if (!strcmp(paragraph_style, "BodyText"))
-					paragraph_style = NULL;
-				else if (!strcmp(paragraph_style, "Heading1"))
-					paragraph_style = "h1";
-				else if (!strcmp(paragraph_style, "Heading2"))
-					paragraph_style = "h2";
-				else if (!strcmp(paragraph_style, "Heading3"))
-					paragraph_style = "h3";
-				else if (!strcmp(paragraph_style, "Heading4"))
-					paragraph_style = "h4";
-				else if (!strcmp(paragraph_style, "Heading5"))
-					paragraph_style = "h5";
-				else if (!strcmp(paragraph_style, "Heading6"))
-					paragraph_style = "h6";
-				else if (!strcmp(paragraph_style, "SourceCode"))
-					paragraph_style = "pre";
-				else
-					paragraph_style = NULL;
+                if (!strcmp(paragraph_style, "BodyText"))
+                    paragraph_style = NULL;
+                else if (!strcmp(paragraph_style, "Heading1"))
+                    paragraph_style = "h1";
+                else if (!strcmp(paragraph_style, "Heading2"))
+                    paragraph_style = "h2";
+                else if (!strcmp(paragraph_style, "Heading3"))
+                    paragraph_style = "h3";
+                else if (!strcmp(paragraph_style, "Heading4"))
+                    paragraph_style = "h4";
+                else if (!strcmp(paragraph_style, "Heading5"))
+                    paragraph_style = "h5";
+                else if (!strcmp(paragraph_style, "Heading6"))
+                    paragraph_style = "h6";
+                else if (!strcmp(paragraph_style, "SourceCode"))
+                    paragraph_style = "pre";
+                else
+                    paragraph_style = NULL;
 
                 if (paragraph_style) fz_write_printf(ctx, info->out, "<%s>", paragraph_style);
-			}
+            }
         } else if (fz_xml_is_tag(pos, "rStyle")) {
-			inline_style = fz_xml_att(pos, "w:val");
+            inline_style = fz_xml_att(pos, "w:val");
             if (inline_style) {
-				if (!strcmp(inline_style, "VerbatimChar"))
-					inline_style = "tt";
-				else
-					inline_style = NULL;
+                if (!strcmp(inline_style, "VerbatimChar"))
+                    inline_style = "tt";
+                else
+                    inline_style = NULL;
                 if (inline_style) fz_write_printf(ctx, info->out, "<%s>", inline_style);
             }
         } else {
             fz_xml* down;
-			if (fz_xml_is_tag(pos, "lineBreak"))
-				fz_write_string(ctx, info->out, "\n");
-			else if (fz_xml_is_tag(pos, "p"))
-				fz_write_string(ctx, info->out, "<p>");
-			else if (fz_xml_is_tag(pos, "tab"))
-				fz_write_string(ctx, info->out, "\t");
+            if (fz_xml_is_tag(pos, "lineBreak"))
+                fz_write_string(ctx, info->out, "\n");
+            else if (fz_xml_is_tag(pos, "p"))
+                fz_write_string(ctx, info->out, "<p>");
+            else if (fz_xml_is_tag(pos, "tab"))
+                fz_write_string(ctx, info->out, "\t");
             else if (do_pages && fz_xml_is_tag(pos, "lastRenderedPageBreak")) {
                 emit_page_break(ctx, info);
-			}
-			down = fz_xml_down(pos);
+            }
+            down = fz_xml_down(pos);
             if (down) {
-				pos = down;
-				continue;
-			}
-		}
-		next = fz_xml_next(pos);
+                pos = down;
+                continue;
+            }
+        }
+        next = fz_xml_next(pos);
         if (next) {
-			pos = next;
-			continue;
-		}
+            pos = next;
+            continue;
+        }
 
         while (1) {
-			pos = fz_xml_up(pos);
+            pos = fz_xml_up(pos);
             if (pos == NULL) break;
             if (fz_xml_is_tag(pos, "p")) {
                 if (paragraph_style) {
-					fz_write_printf(ctx, info->out, "</%s>", paragraph_style);
-					paragraph_style = NULL;
-				}
-				fz_write_string(ctx, info->out, "</p>\n");
+                    fz_write_printf(ctx, info->out, "</%s>", paragraph_style);
+                    paragraph_style = NULL;
+                }
+                fz_write_string(ctx, info->out, "</p>\n");
             } else if (fz_xml_is_tag(pos, "r")) {
                 if (inline_style) {
-					fz_write_printf(ctx, info->out, "</%s>", inline_style);
-					inline_style = NULL;
-				}
-			}
-			next = fz_xml_next(pos);
+                    fz_write_printf(ctx, info->out, "</%s>", inline_style);
+                    inline_style = NULL;
+                }
+            }
+            next = fz_xml_next(pos);
             if (next) {
-				pos = next;
-				break;
-			}
-		}
-	}
+                pos = next;
+                break;
+            }
+        }
+    }
 
     if (do_pages && info->page) fz_write_string(ctx, info->out, "\n</div>\n");
 }
@@ -5457,25 +5579,25 @@ static void process_doc_stream(fz_context* ctx, fz_xml* xml, doc_info* info, int
     fz_xml* body;
 
 #ifdef DEBUG_OFFICE_TO_HTML
-	fz_write_printf(ctx, fz_stddbg(ctx), "process_doc_stream:\n");
-	fz_output_xml(ctx, fz_stddbg(ctx), xml, 0);
+    fz_write_printf(ctx, fz_stddbg(ctx), "process_doc_stream:\n");
+    fz_output_xml(ctx, fz_stddbg(ctx), xml, 0);
 #endif
 
-	info->do_pages = do_pages;
-	info->list_kind = 0;
+    info->do_pages = do_pages;
+    info->list_kind = 0;
 
-	body = fz_xml_find_dfs(xml, "body", NULL, NULL);
+    body = fz_xml_find_dfs(xml, "body", NULL, NULL);
     if (body) {
         if (do_pages && fz_xml_find_dfs(body, "lastRenderedPageBreak", NULL, NULL)) {
-			fz_write_string(ctx, info->out, "<div id=\"page1\">\n");
-			info->page = 1;
-		}
-		emit_word_body(ctx, body, info);
+            fz_write_string(ctx, info->out, "<div id=\"page1\">\n");
+            info->page = 1;
+        }
+        emit_word_body(ctx, body, info);
         if (do_pages && info->page) fz_write_string(ctx, info->out, "\n</div>\n");
-		return;
-	}
+        return;
+    }
 
-	process_doc_stream_fallback(ctx, xml, info, do_pages);
+    process_doc_stream_fallback(ctx, xml, info, do_pages);
 }
 
 static void process_item(fz_context* ctx, fz_archive* arch, const char* file, doc_info* info, int do_pages) {
@@ -5490,7 +5612,7 @@ static void process_rootfile(fz_context* ctx, fz_archive* arch, const char* file
     fz_xml* xml = fz_parse_xml_archive_entry(ctx, arch, file, 0);
 
     fz_try(ctx) {
-		/* FIXME: Should really search for these just inside 'spine'. */
+        /* FIXME: Should really search for these just inside 'spine'. */
         fz_xml* pos = fz_xml_find_dfs(xml, "itemref", NULL, NULL);
         while (pos) {
             char* idref = fz_xml_att(pos, "idref");
@@ -5499,40 +5621,40 @@ static void process_rootfile(fz_context* ctx, fz_archive* arch, const char* file
                 char* type = fz_xml_att(item, "media-type");
                 char* href = fz_xml_att(item, "href");
                 if (type && href && !strcmp(type, "application/xml")) {
-					process_item(ctx, arch, href, info, 1);
-				}
-				item = fz_xml_find_next_dfs(pos, "item", "id", idref);
-			}
-			pos = fz_xml_find_next_dfs(pos, "itemref", NULL, NULL);
-		}
-	}
+                    process_item(ctx, arch, href, info, 1);
+                }
+                item = fz_xml_find_next_dfs(pos, "item", "id", idref);
+            }
+            pos = fz_xml_find_next_dfs(pos, "itemref", NULL, NULL);
+        }
+    }
     fz_always(ctx) fz_drop_xml(ctx, xml);
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
 /* XLSX support */
 static char* make_rel_name(fz_context* ctx, const char* file) {
-	size_t z = strlen(file);
+    size_t z = strlen(file);
     char* s = fz_malloc(ctx, z + 12);
     char* t;
     const char* p;
     const char* slash = file;
 
-	for (p = file; *p != 0; p++)
+    for (p = file; *p != 0; p++)
         if (*p == '/') slash = p + 1;
 
-	t = s;
+    t = s;
     if (slash != file) {
-		memcpy(t, file, slash - file);
-		t += slash - file;
-	}
-	memcpy(t, "_rels/", 6);
-	t += 6;
-	memcpy(t, file + (slash - file), z - (slash - file));
-	t += z - (slash - file);
-	memcpy(t, ".rels", 6);
+        memcpy(t, file, slash - file);
+        t += slash - file;
+    }
+    memcpy(t, "_rels/", 6);
+    t += 6;
+    memcpy(t, file + (slash - file), z - (slash - file));
+    t += z - (slash - file);
+    memcpy(t, ".rels", 6);
 
-	return s;
+    return s;
 }
 
 static char* lookup_rel(fz_context* ctx, fz_xml* rels, const char* id) {
@@ -5540,70 +5662,70 @@ static char* lookup_rel(fz_context* ctx, fz_xml* rels, const char* id) {
 
     if (id == NULL) return NULL;
 
-	pos = fz_xml_find_dfs(rels, "Relationship", NULL, NULL);
+    pos = fz_xml_find_dfs(rels, "Relationship", NULL, NULL);
     while (pos) {
         char* id2 = fz_xml_att(pos, "Id");
 
         if (id2 && !strcmp(id, id2)) return fz_xml_att(pos, "Target");
 
-		pos = fz_xml_find_next_dfs(pos, "Relationship", NULL, NULL);
-	}
+        pos = fz_xml_find_next_dfs(pos, "Relationship", NULL, NULL);
+    }
 
-	return NULL;
+    return NULL;
 }
 
 static void send_cell_formatting(fz_context* ctx, doc_info* info) {
     if (info->col_signalled == 0) {
-		fz_write_string(ctx, info->out, "<tr>\n");
-		info->col_signalled = 1;
+        fz_write_string(ctx, info->out, "<tr>\n");
+        info->col_signalled = 1;
         if (info->col_at > 1) fz_write_string(ctx, info->out, "<td>");
-	}
+    }
 
-	/* Send the label */
+    /* Send the label */
     while (info->col_signalled < info->col_at) {
-		fz_write_string(ctx, info->out, "</td>");
-		info->col_signalled++;
+        fz_write_string(ctx, info->out, "</td>");
+        info->col_signalled++;
         if (info->col_signalled < info->col_at) fz_write_string(ctx, info->out, "<td>");
-	}
-	if (info->sheet_name && info->sheet_name[0])
-		fz_write_printf(ctx, info->out, "<td id=\"%s!%s\">", info->sheet_name, info->label);
-	else
-		fz_write_printf(ctx, info->out, "<td id=\"%s\">", info->label);
+    }
+    if (info->sheet_name && info->sheet_name[0])
+        fz_write_printf(ctx, info->out, "<td id=\"%s!%s\">", info->sheet_name, info->label);
+    else
+        fz_write_printf(ctx, info->out, "<td id=\"%s\">", info->label);
 }
 
 static void show_shared_string(fz_context* ctx, fz_xml* v, doc_info* info) {
     const char* t = fz_xml_text(fz_xml_down(v));
-	int n = fz_atoi(t);
+    int n = fz_atoi(t);
 
     if (n < 0 || n >= info->shared_string_len) return;
 
     if (info->shared_strings[n] == NULL || info->shared_strings[n][0] == 0) return;
 
-	send_cell_formatting(ctx, info);
-	/* Then send the strings. */
-	doc_escape(ctx, info->out, info->shared_strings[n]);
+    send_cell_formatting(ctx, info);
+    /* Then send the strings. */
+    doc_escape(ctx, info->out, info->shared_strings[n]);
 }
 
 static int col_from_label(const char* label) {
-	int col = 0;
-	int len = 26;
-	int base = 0;
+    int col = 0;
+    int len = 26;
+    int base = 0;
 
-	/* If we can't read the column, return 0. */
+    /* If we can't read the column, return 0. */
     if (label == NULL || *label < 'A' || *label > 'Z') return 0;
 
-	/*	Each section (A-Z, AA-ZZ, AAA-ZZZ etc) is of len 'len', and starts
-	 *	at base index 'base'. Each section is 26 times as long, and starts
-	 *	at base + len from the previous section.
-	 *
-	 *	A:	col = 26 * 0 + 0 + 0
-	 *	AA:	col = (26 * 0 + 0 + 0) * 26 + 0 + 26 = 26
-	 *	AAA:	col = (((26 * 0 + 0 + 0) * 26 + 0 + 26)*26 + 0 + 26*26 = 26 + 26 * 26
-	 */
+    /*	Each section (A-Z, AA-ZZ, AAA-ZZZ etc) is of len 'len', and starts
+     *	at base index 'base'. Each section is 26 times as long, and starts
+     *	at base + len from the previous section.
+     *
+     *	A:	col = 26 * 0 + 0 + 0
+     *	AA:	col = (26 * 0 + 0 + 0) * 26 + 0 + 26 = 26
+     *	AAA:	col = (((26 * 0 + 0 + 0) * 26 + 0 + 26)*26 + 0 + 26*26 = 26 + 26 * 26
+     */
     do {
-		col = 26 * col + (*label++) - 'A' + base;
-		base += len;
-		len *= 26;
+        col = 26 * col + (*label++) - 'A' + base;
+        base += len;
+        len *= 26;
     } while (*label >= 'A' && *label <= 'Z');
 
     return col + 1;
@@ -5617,59 +5739,59 @@ static void show_cell_text(fz_context* ctx, fz_xml* top, doc_info* info) {
         char* text = fz_xml_text(pos);
 
         if (text) {
-			send_cell_formatting(ctx, info);
-			doc_escape(ctx, info->out, text);
-		}
+            send_cell_formatting(ctx, info);
+            doc_escape(ctx, info->out, text);
+        }
 
-		/* Always try to move down. */
-		next = fz_xml_down(pos);
+        /* Always try to move down. */
+        next = fz_xml_down(pos);
         if (next) {
-			/* We can move down, easy! */
-			pos = next;
-			continue;
-		}
+            /* We can move down, easy! */
+            pos = next;
+            continue;
+        }
 
         if (pos == top) break;
 
-		/* We can't move down, try moving to next. */
-		next = fz_xml_next(pos);
+        /* We can't move down, try moving to next. */
+        next = fz_xml_next(pos);
         if (next) {
-			/* We can move to next, easy! */
-			pos = next;
-			continue;
-		}
+            /* We can move to next, easy! */
+            pos = next;
+            continue;
+        }
 
-		/* If we can't go down, or next, pop up until we
-		 * find somewhere we can go next from. */
+        /* If we can't go down, or next, pop up until we
+         * find somewhere we can go next from. */
         while (1) {
-			/* OK. So move up. */
-			pos = fz_xml_up(pos);
-			/* Check for hitting the top. */
+            /* OK. So move up. */
+            pos = fz_xml_up(pos);
+            /* Check for hitting the top. */
             if (pos == top) pos = NULL;
             if (pos == NULL) break;
-			next = fz_xml_next(pos);
+            next = fz_xml_next(pos);
             if (next) {
-				pos = next;
-				break;
-			}
-		}
-	}
+                pos = next;
+                break;
+            }
+        }
+    }
 }
 
 static void arrived_at_cell(fz_context* ctx, doc_info* info, const char* label) {
-	int col;
+    int col;
 
-	/* If we have a label queued, and no label is given here, then we're
-	 * processing a 'cell' callback after having had a 'cellname'
-	 * callback. So don't signal it twice! */
+    /* If we have a label queued, and no label is given here, then we're
+     * processing a 'cell' callback after having had a 'cellname'
+     * callback. So don't signal it twice! */
     if (label == NULL && info->label) return;
 
-	col = label ? col_from_label(label) : 0;
+    col = label ? col_from_label(label) : 0;
 
-	fz_free(ctx, info->label);
-	info->label = NULL;
-	info->label = label ? fz_strdup(ctx, label) : NULL;
-	info->col_at = col;
+    fz_free(ctx, info->label);
+    info->label = NULL;
+    info->label = label ? fz_strdup(ctx, label) : NULL;
+    info->col_at = col;
 }
 
 static void show_cell(fz_context* ctx, fz_xml* cell, doc_info* info) {
@@ -5677,136 +5799,136 @@ static void show_cell(fz_context* ctx, fz_xml* cell, doc_info* info) {
     fz_xml* v = fz_xml_find_down(cell, "v");
     const char* r = fz_xml_att(cell, "r");
 
-	arrived_at_cell(ctx, info, r);
-	if (t && t[0] == 's' && t[1] == 0)
-		show_shared_string(ctx, v, info);
-	else
-		show_cell_text(ctx, v, info);
+    arrived_at_cell(ctx, info, r);
+    if (t && t[0] == 's' && t[1] == 0)
+        show_shared_string(ctx, v, info);
+    else
+        show_cell_text(ctx, v, info);
 }
 
 static void new_row(fz_context* ctx, doc_info* info) {
     if (info->col_signalled) {
-		/* We've sent at least one cell. So need to close the
-		 * td and tr */
-		fz_write_string(ctx, info->out, "</td>\n</tr>\n");
+        /* We've sent at least one cell. So need to close the
+         * td and tr */
+        fz_write_string(ctx, info->out, "</td>\n</tr>\n");
     } else {
-		/* We've not sent anything for this row. Keep the counts
-		 * correct. */
-		fz_write_string(ctx, info->out, "<tr></tr>\n");
-	}
-	info->col_at = 1;
-	info->col_signalled = 0;
-	fz_free(ctx, info->label);
-	info->label = NULL;
+        /* We've not sent anything for this row. Keep the counts
+         * correct. */
+        fz_write_string(ctx, info->out, "<tr></tr>\n");
+    }
+    info->col_at = 1;
+    info->col_signalled = 0;
+    fz_free(ctx, info->label);
+    info->label = NULL;
 }
 
 static void process_sheet(fz_context* ctx, fz_archive* arch, const char* name, const char* file, doc_info* info) {
     fz_xml* xml = fz_parse_xml_archive_entry(ctx, arch, file, 1);
 
 #ifdef DEBUG_OFFICE_TO_HTML
-	fz_write_printf(ctx, fz_stddbg(ctx), "process_sheet:\n");
-	fz_output_xml(ctx, fz_stddbg(ctx), xml, 0);
+    fz_write_printf(ctx, fz_stddbg(ctx), "process_sheet:\n");
+    fz_output_xml(ctx, fz_stddbg(ctx), xml, 0);
 #endif
 
-	fz_write_printf(ctx, info->out, "<table id=\"%s\">\n", name);
+    fz_write_printf(ctx, info->out, "<table id=\"%s\">\n", name);
 
-	info->sheet_name = name;
-	info->col_at = 0;
-	info->col_signalled = 0;
+    info->sheet_name = name;
+    info->col_at = 0;
+    info->col_signalled = 0;
 
     fz_try(ctx) {
         fz_xml* pos = xml;
         fz_xml* next;
 
         while (pos) {
-			/* When we arrive on a node, check if it's a cell. */
+            /* When we arrive on a node, check if it's a cell. */
             if (fz_xml_is_tag(pos, "c")) {
-				show_cell(ctx, pos, info);
-				/* Do NOT go down, we've already dealt with that. */
+                show_cell(ctx, pos, info);
+                /* Do NOT go down, we've already dealt with that. */
             } else {
-				/* Try to move down. */
-				next = fz_xml_down(pos);
+                /* Try to move down. */
+                next = fz_xml_down(pos);
                 if (next) {
-					/* We can move down, easy! */
-					pos = next;
-					continue;
-				}
-			}
-			/* Try moving to next. */
-			next = fz_xml_next(pos);
+                    /* We can move down, easy! */
+                    pos = next;
+                    continue;
+                }
+            }
+            /* Try moving to next. */
+            next = fz_xml_next(pos);
             if (next) {
-				/* We can move to next, easy! */
-				pos = next;
-				continue;
-			}
+                /* We can move to next, easy! */
+                pos = next;
+                continue;
+            }
 
-			/* If we can't go down, or next, pop up until we
-			 * find somewhere we can go next from. */
+            /* If we can't go down, or next, pop up until we
+             * find somewhere we can go next from. */
             while (1) {
-				/* OK. So move up. */
-				pos = fz_xml_up(pos);
-				/* Check for hitting the top. */
+                /* OK. So move up. */
+                pos = fz_xml_up(pos);
+                /* Check for hitting the top. */
                 if (pos == NULL) break;
 
-				/* We've returned to a node. See if it's a 'row'. */
+                /* We've returned to a node. See if it's a 'row'. */
                 if (fz_xml_is_tag(pos, "row")) new_row(ctx, info);
 
-				next = fz_xml_next(pos);
+                next = fz_xml_next(pos);
                 if (next) {
-					pos = next;
-					break;
-				}
-			}
-		}
+                    pos = next;
+                    break;
+                }
+            }
+        }
         if (info->col_signalled) fz_write_printf(ctx, info->out, "</td>\n</tr>\n");
-		fz_write_printf(ctx, info->out, "</table>\n");
-	}
+        fz_write_printf(ctx, info->out, "</table>\n");
+    }
     fz_always(ctx) fz_drop_xml(ctx, xml);
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
 static void process_slide(fz_context* ctx, fz_archive* arch, const char* file, doc_info* info) {
-	fz_write_printf(ctx, info->out, "<div id=\"slide%d\">\n", info->page++);
-	process_item(ctx, arch, file, info, 0);
-	fz_write_printf(ctx, info->out, "</div>\n");
+    fz_write_printf(ctx, info->out, "<div id=\"slide%d\">\n", info->page++);
+    process_item(ctx, arch, file, info, 0);
+    fz_write_printf(ctx, info->out, "</div>\n");
 }
 
 static char* make_absolute_path(fz_context* ctx, const char* abs, const char* rel) {
     const char* a = abs;
     const char* aslash = a;
-	int up = 0;
-	size_t z1, z2;
+    int up = 0;
+    size_t z1, z2;
     char* s;
 
     if (rel == NULL) return NULL;
     if (abs == NULL || *rel == '/') return fz_strdup(ctx, rel);
 
-	for (a = abs; *a != 0; a++)
+    for (a = abs; *a != 0; a++)
         if (*a == '/') aslash = a + 1;
 
     while (rel[0] == '.') {
-		if (rel[1] == '/')
-			rel += 2;
-		else if (rel[1] == '.' && rel[2] == '/')
-			rel += 3, up++;
-		else
-			fz_throw(ctx, FZ_ERROR_FORMAT, "Unresolvable path");
-	}
+        if (rel[1] == '/')
+            rel += 2;
+        else if (rel[1] == '.' && rel[2] == '/')
+            rel += 3, up++;
+        else
+            fz_throw(ctx, FZ_ERROR_FORMAT, "Unresolvable path");
+    }
     if (rel[0] == 0) fz_throw(ctx, FZ_ERROR_FORMAT, "Unresolvable path");
 
     while (up) {
         while (aslash != abs && aslash[-1] != '/') aslash--;
 
-		up--;
-	}
+        up--;
+    }
 
-	z1 = aslash - abs;
-	z2 = strlen(rel);
-	s = fz_malloc(ctx, z1 + z2 + 1);
+    z1 = aslash - abs;
+    z2 = strlen(rel);
+    s = fz_malloc(ctx, z1 + z2 + 1);
     if (z1) memcpy(s, abs, z1);
     memcpy(s + z1, rel, z2 + 1);
 
-	return s;
+    return s;
 }
 
 static char* collate_t_content(fz_context* ctx, fz_xml* top) {
@@ -5815,74 +5937,74 @@ static char* collate_t_content(fz_context* ctx, fz_xml* top) {
     fz_xml* pos = fz_xml_down(top);
 
     while (pos != top) {
-		/* Capture all the 't' content. */
+        /* Capture all the 't' content. */
         if (fz_xml_is_tag(pos, "t")) {
-			/* Remember the content. */
+            /* Remember the content. */
             char* s = fz_xml_text(fz_xml_down(pos));
 
             if (s == NULL) {
-				/* Do nothing */
+                /* Do nothing */
             } else if (val == NULL)
-				val = fz_strdup(ctx, s);
+                val = fz_strdup(ctx, s);
             else {
                 char* val2;
-				size_t z1 = strlen(val);
-				size_t z2 = strlen(s) + 1;
+                size_t z1 = strlen(val);
+                size_t z2 = strlen(s) + 1;
                 fz_try(ctx) {
-					val2 = fz_malloc(ctx, z1 + z2);
-				}
+                    val2 = fz_malloc(ctx, z1 + z2);
+                }
                 fz_catch(ctx) {
-					fz_free(ctx, val);
-					fz_rethrow(ctx);
-				}
-				memcpy(val2, val, z1);
-				memcpy(val2 + z1, s, z2);
-				fz_free(ctx, val);
-				val = val2;
-			}
-			/* Do NOT go down, we've already dealt with that. */
+                    fz_free(ctx, val);
+                    fz_rethrow(ctx);
+                }
+                memcpy(val2, val, z1);
+                memcpy(val2 + z1, s, z2);
+                fz_free(ctx, val);
+                val = val2;
+            }
+            /* Do NOT go down, we've already dealt with that. */
         } else if (fz_xml_is_tag(pos, "rPr") || fz_xml_is_tag(pos, "rPh")) {
-			/* We do not want the 't' content from within these. */
+            /* We do not want the 't' content from within these. */
         } else {
-			/* Try to move down. */
-			next = fz_xml_down(pos);
+            /* Try to move down. */
+            next = fz_xml_down(pos);
             if (next) {
-				/* We can move down, easy! */
-				pos = next;
-				continue;
-			}
-		}
-		/* Try moving to next. */
-		next = fz_xml_next(pos);
+                /* We can move down, easy! */
+                pos = next;
+                continue;
+            }
+        }
+        /* Try moving to next. */
+        next = fz_xml_next(pos);
         if (next) {
-			/* We can move to next, easy! */
-			pos = next;
-			continue;
-		}
+            /* We can move to next, easy! */
+            pos = next;
+            continue;
+        }
 
-		/* If we can't go down, or next, pop up until we
-		 * find somewhere we can go next from. */
+        /* If we can't go down, or next, pop up until we
+         * find somewhere we can go next from. */
         while (1) {
-			/* OK. So move up. */
-			pos = fz_xml_up(pos);
-			/* Check for hitting the top. */
+            /* OK. So move up. */
+            pos = fz_xml_up(pos);
+            /* Check for hitting the top. */
             if (pos == top) break;
-			next = fz_xml_next(pos);
+            next = fz_xml_next(pos);
             if (next) {
-				pos = next;
-				break;
-			}
-		}
-	}
+                pos = next;
+                break;
+            }
+        }
+    }
 
-	return val;
+    return val;
 }
 
 static fz_xml* try_parse_xml_archive_entry(fz_context* ctx, fz_archive* arch, const char* filename,
                                            int preserve_white) {
     if (!fz_has_archive_entry(ctx, arch, filename)) return NULL;
 
-	return fz_parse_xml_archive_entry(ctx, arch, filename, preserve_white);
+    return fz_parse_xml_archive_entry(ctx, arch, filename, preserve_white);
 }
 
 static void load_shared_strings(fz_context* ctx, fz_archive* arch, fz_xml* rels, doc_info* info, const char* file) {
@@ -5895,39 +6017,39 @@ static void load_shared_strings(fz_context* ctx, fz_archive* arch, fz_xml* rels,
 
     if (ss_file == NULL) return;
 
-	fz_var(xml);
-	fz_var(str);
-	fz_var(resolved);
+    fz_var(xml);
+    fz_var(str);
+    fz_var(resolved);
 
     fz_try(ctx) {
-		resolved = make_absolute_path(ctx, file, ss_file);
-		xml = fz_parse_xml_archive_entry(ctx, arch, resolved, 1);
+        resolved = make_absolute_path(ctx, file, ss_file);
+        xml = fz_parse_xml_archive_entry(ctx, arch, resolved, 1);
 
-		pos = fz_xml_find_dfs(xml, "si", NULL, NULL);
+        pos = fz_xml_find_dfs(xml, "si", NULL, NULL);
         while (pos) {
-			int n = info->shared_string_len;
-			str = collate_t_content(ctx, pos);
+            int n = info->shared_string_len;
+            str = collate_t_content(ctx, pos);
 
             if (n == info->shared_string_max) {
-				int max = info->shared_string_max;
-				int newmax = max ? max * 2 : 1024;
+                int max = info->shared_string_max;
+                int newmax = max ? max * 2 : 1024;
                 char** arr = fz_realloc(ctx, info->shared_strings, sizeof(*arr) * newmax);
-				memset(&arr[max], 0, sizeof(*arr) * (newmax - max));
-				info->shared_strings = arr;
-				info->shared_string_max = newmax;
-			}
+                memset(&arr[max], 0, sizeof(*arr) * (newmax - max));
+                info->shared_strings = arr;
+                info->shared_string_max = newmax;
+            }
 
-			info->shared_strings[n] = str;
-			str = NULL;
-			info->shared_string_len++;
-			pos = fz_xml_find_next_dfs(pos, "si", NULL, NULL);
-		}
-	}
+            info->shared_strings[n] = str;
+            str = NULL;
+            info->shared_string_len++;
+            pos = fz_xml_find_next_dfs(pos, "si", NULL, NULL);
+        }
+    }
     fz_always(ctx) {
-		fz_drop_xml(ctx, xml);
-		fz_free(ctx, resolved);
-		fz_free(ctx, str);
-	}
+        fz_drop_xml(ctx, xml);
+        fz_free(ctx, resolved);
+        fz_free(ctx, str);
+    }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
@@ -5936,46 +6058,46 @@ static void load_footnotes(fz_context* ctx, fz_archive* arch, fz_xml* rels, doc_
     fz_xml* xml = NULL;
     char* str = NULL;
 
-	fz_var(xml);
-	fz_var(str);
-	fz_var(resolved);
+    fz_var(xml);
+    fz_var(str);
+    fz_var(resolved);
 
     fz_try(ctx) {
         fz_xml* pos;
 
-		resolved = make_absolute_path(ctx, file, "footnotes.xml");
-		xml = try_parse_xml_archive_entry(ctx, arch, resolved, 1);
+        resolved = make_absolute_path(ctx, file, "footnotes.xml");
+        xml = try_parse_xml_archive_entry(ctx, arch, resolved, 1);
         if (xml == NULL) break;
 
-		pos = fz_xml_find_dfs(xml, "footnote", NULL, NULL);
+        pos = fz_xml_find_dfs(xml, "footnote", NULL, NULL);
         while (pos) {
-			int n = fz_atoi(fz_xml_att(pos, "w:id"));
+            int n = fz_atoi(fz_xml_att(pos, "w:id"));
 
-			str = collate_t_content(ctx, pos);
+            str = collate_t_content(ctx, pos);
 
             if (str && n >= 0) {
                 if (n >= info->footnotes_max) {
-					int max = info->footnotes_max;
-					int newmax = max ? max * 2 : 1024;
+                    int max = info->footnotes_max;
+                    int newmax = max ? max * 2 : 1024;
                     char** arr;
                     if (newmax < n) newmax = n + 1;
-					arr = fz_realloc(ctx, info->footnotes, sizeof(*arr) * newmax);
-					memset(&arr[max], 0, sizeof(*arr) * (newmax - max));
-					info->footnotes = arr;
-					info->footnotes_max = newmax;
-				}
+                    arr = fz_realloc(ctx, info->footnotes, sizeof(*arr) * newmax);
+                    memset(&arr[max], 0, sizeof(*arr) * (newmax - max));
+                    info->footnotes = arr;
+                    info->footnotes_max = newmax;
+                }
 
-				info->footnotes[n] = str;
-				str = NULL;
-			}
-			pos = fz_xml_find_next_dfs(pos, "footnote", NULL, NULL);
-		}
-	}
+                info->footnotes[n] = str;
+                str = NULL;
+            }
+            pos = fz_xml_find_next_dfs(pos, "footnote", NULL, NULL);
+        }
+    }
     fz_always(ctx) {
-		fz_drop_xml(ctx, xml);
-		fz_free(ctx, resolved);
-		fz_free(ctx, str);
-	}
+        fz_drop_xml(ctx, xml);
+        fz_free(ctx, resolved);
+        fz_free(ctx, str);
+    }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
@@ -5987,90 +6109,89 @@ static void process_office_document(fz_context* ctx, fz_archive* arch, const cha
 
     if (file == NULL) return;
 
-	file_rels = make_rel_name(ctx, file);
+    file_rels = make_rel_name(ctx, file);
 
-	fz_var(resolved_rel);
+    fz_var(resolved_rel);
 
-	fz_var(rels);
-	fz_var(xml);
+    fz_var(rels);
+    fz_var(xml);
 
     fz_try(ctx) {
         fz_xml* pos;
 
-		rels = fz_parse_xml_archive_entry(ctx, arch, file_rels, 0);
-		xml = fz_parse_xml_archive_entry(ctx, arch, file, 1);
+        rels = fz_parse_xml_archive_entry(ctx, arch, file_rels, 0);
+        xml = fz_parse_xml_archive_entry(ctx, arch, file, 1);
 
-		/* XLSX */
-		pos = fz_xml_find_dfs(xml, "sheet", NULL, NULL);
+        /* XLSX */
+        pos = fz_xml_find_dfs(xml, "sheet", NULL, NULL);
         if (pos) {
-			load_shared_strings(ctx, arch, rels, info, file);
+            load_shared_strings(ctx, arch, rels, info, file);
             while (pos) {
                 char* name = fz_xml_att(pos, "name");
                 char* id = fz_xml_att(pos, "r:id");
                 char* sheet = lookup_rel(ctx, rels, id);
 
                 if (sheet) {
-					resolved_rel = make_absolute_path(ctx, file, sheet);
-					process_sheet(ctx, arch, name, resolved_rel, info);
-					fz_free(ctx, resolved_rel);
-					resolved_rel = NULL;
-				}
-				pos = fz_xml_find_next_dfs(pos, "sheet", NULL, NULL);
-			}
-			break;
-		}
+                    resolved_rel = make_absolute_path(ctx, file, sheet);
+                    process_sheet(ctx, arch, name, resolved_rel, info);
+                    fz_free(ctx, resolved_rel);
+                    resolved_rel = NULL;
+                }
+                pos = fz_xml_find_next_dfs(pos, "sheet", NULL, NULL);
+            }
+            break;
+        }
 
-		/* Let's try it as a powerpoint */
-		pos = fz_xml_find_dfs(xml, "sldId", NULL, NULL);
+        /* Let's try it as a powerpoint */
+        pos = fz_xml_find_dfs(xml, "sldId", NULL, NULL);
         if (pos) {
             while (pos) {
                 char* id = fz_xml_att(pos, "r:id");
                 char* sheet = lookup_rel(ctx, rels, id);
 
                 if (sheet) {
-					resolved_rel = make_absolute_path(ctx, file, sheet);
-					process_slide(ctx, arch, resolved_rel, info);
-					fz_free(ctx, resolved_rel);
-					resolved_rel = NULL;
-				}
-				pos = fz_xml_find_next_dfs(pos, "sldId", NULL, NULL);
-			}
-			break;
-		}
+                    resolved_rel = make_absolute_path(ctx, file, sheet);
+                    process_slide(ctx, arch, resolved_rel, info);
+                    fz_free(ctx, resolved_rel);
+                    resolved_rel = NULL;
+                }
+                pos = fz_xml_find_next_dfs(pos, "sldId", NULL, NULL);
+            }
+            break;
+        }
 
-		/* Let's try it as word. */
-		{
-			info->arch = arch;
-                        info->doc_file = file;
-                        info->doc_rels = rels;
-                        load_word_theme_fonts(ctx, arch, info);
-                        load_word_styles(ctx, arch, info, file);
-                        {
-                            fz_xml* settings = try_parse_xml_archive_entry(ctx, arch, "word/settings.xml", 0);
-                            fz_xml* control =
-                                settings ? fz_xml_find_dfs(settings, "characterSpacingControl", NULL, NULL) : NULL;
-                            const char* val = control ? fz_xml_att_alt(control, "w:val", "val") : NULL;
-                            info->compress_punctuation = val && (!strcmp(val, "compressPunctuation") ||
-                                                                 !strcmp(val, "compressPunctuationAndJapaneseKana"));
-                            fz_drop_xml(ctx, settings);
-                        }
-                        if (info->default_pstyle && info->doc_body_font_pt < 0.5f)
-                            info->doc_body_font_pt = word_style_resolve_font_pt(info, info->default_pstyle);
-                        load_word_numbering(ctx, arch, info, file);
-			load_footnotes(ctx, arch, rels, info, file);
+        /* Let's try it as word. */
+        {
+            info->arch = arch;
+            info->doc_file = file;
+            info->doc_rels = rels;
+            load_word_theme_fonts(ctx, arch, info);
+            load_word_styles(ctx, arch, info, file);
+            {
+                fz_xml* settings = try_parse_xml_archive_entry(ctx, arch, "word/settings.xml", 0);
+                fz_xml* control = settings ? fz_xml_find_dfs(settings, "characterSpacingControl", NULL, NULL) : NULL;
+                const char* val = control ? fz_xml_att_alt(control, "w:val", "val") : NULL;
+                info->compress_punctuation =
+                    val && (!strcmp(val, "compressPunctuation") || !strcmp(val, "compressPunctuationAndJapaneseKana"));
+                fz_drop_xml(ctx, settings);
+            }
+            if (info->default_pstyle && info->doc_body_font_pt < 0.5f)
+                info->doc_body_font_pt = word_style_resolve_font_pt(info, info->default_pstyle);
+            load_word_numbering(ctx, arch, info, file);
+            load_footnotes(ctx, arch, rels, info, file);
             /* do_pages=0: ignore Word lastRenderedPageBreak page <div>s. Mid-paragraph
              * soft breaks already no-op, but empty/spacer paras at page edges still left gaps;
              * MuPDF reflow paginates the continuous HTML. Author w:br type=page and
              * w:pageBreakBefore are pending_page_break, independent of do_pages. */
             process_doc_stream(ctx, xml, info, 0);
-		}
-	}
+        }
+    }
     fz_always(ctx) {
-		fz_drop_xml(ctx, xml);
-		fz_drop_xml(ctx, rels);
-		fz_free(ctx, resolved_rel);
-		fz_free(ctx, file_rels);
-	}
+        fz_drop_xml(ctx, xml);
+        fz_drop_xml(ctx, rels);
+        fz_free(ctx, resolved_rel);
+        fz_free(ctx, file_rels);
+    }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
@@ -6078,24 +6199,24 @@ static void process_office_document_properties(fz_context* ctx, fz_archive* arch
     fz_xml* xml = NULL;
     char* title;
 
-	fz_var(xml);
+    fz_var(xml);
 
     fz_try(ctx) {
         fz_xml* pos;
 
-		xml = fz_parse_xml_archive_entry(ctx, arch, file, 1);
+        xml = fz_parse_xml_archive_entry(ctx, arch, file, 1);
 
-		pos = fz_xml_find_dfs(xml, "title", NULL, NULL);
-		title = fz_xml_text(fz_xml_down(pos));
+        pos = fz_xml_find_dfs(xml, "title", NULL, NULL);
+        title = fz_xml_text(fz_xml_down(pos));
         if (title) {
-			fz_write_string(ctx, info->out, "<title>");
-			doc_escape(ctx, info->out, title);
-			fz_write_string(ctx, info->out, "</title>");
-		}
-	}
+            fz_write_string(ctx, info->out, "<title>");
+            doc_escape(ctx, info->out, title);
+            fz_write_string(ctx, info->out, "</title>");
+        }
+    }
     fz_always(ctx) {
-		fz_drop_xml(ctx, xml);
-	}
+        fz_drop_xml(ctx, xml);
+    }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
@@ -6177,42 +6298,42 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
     const char* strict_schema = "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
     const char* schema_props = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
     doc_info info = {0};
-	int i;
+    int i;
 
-	fz_var(archive);
-	fz_var(stream);
-	fz_var(buffer_out);
-	fz_var(xml);
-	fz_var(rels);
+    fz_var(archive);
+    fz_var(stream);
+    fz_var(buffer_out);
+    fz_var(xml);
+    fz_var(rels);
 
     if (opts) info.opts = *opts;
 
     fz_try(ctx) {
         if (buffer_in) {
-			stream = fz_open_buffer(ctx, buffer_in);
-			archive = fz_open_archive_with_stream(ctx, stream);
+            stream = fz_open_buffer(ctx, buffer_in);
+            archive = fz_open_archive_with_stream(ctx, stream);
         } else
-			archive = fz_keep_archive(ctx, dir);
-		buffer_out = fz_new_buffer(ctx, 1024);
-		info.out = fz_new_output_with_buffer(ctx, buffer_out);
+            archive = fz_keep_archive(ctx, dir);
+        buffer_out = fz_new_buffer(ctx, 1024);
+        info.out = fz_new_output_with_buffer(ctx, buffer_out);
 
-		/* Is it an HWPX ?*/
-		xml = try_parse_xml_archive_entry(ctx, archive, "META-INF/container.xml", 0);
+        /* Is it an HWPX ?*/
+        xml = try_parse_xml_archive_entry(ctx, archive, "META-INF/container.xml", 0);
         if (xml) {
-			pos = fz_xml_find_dfs(xml, "rootfile", "media-type", "application/hwpml-package+xml");
+            pos = fz_xml_find_dfs(xml, "rootfile", "media-type", "application/hwpml-package+xml");
             if (!pos) fz_throw(ctx, FZ_ERROR_FORMAT, "Archive not hwpx.");
 
             while (pos) {
                 const char* file = fz_xml_att(pos, "full-path");
-				process_rootfile(ctx, archive, file, &info);
-				pos = fz_xml_find_next_dfs(pos, "rootfile", "media-type", "application/hwpml-package+xml");
-			}
-			fz_close_output(ctx, info.out);
-			break;
-		}
+                process_rootfile(ctx, archive, file, &info);
+                pos = fz_xml_find_next_dfs(pos, "rootfile", "media-type", "application/hwpml-package+xml");
+            }
+            fz_close_output(ctx, info.out);
+            break;
+        }
 
-		/* Try other types */
-		{
+        /* Try other types */
+        {
             float page_mt, page_mr, page_mb, page_ml, page_w, page_h;
             const char* office_doc = NULL;
 
@@ -6222,11 +6343,11 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
             fz_write_string(ctx, info.out, "<html>\n");
             fz_write_string(ctx, info.out, "<head>\n");
 
-			pos = fz_xml_find_dfs(xml, "Relationship", "Type", schema_props);
+            pos = fz_xml_find_dfs(xml, "Relationship", "Type", schema_props);
             if (pos) {
                 const char* file = fz_xml_att(pos, "Target");
-				process_office_document_properties(ctx, archive, file, &info);
-			}
+                process_office_document_properties(ctx, archive, file, &info);
+            }
 
             /* Match Word printable width so centered titles wrap like in Word
              * (titles often have no <w:br/> — only page margins force the break). */
@@ -6234,6 +6355,7 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
             if (pos) office_doc = fz_xml_att(pos, "Target");
             word_load_page_box(ctx, archive, office_doc, &page_mt, &page_mr, &page_mb, &page_ml, &page_w, &page_h);
             info.grid_track_pt = word_doc_grid_track_pt(ctx, archive, office_doc);
+            info.grid_line_pitch_pt = word_doc_grid_line_pitch_pt(ctx, archive, office_doc);
             info.sect_pw = page_w;
             info.sect_ph = page_h;
             info.sect_mt = page_mt;
@@ -6262,15 +6384,14 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
                 fz_write_string(ctx, info.out, "<style type=\"text/css\">\n");
                 fz_write_printf(ctx, info.out, "@page{size:%.1fpt %.1fpt;margin:%.1fpt %.1fpt %.1fpt %.1fpt;}\n",
                                 page_w, page_h, page_mt, page_mr, page_mb, page_ml);
-                fz_write_printf(
-                    ctx, info.out,
-                    /* Prefer 公文 faces (宋体/仿宋) over YaHei; runs override via rFonts.
-                     * Body size from styles.xml Normal when present (often 16pt 仿宋公文).
-                     * grid_track is Word's per-character pitch (0 when the file has no docGrid). */
-                    "body{font-family:\"宋体\",\"SimSun\",\"NSimSun\",\"FangSong\",\"FangSong_GB2312\","
-                    "\"Times New Roman\",serif;font-size:%.1fpt;line-height:1.55;letter-spacing:%.2fpt;"
-                    "margin:0;padding:0;color:#222;}\n",
-                    body_pt, info.grid_track_pt);
+                fz_write_printf(ctx, info.out,
+                                /* Prefer 公文 faces (宋体/仿宋) over YaHei; runs override via rFonts.
+                                 * Body size from styles.xml Normal when present (often 16pt 仿宋公文).
+                                 * grid_track is Word's per-character pitch (0 when the file has no docGrid). */
+                                "body{font-family:\"宋体\",\"SimSun\",\"NSimSun\",\"FangSong\",\"FangSong_GB2312\","
+                                "\"Times New Roman\",serif;font-size:%.1fpt;line-height:1.55;letter-spacing:%.2fpt;"
+                                "margin:0;padding:0;color:#222;}\n",
+                                body_pt, info.grid_track_pt);
             }
             fz_write_string(ctx, info.out,
                             /* Word already sets run sizes. h1{1.7em} wrapped titles such as
@@ -6286,7 +6407,7 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
                             "table{border-collapse:collapse;border-spacing:0;margin:.8em 0;width:100%;"
                             "max-width:100%;table-layout:fixed;empty-cells:show;page-break-inside:auto;}\n"
                             "td,th{padding:.2em .35em;vertical-align:top;overflow-wrap:break-word;}\n"
-                            "table p{margin:.12em 0;text-indent:0;}\n"
+                            "table p{margin:0;text-indent:0;}\n"
                             "img{max-width:100%;height:auto;display:block;margin:.6em auto;}\n"
                             "ul,ol{margin:.5em 0;padding-left:1.7em;}\n"
                             "li{margin:.2em 0;}\n"
@@ -6296,47 +6417,47 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
                             "</style>\n");
             fz_write_string(ctx, info.out, "</head>\n");
 
-			fz_write_string(ctx, info.out, "<body>\n");
-			pos = fz_xml_find_dfs(xml, "Relationship", "Type", schema);
+            fz_write_string(ctx, info.out, "<body>\n");
+            pos = fz_xml_find_dfs(xml, "Relationship", "Type", schema);
             if (!pos) fz_throw(ctx, FZ_ERROR_FORMAT, "Archive not docx.");
 
             while (pos) {
                 const char* file = fz_xml_att(pos, "Target");
                 if (file) process_office_document(ctx, archive, file, &info);
-				pos = fz_xml_find_next_dfs(pos, "Relationship", "Type", schema);
-			}
+                pos = fz_xml_find_next_dfs(pos, "Relationship", "Type", schema);
+            }
 
             emit_printed_toc_nav(ctx, &info);
-			fz_write_string(ctx, info.out, "</body>\n</html>\n");
-		}
+            fz_write_string(ctx, info.out, "</body>\n</html>\n");
+        }
 
-		fz_close_output(ctx, info.out);
-	}
+        fz_close_output(ctx, info.out);
+    }
     fz_always(ctx) {
-		fz_drop_xml(ctx, rels);
-		fz_drop_xml(ctx, xml);
+        fz_drop_xml(ctx, rels);
+        fz_drop_xml(ctx, xml);
         for (i = 0; i < info.shared_string_len; ++i) fz_free(ctx, info.shared_strings[i]);
-		fz_free(ctx, info.shared_strings);
+        fz_free(ctx, info.shared_strings);
         for (i = 0; i < info.footnotes_max; ++i) fz_free(ctx, info.footnotes[i]);
-		fz_free(ctx, info.footnotes);
+        fz_free(ctx, info.footnotes);
         drop_word_styles(ctx, &info);
-		fz_drop_output(ctx, info.out);
-		fz_free(ctx, info.label);
-		fz_drop_archive(ctx, archive);
-		fz_drop_stream(ctx, stream);
-	}
+        fz_drop_output(ctx, info.out);
+        fz_free(ctx, info.label);
+        fz_drop_archive(ctx, archive);
+        fz_drop_stream(ctx, stream);
+    }
     fz_catch(ctx) {
-		fz_drop_buffer(ctx, buffer_out);
-		fz_rethrow(ctx);
-	}
+        fz_drop_buffer(ctx, buffer_out);
+        fz_rethrow(ctx);
+    }
 
 #ifdef DEBUG_OFFICE_TO_HTML
-	{
+    {
         unsigned char* storage;
-		size_t len = fz_buffer_storage(ctx, buffer_out, &storage);
-		fz_write_printf(ctx, fz_stddbg(ctx), "fz_office_to_html: Output buffer, len=%zd:\n", len);
-		fz_write_buffer(ctx, fz_stddbg(ctx), buffer_out);
-	}
+        size_t len = fz_buffer_storage(ctx, buffer_out, &storage);
+        fz_write_printf(ctx, fz_stddbg(ctx), "fz_office_to_html: Output buffer, len=%zd:\n", len);
+        fz_write_buffer(ctx, fz_stddbg(ctx), buffer_out);
+    }
 #endif
 
     /* Optional dump for browser A/B: set SUMATRA_DUMP_OFFICE_HTML=<path.html> */
@@ -6355,7 +6476,7 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
         }
     }
 
-	return buffer_out;
+    return buffer_out;
 }
 
 /* Office document handler */
@@ -6363,7 +6484,7 @@ static fz_buffer* fz_office_to_html(fz_context* ctx, fz_html_font_set* set, fz_b
 static fz_buffer* office_to_html(fz_context* ctx, fz_html_font_set* set, fz_buffer* buf, fz_archive* zip) {
     fz_office_to_html_opts opts = {0};
 
-	return fz_office_to_html(ctx, set, buf, zip, &opts);
+    return fz_office_to_html(ctx, set, buf, zip, &opts);
 }
 
 static const fz_htdoc_format_t fz_htdoc_office = {"Office document", office_to_html, 0, 1, FZ_HTML_FLAVOR_DEFAULT};
@@ -6399,13 +6520,13 @@ static fz_document* office_open_document(fz_context* ctx, const fz_document_hand
 static const char* office_extensions[] = {"docx", "xlsx", "pptx", "hwpx", NULL};
 
 static const char* office_mimetypes[] = {
-	// DOCX
-	"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-	// XLSX
-	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-	// PPTX
-	"application/vnd.openxmlformats-officedocument.presentationml.presentation",
-	// HWPX
+    // DOCX
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    // XLSX
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    // PPTX
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    // HWPX
     "application/haansofthwpx", "application/vnd.hancom.hwpx", NULL};
 
 /* We are only ever 75% sure here, to allow a 'better' handler, such as sodochandler
@@ -6414,29 +6535,29 @@ static int office_recognize_doc_content(fz_context* ctx, const fz_document_handl
                                         fz_archive* zip, void** state,
                                         fz_document_recognize_state_free_fn** free_state) {
     fz_archive* arch = NULL;
-	int ret = 0;
+    int ret = 0;
     fz_xml* xml = NULL;
 
     if (state) *state = NULL;
     if (free_state) *free_state = NULL;
 
-	fz_var(arch);
-	fz_var(ret);
-	fz_var(xml);
+    fz_var(arch);
+    fz_var(ret);
+    fz_var(xml);
 
     fz_try(ctx) {
         if (stream) {
-			arch = fz_try_open_archive_with_stream(ctx, stream);
+            arch = fz_try_open_archive_with_stream(ctx, stream);
             if (arch == NULL) break;
         } else
-			arch = fz_keep_archive(ctx, zip);
+            arch = fz_keep_archive(ctx, zip);
 
-		xml = fz_try_parse_xml_archive_entry(ctx, arch, "META-INF/container.xml", 0);
+        xml = fz_try_parse_xml_archive_entry(ctx, arch, "META-INF/container.xml", 0);
         if (xml) {
             if (fz_xml_find_dfs(xml, "rootfile", "media-type", "application/hwpml-package+xml")) ret = 75; /* HWPX */
-			break;
-		}
-		xml = fz_try_parse_xml_archive_entry(ctx, arch, "_rels/.rels", 0);
+            break;
+        }
+        xml = fz_try_parse_xml_archive_entry(ctx, arch, "_rels/.rels", 0);
         if (xml) {
             if (fz_xml_find_dfs(xml, "Relationship", "Type",
                                 "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument") ||
@@ -6448,12 +6569,12 @@ static int office_recognize_doc_content(fz_context* ctx, const fz_document_handl
         }
     }
     fz_always(ctx) {
-		fz_drop_xml(ctx, xml);
-		fz_drop_archive(ctx, arch);
-	}
+        fz_drop_xml(ctx, xml);
+        fz_drop_archive(ctx, arch);
+    }
     fz_catch(ctx) fz_rethrow(ctx);
 
-	return ret;
+    return ret;
 }
 
 fz_document_handler office_document_handler = {NULL, office_open_document, office_extensions, office_mimetypes,

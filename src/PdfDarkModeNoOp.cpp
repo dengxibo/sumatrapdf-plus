@@ -246,8 +246,37 @@ PdfDarkModeRenderer GetPdfDarkModeRenderer() {
 }
 
 PdfDocumentColorMode GetPdfDocumentColorMode() {
-    return PdfDocumentColorMode::Auto;
+    return PdfDocumentColorMode::Light;
 }
+
+PdfImageDarkStrategy GetPdfImageDarkStrategy() {
+    return PdfImageDarkStrategy::Original;
+}
+
+DarkModePalette PdfDarkModeThemePalette() {
+    return DarkModePalette{};
+}
+
+fz_image* PdfDarkModeRecolorImage(fz_context* ctx, fz_image* src, const DarkModePalette& palette, int preferMaxDim) {
+    (void)ctx;
+    (void)src;
+    (void)palette;
+    (void)preferMaxDim;
+    return nullptr;
+}
+
+fz_image* PdfDarkModeAutoProcessImage(fz_context* ctx, fz_image* src, const DarkModePalette& palette) {
+    (void)ctx;
+    (void)src;
+    (void)palette;
+    return nullptr;
+}
+
+bool PdfDarkModePagePerfOn() {
+    return false;
+}
+
+void PdfDarkModeV2FlushPerfLog() {}
 
 void SetPdfDocumentColorMode(PdfDocumentColorMode mode) {
     (void)mode;

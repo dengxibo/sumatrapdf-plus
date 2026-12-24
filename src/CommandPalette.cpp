@@ -361,8 +361,11 @@ static bool AllowCommand(const CommandPaletteBuildCtx& ctx, i32 cmdId) {
     }
 
     // must check before ctx.isDocLoaded
-    if (cmdId == CmdToggleWindowsPreviewer || cmdId == CmdToggleWindowsSearchFilter) {
+    if (cmdId == CmdToggleWindowsSearchFilter) {
         return IsOurExeInstalled();
+    }
+    if (cmdId == CmdToggleWindowsPreviewer) {
+        return IsOurExeInstalled() || PreviewDllAvailableBesideExe();
     }
 
     // when document is not loaded, most commands are not available
@@ -452,6 +455,10 @@ static bool AllowCommand(const CommandPaletteBuildCtx& ctx, i32 cmdId) {
     }
 
     if (cmdId == CmdPdfDeletePages && (!ctx.isPdf || ctx.pageCount < 2)) {
+        return false;
+    }
+
+    if (cmdId == CmdDeleteCurrentPage && (!ctx.isPdf || ctx.pageCount < 2)) {
         return false;
     }
 

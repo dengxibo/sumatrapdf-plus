@@ -1023,6 +1023,12 @@ const globalPrefs: Field[] = [
     "Valid values: fast, accurate",
   ),
   mkField("CopySelectionAsSingleParagraph", Bool, false, "merge copied document text into one paragraph by default"),
+  mkField(
+    "SkipDeletePageConfirm",
+    Bool,
+    false,
+    "if true, delete the current page or selected thumbnail pages without a confirmation prompt",
+  ),
   setDoc(
     setExpert(
       setVersion(
@@ -1183,7 +1189,7 @@ const globalPrefs: Field[] = [
   mkField("LightCustomColor", Int, 12949088, "base color for the custom light theme, stored as a Windows COLORREF"),
   setDoc(
     setVersion(mkField("Theme", Str, "", "the name of the theme to use"), "3.5"),
-    "Valid themes: Light-Warm, Light-White, System, Dark-Dracula, Dark-Black",
+    "Valid themes: Light-Warm, Light-White, Light-Paper, Light-Green, Light-Mist, System, Dark-Dracula, Dark-Black",
   ),
   setDoc(
     setVersion(mkField("LastDarkTheme", Str, "Dark-Dracula", "the dark theme to use when toggling from light mode"), "3.7"),
@@ -1191,7 +1197,7 @@ const globalPrefs: Field[] = [
   ),
   setDoc(
     setVersion(mkField("LastLightTheme", Str, "Light-Warm", "the light theme to use when toggling from dark mode"), "3.7"),
-    "Valid light themes: Light-Warm, Light-White",
+    "Valid light themes: Light-Warm, Light-White, Light-Paper, Light-Green, Light-Mist",
   ),
   setDoc(
     setVersion(

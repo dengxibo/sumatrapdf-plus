@@ -2745,6 +2745,34 @@ void TestRenderPage(const Flags& i) {
     if (getenv("SUMATRA_TEST_SHORTCUT_OPTIONS")) {
         ExitProcess(TestShortcutOptions() ? 0 : 1);
     }
+    if (getenv("SUMATRA_TEST_READING_LAYOUT")) {
+        ExitProcess(TestReadingPageLayout() ? 0 : 1);
+    }
+    if (getenv("SUMATRA_TEST_LIGHT_THEMES")) {
+        char* saved = str::Dup(gGlobalPrefs->theme);
+        char* savedMode = str::Dup(gGlobalPrefs->documentColorMode);
+        str::ReplaceWithCopy(&gGlobalPrefs->documentColorMode, "theme");
+        bool ok = GetThemeCount() >= 8 && str::Eq(GetThemeName(2), "Light-Paper") &&
+                  str::Eq(GetThemeName(3), "Light-Green") && str::Eq(GetThemeName(4), "Light-Mist") &&
+                  !IsDarkThemeIndex(2) && !IsDarkThemeIndex(3) && !IsDarkThemeIndex(4) && IsDarkThemeIndex(5);
+        SetTheme("Light-White");
+        ok = ThemeUsesOriginalPageColors() && ThemeFrameBorderColor() == RGB(0x8a, 0x8a, 0x8a) && ok;
+        COLORREF pageBg = 0;
+        SetTheme("Light-Paper");
+        ThemePageRenderColors(pageBg);
+        ok = !ThemeUsesOriginalPageColors() && ThemeUsesEyeCareChrome() && pageBg == RGB(0xf7, 0xf2, 0xe8) && ok;
+        SetTheme("Light-Green");
+        ThemePageRenderColors(pageBg);
+        ok = pageBg == RGB(0xe9, 0xf2, 0xe4) && ThemeWindowTextColor() == RGB(0x2d, 0x3a, 0x2f) && ok;
+        SetTheme("Light-Mist");
+        ThemePageRenderColors(pageBg);
+        ok = pageBg == RGB(0xf3, 0xf5, 0xf6) && ThemeWindowTextColor() == RGB(0x2f, 0x35, 0x39) && ok;
+        SetTheme(saved ? saved : "Light-Warm");
+        str::ReplaceWithCopy(&gGlobalPrefs->documentColorMode, savedMode);
+        free(saved);
+        free(savedMode);
+        ExitProcess(ok ? 0 : 1);
+    }
     if (getenv("SUMATRA_TEST_WARM_WARNINGS")) ExitProcess(TestWarmWarnings() ? 0 : 1);
     if (getenv("SUMATRA_TEST_MESSAGE_BOX")) {
         InitAppMessageBoxTheme();

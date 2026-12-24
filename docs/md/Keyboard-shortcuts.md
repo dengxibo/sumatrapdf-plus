@@ -12,6 +12,7 @@ You can [customize keyboard shortcuts](Customizing-keyboard-shortcuts.md). Also 
 - `F2` Rename current file (when the bookmark tree has focus, F2 renames the selected bookmark)
 - `Ctrl + P` Print
 - `Ctrl + D` Properties
+- `Ctrl + Shift + D` Delete current page
 - `Ctrl + Q`, `Alt-F4` Quit app
 
 ### Go To menu

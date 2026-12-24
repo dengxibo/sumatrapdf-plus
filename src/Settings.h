@@ -482,6 +482,8 @@ struct FileState {
     bool thumbnailBlankKnown;
     // runtime-only: whether thumbnail is mostly blank
     bool thumbnailIsBlank;
+    // runtime-only: home page already asked for a missing preview
+    bool thumbnailGenRequested;
     // runtime-only: blank rows at the top of a thumbnail
     int thumbnailTopWhitespace;
     // temporary value needed for FileHistory::cmpOpenCount
@@ -629,6 +631,9 @@ struct GlobalPrefs {
     char* ocrFullDocumentMode;
     // merge copied document text into one paragraph by default
     bool copySelectionAsSingleParagraph;
+    // if true, delete the current page or selected thumbnail pages without
+    // a confirmation prompt
+    bool skipDeletePageConfirm;
     // smart bookmark extraction detail: conservative, standard, or
     // detailed
     char* extractPdfTocMode;
@@ -1015,7 +1020,7 @@ static const FieldInfo gAnnotationsFields[] = {
     {offsetof(Annotations, squigglyColor), SettingType::Color, (intptr_t)"#ff00ff", "波浪线颜色"},
     {offsetof(Annotations, strikeOutColor), SettingType::Color, (intptr_t)"#ff0000", "删除线颜色"},
     {offsetof(Annotations, freeTextColor), SettingType::Color, (intptr_t)"#3f3a36", "文本批注文字色"},
-    {offsetof(Annotations, freeTextBackgroundColor), SettingType::Color, (intptr_t)"", "文本批注背景色"},
+    {offsetof(Annotations, freeTextBackgroundColor), SettingType::Color, (intptr_t)"#f4efe6", "文本批注背景色"},
     {offsetof(Annotations, freeTextOpacity), SettingType::Int, 100, "批注不透明度 0-100"},
     {offsetof(Annotations, freeTextSize), SettingType::Int, 14, "文本批注字号"},
     {offsetof(Annotations, freeTextBorderWidth), SettingType::Int, 0, "批注边框粗细"},
@@ -1250,8 +1255,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-155.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-155.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-175.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-175.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},
@@ -1292,6 +1297,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, ocrFullDocumentMode), SettingType::String, (intptr_t)"fast",
      "全文识别模式 fast=极速 accurate=高精度；自动 OCR 使用极速，框选/当前页使用高精度"},
     {offsetof(GlobalPrefs, copySelectionAsSingleParagraph), SettingType::Bool, false, nullptr},
+    {offsetof(GlobalPrefs, skipDeletePageConfirm), SettingType::Bool, false, "true=删除页面时不再弹出确认"},
     {offsetof(GlobalPrefs, extractPdfTocMode), SettingType::String, (intptr_t)"standard",
      "智能提取目录详细程度 conservative/standard/detailed"},
     {offsetof(GlobalPrefs, aiChatProvider), SettingType::String, (intptr_t)"doubao",
@@ -1433,29 +1439,29 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 157, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 158, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0HomePage"
     "ViewMode\0HomePageThumbnailDx\0ReloadModifiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSess"
     "ion\0ReuseInstance\0ShowMenubar\0ShowMenubarWithTabs\0ShowTips\0CustomColors\0ShowToolbar\0ShowAnnotToolbarButtons"
     "\0SearchUIFloating\0OfflineDictionaryPath\0EnableDoubleClickWordLookup\0AutoOcrScanPages\0OcrAutoSave\0OcrDeskew\0"
-    "OcrFullDocumentMode\0CopySelectionAsSingleParagraph\0ExtractPdfTocMode\0AiChatProvider\0AiTocApiBaseUrl\0AiTocApiK"
-    "ey\0AiTocApiModel\0AiTocApiProfiles\0AiChatApiProfile\0AiChatModel\0AiTocApiConcurrency\0AiTocBodyProvider\0AiChat"
-    "UseDeepSeekInsteadOfDoubao\0EnableAskAI\0EnableInlineTranslate\0TranslateVolcAccessKey\0TranslateVolcSecretKey\0Tr"
-    "anslateTargetMode\0ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0Scrollbars\0ScrollbarInSinglePage"
-    "\0SmoothScroll\0WheelScrollLines\0FastScrollOverScrollbar\0PreventSleepInFullscreen\0FullscreenToolbarMode\0TabWid"
-    "th\0TabFontSize\0TabBarHeight\0LightWarmIntensity\0LightWarmIntensityScale\0LightWarmBrightness\0LightCustomColor"
-    "\0Theme\0LastDarkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrategy\0TocDy\0ToolbarSize\0TreeFont"
-    "Name\0TreeFontSize\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDrawingEnhance\0UseSysColors\0UseTabs"
-    "\0TabsMru\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0ImageOpenAfterSave\0Page"
-    "ImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch\0\0Printe"
-    "rDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAloudSystemVoiceId\0ReadAl"
-    "oudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0ReadAloudSpeakingRate\0Rea"
-    "dAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn\0ReadAloudSmartOnlineV"
-    "oiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoFollow\0Rea"
-    "dAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0UseDocumentPageLabels\0\0\0De"
-    "faultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionData\0Reo"
-    "penOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
+    "OcrFullDocumentMode\0CopySelectionAsSingleParagraph\0SkipDeletePageConfirm\0ExtractPdfTocMode\0AiChatProvider\0AiT"
+    "ocApiBaseUrl\0AiTocApiKey\0AiTocApiModel\0AiTocApiProfiles\0AiChatApiProfile\0AiChatModel\0AiTocApiConcurrency\0Ai"
+    "TocBodyProvider\0AiChatUseDeepSeekInsteadOfDoubao\0EnableAskAI\0EnableInlineTranslate\0TranslateVolcAccessKey\0Tra"
+    "nslateVolcSecretKey\0TranslateTargetMode\0ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0Scrollbars"
+    "\0ScrollbarInSinglePage\0SmoothScroll\0WheelScrollLines\0FastScrollOverScrollbar\0PreventSleepInFullscreen\0Fullsc"
+    "reenToolbarMode\0TabWidth\0TabFontSize\0TabBarHeight\0LightWarmIntensity\0LightWarmIntensityScale\0LightWarmBright"
+    "ness\0LightCustomColor\0Theme\0LastDarkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrategy\0TocDy"
+    "\0ToolbarSize\0TreeFontName\0TreeFontSize\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDrawingEnhance"
+    "\0UseSysColors\0UseTabs\0TabsMru\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0I"
+    "mageOpenAfterSave\0PageImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0"
+    "ForwardSearch\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAlo"
+    "udSystemVoiceId\0ReadAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0Rea"
+    "dAloudSpeakingRate\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn"
+    "\0ReadAloudSmartOnlineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0R"
+    "eadAloudAutoFollow\0ReadAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0UseDoc"
+    "umentPageLabels\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileS"
+    "tates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)"", "主题名称"},
     {offsetof(Theme, textColor), SettingType::Color, (intptr_t)"", "文字颜色"},

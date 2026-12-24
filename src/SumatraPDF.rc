@@ -100,6 +100,12 @@ IDR_TRANSLATIONS        RCDATA "..\\translations\\translations.txt.lzsa"
 
 IDR_MANUAL_PAK          RCDATA               "..\\docs\\manual.dat"
 
+// Portable Plus embeds PdfPreview.dll and libmupdf.dll so Explorer can show
+// PDF page thumbnails after an EXE-only upgrade. Packed by the SumatraPDF pre-build.
+#ifdef PREVIEW_PAYLOAD_ZIP
+IDR_PREVIEW_PAK         RCDATA               "PreviewPayload.dat"
+#endif
+
 /////////////////////////////////////////////////////////////////////////////
 
 // Icon with lowest ID value placed first to ensure application icon
@@ -310,6 +316,8 @@ BEGIN
     CONTROL         "Prevent sleep in &fullscreen or presentation mode",IDC_PREVENT_SLEEP_FULLSCREEN,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,132,460,340,10
     GROUPBOX        "Copy text",IDC_GROUP_COPY_TEXT,118,488,366,34
     CONTROL         "Copy as one paragraph by default",IDC_COPY_SINGLE_PARAGRAPH,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,132,502,340,10
+    GROUPBOX        "Pages",IDC_GROUP_PAGES,118,530,366,34
+    CONTROL         "Don't prompt when deleting pages",IDC_SKIP_DELETE_PAGE_CONFIRM,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,132,544,340,10
 
     GROUPBOX        "Voice",IDC_GROUP_RA_VOICE,118,14,366,79
     LTEXT           "Voice &source:",IDC_RA_VOICE_MODE_LABEL,132,32,108,9

@@ -4,9 +4,17 @@
 #include "utils/BaseUtil.h"
 
 #include "AppTools.h"
+#include "Annotation.h"
 #include "EbookFontConfig.h"
 #include "EbookTypography.h"
+#include "OcrTextMerge.h"
 #include "OfficeConvert.h"
+#include "PdfDarkMode.h"
+#include "PdfPaperPlateDevice.h"
+#include "Theme.h"
+
+class EngineBase;
+struct RenderedBitmap;
 
 struct GlobalPrefs;
 
@@ -154,4 +162,68 @@ bool IsEbookCjkFontRequestW(const WCHAR* fontName) {
 bool IsBundledCjkFontFamily(const char* family) {
     (void)family;
     return false;
+}
+
+Annotation::~Annotation() {}
+
+const char* SkipEbookLeadingIndent(const char* text, const char* end) {
+    (void)end;
+    return text;
+}
+
+EpubParagraphLayout GetEffectiveEbookParagraphLayout(const char* path) {
+    (void)path;
+    return {};
+}
+
+TempStr BuildEbookParagraphLayoutCss(const char* path, const char* selector) {
+    (void)path;
+    (void)selector;
+    return nullptr;
+}
+
+bool OcrJoinNeedsSpace(const char* left, const char* right) {
+    (void)left;
+    (void)right;
+    return false;
+}
+
+EngineBase* CreateEngineKf8FromFile(const char* path, int dpi) {
+    (void)path;
+    (void)dpi;
+    return nullptr;
+}
+
+void EngineMupdfCollectEpubNotes(EngineBase* engine, const char* path) {
+    (void)engine;
+    (void)path;
+}
+
+bool ThemeCustomPaperKeepsArtwork() {
+    return false;
+}
+
+COLORREF ThemeWarmPageBackgroundColor() {
+    return RGB(0xF7, 0xF1, 0xE3);
+}
+
+fz_device* PdfPaperPlateWrapDevice(fz_context* ctx, fz_device* inner) {
+    (void)ctx;
+    return inner;
+}
+
+void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
+                                const DarkModeProfile* profile, int rotation) {
+    (void)engine;
+    (void)bmp;
+    (void)pageNo;
+    (void)zoom;
+    (void)pageRect;
+    (void)profile;
+    (void)rotation;
+}
+
+void ApplyRenderThemePostColors(EngineBase* engine, RenderedBitmap* bmp, int pageNo, float zoom, const RectF* pageRect,
+                                const DarkModeProfile* profile) {
+    ApplyRenderThemePostColors(engine, bmp, pageNo, zoom, pageRect, profile, 0);
 }

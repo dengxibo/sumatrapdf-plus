@@ -4,8 +4,11 @@
 #include "utils/BaseUtil.h"
 #include "utils/WinUtil.h"
 #include "utils/FileUtil.h"
+#include "utils/LzmaSimpleArchive.h"
+#include <shlobj.h>
 
 #include "RegistryPreview.h"
+#include "resource.h"
 
 #include "utils/Log.h"
 
@@ -35,17 +38,25 @@ static struct {
 };
 // clang-format on
 
-bool InstallPreviewDll(const char* dllPath, bool allUsers) {
+bool InstallPreviewDll(const char* dllPath, bool allUsers, int flags, const char* onlyExt) {
     HKEY hkey = allUsers ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
     bool ok;
+    bool installThumbnails = (flags & kPreviewInstallThumbnails) != 0;
+    bool installHandlers = (flags & kPreviewInstallHandlers) != 0;
+    if (!installThumbnails && !installHandlers) {
+        return true;
+    }
 
     for (auto& prev : gPreviewers) {
         if (prev.skip) {
             continue;
         }
+        if (onlyExt && !str::EqI(prev.ext, onlyExt) && !(prev.ext2 && str::EqI(prev.ext2, onlyExt))) {
+            continue;
+        }
         const char* clsid = prev.clsid;
-        const char* ext = prev.ext;
-        const char* ext2 = prev.ext2;
+        const char* ext = onlyExt ? onlyExt : prev.ext;
+        const char* ext2 = onlyExt ? nullptr : prev.ext2;
         ok = true;
 
         TempStr displayName = str::FormatTemp("SumatraPDF Preview (*%s)", ext);
@@ -57,21 +68,25 @@ bool InstallPreviewDll(const char* dllPath, bool allUsers) {
         key = str::FormatTemp("Software\\Classes\\CLSID\\%s\\InProcServer32", clsid);
         ok &= LoggedWriteRegStr(hkey, key, nullptr, dllPath);
         ok &= LoggedWriteRegStr(hkey, key, "ThreadingModel", "Apartment");
-        // IThumbnailProvider
-        key = str::FormatTemp("Software\\Classes\\%s\\shellex\\" kThumbnailProviderClsid, ext);
-        ok &= LoggedWriteRegStr(hkey, key, nullptr, clsid);
-        if (ext2) {
-            key = str::FormatTemp("Software\\Classes\\%s\\shellex\\" kThumbnailProviderClsid, ext2);
+        if (installThumbnails) {
+            // IThumbnailProvider
+            key = str::FormatTemp("Software\\Classes\\%s\\shellex\\" kThumbnailProviderClsid, ext);
             ok &= LoggedWriteRegStr(hkey, key, nullptr, clsid);
+            if (ext2) {
+                key = str::FormatTemp("Software\\Classes\\%s\\shellex\\" kThumbnailProviderClsid, ext2);
+                ok &= LoggedWriteRegStr(hkey, key, nullptr, clsid);
+            }
         }
-        // IPreviewHandler
-        key = str::FormatTemp("Software\\Classes\\%s\\shellex\\" kPreviewHandlerClsid, ext);
-        ok &= LoggedWriteRegStr(hkey, key, nullptr, clsid);
-        if (ext2) {
-            key = str::FormatTemp("Software\\Classes\\%s\\shellex\\" kPreviewHandlerClsid, ext2);
+        if (installHandlers) {
+            // IPreviewHandler
+            key = str::FormatTemp("Software\\Classes\\%s\\shellex\\" kPreviewHandlerClsid, ext);
             ok &= LoggedWriteRegStr(hkey, key, nullptr, clsid);
+            if (ext2) {
+                key = str::FormatTemp("Software\\Classes\\%s\\shellex\\" kPreviewHandlerClsid, ext2);
+                ok &= LoggedWriteRegStr(hkey, key, nullptr, clsid);
+            }
+            ok &= LoggedWriteRegStr(hkey, kRegKeyPreviewHandlers, clsid, displayName);
         }
-        ok &= LoggedWriteRegStr(hkey, kRegKeyPreviewHandlers, clsid, displayName);
         if (!ok) {
             return false;
         }
@@ -154,4 +169,138 @@ bool IsPreviewInstalled() {
     bool isInstalled = str::EqI(iid, kPdfPreviewClsid);
     logf("IsPreviewInstalled() isInstalled=%d\n", (int)isInstalled);
     return isInstalled;
+}
+
+bool PreviewDllAvailableBesideExe() {
+    TempStr dir = GetSelfExeDirTemp();
+    if (!dir) {
+        return false;
+    }
+    TempStr dllPath = path::JoinTemp(dir, "PdfPreview.dll");
+    TempStr mupdfPath = path::JoinTemp(dir, "libmupdf.dll");
+    return dllPath && mupdfPath && file::Exists(dllPath) && file::Exists(mupdfPath);
+}
+
+static bool PreviewServerDllExists(const char* clsid) {
+    if (str::IsEmpty(clsid)) {
+        return false;
+    }
+    // HKEY_CLASSES_ROOT is already the merged Software\Classes view.
+    TempStr key = str::FormatTemp("CLSID\\%s\\InProcServer32", clsid);
+    char* path = LoggedReadRegStrTemp(HKEY_CLASSES_ROOT, key, nullptr);
+    return path && file::Exists(path);
+}
+
+static bool ShellHandlerMissingOrBroken(const char* ext, const char* shellClsid) {
+    TempStr key = str::FormatTemp("%s\\shellex\\%s", ext, shellClsid);
+    char* iid = LoggedReadRegStrTemp(HKEY_CLASSES_ROOT, key, nullptr);
+    if (str::IsEmpty(iid)) {
+        return true;
+    }
+    return !PreviewServerDllExists(iid);
+}
+
+static bool OurPreviewServerNeedsPathUpdate(const char* clsid, const char* dllPath) {
+    TempStr key = str::FormatTemp("CLSID\\%s\\InProcServer32", clsid);
+    char* path = LoggedReadRegStrTemp(HKEY_CLASSES_ROOT, key, nullptr);
+    return str::IsEmpty(path) || !str::EqI(path, dllPath) || !file::Exists(path);
+}
+
+static bool HandlerIsOursAndStale(const char* ext, const char* shellClsid, const char* ourClsid, const char* dllPath) {
+    TempStr key = str::FormatTemp("%s\\shellex\\%s", ext, shellClsid);
+    char* iid = LoggedReadRegStrTemp(HKEY_CLASSES_ROOT, key, nullptr);
+    return str::EqI(iid, ourClsid) && OurPreviewServerNeedsPathUpdate(ourClsid, dllPath);
+}
+
+static bool EnsurePortableExplorerPreviewExt(const char* ext, const char* clsid, const char* dllPath) {
+    bool needThumb = ShellHandlerMissingOrBroken(ext, kThumbnailProviderClsid);
+    bool needPreview = ShellHandlerMissingOrBroken(ext, kPreviewHandlerClsid);
+    bool refreshThumb = !needThumb && HandlerIsOursAndStale(ext, kThumbnailProviderClsid, clsid, dllPath);
+    bool refreshPreview = !needPreview && HandlerIsOursAndStale(ext, kPreviewHandlerClsid, clsid, dllPath);
+    if (!needThumb && !needPreview && !refreshThumb && !refreshPreview) {
+        return false;
+    }
+
+    int flags = 0;
+    if (needThumb || refreshThumb) {
+        flags |= kPreviewInstallThumbnails;
+    }
+    if (needPreview || refreshPreview) {
+        flags |= kPreviewInstallHandlers;
+    }
+    if (flags == 0) {
+        return false;
+    }
+    logf("EnsurePortableExplorerPreviewExt() ext='%s' flags=%d dll='%s'\n", ext, flags, dllPath);
+    return InstallPreviewDll(dllPath, false, flags, ext);
+}
+
+static bool WriteEmbeddedPreviewFile(const char* destPath, const u8* data, size_t size) {
+    if (file::Exists(destPath) && file::GetSize(destPath) == (i64)size) {
+        return true;
+    }
+    ByteSlice slice((u8*)data, size);
+    if (file::WriteFile(destPath, slice)) {
+        return true;
+    }
+    // Explorer may still have the previous DLL loaded. Keep it if it is usable.
+    return file::Exists(destPath);
+}
+
+// The portable EXE carries PdfPreview.dll and libmupdf.dll so an EXE-only
+// upgrade can restore Explorer thumbnails.
+void ExtractEmbeddedPreviewDlls() {
+    LoadedDataResource res{};
+    if (!LockDataResource(IDR_PREVIEW_PAK, &res) || !res.data || res.dataSize <= 0) {
+        return;
+    }
+    lzma::SimpleArchive archive{};
+    if (!lzma::ParseSimpleArchive(res.data, (size_t)res.dataSize, &archive)) {
+        log("ExtractEmbeddedPreviewDlls: preview payload is corrupt\n");
+        return;
+    }
+    TempStr dir = GetSelfExeDirTemp();
+    if (!dir) {
+        return;
+    }
+    for (int i = 0; i < archive.filesCount; i++) {
+        lzma::FileInfo* fi = &archive.files[i];
+        if (!fi->name || (!str::EqI(fi->name, "PdfPreview.dll") && !str::EqI(fi->name, "libmupdf.dll"))) {
+            continue;
+        }
+        u8* data = lzma::GetFileDataByIdx(&archive, i, nullptr);
+        if (!data) {
+            logf("ExtractEmbeddedPreviewDlls: failed to unpack '%s'\n", fi->name);
+            continue;
+        }
+        TempStr destPath = path::JoinTemp(dir, fi->name);
+        if (!WriteEmbeddedPreviewFile(destPath, data, fi->uncompressedSize)) {
+            logf("ExtractEmbeddedPreviewDlls: failed to write '%s'\n", destPath);
+        }
+        free(data);
+    }
+}
+
+// Portable Plus ships PdfPreview.dll beside the exe. Explorer otherwise falls
+// back to the file icon. Register a missing thumbnail or preview handler, and
+// leave a working handler from another program in place.
+void EnsurePortableExplorerPdfPreviews() {
+    ExtractEmbeddedPreviewDlls();
+    if (!PreviewDllAvailableBesideExe()) {
+        return;
+    }
+    TempStr dir = GetSelfExeDirTemp();
+    TempStr dllPath = path::JoinTemp(dir, "PdfPreview.dll");
+    bool changed = false;
+    for (auto& prev : gPreviewers) {
+        if (EnsurePortableExplorerPreviewExt(prev.ext, prev.clsid, dllPath)) {
+            changed = true;
+        }
+        if (prev.ext2 && EnsurePortableExplorerPreviewExt(prev.ext2, prev.clsid, dllPath)) {
+            changed = true;
+        }
+    }
+    if (changed) {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }
 }

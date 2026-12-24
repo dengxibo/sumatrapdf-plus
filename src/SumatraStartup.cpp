@@ -75,6 +75,7 @@
 #include "Menu.h"
 #include "AppTools.h"
 #include "Installer.h"
+#include "RegistryPreview.h"
 #include "ExternalViewers.h"
 #include "Theme.h"
 #include "DarkModeSubclass.h"
@@ -1767,6 +1768,7 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE, _In_ LPST
 
     DetectExternalViewers();
     ReRegisterFileAssociations();
+    EnsurePortableExplorerPdfPreviews();
 
     gRenderCache = new RenderCache();
 

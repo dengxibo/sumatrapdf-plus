@@ -1723,6 +1723,7 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, UINT_PTR cmdId) {
         remove |= (cmdId == CmdPdfCompress);
         remove |= (cmdId == CmdPdfDecompress);
         remove |= (cmdId == CmdPdfDeletePages);
+        remove |= (cmdId == CmdDeleteCurrentPage);
         remove |= (cmdId == CmdPdfExtractPages);
         remove |= (cmdId == CmdPdfRotatePages);
         remove |= (cmdId == CmdPdShowInfo);
@@ -1730,6 +1731,7 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, UINT_PTR cmdId) {
     }
     if (ctx->pageCount < 2) {
         remove |= (cmdId == CmdPdfDeletePages);
+        remove |= (cmdId == CmdDeleteCurrentPage);
         remove |= (cmdId == CmdPdfExtractPages);
     }
     if (ctx->isPdf && ctx->isPdfEncrypted) {

@@ -35251,6 +35251,15 @@ vn:Đặt giao diện 'Light-Warm'
 :Set theme 'Light-White'
 cn:设为「浅色纯白」主题
 tw:設為「淺色純白」主題
+:Set theme 'Light-Paper'
+cn:设为「浅色纸色」主题
+tw:設為「淺色紙色」主題
+:Set theme 'Light-Green'
+cn:设为「浅色豆沙绿」主题
+tw:設為「淺色豆沙綠」主題
+:Set theme 'Light-Mist'
+cn:设为「浅色雾灰」主题
+tw:設為「淺色霧灰」主題
 am:Սահմանել 'Light-White' ձևավորումը
 br:Definir tema 'Light-White'
 co:Definisce u tema « Light-White »
@@ -44676,6 +44685,15 @@ cn:复制为一段
 cn:复制文本
 :Copy as one paragraph by default
 cn:默认复制为一段
+:Don't prompt when deleting pages
+cn:删除页面时不再提示
+tw:刪除頁面時不再提示
+:Delete Current Page
+cn:删除当前页
+tw:刪除目前頁面
+:Delete page %d?
+cn:删除第 %d 页？
+tw:刪除第 %d 頁？
 :OCR needs the Microsoft Visual C++ Redistributable
 cn:OCR 需要安装 Microsoft Visual C++ 运行库
 tw:OCR 需要安裝 Microsoft Visual C++ 執行階段程式庫

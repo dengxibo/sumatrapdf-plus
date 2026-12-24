@@ -361,6 +361,7 @@ void ShutdownCleanup();
 bool DocIsSupportedFileType(Kind);
 TempStr GetLogFilePathTemp();
 void ShowErrorLoadingNotification(MainWindow* win, const char* path, bool noSavePrefs);
+void RequestHomePageThumbnail(FileState* fs);
 void SumatraOpenPathInDefaultFileManager(const char* path);
 void SmartZoom(MainWindow* win, float factor, Point* pt, bool smartZoom);
 void ShowZoomNotification(MainWindow* win, float zoomLevel);

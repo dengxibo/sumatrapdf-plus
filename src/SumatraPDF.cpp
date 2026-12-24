@@ -1345,6 +1345,11 @@ static void CreateThumbnailFromFileFinish(CreateThumbnailFromFileData* d) {
     if (d->bmp) {
         FileState* fs = gFileHistory.FindByPath(d->filePath);
         SetThumbnail(fs, d->bmp);
+        for (MainWindow* win : gWindows) {
+            if (win && win->hwndCanvas) {
+                InvalidateRect(win->hwndCanvas, nullptr, FALSE);
+            }
+        }
     }
     delete d;
 }
@@ -1534,6 +1539,20 @@ static void CreateThumbnailForFile(MainWindow* win, FileState* ds) {
     // of the tab lifecycle so it works even if the tab is closed before
     // the render completes
     CreateThumbnailFromFileAsync(ds);
+}
+
+void RequestHomePageThumbnail(FileState* fs) {
+    if (!fs || fs->thumbnail || fs->thumbnailGenRequested) {
+        return;
+    }
+    if (!HasPermission(Perm::SavePreferences)) {
+        return;
+    }
+    if (str::IsEmpty(fs->filePath) || !file::Exists(fs->filePath)) {
+        return;
+    }
+    fs->thumbnailGenRequested = true;
+    CreateThumbnailFromFileAsync(fs);
 }
 
 /* Send the request to render a given page to a rendering thread */
@@ -4086,6 +4105,9 @@ void DeleteMainWindow(MainWindow* win) {
 }
 
 static COLORREF DwmFrameBorderColorForCurrentTheme() {
+    if (ThemeUsesOriginalPageColors()) {
+        return ThemeFrameBorderColor();
+    }
     if (ThemeUsesDarkChrome() || ThemeUsesEyeCareChrome()) {
         return ThemeChromeBackgroundColor();
     }
@@ -14833,11 +14855,17 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
         case CmdToggleWindowsPreviewer: {
             PreviousInstallationInfo info;
             GetPreviousInstallInfo(&info);
-            if (info.installationDir) {
+            TempStr installDir = info.installationDir;
+            bool allUsers = info.allUsers;
+            if (!installDir && PreviewDllAvailableBesideExe()) {
+                installDir = GetSelfExeDirTemp();
+                allUsers = false;
+            }
+            if (installDir) {
                 if (IsPreviewInstalled()) {
                     UnRegisterPreviewer();
                 } else {
-                    RegisterPreviewer(info.allUsers, info.installationDir);
+                    RegisterPreviewer(allUsers, installDir);
                 }
             }
             break;
@@ -15282,6 +15310,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdPdfDeletePages:
             ShowPdfDeletePageDialog(win);
+            break;
+
+        case CmdDeleteCurrentPage:
+            DeleteCurrentPdfPage(win);
             break;
 
         case CmdPdfExtractPages:
@@ -16919,7 +16951,7 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             if (hdc) {
                 Rect wr = WindowRect(hwnd);
                 // window DC is in window coordinates (origin at top-left of window)
-                HBRUSH br = CreateSolidBrush(ThemeChromeBackgroundColor());
+                HBRUSH br = CreateSolidBrush(ThemeFrameBorderColor());
                 RECT rcTop = {0, 0, wr.dx, 1};
                 FillRect(hdc, &rcTop, br);
                 if (!IsZoomed(hwnd)) {
@@ -16974,7 +17006,7 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                 RECT rcCaption = ToRECT(captionArea);
                 ExcludeClipRect(hdc, rcCaption.left, rcCaption.top, rcCaption.right, rcCaption.bottom);
                 ExcludeClientBottomCornerClip(hdc, hwnd);
-                HBRUSH brBorder = CreateSolidBrush(ThemeChromeBackgroundColor());
+                HBRUSH brBorder = CreateSolidBrush(ThemeFrameBorderColor());
                 FillRect(hdc, &ps.rcPaint, brBorder);
                 DeleteObject(brBorder);
                 // The chrome fill above covers the 1px gap under the toolbar.

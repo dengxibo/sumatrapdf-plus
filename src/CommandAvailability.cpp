@@ -25,6 +25,7 @@
 #include "ExternalViewers.h"
 #include "FileHistory.h"
 #include "Installer.h"
+#include "RegistryPreview.h"
 #include "TextToSpeech.h"
 #include "CommandAvailability.h"
 #include "EbookFontConfig.h"
@@ -517,7 +518,10 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         cmdId == CmdMoveTabLeft || cmdId == CmdMoveTabRight) {
         return ctx.nTabs >= 2 ? CommandVisibility::Show : CommandVisibility::Hide;
     }
-    if ((cmdId == CmdToggleWindowsPreviewer || cmdId == CmdToggleWindowsSearchFilter) && !IsOurExeInstalled()) {
+    if (cmdId == CmdToggleWindowsSearchFilter && !IsOurExeInstalled()) {
+        return CommandVisibility::Hide;
+    }
+    if (cmdId == CmdToggleWindowsPreviewer && !IsOurExeInstalled() && !PreviewDllAvailableBesideExe()) {
         return CommandVisibility::Hide;
     }
 
@@ -623,13 +627,19 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
     if (!ctx.isPdf) {
         if (cmdId == CmdPdShowInfo || cmdId == CmdPdfBake || cmdId == CmdPdfCompress || cmdId == CmdPdfDecompress ||
             cmdId == CmdPdfEncrypt || cmdId == CmdPdfDecrypt || cmdId == CmdPdfRemovePermissions ||
-            cmdId == CmdPdfDeletePages || cmdId == CmdPdfExtractPages) {
+            cmdId == CmdPdfDeletePages || cmdId == CmdPdfExtractPages || cmdId == CmdDeleteCurrentPage) {
             return CommandVisibility::Hide;
         }
     }
     if (ctx.pageCount < 2) {
-        if (cmdId == CmdPdfDeletePages || cmdId == CmdPdfExtractPages) {
+        if (cmdId == CmdPdfDeletePages || cmdId == CmdPdfExtractPages || cmdId == CmdDeleteCurrentPage) {
             return CommandVisibility::Hide;
+        }
+    }
+    if (cmdId == CmdDeleteCurrentPage) {
+        EngineBase* engine = ctx.tab ? ctx.tab->GetEngine() : nullptr;
+        if (!EngineMupdfCanEditPdfToc(engine)) {
+            return CommandVisibility::Disable;
         }
     }
     if (ctx.isPdf && ctx.isPdfEncrypted && cmdId == CmdPdfEncrypt) {

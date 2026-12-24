@@ -360,6 +360,7 @@ CmdSetTabColor,,Set Tab Color,"Set a custom color for the tab of the current doc
 CmdPdfCompress,,Compress PDF,"Compress a PDF file. Can recompress scanned images and try to fit under a size limit, default 100 MB, ver 3.7+"
 CmdPdfDecompress,,Decompress PDF,"Decompress a PDF file for easier inspection, ver 3.7+"
 CmdPdfDeletePages,,Delete Pages From PDF,"Delete pages from a PDF file using page ranges like 1,3-8,13-N where N is the last page, ver 3.7+"
+CmdDeleteCurrentPage,Ctrl + Shift + D,Delete Current Page,"Delete the current PDF page. Asks for confirmation unless SkipDeletePageConfirm is true. The shortcut is listed under Settings, Keyboard shortcuts. ver 3.7+"
 CmdPdfExtractPages,,Extract Pages From PDF,"Extract pages from a PDF file using page ranges like 1,3-8,13-N where N is the last page, ver 3.7+"
 CmdPdfEncrypt,,Encrypt PDF,"Encrypt a PDF file with a password using AES-256 encryption, ver 3.7+"
 CmdPdfDecrypt,,Decrypt PDF,"Decrypt an encrypted PDF file, removing password protection, ver 3.7+"

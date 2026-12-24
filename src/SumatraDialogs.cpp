@@ -963,7 +963,9 @@ static const int gSettingsReadingControls[] = {IDC_GROUP_DEFAULT_VIEW,
                                                IDC_FULLSCREEN_TOOLBAR,
                                                IDC_PREVENT_SLEEP_FULLSCREEN,
                                                IDC_GROUP_COPY_TEXT,
-                                               IDC_COPY_SINGLE_PARAGRAPH};
+                                               IDC_COPY_SINGLE_PARAGRAPH,
+                                               IDC_GROUP_PAGES,
+                                               IDC_SKIP_DELETE_PAGE_CONFIRM};
 static const int gSettingsReadAloudControls[] = {
     IDC_GROUP_RA_VOICE,           IDC_RA_VOICE_MODE_LABEL,   IDC_RA_VOICE_MODE,
     IDC_RA_VOICE_PICK_LABEL,      IDC_RA_VOICE_PICK,         IDC_RA_PREVIEW,
@@ -1904,6 +1906,7 @@ static const ShortcutOption kShortcutOptions[] = {
     SHORTCUT_OPTION(Navigation, CmdFindNext, "Find Next"),
     SHORTCUT_OPTION(Navigation, CmdNavigateBack, "Back"),
     SHORTCUT_OPTION(Navigation, CmdNavigateForward, "Forward"),
+    SHORTCUT_OPTION(Navigation, CmdDeleteCurrentPage, "Delete Current Page"),
     SHORTCUT_OPTION(Annotations, CmdCreateAnnotHighlight, "Highlight"),
     SHORTCUT_OPTION(Annotations, CmdCreateAnnotUnderline, "Underline"),
     SHORTCUT_OPTION(Annotations, CmdCreateAnnotStrikeOut, "Strike Out"),
@@ -4243,6 +4246,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             CheckDlgButton(hDlg, IDC_ENABLE_ANTIALIAS, !prefs->disableAntiAlias ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_COPY_SINGLE_PARAGRAPH,
                            prefs->copySelectionAsSingleParagraph ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hDlg, IDC_SKIP_DELETE_PAGE_CONFIRM,
+                           prefs->skipDeletePageConfirm ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_AUTO_OCR, prefs->autoOcrScanPages ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_OCR_AUTO_SAVE, prefs->ocrAutoSave ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_ENABLE_ASK_AI, prefs->enableAskAI ? BST_CHECKED : BST_UNCHECKED);
@@ -4403,6 +4408,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_EBOOK_OVERRIDE_FONT, _TRA("&Override body font"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_COPY_TEXT, _TRA("Copy text"));
             HwndSetDlgItemText(hDlg, IDC_COPY_SINGLE_PARAGRAPH, _TRA("Copy as one paragraph by default"));
+            HwndSetDlgItemText(hDlg, IDC_GROUP_PAGES, _TRA("Pages"));
+            HwndSetDlgItemText(hDlg, IDC_SKIP_DELETE_PAGE_CONFIRM, _TRA("Don't prompt when deleting pages"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_FULLSCREEN, _TRA("Fullscreen"));
             HwndSetDlgItemText(hDlg, IDC_FULLSCREEN_TOOLBAR_LABEL, _TRA("Fullscreen &toolbar:"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_ANNOT_AUTHOR, _TRA("Annotations"));
@@ -4919,6 +4926,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     prefs->disableAntiAlias = (BST_CHECKED != IsDlgButtonChecked(hDlg, IDC_ENABLE_ANTIALIAS));
                     prefs->copySelectionAsSingleParagraph =
                         IsDlgButtonChecked(hDlg, IDC_COPY_SINGLE_PARAGRAPH) == BST_CHECKED;
+                    prefs->skipDeletePageConfirm =
+                        IsDlgButtonChecked(hDlg, IDC_SKIP_DELETE_PAGE_CONFIRM) == BST_CHECKED;
                     prefs->autoOcrScanPages = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_AUTO_OCR));
                     prefs->ocrAutoSave = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_OCR_AUTO_SAVE));
                     prefs->enableAskAI = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_ENABLE_ASK_AI));
@@ -5372,6 +5381,72 @@ bool TestShortcutOptions() {
     SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDC_SHORTCUT_CLEAR, BN_CLICKED), 0);
     ok = state->edits[state->selected].changed && !state->edits[state->selected].key[0] && ok;
     ok = CommitShortcutOptions(dialog) && saved && str::IsEmpty(saved->key) && ok;
+    return ok;
+}
+
+bool TestReadingPageLayout() {
+    gSettingsInitialPage = kSettingsPageReading;
+    HWND dialog = CreateAppDialogModeless(IDD_DIALOG_SETTINGS, nullptr, Dialog_Settings_Proc, (LPARAM)gGlobalPrefs);
+    gSettingsInitialPage = 0;
+    if (!dialog) return false;
+    defer {
+        DestroyWindow(dialog);
+    };
+
+    HWND pages = GetDlgItem(dialog, IDC_GROUP_PAGES);
+    HWND check = GetDlgItem(dialog, IDC_SKIP_DELETE_PAGE_CONFIRM);
+    HWND copy = GetDlgItem(dialog, IDC_GROUP_COPY_TEXT);
+    HWND copyCheck = GetDlgItem(dialog, IDC_COPY_SINGLE_PARAGRAPH);
+    if (!pages || !check || !copy || !copyCheck) return false;
+
+    Rect pagesRc = WindowRect(pages);
+    Rect checkRc = WindowRect(check);
+    Rect copyRc = WindowRect(copy);
+    Rect copyCheckRc = WindowRect(copyCheck);
+    bool ok = (GetWindowLongPtrW(pages, GWL_STYLE) & WS_VISIBLE) && (GetWindowLongPtrW(check, GWL_STYLE) & WS_VISIBLE);
+    ok = checkRc.x >= pagesRc.x && checkRc.Right() <= pagesRc.Right() && checkRc.y >= pagesRc.y &&
+         checkRc.Bottom() <= pagesRc.Bottom() && ok;
+    ok = pagesRc.y >= copyRc.Bottom() && ok;
+    int gap = pagesRc.y - copyRc.Bottom();
+    ok = gap >= 0 && gap <= DpiScale(dialog, 16) && ok;
+    ok = checkRc.y >= copyCheckRc.Bottom() && ok;
+    ok = pagesRc.dy >= checkRc.dy + DpiScale(dialog, 16) && ok;
+
+    HWND categories = GetDlgItem(dialog, IDC_SETTINGS_CATEGORY);
+    ListBox_SetCurSel(categories, 0);
+    SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDC_SETTINGS_CATEGORY, LBN_SELCHANGE), (LPARAM)categories);
+    ok = !(GetWindowLongPtrW(pages, GWL_STYLE) & WS_VISIBLE) && !(GetWindowLongPtrW(check, GWL_STYLE) & WS_VISIBLE) &&
+         ok;
+
+    ListBox_SetCurSel(categories, 6);
+    SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDC_SETTINGS_CATEGORY, LBN_SELCHANGE), (LPARAM)categories);
+    SetDlgItemTextW(dialog, IDC_SHORTCUT_SEARCH, L"CmdDeleteCurrentPage");
+    HWND list = GetDlgItem(dialog, IDC_SHORTCUT_COMMANDS);
+    ok = SendMessageW(list, LB_GETCOUNT, 0, 0) == 1 && ok;
+    int option = (int)SendMessageW(list, LB_GETITEMDATA, 0, 0);
+    ok = option >= 0 && option < dimof(kShortcutOptions) && kShortcutOptions[option].command == CmdDeleteCurrentPage &&
+         ok;
+
+    if (const char* snapshot = getenv("SUMATRA_TEST_READING_LAYOUT_SNAPSHOT")) {
+        ListBox_SetCurSel(categories, kSettingsPageReading);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDC_SETTINGS_CATEGORY, LBN_SELCHANGE), (LPARAM)categories);
+        LayoutSettingsViewport(dialog, gSettingsScrollMax);
+        Rect client = ClientRect(dialog);
+        HDC dc = CreateCompatibleDC(nullptr);
+        HBITMAP image = CreateMemoryBitmap(client.Size());
+        if (dc && image) {
+            HGDIOBJ previous = SelectObject(dc, image);
+            SendMessageW(dialog, WM_PRINT, (WPARAM)dc, PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
+            SelectObject(dc, previous);
+            ByteSlice bytes = SerializeBitmap(image);
+            ok = !bytes.empty() && file::WriteFile(snapshot, bytes) && ok;
+            bytes.Free();
+        } else {
+            ok = false;
+        }
+        if (image) DeleteObject(image);
+        if (dc) DeleteDC(dc);
+    }
     return ok;
 }
 

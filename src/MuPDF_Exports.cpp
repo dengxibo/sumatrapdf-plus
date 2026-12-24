@@ -38,6 +38,31 @@ const fz_irect fz_unit_bbox = {0, 0, 1, 1};
 
 extern "C" {
 #include <mupdf/fitz/color.h>
+#include <mupdf/pdf/document.h>
 }
 // copied from colorspace.c
 const fz_color_params fz_default_color_params = {FZ_RI_RELATIVE_COLORIMETRIC, 1, 0, 0};
+
+// copied from mupdf/source/pdf/pdf-write.c
+// DATA exports are not usable as ordinary externs unless the client is built
+// with FZ_DLL_CLIENT, so DLL clients shadow the default write options here.
+const pdf_write_options pdf_default_write_options = {
+    0,  /* do_incremental */
+    0,  /* do_pretty */
+    0,  /* do_ascii */
+    0,  /* do_compress */
+    0,  /* do_compress_images */
+    0,  /* do_compress_fonts */
+    0,  /* do_decompress */
+    0,  /* do_garbage */
+    0,  /* do_linear */
+    0,  /* do_clean */
+    0,  /* do_sanitize */
+    0,  /* do_appearance */
+    0,  /* do_encrypt */
+    0,  /* dont_regenerate_id */
+    ~0, /* permissions */
+    "", /* opwd_utf8[128] */
+    "", /* upwd_utf8[128] */
+    0,  /* do_snapshot */
+};

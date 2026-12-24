@@ -154,6 +154,10 @@ OcrFullDocumentMode = fast
 ; merge copied document text into one paragraph by default
 CopySelectionAsSingleParagraph = false
 
+; if true, delete the current page or selected thumbnail pages without a
+; confirmation prompt
+SkipDeletePageConfirm = false
+
 ; Valid values: conservative, standard, detailed (introduced in version 3.8)
 ExtractPdfTocMode = standard
 
@@ -277,14 +281,15 @@ LightWarmBrightness = 100
 ; base color for the custom light theme, stored as a Windows COLORREF
 LightCustomColor = 12949088
 
-; Valid themes: Light-Warm, Light-White, System, Dark-Dracula, Dark-Black
-; (introduced in version 3.5)
+; Valid themes: Light-Warm, Light-White, Light-Paper, Light-Green, Light-Mist,
+; System, Dark-Dracula, Dark-Black (introduced in version 3.5)
 Theme = 
 
 ; Valid dark themes: Dark-Dracula, Dark-Black (introduced in version 3.7)
 LastDarkTheme = Dark-Dracula
 
-; Valid light themes: Light-Warm, Light-White (introduced in version 3.7)
+; Valid light themes: Light-Warm, Light-White, Light-Paper, Light-Green,
+; Light-Mist (introduced in version 3.7)
 LastLightTheme = Light-Warm
 
 ; Valid values: original, theme. Legacy aliases smart, auto, black, light are

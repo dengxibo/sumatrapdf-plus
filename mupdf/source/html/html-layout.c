@@ -3023,6 +3023,8 @@ static int layout_table(fz_context* ctx, layout_data* ld, fz_html_box* box) {
 
             /* If the row doesn't fit on the current page, break here and put the row on the next page.
              * Unless the row was at the very start of the page, in which case it'll overflow instead.
+             * A row taller than one page cannot move as a unit: keep it here so cell lines
+             * break at the page boundary, matching Word's default row split.
              * FIXME: Don't overflow, draw twice with offset to break it abruptly at the page border!
              */
             if (ld->page[B] != ld->page[T]) {
@@ -3037,10 +3039,32 @@ static int layout_table(fz_context* ctx, layout_data* ld, fz_html_box* box) {
                         restart->end = row;
                         goto exit;
                     } else {
-                        if (table_geo_enabled())
-                            table_geo_printf("ROW_PAGE_BREAK y=%d avail=%.3f used=%.3f jump=%.3f\n", y, avail, used,
-                                             avail);
-                        row->s.layout.y += avail;
+                        float row_y = row->s.layout.y;
+                        float saved_page_b = ld->page[B];
+                        float natural;
+
+                        /* Measure without page breaks. Paginated `used` includes the
+                         * gap to the next page, so it cannot tell a short row from a
+                         * row that is taller than the page. */
+                        ld->page[B] = ld->page[T];
+                        table->row_b[y] = row_y;
+                        table->row_pending_b[y] = row_y;
+                        layout_table_row(ctx, ld, table, y, row, ncol, colw, spacing, border_collapse ? &bci : NULL);
+                        natural = row->s.layout.b - row_y;
+                        ld->page[B] = saved_page_b;
+
+                        row->s.layout.y = row_y;
+                        table->row_b[y] = row_y;
+                        table->row_pending_b[y] = row_y;
+                        if (natural <= page_h + 0.5f) {
+                            if (table_geo_enabled())
+                                table_geo_printf("ROW_PAGE_BREAK y=%d avail=%.3f used=%.3f jump=%.3f\n", y, avail, used,
+                                                 avail);
+                            row->s.layout.y += avail;
+                        } else if (table_geo_enabled()) {
+                            table_geo_printf("ROW_PAGE_SPLIT y=%d avail=%.3f natural=%.3f page_h=%.3f\n", y, avail,
+                                             natural, page_h);
+                        }
                         layout_table_row(ctx, ld, table, y, row, ncol, colw, spacing, border_collapse ? &bci : NULL);
                         if (table->row_pending_b[y] > table->row_b[y]) {
                             apply_rowspan_pending_floor(ctx, table, box, y, border_collapse);
@@ -5785,20 +5809,21 @@ void fz_draw_html(fz_context* ctx, fz_device* dev, fz_matrix ctm, fz_html* html,
         float ch = y1 - y0;
         fz_var(clip);
         fz_try(ctx) {
-            /* Right edge is the paper edge, not cw. An outer table border is
-             * drawn in the right margin (x1..x1+border). Clipping at cw cut
-             * that stroke in half, so the vertical came out gray and the
-             * horizontal rules ran past it. Bottom stays at ch: an image that
-             * starts on the next page must not paint into this page's margin. */
+            /* Horizontal edges are the paper edges. A Word table can sit left of
+             * the page margin, and an outer right border is drawn in the right
+             * margin. Clipping at the content box cut those strokes and the
+             * first glyphs. Bottom stays at ch: an image that starts on the next
+             * page must not paint into this page's margin. */
+            float content_left = -ml;
             float content_right = paper_w - ml;
             if (content_right < cw) content_right = cw;
             clip = fz_new_path(ctx);
-            fz_moveto(ctx, clip, 0, 0);
+            fz_moveto(ctx, clip, content_left, 0);
             fz_lineto(ctx, clip, content_right, 0);
             fz_lineto(ctx, clip, content_right, ch);
-            fz_lineto(ctx, clip, 0, ch);
+            fz_lineto(ctx, clip, content_left, ch);
             fz_closepath(ctx, clip);
-            scissor.x0 = 0;
+            scissor.x0 = content_left;
             scissor.y0 = 0;
             scissor.x1 = content_right;
             scissor.y1 = ch;

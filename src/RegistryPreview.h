@@ -10,7 +10,14 @@
 #define kCbxPreviewClsid "{C29D3E2B-8FF6-4033-A4E8-54221D859D74}"
 #define kTgaPreviewClsid "{CB1D63A6-FE5E-4DED-BEA5-3F6AF1A70D08}"
 
-bool InstallPreviewDll(const char* dllPath, bool allUsers);
+constexpr int kPreviewInstallThumbnails = 1;
+constexpr int kPreviewInstallHandlers = 2;
+
+bool InstallPreviewDll(const char* dllPath, bool allUsers,
+                       int flags = kPreviewInstallThumbnails | kPreviewInstallHandlers, const char* onlyExt = nullptr);
 bool UninstallPreviewDll();
 void DisablePreviewInstallExts(const char* cmdLine);
 bool IsPreviewInstalled();
+bool PreviewDllAvailableBesideExe();
+void ExtractEmbeddedPreviewDlls();
+void EnsurePortableExplorerPdfPreviews();

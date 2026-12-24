@@ -4,7 +4,7 @@ import { clearDirPreserveSettings } from "./clean";
 
 let clean = false;
 
-let t = `/t:SumatraPDF`;
+let t = `/t:SumatraPDF;PdfPreview`;
 
 async function main() {
   const timeStart = performance.now();

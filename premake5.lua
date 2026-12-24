@@ -872,6 +872,7 @@ workspace "SumatraPDF"
     mixed_dbg_rel_conf()
     disablewarnings { "4100", "4838" }
     defines { "HAVE_LIBARCHIVE", "LIBARCHIVE_STATIC" }
+    uses_zlib()
     includedirs {
       "src", "src/wingui", "mupdf/include",
       "ext/libdjvu", "ext/CHMLib",
@@ -946,8 +947,10 @@ workspace "SumatraPDF"
     filter "platforms:x64_asan"
     linkoptions { "/INFERASANLIBS" }
     filter {}
-    dependson { "test_util" }
+    dependson { "test_util", "PdfPreview" }
     prebuildcommands { "..\\bin\\MakeLZSA.exe ..\\translations\\translations.txt.lzsa ..\\translations\\translations-good.txt:translations-good.txt" }
+    prebuildcommands { "cd /d %{cfg.targetdir} && ..\\..\\bin\\MakeLZSA.exe ..\\..\\src\\PreviewPayload.dat libmupdf.dll:libmupdf.dll PdfPreview.dll:PdfPreview.dll" }
+    resdefines { "PREVIEW_PAYLOAD_ZIP" }
 
   -- a dll version where most functionality is in libmupdf.dll
   project "SumatraPDF-dll"
