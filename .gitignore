@@ -47,6 +47,7 @@ node
 
 docs-www/
 *.pdf
+!macos/tests/fixtures/*.pdf
 *.cbr
 *.cbz
 translations/translations.txt.lzsa
