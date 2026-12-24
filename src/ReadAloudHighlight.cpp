@@ -218,22 +218,126 @@ static bool IsLineBreakGlyph(const WCHAR* text, const Rect* coords, int idx, int
     return idx >= 0 && idx < textLen && text[idx] == '\n' && !coords[idx].x && !coords[idx].dx;
 }
 
+static bool ReadAloudIsAsciiWordCp(char32_t cp) {
+    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= '0' && cp <= '9');
+}
+
+// EPUB pages are loaded on demand. TryGet only sees pages that are already in
+// memory, so a later page looks empty and read-aloud stops at the page end.
+static bool ReadAloudLoadPageTextUtf8(EngineBase* engine, int pageNo, int* textLenOut, Rect** coordsOut,
+                                      const char** textOut) {
+    if (!engine || pageNo < 1) {
+        return false;
+    }
+    int textLen = 0;
+    Rect* coords = nullptr;
+    const char* text = nullptr;
+    if (engine->TryGetTextForPageUtf8(pageNo, &textLen, &coords, &text) && text) {
+        if (textLenOut) {
+            *textLenOut = textLen;
+        }
+        if (coordsOut) {
+            *coordsOut = coords;
+        }
+        if (textOut) {
+            *textOut = text;
+        }
+        return true;
+    }
+    text = engine->GetTextForPageUtf8(pageNo, &textLen, &coords);
+    if (textLenOut) {
+        *textLenOut = textLen;
+    }
+    if (coordsOut) {
+        *coordsOut = coords;
+    }
+    if (textOut) {
+        *textOut = text;
+    }
+    return text != nullptr;
+}
+
 static void ReadAloudAppendPageUtf8(Vec<ReadAloudRawByte>& raw, EngineBase* engine, int pageNo) {
     int textLen = 0;
     Rect* coords = nullptr;
     const char* text = nullptr;
-    if (!engine->TryGetTextForPageUtf8(pageNo, &textLen, &coords, &text) || !text || textLen <= 0) {
+    if (!ReadAloudLoadPageTextUtf8(engine, pageNo, &textLen, &coords, &text) || !text || textLen <= 0) {
         return;
     }
 
     for (int i = 0; i < textLen; i++) {
         ReadAloudByteLoc loc;
-        Rect r = coords[i];
+        Rect r = coords ? coords[i] : Rect{};
         if (r.x || r.dx) {
             ReadAloudByteLocSetFromRect(loc, pageNo, r);
         }
         ReadAloudByteLocSetChapter(loc, engine, pageNo, i);
         ReadAloudHighlightAppendRaw(raw, text[i], loc);
+    }
+}
+
+static char32_t ReadAloudFirstCodepointUtf8(const char* s) {
+    char32_t cp = 0;
+    if (s && *s) {
+        ReadAloudDecodeUtf8One(s, &cp);
+    }
+    return cp;
+}
+
+static bool ReadAloudShouldJoinPageBoundary(const char* before, int beforeLen, const char* after) {
+    if (!before || beforeLen <= 0 || !after || !*after) {
+        return true;
+    }
+    char32_t prevCp = ReadAloudLastCodepointUtf8(before, beforeLen);
+    char32_t nextCp = ReadAloudFirstCodepointUtf8(after);
+    if (prevCp == '-' && beforeLen >= 2) {
+        char32_t beforeHyphen = ReadAloudLastCodepointUtf8(before, beforeLen - 1);
+        if (beforeHyphen >= 'a' && beforeHyphen <= 'z' && nextCp >= 'a' && nextCp <= 'z') {
+            return true;
+        }
+    }
+    if (ReadAloudIsCjkForLineJoin(prevCp) || ReadAloudIsCjkForLineJoin(nextCp)) {
+        return true;
+    }
+    if (ReadAloudIsAsciiWordCp(prevCp) && ReadAloudIsAsciiWordCp(nextCp)) {
+        return false;
+    }
+    return true;
+}
+
+static void ReadAloudJoinRawPages(Vec<ReadAloudRawByte>& raw, Vec<ReadAloudRawByte>& next) {
+    if (next.size() == 0) {
+        return;
+    }
+    if (raw.size() == 0) {
+        for (size_t i = 0; i < next.size(); i++) {
+            raw.Append(next[i]);
+        }
+        return;
+    }
+
+    StrBuilder before;
+    for (size_t i = 0; i < raw.size(); i++) {
+        before.AppendChar(raw[i].c);
+    }
+    StrBuilder after;
+    for (size_t i = 0; i < next.size(); i++) {
+        after.AppendChar(next[i].c);
+    }
+
+    bool dropHyphen = false;
+    if (raw.Last().c == '-' && raw.size() >= 2 && IsReadAloudLowerAscii(raw[raw.size() - 2].c) && next.size() > 0 &&
+        IsReadAloudLowerAscii(next[0].c)) {
+        dropHyphen = true;
+        raw.RemoveAt(raw.size() - 1);
+        before.RemoveLast();
+    }
+    if (!dropHyphen && !ReadAloudShouldJoinPageBoundary(before.Get(), before.Size(), after.Get())) {
+        ReadAloudByteLoc spaceLoc;
+        ReadAloudHighlightAppendRaw(raw, ' ', spaceLoc);
+    }
+    for (size_t i = 0; i < next.size(); i++) {
+        raw.Append(next[i]);
     }
 }
 
@@ -344,11 +448,13 @@ static void ReadAloudAppendPageGlyphs(Vec<ReadAloudRawByte>& raw, EngineBase* en
 static bool ReadAloudCollectDocumentRaw(Vec<ReadAloudRawByte>& raw, EngineBase* engine, int startPage, int startGlyph,
                                         int endPage) {
     for (int page = startPage; page <= endPage; page++) {
+        Vec<ReadAloudRawByte> pageRaw;
         if (page == startPage && startGlyph > 0) {
-            ReadAloudAppendPageGlyphs(raw, engine, page, startGlyph, -1);
+            ReadAloudAppendPageGlyphs(pageRaw, engine, page, startGlyph, -1);
         } else {
-            ReadAloudAppendPageUtf8(raw, engine, page);
+            ReadAloudAppendPageUtf8(pageRaw, engine, page);
         }
+        ReadAloudJoinRawPages(raw, pageRaw);
         // Keep SAPI/WinRT event queues drained while extracting many pages so that
         // a mid-read restart can purge and start speaking again without hanging.
         TtsProcessEvents();
@@ -375,7 +481,7 @@ bool ReadAloudHighlightBuildFromPage(EngineBase* engine, int pageNo, ReadAloudHi
     int textLen = 0;
     Rect* coords = nullptr;
     const char* text = nullptr;
-    if (!engine->TryGetTextForPageUtf8(pageNo, &textLen, &coords, &text) || !text || textLen <= 0) {
+    if (!ReadAloudLoadPageTextUtf8(engine, pageNo, &textLen, &coords, &text) || !text || textLen <= 0) {
         return false;
     }
 
@@ -748,7 +854,8 @@ bool ReadAloudHighlightAppendDocumentPages(DisplayModel* dm, int startPage, int 
 
     Vec<ReadAloudRawByte> raw;
     if (!ReadAloudCollectDocumentRaw(raw, engine, startPage, 0, endPageInclusive)) {
-        return false;
+        // Blank pages still count as appended so reading can continue after them.
+        return true;
     }
 
     ReadAloudHighlightMap appendMap{};
@@ -758,6 +865,38 @@ bool ReadAloudHighlightAppendDocumentPages(DisplayModel* dm, int startPage, int 
         return false;
     }
 
+    if (cleanedAppend.len <= 0) {
+        ReadAloudHighlightFree(&appendMap);
+        return true;
+    }
+
+    int oldLen = str::Leni(*textInOut);
+    bool dropHyphen = false;
+    if (oldLen >= 2 && (*textInOut)[oldLen - 1] == '-' && IsReadAloudLowerAscii((*textInOut)[oldLen - 2]) &&
+        IsReadAloudLowerAscii(cleanedAppend.Get()[0])) {
+        dropHyphen = true;
+    }
+    bool insertSpace = !dropHyphen && oldLen > 0 &&
+                       !ReadAloudShouldJoinPageBoundary(*textInOut, oldLen, cleanedAppend.Get()) &&
+                       !IsReadAloudHorizontalSpace((*textInOut)[oldLen - 1]);
+
+    if (dropHyphen) {
+        (*textInOut)[oldLen - 1] = 0;
+        if (map->len > 0) {
+            map->len--;
+        }
+        oldLen--;
+    } else if (insertSpace) {
+        char* withSpace = str::Join(*textInOut, " ");
+        str::ReplaceWithCopy(textInOut, withSpace);
+        str::Free(withSpace);
+        ReadAloudByteLoc spaceLoc;
+        if (!ReadAloudHighlightAppend(map, spaceLoc)) {
+            ReadAloudHighlightFree(&appendMap);
+            return false;
+        }
+    }
+
     for (int i = 0; i < appendMap.len; i++) {
         if (!ReadAloudHighlightAppend(map, appendMap.locs[i])) {
             ReadAloudHighlightFree(&appendMap);
@@ -765,10 +904,6 @@ bool ReadAloudHighlightAppendDocumentPages(DisplayModel* dm, int startPage, int 
         }
     }
     ReadAloudHighlightFree(&appendMap);
-
-    if (cleanedAppend.len <= 0) {
-        return false;
-    }
 
     char* combined = str::Join(*textInOut, cleanedAppend.Get());
     str::ReplaceWithCopy(textInOut, combined);

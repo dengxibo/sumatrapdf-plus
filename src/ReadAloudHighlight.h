@@ -25,6 +25,9 @@ struct ReadAloudHighlightMap {
 };
 
 constexpr int kReadAloudBuildPagesPerBatch = 32;
+// Keep a few pages of lookahead while speaking so a page turn does not wait
+// on extraction, without loading a large EPUB batch on the UI thread.
+constexpr int kReadAloudLookaheadPages = 4;
 
 void ReadAloudHighlightFree(ReadAloudHighlightMap* map);
 

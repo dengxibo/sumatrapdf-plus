@@ -214,7 +214,6 @@ static void EndFrameRedrawSuppression(MainWindow* win);
 static void ResyncReadAloudAfterLayoutChange(WindowTab* tab, MainWindow* win);
 static void ScheduleReadAloudResyncAfterLayoutChange(MainWindow* win, WindowTab* tab);
 static void ReadAloudFinishSession(WindowTab* tab, MainWindow* win);
-static void ReadAloudResumeIfIdle(WindowTab* tab);
 static void RefreshReadAloudAfterLayout(WindowTab* tab, MainWindow* win);
 static void ReadAloudStartFromViewportTop(WindowTab* tab, const char* errMsg);
 static void ReadAloudStartFromPageGlyph(WindowTab* tab, int startPage, int startGlyph, const char* errMsg);
@@ -18372,7 +18371,11 @@ static bool ReadAloudHasMoreDocumentPages(WindowTab* tab) {
     if (!dm) {
         return false;
     }
-    return tab->readAloudBuiltEndPage < dm->PageCount();
+    if (tab->readAloudBuiltEndPage < dm->PageCount()) {
+        return true;
+    }
+    EngineBase* engine = dm->GetEngine();
+    return engine && EngineIsProgressiveEbookLoading(engine);
 }
 
 static bool ReadAloudEnsureDocumentTextExtended(WindowTab* tab) {
@@ -18395,12 +18398,23 @@ static bool ReadAloudEnsureDocumentTextExtended(WindowTab* tab) {
 
     int textLen = str::Leni(tab->readAloudText);
     int remaining = textLen - tab->readAloudChunkEnd;
-    if (remaining >= kReadAloudMaxChunkLen * 2) {
+    int spokenPage = 0;
+    if (tab->readAloudHighlight && tab->readAloudHighlight->len > 0) {
+        int absPos = tab->readAloudHighlightBase + tab->readAloudChunkEnd;
+        if (absPos >= tab->readAloudHighlight->len) {
+            absPos = tab->readAloudHighlight->len - 1;
+        }
+        if (absPos >= 0) {
+            spokenPage = tab->readAloudHighlight->locs[absPos].pageNo;
+        }
+    }
+    bool nearBuiltEnd = spokenPage > 0 && spokenPage >= tab->readAloudBuiltEndPage - 1;
+    if (remaining >= kReadAloudMaxChunkLen * 2 && !nearBuiltEnd) {
         return false;
     }
 
     int nextStart = tab->readAloudBuiltEndPage + 1;
-    int nextEnd = nextStart + kReadAloudBuildPagesPerBatch - 1;
+    int nextEnd = nextStart + kReadAloudLookaheadPages - 1;
     if (nextEnd > pageCount) {
         nextEnd = pageCount;
     }
@@ -18416,9 +18430,10 @@ static bool ReadAloudEnsureDocumentTextExtended(WindowTab* tab) {
         // genuinely blank page instead of ending the read-aloud session.
         EngineBase* engine = dm->GetEngine();
         for (int pageNo = nextStart; pageNo <= pageCount; pageNo++) {
+            int beforeLen = str::Leni(tab->readAloudText);
             bool appended =
                 ReadAloudHighlightAppendDocumentPages(dm, pageNo, pageNo, tab->readAloudHighlight, &tab->readAloudText);
-            if (appended) {
+            if (appended && str::Leni(tab->readAloudText) > beforeLen) {
                 tab->readAloudBuiltEndPage = pageNo;
                 return true;
             }
@@ -18433,12 +18448,21 @@ static bool ReadAloudEnsureDocumentTextExtended(WindowTab* tab) {
         return false;
     }
 
+    int beforeLen = str::Leni(tab->readAloudText);
     if (!ReadAloudHighlightAppendDocumentPages(dm, nextStart, nextEnd, tab->readAloudHighlight, &tab->readAloudText)) {
         return false;
     }
 
     tab->readAloudBuiltEndPage = nextEnd;
-    return true;
+    if (str::Leni(tab->readAloudText) > beforeLen) {
+        return true;
+    }
+    // The lookahead pages were blank. Keep walking so a figure page does not
+    // end the session while later pages still have text.
+    if (tab->readAloudBuiltEndPage < dm->PageCount()) {
+        return ReadAloudEnsureDocumentTextExtended(tab);
+    }
+    return false;
 }
 
 static bool ReadAloudBuildInitialText(WindowTab* tab, DisplayModel* dm, int startPage, int startGlyph, int& endPage,
@@ -18457,7 +18481,7 @@ static bool ReadAloudBuildInitialText(WindowTab* tab, DisplayModel* dm, int star
         ReadAloudHighlightFree(&map);
         cleaned.Reset();
     }
-    endPage = std::min(startPage + kReadAloudBuildPagesPerBatch - 1, dm->PageCount());
+    endPage = std::min(startPage + kReadAloudLookaheadPages - 1, dm->PageCount());
     return ReadAloudHighlightBuildFromDocument(dm, startPage, startGlyph, endPage, &map, cleaned);
 }
 
@@ -18585,7 +18609,9 @@ static bool ReadAloudSpeakChunk(WindowTab* tab, const char* errMsg) {
     const OfflineVoice* offline = ReadAloudUsesOfflineVoice();
     bool generated = edge || offline;
     bool firstGenerated = generated && tab->readAloudChunkStart == tab->readAloudChunkEnd;
-    if (!generated) {
+    // Keep the first generated utterance on the current page so playback starts
+    // immediately. Later chunks prefetch the following pages.
+    if (!firstGenerated) {
         ReadAloudEnsureDocumentTextExtended(tab);
     }
 
@@ -18668,6 +18694,10 @@ static bool ReadAloudSpeakChunk(WindowTab* tab, const char* errMsg) {
 
     tab->readAloudChunkStart = start;
     tab->readAloudChunkEnd = end;
+    // Pull the next pages in while this chunk is speaking so a page boundary
+    // does not stall or split the following word.
+    ReadAloudEnsureDocumentTextExtended(tab);
+    textLen = str::Leni(tab->readAloudText);
     // Bilingual mode can change voice/rate at the next boundary.
     int nextStart = end;
     if (generated && ReadAloudVoiceSkipsCjk(offline, edge)) {
@@ -18692,18 +18722,21 @@ static bool ReadAloudSpeakChunk(WindowTab* tab, const char* errMsg) {
 
 // A chunk can end while page numbers are still the old ones. Continue once the
 // highlight has been rebuilt, without ending the session.
-static void ReadAloudResumeIfIdle(WindowTab* tab) {
+void ReadAloudResumeIfIdle(WindowTab* tab) {
     if (!tab || tab->readAloudLayoutStale || GetReadAloudSourceTab() != tab || TtsIsSpeaking()) {
         return;
     }
-    if (str::IsEmpty(tab->readAloudText)) {
-        return;
-    }
-    bool moreInText = tab->readAloudChunkEnd < str::Leni(tab->readAloudText);
+    bool moreInText = !str::IsEmpty(tab->readAloudText) && tab->readAloudChunkEnd < str::Leni(tab->readAloudText);
     if (!moreInText && !ReadAloudHasMoreDocumentPages(tab)) {
+        if (gReadAloudWaitingForOcrTab != tab) {
+            ReadAloudFinishSession(tab, tab->win);
+        }
         return;
     }
-    ReadAloudSpeakChunk(tab, _TRA("No text available to read aloud"));
+    if (!ReadAloudSpeakChunk(tab, _TRA("No text available to read aloud")) && gReadAloudWaitingForOcrTab != tab &&
+        !ReadAloudHasMoreDocumentPages(tab)) {
+        ReadAloudFinishSession(tab, tab->win);
+    }
 }
 
 static void RefreshReadAloudAfterLayout(WindowTab* tab, MainWindow* win) {
@@ -20257,7 +20290,7 @@ struct TtsBarSource : ReadAloudBarSource {
     const char* Name() override { return "tts"; }
     bool Wanted(MainWindow* win) override {
         WindowTab* tab = ReadAloudBarTab(win);
-        return tab && ((TtsIsSpeaking() && GetReadAloudSourceTab() == tab) || CanContinueReadAloud(tab));
+        return tab && (GetReadAloudSourceTab() == tab || CanContinueReadAloud(tab));
     }
     bool IsPlaying(MainWindow* win) override {
         WindowTab* tab = ReadAloudBarTab(win);
@@ -21762,17 +21795,17 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 }
                 if (ReadAloudHasMoreChunks(raTab)) {
                     if (!ReadAloudSpeakChunk(raTab, _TRA("No text available to read aloud"))) {
-                        if (gReadAloudWaitingForOcrTab != raTab) {
+                        if (gReadAloudWaitingForOcrTab != raTab && !ReadAloudHasMoreDocumentPages(raTab)) {
                             ReadAloudFinishSession(raTab, win);
                         }
                     }
                 } else if (ReadAloudEnsureDocumentTextExtended(raTab) && ReadAloudHasMoreChunks(raTab)) {
                     if (!ReadAloudSpeakChunk(raTab, _TRA("No text available to read aloud"))) {
-                        if (gReadAloudWaitingForOcrTab != raTab) {
+                        if (gReadAloudWaitingForOcrTab != raTab && !ReadAloudHasMoreDocumentPages(raTab)) {
                             ReadAloudFinishSession(raTab, win);
                         }
                     }
-                } else if (gReadAloudWaitingForOcrTab != raTab) {
+                } else if (gReadAloudWaitingForOcrTab != raTab && !ReadAloudHasMoreDocumentPages(raTab)) {
                     ReadAloudFinishSession(raTab, win);
                 }
             }

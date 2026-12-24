@@ -72,7 +72,6 @@ struct Engine {
                     if (self.active && self.callbacks.word && type == HdSpeech::Type::Word && !self.Cancelled())
                         self.callbacks.word(self.callbacks.context, event.ticks, text.c_str());
                 });
-            bool update = false;
             const wchar_t* sample = L"Hello.";
             if (self.locale.starts_with(L"zh")) {
                 // A single English word can leave Xiaoxiao HD truncating the first
@@ -95,8 +94,20 @@ struct Engine {
             auto warmup = L"<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"" +
                           self.locale + L"\"><voice name=\"" + self.name + L"\"><prosody rate=\"+0%\">" + sample +
                           L"</prosody></voice></speak>";
-            int status = self.runtime->Speak(warmup, update, true);
-            self.result = status == 0 && !update && receivedAudio ? S_OK : E_FAIL;
+            self.result = E_FAIL;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                receivedAudio = false;
+                bool update = false;
+                try {
+                    int status = self.runtime->Speak(warmup, update, true);
+                    if (status == 0 && !update && receivedAudio) {
+                        self.result = S_OK;
+                        break;
+                    }
+                } catch (...) {
+                    self.result = winrt::to_hresult();
+                }
+            }
         } catch (...) {
             self.result = winrt::to_hresult();
         }

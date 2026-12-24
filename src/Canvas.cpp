@@ -7810,6 +7810,9 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
             if (raTab && raTab->win == win && win->CurrentTab() == raTab) {
                 TtsProcessEvents();
                 ReadAloudUpdateAutoScroll(win);
+                if (!TtsIsSpeaking() && raTab->readAloudChunkEnd >= str::Leni(raTab->readAloudText)) {
+                    ReadAloudResumeIfIdle(raTab);
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else {
                 ReadAloudHighlightTimerStop(win);

@@ -2356,6 +2356,86 @@ static bool TestEpubFit(const Flags& flags, const char* reportPath) {
     return true;
 }
 
+static bool TestReadAloudPageCross(const Flags& flags, const char* reportPath) {
+    if (flags.fileNames.Size() != 1) return false;
+    FILE* report = fopen(reportPath, "w");
+    if (!report) return false;
+    defer {
+        fclose(report);
+    };
+    LoadArgs args(flags.fileNames[0], nullptr);
+    args.syncLoad = true;
+    args.noSavePrefs = true;
+    args.showWin = false;
+    fprintf(report, "loading %s\n", flags.fileNames[0]);
+    fflush(report);
+    MainWindow* win = LoadDocument(&args);
+    if (!win || !win->AsFixed()) return false;
+    DisplayModel* dm = win->AsFixed();
+    EngineMupdfSetReflowLoadWhenForeground(dm->GetEngine(), true);
+    auto settle = [&]() {
+        auto end = GetTickCount64() + 60000;
+        int quiet = 0;
+        while (GetTickCount64() < end && quiet < 20) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+            dm = win->AsFixed();
+            WindowTab* current = win->CurrentTab();
+            quiet = !dm || !current || current->asyncLoadPending || current->holdPaintForFontReload ||
+                            EngineIsProgressiveEbookLoading(dm->GetEngine())
+                        ? 0
+                        : quiet + 1;
+            Sleep(10);
+        }
+        return dm && quiet == 20 && dm->PageCount() > 0;
+    };
+    SetWindowPos(win->hwndFrame, nullptr, 0, 0, 1350, 850, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!settle()) {
+        fprintf(report, "settle failed pages=%d\n", dm ? dm->PageCount() : -1);
+        return false;
+    }
+    EngineBase* engine = dm->GetEngine();
+    int pages = dm->PageCount();
+    fprintf(report, "pages=%d current=%d\n", pages, dm->CurrentPageNo());
+    if (pages < 14) {
+        fprintf(report, "not enough pages\n");
+        return false;
+    }
+
+    // Do not extract later pages first: read-aloud must load them itself.
+    engine->ClearTextCache();
+    StrBuilder cleaned;
+    ReadAloudHighlightMap map{};
+    bool built = ReadAloudHighlightBuildFromDocument(dm, 3, 0, 14, &map, cleaned);
+    bool hasKanlai = str::Find(cleaned.Get(), "看来");
+    bool hasJinxing = str::Find(cleaned.Get(), "进行");
+    bool hasShangdi = str::Find(cleaned.Get(), "上帝");
+    bool hasBaibanshuo = str::Find(cleaned.Get(), "白板说");
+    fprintf(report, "build ok=%d cleaned=%d map=%d 看来=%d 进行=%d 上帝=%d 白板说=%d\n", built ? 1 : 0, cleaned.Size(),
+            map.len, hasKanlai ? 1 : 0, hasJinxing ? 1 : 0, hasShangdi ? 1 : 0, hasBaibanshuo ? 1 : 0);
+    bool ok = built && map.len == cleaned.Size() && hasKanlai && hasJinxing && hasShangdi && hasBaibanshuo;
+    ReadAloudHighlightFree(&map);
+
+    engine->ClearTextCache();
+    StrBuilder page4;
+    ReadAloudHighlightMap map4{};
+    bool built4 = ReadAloudHighlightBuildFromDocument(dm, 4, 0, 4, &map4, page4);
+    char* acc = str::Dup(page4.Get());
+    ReadAloudHighlightMap accMap = map4;
+    map4.locs = nullptr;
+    map4.len = 0;
+    map4.cap = 0;
+    bool appendOk = built4 && ReadAloudHighlightAppendDocumentPages(dm, 5, 5, &accMap, &acc);
+    bool appendJoin = acc && str::Find(acc, "看来");
+    fprintf(report, "append ok=%d join看来=%d acc=%d map=%d\n", appendOk ? 1 : 0, appendJoin ? 1 : 0,
+            acc ? str::Leni(acc) : 0, accMap.len);
+    ok = ok && appendOk && appendJoin && acc && accMap.len == str::Leni(acc);
+    ReadAloudHighlightFree(&accMap);
+    str::Free(acc);
+    fprintf(report, "%s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 static bool TestProgressiveEbookTabLayout(const Flags& flags, const char* reportPath) {
     FILE* report = fopen(reportPath, "w");
     if (!report) return false;
@@ -2607,6 +2687,9 @@ void TestRenderPage(const Flags& i) {
     }
     if (const char* report = getenv("SUMATRA_TEST_EPUB_FIT")) {
         ExitProcess(TestEpubFit(i, report) ? 0 : 1);
+    }
+    if (const char* report = getenv("SUMATRA_TEST_READALOUD_PAGECROSS")) {
+        ExitProcess(TestReadAloudPageCross(i, report) ? 0 : 1);
     }
     if (const char* report = getenv("SUMATRA_TEST_KF8_VIEWPORT")) {
         ExitProcess(TestKf8Viewport(i, report) ? 0 : 1);

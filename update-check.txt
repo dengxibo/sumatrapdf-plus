@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.177
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.177/SumatraPDF-Plus.exe
-Notes: Light windows have a shadow and gray border. Rounded corners can be dragged diagonally, and a resized window size is remembered.
-NotesZh: 浅色窗口加上阴影和灰色边框。圆角可以斜向拖动，手动调整后的窗口大小会记住。
+Latest: 3.7.178
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.178/SumatraPDF-Plus.exe
+Notes: EPUB read-aloud no longer stalls or exits at page turns. Windows 10 offline voices retry instead of staying on the system voice.
+NotesZh: 修复 EPUB 朗读跨页卡住或退出，以及 Windows 10 离线语音失败后一直改用系统语音的问题。

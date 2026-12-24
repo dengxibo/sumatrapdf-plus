@@ -227,11 +227,25 @@ static SRWLOCK gOfflineSpeechSessionLock = SRWLOCK_INIT;
 static OfflineSpeechSession gOfflineSpeechSession;
 static HRESULT gOfflineInitErrors[dimof(gOfflineVoices)]{};
 
+static int gOfflineInitFailCount[dimof(gOfflineVoices)]{};
+
 static HRESULT* OfflineInitError(const OfflineVoice& voice) {
     for (size_t i = 0; i < dimof(gOfflineVoices); i++) {
         if (&voice == &gOfflineVoices[i]) return &gOfflineInitErrors[i];
     }
     return nullptr;
+}
+
+static int* OfflineInitFailCount(const OfflineVoice& voice) {
+    for (size_t i = 0; i < dimof(gOfflineVoices); i++) {
+        if (&voice == &gOfflineVoices[i]) return &gOfflineInitFailCount[i];
+    }
+    return nullptr;
+}
+
+static void ClearOfflineInitError(const OfflineVoice& voice) {
+    if (auto* cached = OfflineInitError(voice)) *cached = S_OK;
+    if (auto* fails = OfflineInitFailCount(voice)) *fails = 0;
 }
 
 static TempStr OfflineRuntimeVersion(const char* dll) {
@@ -252,44 +266,92 @@ static TempStr OfflineRuntimeVersion(const char* dll) {
 static void ReleaseOfflineSpeechSession(const OfflineVoice& voice) {
     AcquireSRWLockExclusive(&gOfflineSpeechSessionLock);
     if (gOfflineSpeechSession.voice == &voice) gOfflineSpeechSession.Reset();
-    if (auto* cached = OfflineInitError(voice)) *cached = S_OK;
+    ClearOfflineInitError(voice);
     ReleaseSRWLockExclusive(&gOfflineSpeechSessionLock);
+}
+
+static bool OfflineRuntimeHasExtension(const char* runtime) {
+    return runtime && file::Exists(path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll"));
+}
+
+static TempStr OfflineSystemRuntimeTemp() {
+    WCHAR windows[MAX_PATH];
+    UINT length = GetSystemWindowsDirectoryW(windows, dimof(windows));
+    if (!length || length >= dimof(windows)) {
+        return nullptr;
+    }
+    return path::JoinTemp(ToUtf8Temp(windows), "SystemApps", "MicrosoftWindows.Client.Core_cw5n1h2txyewy");
+}
+
+static TempStr OfflineBundledRuntimeTemp() {
+    return path::JoinTemp(GetSelfExeDirTemp(), "tts", "runtime");
+}
+
+static HRESULT TryStartOfflineSpeechRuntime(const OfflineVoice& voice, const char* model, const char* runtime,
+                                            OfflineSpeechSession& session) {
+    HRESULT error = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    if (!OfflineRuntimeHasExtension(runtime)) {
+        return error;
+    }
+    logf("Offline speech: loading runtime %s\n", runtime);
+    session.engine = HdInProcessCreate(ToWStrTemp(runtime), ToWStrTemp(model), ToWStrTemp(voice.runtimeName),
+                                       ToWStrTemp(voice.locale), &error);
+    if (!session.engine) {
+        const char* extension = path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll");
+        const char* version = OfflineRuntimeVersion(extension);
+        if (!version) version = "unknown";
+        logf(
+            "Offline speech: in-process initialization failed for %s, runtime %s, extension version %s, HRESULT "
+            "0x%08lx\n",
+            voice.id, runtime, version, (DWORD)error);
+        return error;
+    }
+    session.voice = &voice;
+    return S_OK;
 }
 
 static HRESULT StartOfflineSpeechSession(const OfflineVoice& voice, OfflineSpeechSession& session) {
     const char* model = OfflineSpeechModelDir(voice);
     if (!model) return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     HRESULT* cached = OfflineInitError(voice);
-    if (cached && FAILED(*cached)) return *cached;
+    int* fails = OfflineInitFailCount(voice);
+    if (cached && FAILED(*cached) && fails && *fails >= 3) return *cached;
 
-    HRESULT error = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     ULONGLONG started = GetTickCount64();
     // Keep the system extension and its SDK together. Windows 10 lacks this component.
-    WCHAR windows[MAX_PATH];
-    UINT length = GetSystemWindowsDirectoryW(windows, dimof(windows));
-    const char* runtime = nullptr;
-    if (length && length < dimof(windows)) {
-        runtime = path::JoinTemp(ToUtf8Temp(windows), "SystemApps", "MicrosoftWindows.Client.Core_cw5n1h2txyewy");
+    const char* systemRuntime = OfflineSystemRuntimeTemp();
+    const char* bundledRuntime = OfflineBundledRuntimeTemp();
+    bool haveSystem = OfflineRuntimeHasExtension(systemRuntime);
+    bool haveBundled = OfflineRuntimeHasExtension(bundledRuntime);
+    if (!haveSystem) {
+        logf("Offline speech: system extension unavailable, checking %s\n", bundledRuntime);
     }
-    if (!runtime || !file::Exists(path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll"))) {
-        runtime = path::JoinTemp(GetSelfExeDirTemp(), "tts", "runtime");
-        logf("Offline speech: system extension unavailable, checking %s\n", runtime);
-    }
-    const char* extension = path::JoinTemp(runtime, "SpeechSynthesizerExtension.dll");
-    if (file::Exists(extension)) {
-        session.engine = HdInProcessCreate(ToWStrTemp(runtime), ToWStrTemp(model), ToWStrTemp(voice.runtimeName),
-                                           ToWStrTemp(voice.locale), &error);
+
+    HRESULT error = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (haveSystem) {
+            error = TryStartOfflineSpeechRuntime(voice, model, systemRuntime, session);
+            if (SUCCEEDED(error)) break;
+        }
+        if (haveBundled && (!haveSystem || !str::EqI(systemRuntime, bundledRuntime))) {
+            error = TryStartOfflineSpeechRuntime(voice, model, bundledRuntime, session);
+            if (SUCCEEDED(error)) break;
+        }
+        if (SUCCEEDED(error) || error == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) || attempt == 1) {
+            break;
+        }
+        Sleep(200);
     }
     if (!session.engine) {
         // Allow a missing runtime to be installed without restarting the reader.
-        if (cached && error != HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)) *cached = error;
-        const char* version = OfflineRuntimeVersion(extension);
-        if (!version) version = "unknown";
-        logf("Offline speech: in-process initialization failed for %s, extension version %s, HRESULT 0x%08lx\n",
-             voice.id, version, (DWORD)error);
+        // Transient init failures stay retryable until the same voice fails three times.
+        if (error != HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)) {
+            if (fails) (*fails)++;
+            if (cached && fails && *fails >= 3) *cached = error;
+        }
         return error;
     }
-    session.voice = &voice;
+    ClearOfflineInitError(voice);
     logf("Offline speech: in-process model ready after %llu ms\n", GetTickCount64() - started);
     return S_OK;
 }
@@ -308,6 +370,9 @@ static DWORD WINAPI PrepareOfflineSpeechWorker(void* context) {
 
 void OfflineSpeechPrepare(const OfflineVoice& voice) {
     if (!OfflineSpeechAvailable(voice)) return;
+    AcquireSRWLockExclusive(&gOfflineSpeechSessionLock);
+    ClearOfflineInitError(voice);
+    ReleaseSRWLockExclusive(&gOfflineSpeechSessionLock);
     HANDLE worker = CreateThread(nullptr, 0, PrepareOfflineSpeechWorker, (void*)&voice, 0, nullptr);
     if (worker) CloseHandle(worker);
 }

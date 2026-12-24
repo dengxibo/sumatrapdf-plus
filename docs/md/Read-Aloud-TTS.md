@@ -91,7 +91,7 @@ No MSIX download; voices are fetched online when reading.
 
 **Azure online voices** require a subscription key (`Enable Azure online voices` + **Set Azure key...**); most users can ignore this.
 
-If the Windows speech extension fails to initialize for a built-in offline voice, Read Aloud switches to the default Windows SAPI voice and shows a notice once per app launch. The log records the extension version and HRESULT. Restart SumatraPDF to retry initialization after repairing or updating the speech component.
+If the Windows speech extension fails to initialize for a built-in offline voice, Read Aloud retries the system runtime and the bundled `tts/runtime`, then switches to the default Windows SAPI voice and shows a notice once per app launch. The log records the runtime path, extension version and HRESULT. Starting Read Aloud again retries initialization after repairing or updating the speech component.
 
 ## Comparison
 

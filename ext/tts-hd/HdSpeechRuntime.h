@@ -6,6 +6,7 @@
 #include <winrt/base.h>
 #include <string>
 #include <memory>
+#include <vector>
 #include "HdPcmTap.h"
 
 // Experimental ABI recovered from the matching Microsoft public symbols.
@@ -59,6 +60,54 @@ class HdSpeechRuntime {
         winrt::check_hresult(IIDFromString(text, &value));
         return value;
     }
+    static std::wstring ModulePath(HMODULE module) {
+        std::wstring path(MAX_PATH, L'\0');
+        for (;;) {
+            DWORD count = GetModuleFileNameW(module, path.data(), (DWORD)path.size());
+            if (!count) return {};
+            if (count < path.size()) {
+                path.resize(count);
+                return path;
+            }
+            if (path.size() >= 32768) return {};
+            path.resize(path.size() * 2);
+        }
+    }
+    static std::wstring FullPath(const std::wstring& path) {
+        DWORD needed = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+        if (!needed) return path;
+        std::wstring full(needed, L'\0');
+        DWORD count = GetFullPathNameW(path.c_str(), needed, full.data(), nullptr);
+        if (!count || count >= needed) return path;
+        full.resize(count);
+        if (full.rfind(L"\\\\?\\", 0) == 0) full.erase(0, 4);
+        return full;
+    }
+    static bool FileVersion(const std::wstring& path, VS_FIXEDFILEINFO& version) {
+        DWORD ignored = 0;
+        DWORD length = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+        if (!length) return false;
+        std::vector<BYTE> data(length);
+        if (!GetFileVersionInfoW(path.c_str(), 0, length, data.data())) return false;
+        VS_FIXEDFILEINFO* found = nullptr;
+        UINT size = 0;
+        if (!VerQueryValueW(data.data(), L"\\", (void**)&found, &size) || size < sizeof(*found) ||
+            found->dwSignature != VS_FFI_SIGNATURE)
+            return false;
+        version = *found;
+        return true;
+    }
+    static bool SameLoadedSdk(HMODULE sdk, const std::wstring& sdkPath) {
+        auto loaded = FullPath(ModulePath(sdk));
+        auto expected = FullPath(sdkPath);
+        if (!loaded.empty() && !expected.empty() && _wcsicmp(loaded.c_str(), expected.c_str()) == 0) return true;
+        // System and bundled runtimes can be the same build at different paths.
+        // A previous failed init also leaves the first SDK loaded until process exit.
+        VS_FIXEDFILEINFO loadedVer{}, expectedVer{};
+        return FileVersion(loaded, loadedVer) && FileVersion(expected, expectedVer) &&
+               loadedVer.dwFileVersionMS == expectedVer.dwFileVersionMS &&
+               loadedVer.dwFileVersionLS == expectedVer.dwFileVersionLS;
+    }
 
   public:
     HdSpeechRuntime(const std::wstring& root, const std::wstring& model, const std::wstring& name,
@@ -67,12 +116,8 @@ class HdSpeechRuntime {
         // Never bind the extension to an older SDK already loaded by another component.
         const auto sdkPath = root + L"\\SpeechSynthesizer\\Microsoft.CognitiveServices.Speech.core.dll";
         HMODULE sdk = GetModuleHandleW(L"Microsoft.CognitiveServices.Speech.core.dll");
-        if (sdk) {
-            WCHAR loaded[MAX_PATH];
-            DWORD count = GetModuleFileNameW(sdk, loaded, MAX_PATH);
-            if (!count || count >= MAX_PATH || _wcsicmp(loaded, sdkPath.c_str()) != 0)
-                throw winrt::hresult_error(E_NOTIMPL, L"已加载不兼容的系统语音引擎，请重新启动阅读器。");
-        }
+        if (sdk && !SameLoadedSdk(sdk, sdkPath))
+            throw winrt::hresult_error(E_NOTIMPL, L"已加载不兼容的系统语音引擎，请重新启动阅读器。");
         directories.Open(root);
         HMODULE module = GetModuleHandleW(file.c_str());
         if (!module)

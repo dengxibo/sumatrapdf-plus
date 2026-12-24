@@ -180,6 +180,7 @@ void ReadAloudContinueInTab(WindowTab* tab);
 bool ReadAloudHandleCanvasDoubleClick(MainWindow* win);
 WindowTab* GetReadAloudSourceTab();
 void ReadAloudOnOcrPageReady(EngineBase* engine, int pageNo);
+void ReadAloudResumeIfIdle(WindowTab* tab);
 
 constexpr UINT CmdTtsVoiceDefault = 0x7100;
 constexpr UINT CmdTtsVoiceFirst = 0x7101;
