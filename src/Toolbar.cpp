@@ -2014,11 +2014,7 @@ LRESULT CALLBACK ReBarWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
         auto win = FindMainWindowByHwnd(hWnd);
         if (win && win->tabsInTitlebar && !win->presentation) {
             HWND hwndFrame = GetAncestor(hWnd, GA_ROOT);
-            if (win->isFullScreen || IsZoomed(hwndFrame)) {
-                ToggleFullScreen(win, false);
-            } else {
-                PostMessageW(hwndFrame, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
-            }
+            OnCaptionDoubleClick(win);
             return 0;
         }
         if (win && win->isFullScreen && !win->presentation) {

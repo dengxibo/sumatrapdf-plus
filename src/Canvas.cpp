@@ -8285,7 +8285,11 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 RECT wrc;
                 GetWindowRect(GetParent(hwnd), &wrc);
                 int b = kFrameResizeHitTest;
-                if ((x - wrc.left) < b || (wrc.right - x) <= b || (y - wrc.top) < b || (wrc.bottom - y) <= b) {
+                int corner = FrameResizeCornerHitTest(GetParent(hwnd));
+                bool onCorner = ((x - wrc.left) < corner || (wrc.right - x) <= corner) &&
+                                ((y - wrc.top) < corner || (wrc.bottom - y) <= corner);
+                if (onCorner || (x - wrc.left) < b || (wrc.right - x) <= b || (y - wrc.top) < b ||
+                    (wrc.bottom - y) <= b) {
                     return HTTRANSPARENT;
                 }
                 return ht;

@@ -230,8 +230,8 @@ COLORREF ThemeWarmPageBackgroundColor() {
 }
 
 COLORREF ThemeFrameBorderColor() {
-    if (ThemeUsesOriginalPageColors()) {
-        // Mid gray reads on both a white desktop and the #f5f5f5 chrome.
+    if (!ThemeUsesDarkChrome()) {
+        // Mid gray reads on a white desktop and on the pale light-theme chrome.
         return RGB(0x8a, 0x8a, 0x8a);
     }
     return ThemeChromeBackgroundColor();
@@ -539,7 +539,7 @@ void UpdateWindowCaptionTheme(HWND hwnd) {
             DarkMode::setDarkTitleBarEx(hwnd, false);
         }
         dwm::SetWindowCaptionColors(hwnd, ThemeChromeBackgroundColor(), ThemeWindowTextColor());
-        dwm::SetWindowBorderColor(hwnd, AccentColor(ThemeChromeBackgroundColor(), 48));
+        dwm::SetWindowBorderColor(hwnd, ThemeFrameBorderColor());
         return;
     }
     dwm::ResetWindowCaptionColors(hwnd);

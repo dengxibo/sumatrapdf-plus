@@ -31,7 +31,7 @@ COLORREF ThemeSidebarSeparatorColor(SidebarSeparatorState state);
 COLORREF ThemeMainWindowBackgroundColor();
 COLORREF ThemeControlBackgroundColor();
 COLORREF ThemeChromeBackgroundColor();
-// Outer window edge. Light-White uses a gray stroke so the frame stays visible on a white desktop.
+// Outer window edge. Light themes use a gray stroke so the frame stays visible on a pale desktop.
 COLORREF ThemeFrameBorderColor();
 // Independent floating surfaces; dark menus must not reuse WindowBackground.
 struct MenuThemeColors {

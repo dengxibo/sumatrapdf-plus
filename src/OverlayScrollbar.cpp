@@ -9,6 +9,8 @@
 #include "OverlayScrollbar.h"
 #include "Theme.h"
 
+int FrameResizeCornerHitTest(HWND hwnd);
+
 typedef void (*FindScrollbarTickFn)(int x, int y, int dx, int dy, COLORREF col, void* ctx);
 void EnumFindScrollbarTicks(HWND owner, int trackX, int trackY, int trackDx, int trackDy, FindScrollbarTickFn fn,
                             void* ctx);
@@ -1030,6 +1032,23 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
                 GetWindowRect(hwnd, &rc);
                 if ((rc.right - x) <= 2) {
                     return HTTRANSPARENT;
+                }
+            }
+            // The rounded frame corner is a diagonal resize grab. Let that hit
+            // reach the frame even when the overlay scrollbar covers the corner.
+            if (sb && sb->hwndOwner) {
+                HWND frame = GetAncestor(sb->hwndOwner, GA_ROOT);
+                if (frame && !IsZoomed(frame)) {
+                    int x = GET_X_LPARAM(lp);
+                    int y = GET_Y_LPARAM(lp);
+                    RECT wrc;
+                    GetWindowRect(frame, &wrc);
+                    int corner = FrameResizeCornerHitTest(frame);
+                    bool onCorner = ((x - wrc.left) < corner || (wrc.right - x) <= corner) &&
+                                    ((y - wrc.top) < corner || (wrc.bottom - y) <= corner);
+                    if (onCorner) {
+                        return HTTRANSPARENT;
+                    }
                 }
             }
             LRESULT def = DefWindowProcW(hwnd, msg, wp, lp);

@@ -4105,13 +4105,20 @@ void DeleteMainWindow(MainWindow* win) {
 }
 
 static COLORREF DwmFrameBorderColorForCurrentTheme() {
-    if (ThemeUsesOriginalPageColors()) {
-        return ThemeFrameBorderColor();
+    if (ThemeUsesDarkChrome()) {
+        return AccentColor(ThemeWindowLinkColor(), -20);
     }
-    if (ThemeUsesDarkChrome() || ThemeUsesEyeCareChrome()) {
-        return ThemeChromeBackgroundColor();
+    return ThemeFrameBorderColor();
+}
+
+// A custom caption removes the standard frame. One pixel of extended frame
+// puts the DWM shadow back without adding a glass border.
+static void EnableMainWindowShadow(HWND hwnd) {
+    if (!hwnd) {
+        return;
     }
-    return (COLORREF)DWMWA_COLOR_DEFAULT;
+    MARGINS margins{0, 0, 0, 1};
+    dwm::ExtendFrameIntoClientArea(hwnd, &margins);
 }
 
 static void SyncNativeMenuBar(MainWindow* win) {
@@ -4157,6 +4164,8 @@ static void UpdateMainWindowNativeChrome(MainWindow* win) {
     ShowMenuBarRebar(win);
 }
 
+static void UpdateRestoredWindowRoundRgn(MainWindow* win);
+
 static void UpdateWindowFrameBorderColor(MainWindow* win) {
     if (!win || !win->hwndFrame) {
         return;
@@ -4169,8 +4178,10 @@ static void UpdateWindowFrameBorderColor(MainWindow* win) {
     } else {
         // COLOR_NONE (used while maximized) can leave bottom corners square after restore.
         dwm::SetWindowCornerPreference(win->hwndFrame, true);
+        EnableMainWindowShadow(win->hwndFrame);
     }
     dwm::SetWindowBorderColor(win->hwndFrame, borderCol);
+    UpdateRestoredWindowRoundRgn(win);
 }
 
 void SyncMainWindowForNoTabsInTitlebar(MainWindow* win) {
@@ -9650,6 +9661,16 @@ static int SidebarColumnMinDx(MainWindow* win) {
 
 constexpr int kFrameBorderSize = 1;
 
+int FrameResizeCornerHitTest(HWND hwnd) {
+    // The visible corner arc sits inside the rounded region. A grab as wide as
+    // that arc, plus a few pixels, keeps a 45-degree resize reachable.
+    int corner = DpiScale(hwnd, 8) + DpiScale(hwnd, 6);
+    if (corner < kFrameResizeHitTest) {
+        corner = kFrameResizeHitTest;
+    }
+    return corner;
+}
+
 // true if the window's native vertical scrollbar is currently shown (not
 // tracked separately from the scrollbar being present-but-invisible)
 static bool WindowHasVisibleVScrollbar(HWND hwnd) {
@@ -10813,6 +10834,9 @@ static void TogglePdfSplit(MainWindow* win, bool stacked) {
     }
 }
 
+static void ClipRestoredWindowChildrenToRoundCorners(MainWindow* win);
+static void UpdateRestoredWindowRoundRgn(MainWindow* win);
+
 static bool IsLayoutStateEq(LayoutState* s1, LayoutState* s2) {
     return s1->rc == s2->rc && s1->presentation == s2->presentation && s1->tabsInTitlebar == s2->tabsInTitlebar &&
            s1->isFullScreen == s2->isFullScreen && s1->tabsVisible == s2->tabsVisible &&
@@ -11191,6 +11215,8 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
     if (win->hwndToolbarFind) {
         ToolbarFindLayout(win);
     }
+    ClipRestoredWindowChildrenToRoundCorners(win);
+    UpdateRestoredWindowRoundRgn(win);
 }
 
 static void BeginFrameRedrawSuppression(MainWindow* win) {
@@ -11936,6 +11962,9 @@ static void ReaffirmFullscreenShellAfterThemeChange(MainWindow* win) {
     SetTimer(hwnd, kFullscreenTaskbarBehindTimerId, 100, nullptr);
 }
 
+static Rect PlacementNormalRect(HWND hwnd);
+static void KeepPlacementNormalRect(HWND hwnd, Rect normal);
+
 void EnterFullScreen(MainWindow* win, bool presentation) {
     if (!HasPermission(Perm::FullscreenAccess) || gPluginMode) {
         return;
@@ -11953,6 +11982,7 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
     // Captured before SW_SHOWNORMAL drops WS_MAXIMIZE. Exit fullscreen uses it
     // to return to a maximized window instead of the monitor-sized rect.
     win->fullscreenRestoreMaximized = IsZoomed(win->hwndFrame) && !IsIconic(win->hwndFrame);
+    Rect savedNormal = PlacementNormalRect(win->hwndFrame);
     if (presentation) {
         ReportIf(!win->ctrl);
         if (!win->IsDocLoaded()) {
@@ -11977,7 +12007,14 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
     if (!presentation || !win->isFullScreen) {
         win->nonFullScreenWindowStyle = ws;
     }
-    win->nonFullScreenFrameRect = WindowRect(win->hwndFrame);
+    if (win->fullscreenRestoreMaximized && !savedNormal.IsEmpty()) {
+        win->nonFullScreenFrameRect = savedNormal;
+    } else {
+        win->nonFullScreenFrameRect = WindowRect(win->hwndFrame);
+        if (savedNormal.IsEmpty()) {
+            savedNormal = win->nonFullScreenFrameRect;
+        }
+    }
 
     // Hide sidebar before suppressing redraws so the hide takes
     // visual effect immediately, preventing a flash of sidebar at
@@ -12064,10 +12101,39 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
         SetWindowPos(win->hwndFrame, nullptr, rect.x, rect.y, rect.dx, rect.dy,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
+    KeepPlacementNormalRect(win->hwndFrame, savedNormal);
     ApplyFullscreenZOrder(win->hwndFrame);
     // Ask again once the shell has created the taskbar button.
     SetTimer(win->hwndFrame, kFullscreenTaskbarBehindTimerId, 50, nullptr);
     PersistWindowState(win);
+}
+
+static Rect PlacementNormalRect(HWND hwnd) {
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(hwnd, &wp)) {
+        return {};
+    }
+    return ToRect(wp.rcNormalPosition);
+}
+
+// Fullscreen SetWindowPos can replace rcNormalPosition with the monitor rect.
+// Put the pre-fullscreen restored size back so a later restore returns there.
+static void KeepPlacementNormalRect(HWND hwnd, Rect normal) {
+    if (!hwnd || normal.IsEmpty()) {
+        return;
+    }
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(hwnd, &wp)) {
+        return;
+    }
+    RECT rc = ToRECT(normal);
+    if (EqualRect(&wp.rcNormalPosition, &rc)) {
+        return;
+    }
+    wp.rcNormalPosition = rc;
+    SetWindowPlacement(hwnd, &wp);
 }
 
 // A normal window saved while it still covered the monitor (fullscreen left
@@ -12201,12 +12267,34 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
     KillTimer(win->hwndFrame, kFullscreenTaskbarBehindTimerId);
     MarkShellFullscreenWindow(win->hwndFrame, false);
     win->fullscreenRestoreMaximized = false;
+    // Region and maximize changes during the exit can replace rcNormalPosition
+    // with the monitor rect. Put the pre-fullscreen restored size back.
+    KeepPlacementNormalRect(win->hwndFrame, win->nonFullScreenFrameRect);
     PersistWindowState(win);
     // Caption theme and the restored placement can change the client after the
     // layout above. Lay out once more from that client and anchor the bar.
     win->lastLayoutState = {};
     RelayoutFrame(win);
+    KeepPlacementNormalRect(win->hwndFrame, win->nonFullScreenFrameRect);
     ReadAloudBarUpdate(win);
+}
+
+void OnCaptionDoubleClick(MainWindow* win) {
+    if (!win || !win->hwndFrame || win->presentation) {
+        return;
+    }
+    HWND hwnd = win->hwndFrame;
+    if (win->isFullScreen) {
+        ToggleFullScreen(win, false);
+        return;
+    }
+    // Maximized double-click restores the last normal size. Fullscreen stays
+    // on the fullscreen button, so the dragged window size is reachable again.
+    if (IsZoomed(hwnd)) {
+        ShowWindow(hwnd, SW_RESTORE);
+        return;
+    }
+    ShowWindow(hwnd, SW_MAXIMIZE);
 }
 
 void ToggleFullScreen(MainWindow* win, bool presentation) {
@@ -16920,21 +17008,173 @@ static bool SetMaximizedClientRectToWorkArea(RECT* r) {
     return true;
 }
 
-// Win11 corner radius is ~8 DIP; leave these client pixels unpainted so DWM
-// rounded corners show through (custom caption fills chrome elsewhere).
-static void ExcludeClientBottomCornerClip(HDC hdc, HWND hwnd) {
-    if (IsZoomed(hwnd)) {
-        return;
-    }
-    RECT cr;
-    GetClientRect(hwnd, &cr);
+// Win11 corner radius is ~8 DIP. Clip painting to that curve so the custom
+// caption does not square off the DWM rounded corners.
+static int RestoredWindowCornerRadius(HWND hwnd) {
     int r = DpiScale(hwnd, 8);
     if (r < 1) {
         r = 1;
     }
-    ExcludeClipRect(hdc, cr.left, cr.bottom - 1, cr.right, cr.bottom);
-    ExcludeClipRect(hdc, cr.left, cr.bottom - r, cr.left + r, cr.bottom);
-    ExcludeClipRect(hdc, cr.right - r, cr.bottom - r, cr.right, cr.bottom);
+    return r;
+}
+
+static HRGN CreateRestoredWindowRoundRgn(HWND hwnd, int width, int height) {
+    if (!hwnd || IsZoomed(hwnd) || width < 2 || height < 2) {
+        return nullptr;
+    }
+    int r = RestoredWindowCornerRadius(hwnd);
+    return CreateRoundRectRgn(0, 0, width + 1, height + 1, r * 2, r * 2);
+}
+
+static bool HwndHasWindowRgn(HWND hwnd) {
+    RECT rc{};
+    return hwnd && GetWindowRgnBox(hwnd, &rc) != ERROR;
+}
+
+static void ClearHwndWindowRgn(HWND hwnd) {
+    if (HwndHasWindowRgn(hwnd)) {
+        SetWindowRgn(hwnd, nullptr, TRUE);
+    }
+}
+
+static bool HwndOverlapsRestoredWindowCorner(HWND frame, HWND child, int radius) {
+    RECT frc{};
+    RECT crc{};
+    if (!GetWindowRect(frame, &frc) || !GetWindowRect(child, &crc)) {
+        return false;
+    }
+    RECT corners[4] = {
+        {frc.left, frc.top, frc.left + radius, frc.top + radius},
+        {frc.right - radius, frc.top, frc.right, frc.top + radius},
+        {frc.left, frc.bottom - radius, frc.left + radius, frc.bottom},
+        {frc.right - radius, frc.bottom - radius, frc.right, frc.bottom},
+    };
+    for (RECT& corner : corners) {
+        RECT hit{};
+        if (IntersectRect(&hit, &crc, &corner)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Canvas and sidebar children sit 1px inside the frame, so they still cover the
+// 8 DIP corner arcs. Clip those children to the window curve.
+static void ClipHwndToRestoredWindowCorners(MainWindow* win, HWND hwnd) {
+    if (!win || !hwnd) {
+        return;
+    }
+    HWND frame = win->hwndFrame;
+    bool round =
+        win->tabsInTitlebar && !win->isFullScreen && !win->presentation && !IsZoomed(frame) && !IsIconic(frame);
+    if (!round || !IsWindowVisible(hwnd)) {
+        ClearHwndWindowRgn(hwnd);
+        return;
+    }
+    int radius = RestoredWindowCornerRadius(frame);
+    if (!HwndOverlapsRestoredWindowCorner(frame, hwnd, radius)) {
+        ClearHwndWindowRgn(hwnd);
+        return;
+    }
+    RECT frc{};
+    RECT crc{};
+    GetWindowRect(frame, &frc);
+    GetWindowRect(hwnd, &crc);
+    HRGN rgn = CreateRoundRectRgn(frc.left - crc.left, frc.top - crc.top, frc.right - crc.left + 1,
+                                  frc.bottom - crc.top + 1, radius * 2, radius * 2);
+    if (!rgn) {
+        return;
+    }
+    if (!SetWindowRgn(hwnd, rgn, TRUE)) {
+        DeleteObject(rgn);
+    }
+}
+
+// DWM does not clip this custom caption to rounded corners, so the frame
+// itself uses a rounded region while the window is restored.
+static void UpdateRestoredWindowRoundRgn(MainWindow* win) {
+    if (!win || !win->hwndFrame) {
+        return;
+    }
+    HWND hwnd = win->hwndFrame;
+    bool round = win->tabsInTitlebar && !win->isFullScreen && !win->presentation && !IsZoomed(hwnd) && !IsIconic(hwnd);
+    // SetWindowRgn can rewrite WINDOWPLACEMENT. Keep the restored size so a
+    // later caption double-click still has a small window to return to.
+    Rect normal = PlacementNormalRect(hwnd);
+    Rect current = WindowRect(hwnd);
+    if (!round) {
+        ClearHwndWindowRgn(hwnd);
+    } else if (current.dx >= 2 && current.dy >= 2) {
+        int radius = RestoredWindowCornerRadius(hwnd);
+        HRGN rgn = CreateRoundRectRgn(0, 0, current.dx + 1, current.dy + 1, radius * 2, radius * 2);
+        if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
+            DeleteObject(rgn);
+        }
+    }
+    if (IsZoomed(hwnd) && !normal.IsEmpty()) {
+        KeepPlacementNormalRect(hwnd, normal);
+    } else if (!IsZoomed(hwnd) && !win->isFullScreen && !win->presentation && WindowRect(hwnd) != current) {
+        SetWindowPos(hwnd, nullptr, current.x, current.y, current.dx, current.dy, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+static void ClipRestoredWindowChildrenToRoundCorners(MainWindow* win) {
+    if (!win || !win->hwndFrame) {
+        return;
+    }
+    ClipHwndToRestoredWindowCorners(win, win->hwndCanvas);
+    ClipHwndToRestoredWindowCorners(win, win->hwndTocBox);
+    ClipHwndToRestoredWindowCorners(win, win->hwndFavBox);
+    ClipHwndToRestoredWindowCorners(win, win->hwndSidebarThumbs);
+    ClipHwndToRestoredWindowCorners(win, win->hwndAiSidebar);
+    ClipHwndToRestoredWindowCorners(win, win->hwndPdfSplit);
+    if (win->sidebarSplitter) {
+        ClipHwndToRestoredWindowCorners(win, win->sidebarSplitter->hwnd);
+    }
+    if (win->favSplitter) {
+        ClipHwndToRestoredWindowCorners(win, win->favSplitter->hwnd);
+    }
+    if (win->overlayScrollV) {
+        ClipHwndToRestoredWindowCorners(win, win->overlayScrollV->hwnd);
+    }
+    if (win->overlayScrollH) {
+        ClipHwndToRestoredWindowCorners(win, win->overlayScrollH->hwnd);
+    }
+}
+
+// After children are clipped to the curve, fill the corner squares with chrome
+// and stroke the rounded border so the arc stays visible. Clip to the curve so
+// the pixels outside it stay unpainted.
+static void PaintRestoredWindowRoundBorder(HWND hwnd, HDC hdc, const RECT& clientRc, int cornerR) {
+    if (!hwnd || !hdc || IsZoomed(hwnd) || cornerR < 1) {
+        return;
+    }
+    HRGN round = CreateRoundRectRgn(0, -1, clientRc.right + 1, clientRc.bottom + 2, cornerR * 2, cornerR * 2);
+    if (round) {
+        ExtSelectClipRgn(hdc, round, RGN_AND);
+    }
+    HBRUSH chrome = CreateSolidBrush(ThemeChromeBackgroundColor());
+    RECT corners[4] = {
+        {0, -1, cornerR, cornerR - 1},
+        {clientRc.right - cornerR, -1, clientRc.right, cornerR - 1},
+        {0, clientRc.bottom + 1 - cornerR, cornerR, clientRc.bottom + 1},
+        {clientRc.right - cornerR, clientRc.bottom + 1 - cornerR, clientRc.right, clientRc.bottom + 1},
+    };
+    for (RECT& corner : corners) {
+        FillRect(hdc, &corner, chrome);
+    }
+    DeleteObject(chrome);
+
+    HPEN pen = CreatePen(PS_SOLID, 1, ThemeFrameBorderColor());
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    RoundRect(hdc, 0, -1, clientRc.right, clientRc.bottom + 1, cornerR * 2, cornerR * 2);
+    SelectObject(hdc, oldBrush);
+    SelectObject(hdc, oldPen);
+    DeleteObject(pen);
+    if (round) {
+        DeleteObject(round);
+    }
 }
 
 static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool* callDef, MainWindow* win) {
@@ -16951,6 +17191,10 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             if (hdc) {
                 Rect wr = WindowRect(hwnd);
                 // window DC is in window coordinates (origin at top-left of window)
+                HRGN clip = CreateRestoredWindowRoundRgn(hwnd, wr.dx, wr.dy);
+                if (clip) {
+                    SelectClipRgn(hdc, clip);
+                }
                 HBRUSH br = CreateSolidBrush(ThemeFrameBorderColor());
                 RECT rcTop = {0, 0, wr.dx, 1};
                 FillRect(hdc, &rcTop, br);
@@ -16959,6 +17203,10 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                     FillRect(hdc, &rcBottom, br);
                 }
                 DeleteObject(br);
+                if (clip) {
+                    SelectClipRgn(hdc, nullptr);
+                    DeleteObject(clip);
+                }
                 ReleaseDC(hwnd, hdc);
             }
             *callDef = false;
@@ -16989,6 +17237,21 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             Rect captionArea = {0, 0, cr.x + cr.dx, cr.y + cr.dy};
             DoubleBuffer buffer(hwnd, captionArea);
             HDC memDC = buffer.GetDC();
+            RECT clientRc{};
+            GetClientRect(hwnd, &clientRc);
+            int cornerR = DpiScale(hwnd, 8);
+            if (cornerR < 1) {
+                cornerR = 1;
+            }
+            // Client origin sits 1px below the window top, so shift the window curve into client space.
+            HRGN captionClip = nullptr;
+            if (!IsZoomed(hwnd) && clientRc.right > 1 && clientRc.bottom > 1) {
+                captionClip =
+                    CreateRoundRectRgn(0, -1, clientRc.right + 1, clientRc.bottom + 2, cornerR * 2, cornerR * 2);
+                if (captionClip) {
+                    SelectClipRgn(memDC, captionClip);
+                }
+            }
             {
                 HBRUSH brCap = CreateSolidBrush(ThemeChromeBackgroundColor());
                 RECT rcFill = ToRECT(captionArea);
@@ -16998,6 +17261,10 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
                 DrawCaptionButton(win, memDC, &win->captionBtn[i]);
             }
+            if (captionClip) {
+                SelectClipRgn(memDC, nullptr);
+                DeleteObject(captionClip);
+            }
             buffer.Flush(hdc);
 
             // paint the 3px border outside the caption area
@@ -17005,10 +17272,23 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             {
                 RECT rcCaption = ToRECT(captionArea);
                 ExcludeClipRect(hdc, rcCaption.left, rcCaption.top, rcCaption.right, rcCaption.bottom);
-                ExcludeClientBottomCornerClip(hdc, hwnd);
+                HRGN frameClip = nullptr;
+                if (!IsZoomed(hwnd) && clientRc.right > 1 && clientRc.bottom > 1) {
+                    frameClip =
+                        CreateRoundRectRgn(0, -1, clientRc.right + 1, clientRc.bottom + 2, cornerR * 2, cornerR * 2);
+                    if (frameClip) {
+                        ExtSelectClipRgn(hdc, frameClip, RGN_AND);
+                    }
+                }
                 HBRUSH brBorder = CreateSolidBrush(ThemeFrameBorderColor());
                 FillRect(hdc, &ps.rcPaint, brBorder);
                 DeleteObject(brBorder);
+                if (!IsZoomed(hwnd)) {
+                    PaintRestoredWindowRoundBorder(hwnd, hdc, clientRc, cornerR);
+                }
+                if (frameClip) {
+                    DeleteObject(frameClip);
+                }
                 // The chrome fill above covers the 1px gap under the toolbar.
                 PaintToolbarContentHairline(win, hdc);
             }
@@ -17103,24 +17383,29 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             // use a larger hit-test area than the visible border for easier resizing
             if (!IsZoomed(hwnd) && !win->isFullScreen && !win->presentation) {
                 int b = kFrameResizeHitTest;
+                int corner = FrameResizeCornerHitTest(hwnd);
                 bool onLeft = (x - wrc.left) < b;
                 bool onRight = (wrc.right - x) <= b;
                 bool onTop = (y - wrc.top) < b;
                 bool onBottom = (wrc.bottom - y) <= b;
+                bool onLeftCorner = (x - wrc.left) < corner;
+                bool onRightCorner = (wrc.right - x) <= corner;
+                bool onTopCorner = (y - wrc.top) < corner;
+                bool onBottomCorner = (wrc.bottom - y) <= corner;
 
-                if (onTop && onLeft) {
+                if (onTopCorner && onLeftCorner) {
                     *callDef = false;
                     return HTTOPLEFT;
                 }
-                if (onTop && onRight) {
+                if (onTopCorner && onRightCorner) {
                     *callDef = false;
                     return HTTOPRIGHT;
                 }
-                if (onBottom && onLeft) {
+                if (onBottomCorner && onLeftCorner) {
                     *callDef = false;
                     return HTBOTTOMLEFT;
                 }
-                if (onBottom && onRight) {
+                if (onBottomCorner && onRightCorner) {
                     *callDef = false;
                     return HTBOTTOMRIGHT;
                 }
@@ -17175,10 +17460,9 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             break;
 
         case WM_NCLBUTTONDBLCLK:
-            // Blank caption: maximized enters fullscreen, fullscreen leaves it.
-            // A restored window still uses the system double-click to maximize.
-            if (wp == HTCAPTION && !win->presentation && (win->isFullScreen || IsZoomed(hwnd))) {
-                ToggleFullScreen(win, false);
+            // Blank caption: restored maximizes, maximized restores, fullscreen exits.
+            if (wp == HTCAPTION && !win->presentation) {
+                OnCaptionDoubleClick(win);
                 *callDef = false;
                 return 0;
             }
@@ -21012,6 +21296,9 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 win->inSizeMove = false;
                 win->tabDragActive = false;
                 RememberDefaultWindowPosition(win);
+                if (!IsZoomed(hwnd) && !win->isFullScreen && !win->presentation) {
+                    SaveSettings();
+                }
                 ApplyReadestEbookPage(win);
                 if (win->dpiChromeRefreshPending) {
                     if (!PostMessageW(hwnd, WM_MAIN_WINDOW_DPI_SETTLED, 0, 0)) {

@@ -18,6 +18,8 @@ void ActivatePrimaryPdfPane(MainWindow* win);
 #define FRAME_CLASS_NAME L"SUMATRA_PDF_FRAME"
 
 constexpr int kFrameResizeHitTest = 5;
+// Rounded corners clip the outer pixels, so the diagonal resize grab is larger than the edge strip.
+int FrameResizeCornerHitTest(HWND hwnd);
 
 extern bool gRedrawLog;
 extern bool gOcrAutoBench;
@@ -247,6 +249,7 @@ void ReloadDocumentPreservingScroll(MainWindow* win);
 void ApplyTabReloadOnFocus(MainWindow* win, WindowTab* tab, bool autoRefresh);
 void RemapAnchorsAfterReflow(WindowTab* tab, MainWindow* win);
 void ToggleFullScreen(MainWindow* win, bool presentation = false);
+void OnCaptionDoubleClick(MainWindow* win);
 void RelayoutWindow(MainWindow* win);
 void SyncMenuBarForTabsInTitlebar(MainWindow* win);
 void SyncMainWindowForNoTabsInTitlebar(MainWindow* win);
