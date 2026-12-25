@@ -924,6 +924,8 @@ static const int gSettingsInterfaceControls[] = {IDC_GROUP_APPEARANCE,
                                                  IDC_TAB_FONT_SIZE,
                                                  IDC_TAB_BAR_HEIGHT_LABEL,
                                                  IDC_TAB_BAR_HEIGHT,
+                                                 IDC_MAX_OPEN_DOCUMENTS_LABEL,
+                                                 IDC_MAX_OPEN_DOCUMENTS,
                                                  IDC_GROUP_SCROLLBARS,
                                                  IDC_SCROLLBARS_LABEL,
                                                  IDC_SCROLLBARS,
@@ -2792,6 +2794,8 @@ static void UpdateSettingsDependencies(HWND hDlg) {
     bool useTabs = IsDlgButtonChecked(hDlg, IDC_USE_TABS) == BST_CHECKED;
     EnableWindow(GetDlgItem(hDlg, IDC_NO_HOME_TAB), useTabs);
     EnableWindow(GetDlgItem(hDlg, IDC_SHOW_MENUBAR_WITH_TABS), useTabs);
+    EnableWindow(GetDlgItem(hDlg, IDC_MAX_OPEN_DOCUMENTS_LABEL), useTabs);
+    EnableWindow(GetDlgItem(hDlg, IDC_MAX_OPEN_DOCUMENTS), useTabs);
 
     bool showToolbar = IsDlgButtonChecked(hDlg, IDC_SHOW_TOOLBAR) == BST_CHECKED;
     EnableWindow(GetDlgItem(hDlg, IDC_SHOW_ANNOT_TOOLBAR_BUTTONS), showToolbar);
@@ -4261,6 +4265,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             SetDlgItemInt(hDlg, IDC_TREE_FONT_SIZE, prefs->treeFontSize, FALSE);
             SetDlgItemInt(hDlg, IDC_TAB_FONT_SIZE, prefs->tabFontSize, FALSE);
             SetDlgItemInt(hDlg, IDC_TAB_BAR_HEIGHT, prefs->tabBarHeight, FALSE);
+            SetDlgItemInt(hDlg, IDC_MAX_OPEN_DOCUMENTS, prefs->maxOpenDocuments > 0 ? prefs->maxOpenDocuments : 0,
+                          FALSE);
             float ebookSize = prefs->eBookUI.defaultFontSize;
             SetDlgItemInt(hDlg, IDC_EBOOK_FONT_SIZE, (int)(ebookSize > 0.f ? ebookSize : kDefaultEbookReaderFontSizePx),
                           FALSE);
@@ -4388,6 +4394,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_GROUP_TOOLBAR, _TRA("Tabs and toolbar"));
             HwndSetDlgItemText(hDlg, IDC_TAB_FONT_SIZE_LABEL, _TRA("Tab fo&nt size (0 = auto, 6-72):"));
             HwndSetDlgItemText(hDlg, IDC_TAB_BAR_HEIGHT_LABEL, _TRA("Tab bar &height (0 = auto, 16-128):"));
+            HwndSetDlgItemText(hDlg, IDC_MAX_OPEN_DOCUMENTS_LABEL, _TRA("Maximum open &documents (0 = no limit):"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_SCROLLBARS, _TRA("Scrollbars"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_SIDEBAR, _TRA("Contents / favorites sidebar"));
             HwndSetDlgItemText(hDlg, IDC_TREE_FONT_LABEL, _TRA("Tree &font:"));
@@ -4839,6 +4846,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     int tabFontSize = (int)GetDlgItemInt(hDlg, IDC_TAB_FONT_SIZE, &tabFontSizeOk, FALSE);
                     BOOL tabBarHeightOk = FALSE;
                     int tabBarHeight = (int)GetDlgItemInt(hDlg, IDC_TAB_BAR_HEIGHT, &tabBarHeightOk, FALSE);
+                    BOOL maxOpenDocumentsOk = FALSE;
+                    int maxOpenDocuments = (int)GetDlgItemInt(hDlg, IDC_MAX_OPEN_DOCUMENTS, &maxOpenDocumentsOk, FALSE);
                     BOOL ebookFontSizeOk = FALSE;
                     int ebookFontSize = (int)GetDlgItemInt(hDlg, IDC_EBOOK_FONT_SIZE, &ebookFontSizeOk, FALSE);
                     BOOL dpiOk = FALSE;
@@ -4859,6 +4868,15 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                         MessageBoxWarning(hDlg, _TRA("Tab bar height must be 0 (automatic) or between 16 and 128."),
                                           _TRA("Invalid value"));
                         HwndSetFocus(GetDlgItem(hDlg, IDC_TAB_BAR_HEIGHT));
+                        return TRUE;
+                    }
+                    if (!maxOpenDocumentsOk || maxOpenDocuments < 0) {
+                        ListBox_SetCurSel(GetDlgItem(hDlg, IDC_SETTINGS_CATEGORY), kSettingsPageInterface);
+                        ShowSettingsPage(hDlg, kSettingsPageInterface);
+                        MessageBoxWarning(hDlg, _TRA("Maximum open documents must be 0 (no limit) or greater."),
+                                          _TRA("Invalid value"));
+                        HwndSetFocus(GetDlgItem(hDlg, IDC_MAX_OPEN_DOCUMENTS));
+                        EnsureSettingsFocusVisible(hDlg);
                         return TRUE;
                     }
                     if (!ebookFontSizeOk || ebookFontSize < kEbookFontSizeMinPx ||
@@ -4952,6 +4970,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     prefs->treeFontSize = treeFontSize;
                     prefs->tabFontSize = tabFontSize;
                     prefs->tabBarHeight = tabBarHeight;
+                    prefs->maxOpenDocuments = maxOpenDocuments;
                     prefs->eBookUI.defaultFontSize = (float)ebookFontSize;
                     prefs->customScreenDPI = customDpi;
 

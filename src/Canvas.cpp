@@ -46,6 +46,7 @@
 #include "WindowCompare.h"
 #include "EditAnnotations.h"
 #include "EbookAnnotations.h"
+#include "EbookFontConfig.h"
 #include "EditEbookAnnotations.h"
 #include "Notifications.h"
 #include "OverlayScrollbar.h"
@@ -169,6 +170,26 @@ static void CreateMessageAndCaptionFonts(HFONT* body, HFONT* caption) {
     *caption = CreateFontIndirectW(&captionLf);
 }
 
+static HFONT CreateEbookNoteFont(MainWindow* win, const char* filePath) {
+    NONCLIENTMETRICSW metrics{};
+    metrics.cbSize = sizeof(metrics);
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
+    float cssPx = GetEffectiveEbookFontSizePx(filePath);
+    if (cssPx < 8.f) {
+        cssPx = 16.f;
+    }
+    int dpi = win && win->frameDpi > 0 ? win->frameDpi : 96;
+    // Same size as the reader font setting, like Readest. Window zoom can
+    // shrink the page text; the note card keeps this size.
+    int px = (int)(EbookCssPxToDevicePx(cssPx, dpi) + 0.5f);
+    if (px < 8) {
+        px = 8;
+    }
+    metrics.lfMessageFont.lfHeight = -px;
+    metrics.lfMessageFont.lfWeight = FW_NORMAL;
+    return CreateFontIndirectW(&metrics.lfMessageFont);
+}
+
 static char* AnnotHoverNoteDup(const char* note) {
     if (str::IsEmptyOrWhiteSpace(note)) {
         return nullptr;
@@ -289,23 +310,6 @@ static void PaintAccentPip(HDC hdc, const Rect& rc, COLORREF color) {
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     Gdiplus::SolidBrush dot(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
     g.FillEllipse(&dot, rc.x, rc.y, rc.dx, rc.dy);
-}
-
-static void PaintCardClose(HDC hdc, const Rect& rc, COLORREF ink) {
-    Gdiplus::Graphics g(hdc);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::Color xc;
-    xc.SetFromCOLORREF(ink);
-    Gdiplus::Pen pen(xc, 1.f);
-    pen.SetStartCap(Gdiplus::LineCapRound);
-    pen.SetEndCap(Gdiplus::LineCapRound);
-    float inset = (float)rc.dx * 0.28f;
-    float x0 = (float)rc.x + inset;
-    float y0 = (float)rc.y + inset;
-    float x1 = (float)rc.x + (float)rc.dx - inset;
-    float y1 = (float)rc.y + (float)rc.dy - inset;
-    g.DrawLine(&pen, x0, y0, x1, y1);
-    g.DrawLine(&pen, x1, y0, x0, y1);
 }
 
 static void PaintAnnotHoverCard(HWND hwnd, AnnotHoverCard* card, HDC hdcWnd) {
@@ -3398,7 +3402,6 @@ static bool OcrTextOverridesImageLink(MainWindow* win, Point pt, IPageElement* l
 
 struct EbookNotePopup {
     HWND hwnd = nullptr;
-    HWND edit = nullptr;
     MainWindow* win = nullptr;
     WindowTab* tab = nullptr;
     EngineBase* engine = nullptr;
@@ -3406,49 +3409,41 @@ struct EbookNotePopup {
     char* uri = nullptr;
     char* note = nullptr;
     HFONT font = nullptr;
-    HFONT metaFont = nullptr;
-    HBRUSH bg = nullptr;
-    Rect goRc;
-    Rect copyRc;
-    Rect closeRc;
     Rect anchor; // screen rect of the note link, so hover can reach the card
-    int sepY = 0;
-    int hot = 0;
     DWORD hoverOutsideTick = 0;
-    bool canGo = false;
+    int shadow = 0;
+    int cardW = 0;
+    int cardH = 0;
+    int pad = 0;
+    int textW = 0;
+    int textH = 0;
+    int contentH = 0;
+    int lineH = 0;
+    int scrollY = 0;
     bool scrolls = false;
     bool pinned = false;
     bool hover = false;
+    bool menuOpen = false;
+    bool canJump = false;
+    int markerPage = -1;
+    RectF markerRect;
 };
 
 static EbookNotePopup* gEbookNote = nullptr;
-static WNDPROC gEbookNoteEditProc = nullptr;
 static void EbookNoteScheduleHoverClose(EbookNotePopup* note);
 static void EbookNoteCancelHoverClose(EbookNotePopup* note);
 static void EbookNotePin(EbookNotePopup* note);
-
-static void EbookNoteNavigate(EbookNotePopup* note) {
-    if (!note || !IsMainWindowValid(note->win) || note->win->CurrentTab() != note->tab) return;
-    auto dm = note->win->AsFixed();
-    if (!dm || dm->GetEngine() != note->engine) return;
-    if (note->engine->kind == kindEngineMobi) {
-        auto target = note->engine->GetNamedDest(str::FormatTemp("%d", note->mobiPos));
-        if (target) {
-            note->win->linkHandler->ScrollTo(target);
-            delete target;
-        }
-    } else if (note->uri) {
-        EngineMupdfNavigateUri(note->engine, note->uri, -1, DEST_USE_DEFAULT, DEST_USE_DEFAULT, note->win->linkHandler);
-    }
-}
+static void EbookNoteRedraw(EbookNotePopup* note);
+static void EbookNoteClampScroll(EbookNotePopup* note);
+static void EbookNoteRefreshLayout(EbookNotePopup* note);
+static bool EbookNoteCursorOverCard(EbookNotePopup* note);
+static bool EbookNoteCursorOverAnchor(EbookNotePopup* note);
 
 static void EbookNoteFree(EbookNotePopup* note) {
     if (!note) return;
     str::Free(note->uri);
     str::Free(note->note);
     if (note->font) DeleteObject(note->font);
-    if (note->metaFont) DeleteObject(note->metaFont);
-    if (note->bg) DeleteObject(note->bg);
     delete note;
 }
 
@@ -3463,105 +3458,616 @@ void CloseEbookNotePopup() {
     }
 }
 
-static LRESULT CALLBACK EbookNoteEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
-        CloseEbookNotePopup();
-        return 0;
-    }
-    if (msg == WM_MOUSEWHEEL && gEbookNote && gEbookNote->win && !gEbookNote->scrolls) {
-        SendMessageW(gEbookNote->win->hwndCanvas, msg, wp, lp);
-        return 0;
-    }
-    if (msg == WM_LBUTTONDOWN && gEbookNote && gEbookNote->edit == hwnd) {
-        EbookNotePin(gEbookNote);
-    }
-    if ((msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE) && gEbookNote && gEbookNote->edit == hwnd) {
-        if (msg == WM_MOUSEMOVE) {
-            EbookNoteCancelHoverClose(gEbookNote);
-            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-            TrackMouseEvent(&tme);
-        } else {
-            EbookNoteScheduleHoverClose(gEbookNote);
+static void EbookNoteColors(COLORREF& bg, COLORREF& edge, COLORREF& text, COLORREF& thumb) {
+    COLORREF page = 0;
+    text = ThemePageRenderColors(page, true);
+    // Same family as the annotation note card. That card steps a little off the
+    // page; the footnote takes a step of the same size, but deeper than the page.
+    COLORREF note = MarkupNoteSurface();
+    if (IsLightColor(page)) {
+        float step = GetLightness(note) - GetLightness(page);
+        if (step < 0.f) {
+            step = -step;
         }
+        if (step < 6.f) {
+            step = 8.f;
+        }
+        bg = AdjustLightness2(page, -step);
+        edge = AccentColor(bg, 20);
+    } else {
+        // Dark paper: keep the theme hue and lift the card clearly off the page.
+        // A control surface can sit darker than the paper, so mix it in only
+        // when it is already lighter than the page.
+        float lift = ThemeUsesBlackChrome() ? 36.f : 28.f;
+        bg = AdjustLightness2(page, lift);
+        COLORREF tint = ThemeWindowControlBackgroundColor();
+        if (GetLightness(tint) <= GetLightness(page)) {
+            tint = ThemeWindowBackgroundColor();
+        }
+        if (GetLightness(tint) > GetLightness(page) + 4.f) {
+            bg = BlendFloatingPopupColors(bg, tint, 0.24f);
+        }
+        float minLift = ThemeUsesBlackChrome() ? 30.f : 22.f;
+        if (GetLightness(bg) < GetLightness(page) + minLift) {
+            bg = AdjustLightness2(page, lift);
+        }
+        edge = AccentColor(bg, 28);
+        text = ThemeReadingTextColor();
     }
-    return CallWindowProcW(gEbookNoteEditProc, hwnd, msg, wp, lp);
+    thumb = BlendFloatingPopupColors(bg, text, 0.36f);
 }
 
-static Rect EbookNoteHit(const Rect& rc) {
-    Rect hit = rc;
-    hit.Inflate(4, 4);
-    return hit;
+static Gdiplus::Color EbookNoteGdip(COLORREF col, BYTE alpha = 255) {
+    return Gdiplus::Color(alpha, GetRValue(col), GetGValue(col), GetBValue(col));
 }
 
-static void PaintEbookNoteAction(HDC hdc, const Rect& rc, const WCHAR* label, bool hot, COLORREF bg) {
-    if (hot) {
-        Rect wash = EbookNoteHit(rc);
-        FillFloatingPopupRoundedRect(hdc, wash, wash.dy, FloatingPopupHoverBg(bg));
+static void EbookNoteAddRoundRect(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& rc, float radius) {
+    float d = radius * 2.f;
+    if (d > rc.Width) {
+        d = rc.Width;
     }
-    RECT text{rc.x, rc.y, rc.x + rc.dx, rc.y + rc.dy};
-    SetTextColor(hdc, hot ? FloatingPopupTextColor() : FloatingPopupMutedTextColor());
-    DrawTextW(hdc, label, -1, &text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (d > rc.Height) {
+        d = rc.Height;
+    }
+    path.AddArc(rc.X, rc.Y, d, d, 180, 90);
+    path.AddArc(rc.X + rc.Width - d, rc.Y, d, d, 270, 90);
+    path.AddArc(rc.X + rc.Width - d, rc.Y + rc.Height - d, d, d, 0, 90);
+    path.AddArc(rc.X, rc.Y + rc.Height - d, d, d, 90, 90);
+    path.CloseFigure();
 }
 
-static void PaintEbookNoteCard(HWND hwnd, EbookNotePopup* note, HDC hdcWnd) {
-    Rect card = ClientRect(hwnd);
-    DoubleBuffer buffer(hwnd, card);
-    HDC hdc = buffer.GetDC();
-    COLORREF bg = MarkupNoteSurface();
-    int radius = DpiScale(hwnd, 12);
-    FillFloatingPopupRoundedRect(hdc, card, radius, bg);
-    StrokeFloatingPopupRoundedRect(hdc, card, radius, MarkupNoteEdge());
-    if (!note) {
-        buffer.Flush(hdcWnd);
+static void EbookNoteBoxBlurPass(const BYTE* src, BYTE* dst, int w, int h, int radius, bool horizontal) {
+    int span = radius * 2 + 1;
+    if (horizontal) {
+        for (int y = 0; y < h; y++) {
+            const BYTE* row = src + (size_t)y * (size_t)w;
+            BYTE* out = dst + (size_t)y * (size_t)w;
+            int sum = 0;
+            for (int x = -radius; x <= radius; x++) {
+                int xx = x < 0 ? 0 : (x >= w ? w - 1 : x);
+                sum += row[xx];
+            }
+            for (int x = 0; x < w; x++) {
+                out[x] = (BYTE)((sum + span / 2) / span);
+                int leave = x - radius;
+                int enter = x + radius + 1;
+                int xl = leave < 0 ? 0 : (leave >= w ? w - 1 : leave);
+                int xe = enter < 0 ? 0 : (enter >= w ? w - 1 : enter);
+                sum += row[xe] - row[xl];
+            }
+        }
         return;
     }
-    SetBkMode(hdc, TRANSPARENT);
-    HFONT old = note->metaFont ? (HFONT)SelectObject(hdc, note->metaFont) : nullptr;
-    int headerH = DpiScale(hwnd, 32);
-    int pad = DpiScale(hwnd, 14);
-    RECT title{pad, 0, note->closeRc.x - DpiScale(hwnd, 6), headerH};
-    SetTextColor(hdc, FloatingPopupMutedTextColor());
-    DrawTextW(hdc, _TRW("Note"), -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    if (note->sepY > 0) {
-        // Quiet, but far enough from the card fill that the rule still reads.
-        float hairMix = ThemeUsesDarkChrome() ? 0.17f : 0.12f;
-        COLORREF hairCol = BlendFloatingPopupColors(bg, FloatingPopupTextColor(), hairMix);
-        RECT line{pad, note->sepY, card.dx - pad, note->sepY + 1};
-        ScopedGdiObj<HBRUSH> hair(CreateSolidBrush(hairCol));
-        FillRect(hdc, &line, hair);
+    for (int x = 0; x < w; x++) {
+        int sum = 0;
+        for (int y = -radius; y <= radius; y++) {
+            int yy = y < 0 ? 0 : (y >= h ? h - 1 : y);
+            sum += src[(size_t)yy * (size_t)w + (size_t)x];
+        }
+        for (int y = 0; y < h; y++) {
+            dst[(size_t)y * (size_t)w + (size_t)x] = (BYTE)((sum + span / 2) / span);
+            int leave = y - radius;
+            int enter = y + radius + 1;
+            int yl = leave < 0 ? 0 : (leave >= h ? h - 1 : leave);
+            int ye = enter < 0 ? 0 : (enter >= h ? h - 1 : enter);
+            sum += src[(size_t)ye * (size_t)w + (size_t)x] - src[(size_t)yl * (size_t)w + (size_t)x];
+        }
     }
-    if (note->canGo) {
-        PaintEbookNoteAction(hdc, note->goRc, _TRW("Go to page"), note->hot == 1, bg);
-    }
-    PaintEbookNoteAction(hdc, note->copyRc, _TRW("Copy"), note->hot == 2, bg);
-    if (old) {
-        SelectObject(hdc, old);
-    }
-    COLORREF ink = FloatingPopupTextColor();
-    if (note->hot != 3) {
-        ink = ThemeUsesDarkChrome() ? FloatingPopupMutedTextColor() : AccentColor(ink, -16);
-    }
-    if (note->hot == 3) {
-        FillFloatingPopupRoundedRect(hdc, note->closeRc, note->closeRc.dx, FloatingPopupCloseHoverBg(bg));
-    }
-    PaintCardClose(hdc, note->closeRc, ink);
-    buffer.Flush(hdcWnd);
 }
 
-static int EbookNoteHotAt(EbookNotePopup* note, Point pt) {
-    if (!note) {
+static void EbookNotePaintShadow(Gdiplus::Bitmap& bmp, const Gdiplus::RectF& card, float radius, int shadow,
+                                 bool dark) {
+    int w = bmp.GetWidth();
+    int h = bmp.GetHeight();
+    if (w <= 0 || h <= 0 || shadow <= 0) {
+        return;
+    }
+    int drop = std::max(2, shadow / 5);
+    int blur = std::max(3, (shadow * 2) / 5);
+    Gdiplus::Bitmap mask(w, h, PixelFormat32bppARGB);
+    if (mask.GetLastStatus() != Gdiplus::Ok) {
+        return;
+    }
+    {
+        Gdiplus::Graphics g(&mask);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.Clear(Gdiplus::Color(0, 0, 0, 0));
+        Gdiplus::RectF shape(card.X, card.Y + (float)drop, card.Width, card.Height);
+        Gdiplus::GraphicsPath path;
+        EbookNoteAddRoundRect(path, shape, radius);
+        Gdiplus::SolidBrush br(Gdiplus::Color(255, 0, 0, 0));
+        g.FillPath(&br, &path);
+    }
+
+    size_t n = (size_t)w * (size_t)h;
+    BYTE* alpha = AllocArray<BYTE>(n);
+    BYTE* tmp = AllocArray<BYTE>(n);
+    if (!alpha || !tmp) {
+        free(alpha);
+        free(tmp);
+        return;
+    }
+    Gdiplus::Rect lockRc(0, 0, w, h);
+    Gdiplus::BitmapData maskData{};
+    if (mask.LockBits(&lockRc, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &maskData) != Gdiplus::Ok) {
+        free(alpha);
+        free(tmp);
+        return;
+    }
+    for (int y = 0; y < h; y++) {
+        BYTE* row = (BYTE*)maskData.Scan0 + (size_t)y * (size_t)maskData.Stride;
+        for (int x = 0; x < w; x++) {
+            alpha[(size_t)y * (size_t)w + (size_t)x] = row[x * 4 + 3];
+        }
+    }
+    mask.UnlockBits(&maskData);
+    for (int pass = 0; pass < 3; pass++) {
+        EbookNoteBoxBlurPass(alpha, tmp, w, h, blur, true);
+        EbookNoteBoxBlurPass(tmp, alpha, w, h, blur, false);
+    }
+
+    Gdiplus::BitmapData data{};
+    if (bmp.LockBits(&lockRc, Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
+        free(alpha);
+        free(tmp);
+        return;
+    }
+    COLORREF page = 0;
+    ThemePageRenderColors(page, true);
+    COLORREF shade = dark ? RGB(0, 0, 0) : AdjustLightness2(page, -90);
+    BYTE peak = dark ? 72 : 40;
+    BYTE sr = GetRValue(shade);
+    BYTE sg = GetGValue(shade);
+    BYTE sb = GetBValue(shade);
+    for (int y = 0; y < h; y++) {
+        BYTE* row = (BYTE*)data.Scan0 + (size_t)y * (size_t)data.Stride;
+        for (int x = 0; x < w; x++) {
+            BYTE cover = alpha[(size_t)y * (size_t)w + (size_t)x];
+            BYTE a = (BYTE)(((int)cover * (int)peak + 127) / 255);
+            if (a < 2) {
+                continue;
+            }
+            BYTE* px = row + x * 4;
+            px[0] = (BYTE)(((int)sb * (int)a + 127) / 255);
+            px[1] = (BYTE)(((int)sg * (int)a + 127) / 255);
+            px[2] = (BYTE)(((int)sr * (int)a + 127) / 255);
+            px[3] = a;
+        }
+    }
+    bmp.UnlockBits(&data);
+    free(alpha);
+    free(tmp);
+}
+
+static void EbookNoteKeepCardOpaque(Gdiplus::Bitmap& bmp, int shadow, int cardW, int cardH, int radius) {
+    int w = bmp.GetWidth();
+    int h = bmp.GetHeight();
+    int left = shadow + radius;
+    int top = shadow + radius;
+    int right = shadow + cardW - radius;
+    int bottom = shadow + cardH - radius;
+    if (left >= right || top >= bottom) {
+        return;
+    }
+    Gdiplus::Rect lockRc(0, 0, w, h);
+    Gdiplus::BitmapData data{};
+    if (bmp.LockBits(&lockRc, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &data) !=
+        Gdiplus::Ok) {
+        return;
+    }
+    for (int y = top; y < bottom && y < h; y++) {
+        if (y < 0) {
+            continue;
+        }
+        BYTE* row = (BYTE*)data.Scan0 + (size_t)y * (size_t)data.Stride;
+        for (int x = left; x < right && x < w; x++) {
+            if (x < 0) {
+                continue;
+            }
+            BYTE* px = row + x * 4;
+            BYTE a = px[3];
+            if (a == 255) {
+                continue;
+            }
+            if (a == 0) {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+                px[3] = 255;
+                continue;
+            }
+            px[0] = (BYTE)std::min(255, ((int)px[0] * 255 + a / 2) / a);
+            px[1] = (BYTE)std::min(255, ((int)px[1] * 255 + a / 2) / a);
+            px[2] = (BYTE)std::min(255, ((int)px[2] * 255 + a / 2) / a);
+            px[3] = 255;
+        }
+    }
+    bmp.UnlockBits(&data);
+}
+
+static bool EbookNoteMakeGdipFont(HFONT font, HDC hdc, Gdiplus::Font** out) {
+    LOGFONTW lf{};
+    if (!font || !hdc || !out || GetObjectW(font, sizeof(lf), &lf) == 0) {
+        return false;
+    }
+    auto* face = new Gdiplus::Font(hdc, &lf);
+    if (!face || face->GetLastStatus() != Gdiplus::Ok) {
+        delete face;
+        return false;
+    }
+    *out = face;
+    return true;
+}
+
+static int EbookNoteMeasureText(HFONT font, const WCHAR* text, int textW, int* lineHOut, int* textWOut) {
+    HDC hdc = GetDC(nullptr);
+    Gdiplus::Font* face = nullptr;
+    if (!EbookNoteMakeGdipFont(font, hdc, &face)) {
+        ReleaseDC(nullptr, hdc);
         return 0;
     }
-    if (EbookNoteHit(note->closeRc).Contains(pt)) {
-        return 3;
+    Gdiplus::Graphics g(hdc);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    Gdiplus::StringFormat fmt;
+    fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+    fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
+    Gdiplus::RectF layout(0, 0, (float)std::max(1, textW), 4000.f);
+    Gdiplus::RectF bounds;
+    g.MeasureString(text, -1, face, layout, &fmt, &bounds);
+    int lineH = std::max(1, (int)(face->GetHeight(&g) + 0.5f));
+    if (lineHOut) {
+        *lineHOut = lineH;
     }
-    if (note->canGo && EbookNoteHit(note->goRc).Contains(pt)) {
-        return 1;
+    if (textWOut) {
+        *textWOut = std::max(1, (int)(bounds.Width + 1.5f));
     }
-    if (EbookNoteHit(note->copyRc).Contains(pt)) {
-        return 2;
+    int height = std::max(lineH, (int)(bounds.Height + 1.5f));
+    delete face;
+    ReleaseDC(nullptr, hdc);
+    return height;
+}
+
+static void EbookNoteRedraw(EbookNotePopup* note) {
+    if (!note || !note->hwnd || note->cardW <= 0 || note->cardH <= 0) {
+        return;
     }
-    return 0;
+    int w = note->cardW + note->shadow * 2;
+    int h = note->cardH + note->shadow * 2;
+    Gdiplus::Bitmap bmp(w, h, PixelFormat32bppPARGB);
+    if (bmp.GetLastStatus() != Gdiplus::Ok) {
+        return;
+    }
+
+    COLORREF bg = 0, edge = 0, textCol = 0, thumb = 0;
+    EbookNoteColors(bg, edge, textCol, thumb);
+    bool dark = ThemePageUsesDarkPaper() || ThemeUsesDarkChrome();
+    int radius = DpiScale(note->hwnd, 10);
+    HDC screenDc = GetDC(nullptr);
+    Gdiplus::Font* face = nullptr;
+    EbookNoteMakeGdipFont(note->font, screenDc, &face);
+    Gdiplus::RectF card((float)note->shadow, (float)note->shadow, (float)note->cardW, (float)note->cardH);
+    {
+        Gdiplus::Graphics g(&bmp);
+        g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    }
+    EbookNotePaintShadow(bmp, card, (float)radius, note->shadow, dark);
+    {
+        Gdiplus::Graphics g(&bmp);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+        Gdiplus::GraphicsPath path;
+        EbookNoteAddRoundRect(path, card, (float)radius);
+        Gdiplus::SolidBrush fill(EbookNoteGdip(bg));
+        g.FillPath(&fill, &path);
+        Gdiplus::Pen pen(EbookNoteGdip(edge), 1.f);
+        g.DrawPath(&pen, &path);
+
+        if (face && note->note) {
+            Gdiplus::RectF clip((float)(note->shadow + note->pad), (float)(note->shadow + note->pad),
+                                (float)note->textW, (float)note->textH);
+            g.SetClip(clip);
+            Gdiplus::StringFormat fmt;
+            fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+            fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
+            Gdiplus::SolidBrush textBrush(EbookNoteGdip(textCol));
+            Gdiplus::RectF textRc(clip.X, clip.Y - (float)note->scrollY, clip.Width,
+                                  (float)std::max(note->contentH, note->textH));
+            g.DrawString(ToWStrTemp(note->note), -1, face, textRc, &fmt, &textBrush);
+            g.ResetClip();
+        }
+    }
+    delete face;
+    ReleaseDC(nullptr, screenDc);
+
+    if (note->scrolls && note->contentH > note->textH) {
+        int trackX = note->shadow + note->cardW - DpiScale(note->hwnd, 8);
+        int trackY = note->shadow + note->pad;
+        int trackH = note->textH;
+        int thumbH = std::max(DpiScale(note->hwnd, 18), MulDiv(trackH, note->textH, note->contentH));
+        int maxScroll = note->contentH - note->textH;
+        int thumbY = trackY;
+        if (maxScroll > 0) {
+            thumbY += MulDiv(trackH - thumbH, note->scrollY, maxScroll);
+        }
+        Gdiplus::Graphics g(&bmp);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::SolidBrush br(EbookNoteGdip(thumb, 180));
+        float tw = (float)DpiScale(note->hwnd, 3);
+        g.FillRectangle(&br, (float)trackX, (float)thumbY, tw, (float)thumbH);
+    }
+    EbookNoteKeepCardOpaque(bmp, note->shadow, note->cardW, note->cardH, radius);
+
+    Gdiplus::Rect lockRc(0, 0, w, h);
+    Gdiplus::BitmapData data{};
+    if (bmp.LockBits(&lockRc, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
+        return;
+    }
+
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (dib && bits) {
+        int dstStride = w * 4;
+        for (int row = 0; row < h; row++) {
+            memcpy((BYTE*)bits + (size_t)row * (size_t)dstStride, (BYTE*)data.Scan0 + (size_t)row * (size_t)data.Stride,
+                   (size_t)dstStride);
+        }
+        HGDIOBJ old = SelectObject(mem, dib);
+        POINT src{0, 0};
+        SIZE sz{w, h};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(note->hwnd, nullptr, nullptr, &sz, mem, &src, 0, &blend, ULW_ALPHA);
+        SelectObject(mem, old);
+    }
+    bmp.UnlockBits(&data);
+    if (dib) {
+        DeleteObject(dib);
+    }
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+}
+
+static Rect EbookNoteCardScreenRect(EbookNotePopup* note) {
+    RECT wr{};
+    if (!note || !note->hwnd || !GetWindowRect(note->hwnd, &wr)) {
+        return {};
+    }
+    return Rect(wr.left + note->shadow, wr.top + note->shadow, note->cardW, note->cardH);
+}
+
+static bool EbookNotePointInCard(EbookNotePopup* note, POINT screenPt) {
+    Rect card = EbookNoteCardScreenRect(note);
+    return card.Contains(Point{screenPt.x, screenPt.y});
+}
+
+static void EbookNoteRefreshLayout(EbookNotePopup* note) {
+    if (!note || !note->hwnd || !note->win || !note->note) {
+        return;
+    }
+    HFONT font = CreateEbookNoteFont(note->win, note->tab ? note->tab->filePath : nullptr);
+    LOGFONTW oldLf{};
+    LOGFONTW newLf{};
+    if (note->font) {
+        GetObjectW(note->font, sizeof(oldLf), &oldLf);
+    }
+    GetObjectW(font, sizeof(newLf), &newLf);
+    if (note->font && oldLf.lfHeight == newLf.lfHeight) {
+        DeleteObject(font);
+        return;
+    }
+    if (note->font) {
+        DeleteObject(note->font);
+    }
+    note->font = font;
+
+    HWND canvas = note->win->hwndCanvas;
+    int maxW = DpiScale(canvas, 420);
+    int textLimit = std::max(1, maxW - note->pad * 2);
+    int lineH = 0;
+    int measuredW = 0;
+    int naturalH = EbookNoteMeasureText(note->font, ToWStrTemp(note->note), textLimit, &lineH, &measuredW);
+    note->lineH = lineH;
+    int cap = lineH * 9;
+    note->contentH = naturalH;
+    note->scrolls = note->contentH > cap;
+    note->textH = note->scrolls ? cap : note->contentH;
+    note->textW = std::min(textLimit, std::max(DpiScale(canvas, 96), measuredW));
+    if (note->scrolls || measuredW >= textLimit) {
+        note->textW = textLimit;
+    }
+    note->contentH = EbookNoteMeasureText(note->font, ToWStrTemp(note->note), note->textW, &lineH, nullptr);
+    note->lineH = lineH;
+    note->scrolls = note->contentH > cap;
+    note->textH = note->scrolls ? cap : note->contentH;
+    note->cardW = note->pad * 2 + note->textW;
+    note->cardH = note->pad * 2 + note->textH;
+    EbookNoteClampScroll(note);
+
+    RECT wr{};
+    GetWindowRect(note->hwnd, &wr);
+    int width = note->cardW + note->shadow * 2;
+    int height = note->cardH + note->shadow * 2;
+    int left = wr.left;
+    int top = wr.top;
+    RECT work{};
+    HMONITOR monitor = MonitorFromWindow(note->hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(monitor, &mi)) {
+        work = mi.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
+    if (left + width > work.right) {
+        left = std::max((int)work.left, (int)work.right - width);
+    }
+    if (top + height > work.bottom) {
+        top = std::max((int)work.top, (int)work.bottom - height);
+    }
+    if (left < work.left) {
+        left = work.left;
+    }
+    if (top < work.top) {
+        top = work.top;
+    }
+    SetWindowPos(note->hwnd, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    EbookNoteRedraw(note);
+}
+
+static void EbookNoteClampScroll(EbookNotePopup* note) {
+    if (!note) {
+        return;
+    }
+    int maxScroll = std::max(0, note->contentH - note->textH);
+    if (note->scrollY < 0) {
+        note->scrollY = 0;
+    }
+    if (note->scrollY > maxScroll) {
+        note->scrollY = maxScroll;
+    }
+    note->scrolls = maxScroll > 0;
+}
+
+static void EbookNoteScrollBy(EbookNotePopup* note, int delta) {
+    if (!note || !note->scrolls) {
+        return;
+    }
+    note->scrollY += delta;
+    EbookNoteClampScroll(note);
+    EbookNoteRedraw(note);
+}
+
+static void EbookNoteCopy(EbookNotePopup* note) {
+    if (note && note->note) {
+        CopyTextToClipboard(note->note);
+    }
+}
+
+static const char* EbookNoteUriFragment(const char* uri) {
+    if (!uri) {
+        return nullptr;
+    }
+    const char* hash = str::FindChar(uri, '#');
+    if (!hash || !hash[1]) {
+        return nullptr;
+    }
+    return hash + 1;
+}
+
+static bool EbookNoteFragmentIsSelfMarker(const char* fragment) {
+    return fragment && str::StartsWithI(fragment, "wrfn-");
+}
+
+static bool EbookNoteDestOverlapsMarker(EngineBase* engine, const char* uri, int markerPage, RectF markerRect) {
+    const char* fragment = EbookNoteUriFragment(uri);
+    if (!engine || !fragment || markerPage < 1 || markerRect.IsEmpty()) {
+        return false;
+    }
+    const char* hash = str::FindChar(uri, '#');
+    if (!hash || hash == uri) {
+        return false;
+    }
+    TempStr path = str::DupTemp(uri, (size_t)(hash - uri));
+    while (*path == '/') {
+        path++;
+    }
+    if (!*path) {
+        return false;
+    }
+    Vec<int> pages;
+    Vec<RectF> rects;
+    if (!EngineMupdfEpubFragmentRects(engine, path, fragment, pages, rects, nullptr)) {
+        return false;
+    }
+    RectF marker = markerRect;
+    marker.Inflate(2.f, 2.f);
+    for (int i = 0; i < pages.Size() && i < rects.Size(); i++) {
+        if (pages[i] == markerPage && !rects[i].Intersect(marker).IsEmpty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool EbookNoteCanJump(EngineBase* engine, IPageDestination* dest, int mobiPos, const char* uri, int markerPage,
+                             RectF markerRect) {
+    if (!engine) {
+        return false;
+    }
+    if (engine->kind == kindEngineMobi) {
+        return mobiPos >= 0 && EngineEbookPageNoForTocFilePos(engine, mobiPos) > 0;
+    }
+    if (engine->kind != kindEngineMupdf || !dest) {
+        return false;
+    }
+    const char* fragment = EbookNoteUriFragment(uri);
+    if (!fragment || EbookNoteFragmentIsSelfMarker(fragment)) {
+        return false;
+    }
+    if (EngineMupdfResolveLinkPageNo(engine, dest) <= 0) {
+        return false;
+    }
+    return !EbookNoteDestOverlapsMarker(engine, uri, markerPage, markerRect);
+}
+
+static void EbookNoteJump(EbookNotePopup* note) {
+    if (!note || !note->canJump || !note->win || !note->win->ctrl || !note->engine) {
+        return;
+    }
+    MainWindow* win = note->win;
+    EngineBase* engine = note->engine;
+    AutoFreeStr uri(note->uri ? str::Dup(note->uri) : nullptr);
+    int mobiPos = note->mobiPos;
+    CloseEbookNotePopup();
+    if (engine->kind == kindEngineMupdf && uri.Get()) {
+        EngineMupdfNavigateUri(engine, uri.Get(), -1, DEST_USE_DEFAULT, DEST_USE_DEFAULT, win->linkHandler);
+        return;
+    }
+    if (mobiPos >= 0) {
+        TempStr name = str::FormatTemp("%d", mobiPos);
+        IPageDestination* dest = engine->GetNamedDest(name);
+        if (dest) {
+            win->ctrl->HandleLink(dest, win->linkHandler);
+            delete dest;
+        }
+    }
+}
+
+static void EbookNoteShowMenu(EbookNotePopup* note, POINT screenPt) {
+    if (!note || !note->hwnd || !note->win) {
+        return;
+    }
+    EbookNotePin(note);
+    note->menuOpen = true;
+    HMENU menu = CreatePopupMenu();
+    UINT jumpFlags = MF_STRING | (note->canJump ? 0 : MF_GRAYED);
+    AppendMenuW(menu, jumpFlags, 1, ToWStrTemp(_TRA("Go to note")));
+    AppendMenuW(menu, MF_STRING, 2, ToWStrTemp(_TRA("Copy")));
+    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, 0, note->hwnd, nullptr);
+    DestroyMenu(menu);
+    if (!gEbookNote || gEbookNote != note) {
+        return;
+    }
+    note->menuOpen = false;
+    if (cmd == 1 && note->canJump) {
+        EbookNoteJump(note);
+        return;
+    }
+    if (cmd == 2) {
+        EbookNoteCopy(note);
+    }
+    if (note->hover && !EbookNoteCursorOverCard(note) && !EbookNoteCursorOverAnchor(note)) {
+        EbookNoteScheduleHoverClose(note);
+    }
 }
 
 static constexpr UINT kEbookNoteHoverTimer = 1;
@@ -3574,8 +4080,7 @@ static bool EbookNoteCursorOverCard(EbookNotePopup* note) {
     if (!GetCursorPos(&pt)) {
         return false;
     }
-    HWND hit = WindowFromPoint(pt);
-    return hit == note->hwnd || (hit && IsChild(note->hwnd, hit));
+    return EbookNotePointInCard(note, pt);
 }
 
 static bool EbookNoteCursorOverAnchor(EbookNotePopup* note) {
@@ -3619,9 +4124,7 @@ static void EbookNotePin(EbookNotePopup* note) {
     if (ex & WS_EX_NOACTIVATE) {
         SetWindowLongPtrW(note->hwnd, GWL_EXSTYLE, ex & ~WS_EX_NOACTIVATE);
     }
-    if (note->edit) {
-        SetFocus(note->edit);
-    }
+    SetFocus(note->hwnd);
 }
 
 static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -3639,33 +4142,15 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 return HTCLIENT;
             }
             POINT pt{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)};
-            ScreenToClient(hwnd, &pt);
-            // The title row drags the card. Buttons and the note text stay clickable.
-            if (pt.y >= 0 && pt.y < DpiScale(hwnd, 32) && !EbookNoteHit(note->closeRc).Contains(Point{pt.x, pt.y})) {
-                return HTCAPTION;
+            // Shadow is transparent. Clicks there belong to the page underneath.
+            if (!EbookNotePointInCard(note, pt)) {
+                return HTTRANSPARENT;
             }
             return HTCLIENT;
         }
-        case WM_NCMOUSEMOVE:
-            if (note) {
-                EbookNoteCancelHoverClose(note);
-                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd, 0};
-                TrackMouseEvent(&tme);
-            }
-            break;
-        case WM_NCMOUSELEAVE:
-            EbookNoteScheduleHoverClose(note);
-            return 0;
-        case WM_NCLBUTTONDOWN:
-            if (note && wp == HTCAPTION) {
-                EbookNotePin(note);
-            }
-            break;
-        case WM_PARENTNOTIFY:
-            if (note && LOWORD(wp) == WM_LBUTTONDOWN) {
-                EbookNotePin(note);
-            }
-            break;
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
         case WM_TIMER:
             if (wp == kEbookNoteHoverTimer) {
                 if (!note || note->pinned) {
@@ -3688,71 +4173,62 @@ static LRESULT CALLBACK EbookNoteProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
-            PaintEbookNoteCard(hwnd, note, hdc);
+            BeginPaint(hwnd, &ps);
+            EbookNoteRedraw(note);
             EndPaint(hwnd, &ps);
             return 0;
-        }
-        case WM_CTLCOLOREDIT:
-        case WM_CTLCOLORSTATIC: {
-            // A read-only edit sends WM_CTLCOLORSTATIC, so the note text would
-            // otherwise keep the system gray fill instead of the card color.
-            HDC dc = (HDC)wp;
-            SetTextColor(dc, FloatingPopupTextColor());
-            SetBkColor(dc, MarkupNoteSurface());
-            return (LRESULT)(note && note->bg ? note->bg : GetStockObject(WHITE_BRUSH));
         }
         case WM_MOUSEMOVE:
             if (note) {
                 EbookNoteCancelHoverClose(note);
-                int hot = EbookNoteHotAt(note, Point{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)});
-                if (hot != note->hot) {
-                    note->hot = hot;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
                 TrackMouseEvent(&tme);
             }
             return 0;
         case WM_MOUSELEAVE:
-            if (note && note->hot) {
-                note->hot = 0;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
             EbookNoteScheduleHoverClose(note);
             return 0;
         case WM_LBUTTONDOWN:
             EbookNotePin(note);
             return 0;
-        case WM_LBUTTONUP:
+        case WM_CONTEXTMENU: {
             if (!note) {
                 return 0;
             }
-            switch (EbookNoteHotAt(note, Point{(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)})) {
-                case 1:
-                    EbookNoteNavigate(note);
-                    DestroyWindow(hwnd);
-                    break;
-                case 2:
-                    if (note->note) {
-                        CopyTextToClipboard(note->note);
-                    }
-                    break;
-                case 3:
-                    DestroyWindow(hwnd);
-                    break;
+            POINT pt{};
+            if (msg == WM_CONTEXTMENU && lp != (LPARAM)-1) {
+                pt.x = GET_X_LPARAM(lp);
+                pt.y = GET_Y_LPARAM(lp);
+            } else {
+                GetCursorPos(&pt);
+            }
+            EbookNoteShowMenu(note, pt);
+            return 0;
+        }
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) {
+                DestroyWindow(hwnd);
             }
             return 0;
-        case WM_KEYDOWN:
-            if (wp == VK_ESCAPE) DestroyWindow(hwnd);
+        case WM_MOUSEWHEEL: {
+            if (!note) {
+                return 0;
+            }
+            int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (note->scrolls) {
+                int step = std::max(1, note->lineH) * 3;
+                EbookNoteScrollBy(note, delta > 0 ? -step : step);
+            } else if (note->win) {
+                SendMessageW(note->win->hwndCanvas, msg, wp, lp);
+            }
             return 0;
-        case WM_MOUSEWHEEL:
-            if (note && note->win && !note->scrolls) SendMessageW(note->win->hwndCanvas, msg, wp, lp);
-            return 0;
+        }
         case WM_ACTIVATE:
-            if (LOWORD(wp) == WA_INACTIVE && note && note->hwnd == hwnd) {
+            if (LOWORD(wp) == WA_INACTIVE && note && note->hwnd == hwnd && !note->menuOpen) {
                 HWND other = (HWND)lp;
-                if (!other || (other != hwnd && !IsChild(hwnd, other))) DestroyWindow(hwnd);
+                if (!other || (other != hwnd && !IsChild(hwnd, other))) {
+                    DestroyWindow(hwnd);
+                }
             }
             return 0;
         case WM_DESTROY:
@@ -3778,7 +4254,8 @@ static bool EbookNoteShowing(WindowTab* tab, const char* uri, int mobiPos) {
 }
 
 static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engine, int mobiPos, const char* uri,
-                               const char* text, int x, int y, bool hover, Rect anchor) {
+                               const char* text, int x, int y, bool hover, Rect anchor, int markerPage,
+                               RectF markerRect, IPageDestination* dest) {
     if (hover && EbookNoteShowing(tab, uri, mobiPos)) {
         EbookNoteCancelHoverClose(gEbookNote);
         gEbookNote->anchor = anchor;
@@ -3796,6 +4273,7 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
         cls.cbSize = sizeof(cls);
         cls.lpfnWndProc = EbookNoteProc;
         cls.hInstance = GetModuleHandleW(nullptr);
+        cls.style = CS_DBLCLKS;
         cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         cls.lpszClassName = L"SumatraEbookNote";
         registered = RegisterClassExW(&cls) != 0;
@@ -3809,130 +4287,88 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
     note->mobiPos = mobiPos;
     note->uri = uri ? str::Dup(uri) : nullptr;
     note->note = str::Dup(text);
-    note->canGo = mobiPos >= 0 || (uri && *uri);
     note->hover = hover;
     note->pinned = !hover;
     note->anchor = anchor;
-    note->bg = CreateSolidBrush(MarkupNoteSurface());
-    CreateMessageAndCaptionFonts(&note->font, &note->metaFont);
+    note->markerPage = markerPage;
+    note->markerRect = markerRect;
+    note->canJump = EbookNoteCanJump(engine, dest, mobiPos, uri, markerPage, markerRect);
+    note->font = CreateEbookNoteFont(win, tab ? tab->filePath : nullptr);
 
     HWND canvas = win->hwndCanvas;
-    int pad = DpiScale(canvas, 14);
-    int close = DpiScale(canvas, 16);
-    int headerH = DpiScale(canvas, 32);
-    int lineGap = DpiScale(canvas, 6);
-    int bottomPad = DpiScale(canvas, 10);
-    int maxW = DpiScale(canvas, 320);
-    int textLimit = std::max(1, maxW - pad * 2);
-    HDC dc = GetDC(canvas);
-    HFONT old = (HFONT)SelectObject(dc, note->font);
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    RECT measured{0, 0, textLimit, 0};
-    DrawTextW(dc, ToWStrTemp(text), -1, &measured, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
-    int lineH = std::max(1, (int)tm.tmHeight);
-    int cap = lineH * 8;
-    note->scrolls = measured.bottom > cap;
-    int textH = note->scrolls ? cap : std::max(lineH, (int)measured.bottom);
-    SelectObject(dc, note->metaFont);
-    auto wordW = [&](const WCHAR* s) {
-        SIZE sz{};
-        GetTextExtentPoint32W(dc, s, lstrlenW(s), &sz);
-        return (int)sz.cx;
-    };
-    int goW = note->canGo ? wordW(_TRW("Go to page")) : 0;
-    int copyW = wordW(_TRW("Copy"));
-    SelectObject(dc, old);
-    ReleaseDC(canvas, dc);
+    note->shadow = DpiScale(canvas, 18);
+    note->pad = DpiScale(canvas, 15);
+    int maxW = DpiScale(canvas, 420);
+    int textLimit = std::max(1, maxW - note->pad * 2);
+    int lineH = 0;
+    int measuredW = 0;
+    int naturalH = EbookNoteMeasureText(note->font, ToWStrTemp(text), textLimit, &lineH, &measuredW);
 
-    int actionGap = DpiScale(canvas, 16);
-    int actionsW = copyW + (note->canGo ? goW + actionGap : 0);
-    int textW = std::min(textLimit, std::max((int)measured.right, actionsW));
-    int width = std::max(DpiScale(canvas, 220), pad * 2 + textW);
-    width = std::min(width, maxW);
-    int actionH = std::max(lineH, DpiScale(canvas, 18));
-    int height = headerH + textH + lineGap + 1 + lineGap + actionH + bottomPad;
+    note->lineH = lineH;
+    int cap = lineH * 9;
+    note->contentH = naturalH;
+    note->scrolls = note->contentH > cap;
+    note->textH = note->scrolls ? cap : note->contentH;
+    note->textW = std::min(textLimit, std::max(DpiScale(canvas, 96), measuredW));
+    if (note->scrolls || measuredW >= textLimit) {
+        note->textW = textLimit;
+    }
+    note->contentH = EbookNoteMeasureText(note->font, ToWStrTemp(text), note->textW, &lineH, nullptr);
+    note->lineH = lineH;
+    note->scrolls = note->contentH > cap;
+    note->textH = note->scrolls ? cap : note->contentH;
+    note->cardW = note->pad * 2 + note->textW;
+    note->cardH = note->pad * 2 + note->textH;
+    int width = note->cardW + note->shadow * 2;
+    int height = note->cardH + note->shadow * 2;
     int left = 0, top = 0;
-    PlacePopupNearCursor(canvas, width, height, POINT{x, y}, left, top);
+    PlacePopupNearCursor(canvas, note->cardW, note->cardH, POINT{x, y}, left, top);
+    left -= note->shadow;
+    top -= note->shadow;
+    RECT work{};
+    HMONITOR monitor = MonitorFromWindow(canvas, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(monitor, &mi)) {
+        work = mi.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
+    RECT frameRc{};
+    if (GetWindowRect(win->hwndFrame, &frameRc)) {
+        work.left = std::max(work.left, frameRc.left);
+        work.top = std::max(work.top, frameRc.top);
+        work.right = std::min(work.right, frameRc.right);
+        work.bottom = std::min(work.bottom, frameRc.bottom);
+    }
+    if (left < work.left) {
+        left = work.left;
+    }
+    if (top < work.top) {
+        top = work.top;
+    }
+    if (left + width > work.right) {
+        left = std::max((int)work.left, (int)work.right - width);
+    }
+    if (top + height > work.bottom) {
+        top = std::max((int)work.top, (int)work.bottom - height);
+    }
 
     gEbookNote = note;
-    DWORD ex = WS_EX_TOOLWINDOW | (hover ? WS_EX_NOACTIVATE : 0);
-    note->hwnd = CreateWindowExW(ex, L"SumatraEbookNote", _TRW("Note"), WS_POPUP | WS_CLIPCHILDREN, left, top, width,
-                                 height, win->hwndFrame, nullptr, GetModuleHandleW(nullptr), note);
+    DWORD ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | (hover ? WS_EX_NOACTIVATE : 0);
+    note->hwnd = CreateWindowExW(ex, L"SumatraEbookNote", _TRW("Note"), WS_POPUP, left, top, width, height,
+                                 win->hwndFrame, nullptr, GetModuleHandleW(nullptr), note);
     if (!note->hwnd) {
         gEbookNote = nullptr;
         EbookNoteFree(note);
         return;
     }
-    UpdateFloatingPopupWindowRgn(note->hwnd, 12, false);
-    Rect client = ClientRect(note->hwnd);
-    int editX = pad;
-    int editW = std::max(1, client.dx - pad * 2);
-    note->closeRc = Rect(client.dx - pad - close, (headerH - close) / 2, close, close);
-    note->sepY = headerH + textH + lineGap;
-    int actionY = note->sepY + 1 + lineGap;
-    int right = client.dx - pad;
-    note->copyRc = Rect(right - copyW, actionY, copyW, actionH);
-    if (note->canGo) {
-        note->goRc = Rect(note->copyRc.x - actionGap - goW, actionY, goW, actionH);
-    }
-    note->edit = CreateWindowExW(0, L"EDIT", ToWStrTemp(text),
-                                 WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, editX, headerH,
-                                 editW, textH, note->hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (note->edit) {
-        SetWindowTheme(note->edit, L"", L"");
-        SendMessageW(note->edit, WM_SETFONT, (WPARAM)note->font, FALSE);
-        RECT inner{0, 0, editW, textH};
-        SendMessageW(note->edit, EM_SETRECT, 0, (LPARAM)&inner);
-        gEbookNoteEditProc = (WNDPROC)SetWindowLongPtrW(note->edit, GWLP_WNDPROC, (LONG_PTR)EbookNoteEditProc);
-        // The IME hook attaches the custom bar to every multiline edit, including
-        // a note that fits. Theme it even when this first measurement said the
-        // text would not scroll.
-        TextScrollbarSetTrackColor(note->edit, MarkupNoteSurface());
-        UpdateTextScrollbar(note->edit);
-        int lines = std::max(1, (int)SendMessageW(note->edit, EM_GETLINECOUNT, 0, 0));
-        int needed = lines * lineH;
-        if (needed > textH) {
-            note->scrolls = needed > cap;
-            textH = note->scrolls ? cap : needed;
-            height = headerH + textH + lineGap + 1 + lineGap + actionH + bottomPad;
-            RECT wr{};
-            GetWindowRect(note->hwnd, &wr);
-            left = wr.left;
-            top = wr.top;
-            RECT work{};
-            HMONITOR monitor = MonitorFromWindow(note->hwnd, MONITOR_DEFAULTTONEAREST);
-            MONITORINFO mi{sizeof(mi)};
-            if (GetMonitorInfoW(monitor, &mi)) {
-                work = mi.rcWork;
-                if (top + height > work.bottom) {
-                    top = std::max((int)work.top, (int)work.bottom - height);
-                }
-            }
-            SetWindowPos(note->hwnd, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-            UpdateFloatingPopupWindowRgn(note->hwnd, 12, false);
-            client = ClientRect(note->hwnd);
-            note->sepY = headerH + textH + lineGap;
-            actionY = note->sepY + 1 + lineGap;
-            right = client.dx - pad;
-            note->copyRc = Rect(right - copyW, actionY, copyW, actionH);
-            if (note->canGo) {
-                note->goRc = Rect(note->copyRc.x - actionGap - goW, actionY, goW, actionH);
-            }
-            MoveWindow(note->edit, editX, headerH, editW, textH, TRUE);
-            inner = {0, 0, editW, textH};
-            SendMessageW(note->edit, EM_SETRECT, 0, (LPARAM)&inner);
-            UpdateTextScrollbar(note->edit);
-        } else {
-            note->scrolls = TextScrollbarNeedsScrolling(note->edit);
-        }
-    }
+    EbookNoteRedraw(note);
     ShowWindow(note->hwnd, SW_SHOWNA);
     if (hover) {
         SetTimer(note->hwnd, kEbookNoteHoverTimer, 100, nullptr);
     }
-    if (!hover && note->edit) {
-        SetFocus(note->edit);
+    if (!hover) {
+        SetFocus(note->hwnd);
     }
 }
 
@@ -4591,7 +5027,8 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
                 EbookNotePin(gEbookNote);
                 return;
             }
-            ShowEbookNotePopup(win, tab, engine, pos, uri.Get(), preview, x, y, false, Rect{});
+            ShowEbookNotePopup(win, tab, engine, pos, uri.Get(), preview, x, y, false, Rect{}, pageNo, link->GetRect(),
+                               dest);
             return;
         }
         win->ctrl->HandleLink(dest, win->linkHandler);
@@ -6580,7 +7017,7 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
         ClientToScreen(win->hwndCanvas, &origin);
         anchor.x = origin.x;
         anchor.y = origin.y;
-        ShowEbookNotePopup(win, tab, engine, pos, uri.Get(), note, pt.x, pt.y, true, anchor);
+        ShowEbookNotePopup(win, tab, engine, pos, uri.Get(), note, pt.x, pt.y, true, anchor, pageNo, r, dest);
     } else {
         EbookNoteScheduleHoverClose(gEbookNote);
         win->ShowToolTip(text, rc, true);
@@ -8340,6 +8777,7 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
 
                 win->UpdateCanvasSize();
+                EbookNoteRefreshLayout(gEbookNote);
                 // The read-aloud bar is a canvas child anchored to the old
                 // bottom. A shrink (exit fullscreen onto the work area, minus
                 // the toolbar) leaves it past the new client and clipped.

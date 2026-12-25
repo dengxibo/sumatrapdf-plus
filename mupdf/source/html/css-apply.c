@@ -23,6 +23,9 @@
 #include "mupdf/fitz.h"
 #include "html-imp.h"
 
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -1946,24 +1949,131 @@ fz_default_css_style(fz_context *ctx, fz_css_style *style)
 }
 
 static int
-is_cjk_sans_family(const char *name)
+name_contains_ci(const char *name, const char *needle)
 {
-	static const char *prefixes[] = {
-	    "heiti", "songhei", "simhei", "stheiti", "pingfang", "microsoft yahei", "microsoftyahei",
-	    "source han sans", "sourcehansans", "noto sans cjk", "notosanscjk", "黑体", "黑體", "微软雅黑", "微軟雅黑"};
-	for (int i = 0; i < nelem(prefixes); ++i)
-		if (!fz_strncasecmp(name, prefixes[i], strlen(prefixes[i])))
+	size_t nlen, hlen, i;
+	if (!name || !needle || !needle[0])
+		return 0;
+	nlen = strlen(needle);
+	hlen = strlen(name);
+	if (nlen > hlen)
+		return 0;
+	for (i = 0; i + nlen <= hlen; i++)
+		if (!fz_strncasecmp(name + i, needle, nlen))
 			return 1;
 	return 0;
 }
 
+static int
+is_cjk_sans_family(const char *name)
+{
+	static const char *prefixes[] = {
+	    "heiti", "songhei", "simhei", "stheiti", "pingfang", "microsoft yahei", "microsoftyahei",
+	    "source han sans", "sourcehansans", "noto sans cjk", "notosanscjk", "黑体", "黑體", "微软雅黑", "微軟雅黑",
+	    "qihei", "dengxian", "jhenghei"};
+	if (!name)
+		return 0;
+	for (int i = 0; i < nelem(prefixes); ++i)
+		if (!fz_strncasecmp(name, prefixes[i], strlen(prefixes[i])))
+			return 1;
+	/* Publisher gothic faces such as 汉仪旗黑 / 华文细黑 / 方正黑体. */
+	if (strstr(name, "黑") || strstr(name, "黒") || name_contains_ci(name, "qihei") || name_contains_ci(name, "yahei"))
+		return 1;
+	return 0;
+}
+
+static int
+font_is_cjk_sans(fz_context *ctx, const char *family, fz_font *font)
+{
+	FT_Face face;
+	if (is_cjk_sans_family(family))
+		return 1;
+	if (font && is_cjk_sans_family(fz_font_name(ctx, font)))
+		return 1;
+	face = font ? (FT_Face)fz_font_ft_face(ctx, font) : NULL;
+	return face && is_cjk_sans_family(face->family_name);
+}
+
+static int
+xml_tag_is(fz_xml *node, const char *want)
+{
+	const char *tag = node ? fz_xml_tag(node) : NULL;
+	return tag && !fz_strcasecmp(tag, want);
+}
+
+static int
+class_has_bold_token(const char *cls)
+{
+	const char *p;
+	if (!cls)
+		return 0;
+	for (p = cls; *p;)
+	{
+		const char *start;
+		size_t n;
+		while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+			p++;
+		if (!*p)
+			break;
+		start = p;
+		while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r')
+			p++;
+		n = (size_t)(p - start);
+		if (n >= 4 && !fz_strncasecmp(start, "bold", 4))
+			return 1;
+	}
+	return 0;
+}
+
+static int
+style_has_explicit_bold(const char *style)
+{
+	const char *p;
+	if (!style)
+		return 0;
+	for (p = style; *p; p++)
+	{
+		if (!fz_strncasecmp(p, "font-weight", 11))
+		{
+			const char *v = p + 11;
+			while (*v == ' ' || *v == '\t' || *v == ':')
+				v++;
+			if (!fz_strncasecmp(v, "bold", 4) || !fz_strncasecmp(v, "bolder", 6))
+				return 1;
+			if (v[0] >= '6' && v[0] <= '9' && v[1] >= '0' && v[1] <= '9' && v[2] >= '0' && v[2] <= '9')
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static int
+xml_is_special_emphasis(fz_xml *node)
+{
+	for (; node; node = fz_xml_up(node))
+	{
+		if (xml_tag_is(node, "b") || xml_tag_is(node, "strong"))
+			return 1;
+		if (class_has_bold_token(fz_xml_att(node, "class")))
+			return 1;
+		if (style_has_explicit_bold(fz_xml_att(node, "style")))
+			return 1;
+	}
+	return 0;
+}
+
 static fz_font *
-select_css_font(fz_context *ctx, fz_html_font_set *set, const char *family, int bold, int italic, int small_caps)
+select_css_font(fz_context *ctx, fz_html_font_set *set, const char *family, int bold, int italic, int small_caps,
+		fz_xml *node)
 {
 	fz_font *font = fz_load_html_font(ctx, set, family, bold, italic, small_caps);
 	if (!font || !bold || !set->prefer_regular_cjk_sans)
 		return font;
-	if (!is_cjk_sans_family(family) && !is_cjk_sans_family(fz_font_name(ctx, font)))
+	if (!font_is_cjk_sans(ctx, family, font))
+		return font;
+	/* 黑体 is already a heavy face. Keep regular unless the book marks
+	   the run with <b>, <strong>, a bold class, or inline font-weight. */
+	if (xml_is_special_emphasis(node))
 		return font;
 	fz_font *regular = fz_load_html_font(ctx, set, family, 0, italic, small_caps);
 	if (regular && !fz_font_flags(regular)->is_bold && !fz_font_flags(regular)->fake_bold)
@@ -2020,7 +2130,7 @@ static fz_css_number font_size_as_rem(fz_css_value *value)
 	return number_from_value(value, 12, N_LENGTH);
 }
 
-void fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *style, fz_css_match *match)
+void fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *style, fz_css_match *match, fz_xml *node)
 {
 	fz_css_value *value;
 
@@ -2253,7 +2363,7 @@ void fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *st
 			/* ignore numbers and keywords used in font short-hand syntax */
 			if (value->type == CSS_STRING || (value->type == CSS_KEYWORD && !keyword_in_list(value->data, font_family_ignore, nelem(font_family_ignore))))
 			{
-				style->font = select_css_font(ctx, set, value->data, is_bold, is_italic, style->small_caps);
+				style->font = select_css_font(ctx, set, value->data, is_bold, is_italic, style->small_caps, node);
 				if (style->font)
 					break;
 			}

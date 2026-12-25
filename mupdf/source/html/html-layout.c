@@ -53,6 +53,87 @@ static void html_fill_image(fz_context* ctx, fz_device* dev, fz_image* image, fz
     }
 }
 
+static fz_pixmap* glyph_rgb_pixmap(fz_context* ctx, fz_image* image);
+static int glyph_luma(const unsigned char* p, int n, int alpha);
+
+static int glyph_coverage(int lum) {
+    /* JPEG strokes are mid-gray. Push the body to solid text color and keep
+     * only the outer edge as antialiasing. */
+    if (lum >= 228) return 0;
+    if (lum <= 200) return 255;
+    return (228 - lum) * 255 / (228 - 200);
+}
+
+/* JPEG missing-glyph pictures are gray. Paint the strokes in the text color
+ * so they match neighboring Han, and drop the white paper. */
+static void html_fill_glyph_image(fz_context* ctx, fz_device* dev, fz_image* image, fz_matrix itm, float alpha,
+                                  const float* color) {
+    fz_pixmap* src = NULL;
+    fz_pixmap* mask = NULL;
+    fz_image* mask_image = NULL;
+    int x, y, n, a, stride;
+    unsigned char* samples;
+    unsigned char* out;
+
+    fz_var(src);
+    fz_var(mask);
+    fz_var(mask_image);
+    fz_try(ctx) {
+        src = glyph_rgb_pixmap(ctx, image);
+        mask = fz_new_pixmap(ctx, NULL, src->w, src->h, NULL, 0);
+        n = src->n;
+        a = src->alpha;
+        stride = (int)src->stride;
+        samples = src->samples;
+        out = mask->samples;
+        for (y = 0; y < src->h; y++) {
+            unsigned char* row = samples + y * stride;
+            unsigned char* dst = out + y * mask->stride;
+            for (x = 0; x < src->w; x++) {
+                unsigned char* p = row + x * n;
+                int cov = glyph_coverage(glyph_luma(p, n, a));
+                if (a) cov = cov * p[n - 1] / 255;
+                dst[x] = (unsigned char)cov;
+            }
+        }
+        /* Source strokes are only 2-3 pixels wide. Drawn at body size they
+         * thin out to gray. Spread each stroke by a pixel so the weight
+         * matches neighboring Han. */
+        {
+            unsigned char* dilated = fz_malloc(ctx, (size_t)mask->stride * (size_t)mask->h);
+            int stride_m = (int)mask->stride;
+            for (y = 0; y < mask->h; y++) {
+                for (x = 0; x < mask->w; x++) {
+                    int best = out[y * stride_m + x];
+                    int xx, yy;
+                    for (yy = y - 1; yy <= y + 1; yy++) {
+                        if (yy < 0 || yy >= mask->h) continue;
+                        for (xx = x - 1; xx <= x + 1; xx++) {
+                            int v;
+                            if (xx < 0 || xx >= mask->w || (xx == x && yy == y)) continue;
+                            v = out[yy * stride_m + xx] * 3 / 4;
+                            if (v > best) best = v;
+                        }
+                    }
+                    dilated[y * stride_m + x] = (unsigned char)best;
+                }
+            }
+            memcpy(out, dilated, (size_t)mask->stride * (size_t)mask->h);
+            fz_free(ctx, dilated);
+        }
+        mask_image = fz_new_image_from_pixmap(ctx, mask, NULL);
+        fz_fill_image_mask(ctx, dev, mask_image, itm, fz_device_rgb(ctx), color, alpha, fz_default_color_params);
+    }
+    fz_always(ctx) {
+        fz_drop_image(ctx, mask_image);
+        fz_drop_pixmap(ctx, mask);
+        fz_drop_pixmap(ctx, src);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+}
+
 #include "hb.h"
 #include "hb-ft.h"
 #include <ft2build.h>
@@ -419,7 +500,15 @@ static float measure_line(fz_html_flow* node, fz_html_flow* end, float* baseline
     float max_a = 0, max_d = 0, h = node->h;
     while (node != end) {
         if (node->type == FLOW_IMAGE) {
-            if (node->h > max_a) max_a = node->h;
+            if (node->glyph_image) {
+                float s = node->box && node->box->s.layout.em > 0 ? node->box->s.layout.em : node->h;
+                float a = s * 0.8f;
+                float d = s * 0.2f;
+                if (a > max_a) max_a = a;
+                if (d > max_d) max_d = d;
+            } else if (node->h > max_a) {
+                max_a = node->h;
+            }
         } else if (node->type != FLOW_SBREAK && node->type != FLOW_BREAK && node->type != FLOW_ANCHOR) {
             // Clamp ascender/descender to line-height size.
             // TODO: This is not entirely to spec, but close enough.
@@ -444,17 +533,138 @@ static int is_cjk_justify_character(const char* text) {
            script == UCDN_SCRIPT_HANGUL;
 }
 
-static int can_expand_cjk_break(fz_html_flow* left, fz_html_flow* right, fz_html_flow* end) {
-    if (!left || left->type != FLOW_WORD || right == end || right->type != FLOW_WORD || (left->bidi_level & 1) ||
-        (right->bidi_level & 1)) {
-        return 0;
+static int flow_cjk_justify_edge(fz_html_flow* node, int from_end) {
+    const char* text;
+    if (!node || (node->bidi_level & 1)) return 0;
+    if (node->type == FLOW_IMAGE) return node->glyph_image;
+    if (node->type != FLOW_WORD || !node->content.text || !node->content.text[0]) return 0;
+    text = node->content.text;
+    if (from_end) {
+        text += strlen(text);
+        do {
+            --text;
+        } while (text > node->content.text && ((unsigned char)*text & 0xc0) == 0x80);
     }
-    const char* tail = left->content.text + strlen(left->content.text);
-    if (tail == left->content.text) return 0;
-    do {
-        --tail;
-    } while (tail > left->content.text && ((unsigned char)*tail & 0xc0) == 0x80);
-    return is_cjk_justify_character(tail) && is_cjk_justify_character(right->content.text);
+    return is_cjk_justify_character(text);
+}
+
+static int can_expand_cjk_break(fz_html_flow* left, fz_html_flow* right, fz_html_flow* end) {
+    if (!left || right == end || !right) return 0;
+    return flow_cjk_justify_edge(left, 1) && flow_cjk_justify_edge(right, 0);
+}
+
+static float flow_image_advance(fz_html_flow* node) {
+    float em, ink_w;
+    if (!node || node->type != FLOW_IMAGE) return node ? node->w : 0;
+    em = node->box ? node->box->s.layout.em : 0;
+    if (node->glyph_image && em > 0) {
+        ink_w = node->w * (node->glyph_r - node->glyph_l);
+        return ink_w > em ? ink_w : em;
+    }
+    return node->w;
+}
+
+static fz_pixmap* glyph_rgb_pixmap(fz_context* ctx, fz_image* image) {
+    fz_pixmap* pix = NULL;
+    fz_pixmap* rgb = NULL;
+
+    fz_var(pix);
+    fz_var(rgb);
+    fz_try(ctx) {
+        pix = fz_get_unscaled_pixmap_from_image(ctx, image);
+        if (!pix->colorspace || pix->colorspace != fz_device_rgb(ctx) || pix->alpha) {
+            rgb = fz_convert_pixmap(ctx, pix, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, 1);
+            fz_drop_pixmap(ctx, pix);
+            pix = rgb;
+            rgb = NULL;
+        }
+    }
+    fz_catch(ctx) {
+        fz_drop_pixmap(ctx, rgb);
+        fz_drop_pixmap(ctx, pix);
+        fz_rethrow(ctx);
+    }
+    return pix;
+}
+
+static int glyph_luma(const unsigned char* p, int n, int alpha) {
+    int cols = n - alpha;
+    if (cols >= 3) return (30 * p[0] + 59 * p[1] + 11 * p[2]) / 100;
+    return p[0];
+}
+
+static int measure_glyph_ink(fz_context* ctx, fz_image* image, float* l, float* t, float* r, float* b) {
+    fz_pixmap* pix = NULL;
+    int x, y, minx, miny, maxx, maxy, n, alpha, stride;
+    unsigned char* samples;
+    int found = 0;
+
+    fz_var(pix);
+    fz_try(ctx) {
+        pix = glyph_rgb_pixmap(ctx, image);
+        n = pix->n;
+        alpha = pix->alpha;
+        stride = (int)pix->stride;
+        samples = pix->samples;
+        minx = pix->w;
+        miny = pix->h;
+        maxx = -1;
+        maxy = -1;
+        for (y = 0; y < pix->h; y++) {
+            unsigned char* row = samples + y * stride;
+            for (x = 0; x < pix->w; x++) {
+                unsigned char* p = row + x * n;
+                int lum = glyph_luma(p, n, alpha);
+                if (alpha && p[n - 1] < 16) continue;
+                if (lum < 210) {
+                    if (x < minx) minx = x;
+                    if (x > maxx) maxx = x;
+                    if (y < miny) miny = y;
+                    if (y > maxy) maxy = y;
+                    found = 1;
+                }
+            }
+        }
+        if (found && pix->w > 0 && pix->h > 0) {
+            *l = (float)minx / (float)pix->w;
+            *t = (float)miny / (float)pix->h;
+            *r = (float)(maxx + 1) / (float)pix->w;
+            *b = (float)(maxy + 1) / (float)pix->h;
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_pixmap(ctx, pix);
+    }
+    fz_catch(ctx) {
+        fz_rethrow(ctx);
+    }
+    return found;
+}
+
+/* WeRead replaces missing glyphs with ~32-45px JPEGs. CSS px stays a layout
+ * unit while the reader em is dpi-scaled, so those pictures come out larger
+ * than the surrounding characters. Coins and formulas are wider than 52. */
+static void fit_inline_glyph_image(fz_context* ctx, fz_html_flow* node, float em) {
+    float aspect, max_side, ink_h, scale;
+    if (!node || node->type != FLOW_IMAGE || !(em > 0) || node->w <= 0 || node->h <= 0) return;
+    max_side = node->w > node->h ? node->w : node->h;
+    aspect = node->w / node->h;
+    if (max_side > 52.f) return;
+    if (aspect < 0.75f || aspect > 1.35f) return;
+    node->glyph_l = 0;
+    node->glyph_t = 0;
+    node->glyph_r = 1;
+    node->glyph_b = 1;
+    if (node->content.image)
+        measure_glyph_ink(ctx, node->content.image, &node->glyph_l, &node->glyph_t, &node->glyph_r, &node->glyph_b);
+    ink_h = node->h * (node->glyph_b - node->glyph_t);
+    if (!(ink_h > 0)) return;
+    /* Match the ink height of neighboring Han, then keep a 1em advance.
+     * Stroke dilation adds about a pixel, so the ink target sits a little under 1em. */
+    scale = (em * 0.88f) / ink_h;
+    node->glyph_image = 1;
+    node->w *= scale;
+    node->h *= scale;
 }
 
 /* Heading marks such as a pencil icon are often an <img> with no space before
@@ -576,16 +786,35 @@ static void layout_line(fz_context* ctx, float indent, float page_w, float line_
         else if (node->type == FLOW_SHYPHEN && node->breaks_line)
             w = node->w;
 
-        if (node->type == FLOW_IMAGE) w += inline_image_text_gap(node);
-
-        node->x = x;
-        x += w;
+        if (node->type == FLOW_IMAGE) {
+            float adv = flow_image_advance(node);
+            w = adv + inline_image_text_gap(node);
+            if (node->glyph_image) {
+                float ink_w = node->w * (node->glyph_r - node->glyph_l);
+                float ink_l = node->w * node->glyph_l;
+                node->x = x + (adv - ink_w) * 0.5f - ink_l;
+            } else {
+                node->x = x + (adv - node->w) * 0.5f;
+            }
+            x += w;
+        } else {
+            node->x = x;
+            x += w;
+        }
 
         if (node->type == FLOW_IMAGE) {
             switch (node->box->style->vertical_align) {
                 default:
                 case VA_BASELINE:
-                    node->y = y + baseline - node->h;
+                    /* Sit the ink on the same baseline as neighboring Han.
+                     * The bitmap still has a little padding under the strokes. */
+                    if (node->glyph_image) {
+                        float em = node->box->s.layout.em;
+                        float ink_b = node->h * node->glyph_b;
+                        node->y = y + baseline - ink_b + em * 0.12f;
+                    } else {
+                        node->y = y + baseline - node->h;
+                    }
                     break;
                 case VA_SUB:
                     node->y = y + baseline - node->h + node->box->s.layout.em / 5;
@@ -1274,6 +1503,8 @@ static void layout_flow(fz_context* ctx, layout_data* ld, fz_html_box* box, fz_h
             if (page_h > 0 && node->h * scale > page_h) scale = page_h / node->h;
             node->w *= scale;
             node->h *= scale;
+            node->glyph_image = 0;
+            fit_inline_glyph_image(ctx, node, node->box->s.layout.em > 0 ? node->box->s.layout.em : top->s.layout.em);
 
         } else if (node->type == FLOW_ANCHOR) {
             node->h = 0;
@@ -1324,7 +1555,7 @@ static void layout_flow(fz_context* ctx, layout_data* ld, fz_html_box* box, fz_h
         switch (node->type) {
             default:
                 // always same width
-                line_w += node->w;
+                line_w += node->type == FLOW_IMAGE ? flow_image_advance(node) : node->w;
                 if (node->type == FLOW_IMAGE) line_w += inline_image_text_gap(node);
                 break;
 
@@ -4381,7 +4612,12 @@ static int draw_flow_box(fz_context* ctx, fz_html_box* box, float page_top, floa
                     float alpha = style->color.a / 255.0f;
                     fz_matrix itm = fz_pre_translate(ctm, node->x, node->y - page_top);
                     itm = fz_pre_scale(itm, node->w, node->h);
-                    html_fill_image(ctx, dev, node->content.image, itm, alpha);
+                    if (node->glyph_image) {
+                        unpacked_color color = unpack_color(style->color);
+                        html_fill_glyph_image(ctx, dev, node->content.image, itm, alpha, color.rgb);
+                    } else {
+                        html_fill_image(ctx, dev, node->content.image, itm, alpha);
+                    }
                 }
             }
         }

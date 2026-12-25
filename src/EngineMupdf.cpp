@@ -6482,10 +6482,10 @@ p.picture > img, p.picture1 > img {
         ebookCss = ebookCss ? str::JoinTemp(ebookCss, "\n", paletteCss) : str::DupTemp(paletteCss);
     }
     if (isEpub) {
-        // Theme rules paint every link blue. A note marker should stay quieter
-        // than body text and sit tight against the preceding punctuation.
+        // Theme rules paint every link blue. Keep the note marker in the body
+        // text color so the circled number stays readable on cream and dark paper.
         bool darkMarker = ThemePageUsesDarkPaper() && GetPdfDocumentColorMode() != PdfDocumentColorMode::Light;
-        const char* markerColor = darkMarker ? "#c4beb6" : "#8a847c";
+        const char* markerColor = darkMarker ? "#e8eaed" : "#333333";
         TempStr footnoteCss = str::FormatTemp(R"(a.wr-footnote, a.wr-footnote:link, a.wr-footnote:visited,
 a.wr-footnote:hover, a.wr-footnote:active, p a.wr-footnote, sup a.wr-footnote,
 a.wr-footnote sup {
@@ -6494,7 +6494,7 @@ a.wr-footnote sup {
   font-weight: normal !important;
 }
 a.wr-footnote {
-  font-size: 0.78em !important;
+  font-size: 0.92em !important;
   vertical-align: super !important;
   line-height: 0 !important;
 }

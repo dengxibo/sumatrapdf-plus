@@ -10712,6 +10712,14 @@ tr:Kopyalandı.
 tw:已複製。
 uk:Скопійовано.
 vn:Đã sao chép.
+:Go to note
+cn:跳转
+tw:跳轉
+ja:注へ移動
+kr:주로 이동
+de:Zur Anmerkung
+fr:Aller à la note
+es:Ir a la nota
 :Copy
 br:Copiar
 cn:复制
@@ -45720,3 +45728,12 @@ tw:無法修改密碼。
 :Failed to remove the password.
 cn:无法去除密码。
 tw:無法去除密碼。
+
+:Maximum open &documents (0 = no limit):
+cn:最多打开文档数（0=不限制）(&D)：
+tw:最多開啟文件數（0=不限制）(&D)：
+
+:Maximum open documents must be 0 (no limit) or greater.
+cn:最多打开文档数必须为 0（不限制）或更大。
+tw:最多開啟文件數必須為 0（不限制）或更大。
+

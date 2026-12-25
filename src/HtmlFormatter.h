@@ -160,6 +160,7 @@ struct DrawStyle {
     mui::CachedFont* font = nullptr;
     AlignAttr align{AlignAttr::NotFound};
     bool dirRtl = false;
+    bool emphasisBold = false;
 };
 
 struct IPageElement;

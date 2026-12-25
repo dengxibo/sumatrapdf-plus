@@ -594,6 +594,9 @@ struct fz_html_flow_s
 	/* Whether lines may be broken before this word for overflow-wrap: word-break */
 	unsigned int overflow_wrap : 1;
 
+	/* Inline image standing in for a missing CJK glyph. */
+	unsigned int glyph_image : 1;
+
 	/* Direction setting for text - UAX#9 says 125 is the max */
 	unsigned int bidi_level : 7;
 
@@ -604,6 +607,8 @@ struct fz_html_flow_s
 	unsigned short markup_lang;
 
 	float x, y, w, h;
+	/* Ink box of a glyph image, as fractions of w/h. */
+	float glyph_l, glyph_t, glyph_r, glyph_b;
 	fz_html_box *box; /* for style and em */
 	fz_html_flow *next;
 	union {
@@ -626,7 +631,7 @@ void fz_match_css_at_page(fz_context *ctx, fz_css_match *match, fz_css *css);
 int fz_get_css_match_display(fz_css_match *node);
 const char *fz_get_css_match_content(fz_css_match *match);
 void fz_default_css_style(fz_context *ctx, fz_css_style *style);
-void fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *style, fz_css_match *match);
+void fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *style, fz_css_match *match, fz_xml *node);
 fz_css_color fz_css_color_from_string(const char *str);
 
 /*

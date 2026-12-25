@@ -443,6 +443,11 @@ static fz_html_flow* add_flow(fz_context* ctx, fz_pool* pool, fz_html_box* top, 
     flow->bidi_level = 0;
     flow->markup_lang = 0;
     flow->breaks_line = 0;
+    flow->glyph_image = 0;
+    flow->glyph_l = 0;
+    flow->glyph_t = 0;
+    flow->glyph_r = 1;
+    flow->glyph_b = 1;
     flow->box = inline_box;
     (*top->s.build.flow_tail) = flow;
     top->s.build.flow_tail = &flow->next;
@@ -1599,7 +1604,7 @@ static fz_html_box* gen2_table_cell(fz_context* ctx, struct genstate* g, fz_html
     if (!row_box) return gen2_block(ctx, g, root_box, node, style);
 
     fz_match_css(ctx, &match, root_match, g->css, node, FZ_CSS_PSEUDO_NONE, g->publisher_css);
-    fz_apply_css_style(ctx, g->set, style, &match);
+    fz_apply_css_style(ctx, g->set, style, &match, node);
     if (g->col_num < g->tab_styles.ncols) {
         /* Make a local copy of the style, and overlay anything onto it from col. */
         col_style* cs = &g->tab_styles.styles[g->col_num];
@@ -2037,7 +2042,7 @@ static void gen2_children(fz_context* ctx, struct genstate* g, fz_html_box* root
         fz_match_css(ctx, &match, root_match, g->css, root_node, FZ_CSS_PSEUDO_BEFORE, g->publisher_css);
         content = fz_get_css_match_content(&match);
         if (content) {
-            fz_apply_css_style(ctx, g->set, &style, &match);
+            fz_apply_css_style(ctx, g->set, &style, &match, root_node);
             gen2_pseudo_content(ctx, g, root_box, content, &style);
         }
     }
@@ -2046,7 +2051,7 @@ static void gen2_children(fz_context* ctx, struct genstate* g, fz_html_box* root
         tag = fz_xml_tag(node);
         if (tag) {
             fz_match_css(ctx, &match, root_match, g->css, node, FZ_CSS_PSEUDO_NONE, g->publisher_css);
-            fz_apply_css_style(ctx, g->set, &style, &match);
+            fz_apply_css_style(ctx, g->set, &style, &match, node);
             apply_attributes_as_styles(ctx, &style, node);
             if (tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' && !tag[2] && style.page_break_after == PB_AUTO &&
                 in_kf8_body(node))
@@ -2076,13 +2081,15 @@ static void gen2_children(fz_context* ctx, struct genstate* g, fz_html_box* root
         fz_match_css(ctx, &match, root_match, g->css, root_node, FZ_CSS_PSEUDO_AFTER, g->publisher_css);
         content = fz_get_css_match_content(&match);
         if (content) {
-            fz_apply_css_style(ctx, g->set, &style, &match);
+            fz_apply_css_style(ctx, g->set, &style, &match, root_node);
             gen2_pseudo_content(ctx, g, root_box, content, &style);
         }
     }
 }
 
-enum { CSS_LOAD_MAX = 24 };
+enum {
+    CSS_LOAD_MAX = 24
+};
 
 typedef struct {
     char path[CSS_LOAD_MAX][2048];
@@ -2641,8 +2648,7 @@ static void xml_to_boxes(fz_context* ctx, fz_html_font_set* set, fz_archive* zip
     g.depth_warned = 0;
     g.html = html;
     /* User CSS marked readest-font makes font-size px/pt/rem follow the reader size. */
-    if (g.set && user_css && strstr(user_css, "readest-font"))
-        g.set->reader_rem = 1;
+    if (g.set && user_css && strstr(user_css, "readest-font")) g.set->reader_rem = 1;
 
     if (rtitle) *rtitle = NULL;
 
@@ -2695,7 +2701,7 @@ static void xml_to_boxes(fz_context* ctx, fz_html_font_set* set, fz_archive* zip
         int display;
 
         fz_match_css_at_page(ctx, &root_match, g.css);
-        fz_apply_css_style(ctx, g.set, &style, &root_match);
+        fz_apply_css_style(ctx, g.set, &style, &root_match, NULL);
 
         g.pool = tree->pool;
         if (style.direction != FZ_BIDI_UNSET) g.markup_dir = style.direction;
@@ -2714,7 +2720,7 @@ static void xml_to_boxes(fz_context* ctx, fz_html_font_set* set, fz_archive* zip
 
         // Create document node (html).
         fz_match_css(ctx, &match, &root_match, g.css, root, FZ_CSS_PSEUDO_NONE, publisher_css);
-        fz_apply_css_style(ctx, g.set, &style, &match);
+        fz_apply_css_style(ctx, g.set, &style, &match, root);
         display = fz_get_css_match_display(&match);
         gen2_tag(ctx, &g, tree->root, root, &match, display, &style);
 

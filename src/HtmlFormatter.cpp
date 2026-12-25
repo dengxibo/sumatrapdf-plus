@@ -184,6 +184,19 @@ static bool IsPublisherFace(const WCHAR* face) {
                     str::EqI(face, L"Microsoft YaHei"));
 }
 
+static bool IsCjkSansFaceW(const WCHAR* face) {
+    if (!face) {
+        return false;
+    }
+    if (str::EqI(face, L"SimHei") || str::EqI(face, L"Microsoft YaHei") || str::EqI(face, L"DengXian") ||
+        str::EqI(face, L"Microsoft JhengHei") || str::EqI(face, L"PingFang SC") || str::EqI(face, L"STHeiti") ||
+        str::EqI(face, L"黑体") || str::EqI(face, L"微软雅黑")) {
+        return true;
+    }
+    return str::Find(face, L"黑") || str::Find(face, L"黒") || str::Find(face, L"YaHei") || str::Find(face, L"QiHei") ||
+           str::Find(face, L"Heiti");
+}
+
 static const WCHAR* KindleFontAlias(const char* name, size_t len) {
     static const struct {
         const char* alias;
@@ -764,6 +777,10 @@ void HtmlFormatter::SetFont(const WCHAR* fontName, FontStyle fs, float fontSize,
     if (!mobiReaderStyle && cjkTypography && IsReaderLatinFontFaceW(resolved) && (fs & FontStyleBold)) {
         fs = (FontStyle)(fs & ~FontStyleBold);
     }
+    // 黑体 is already a heavy face. Keep regular unless <b>/<strong> or CSS asked for bold.
+    if (cjkTypography && IsCjkSansFaceW(resolved) && (fs & FontStyleBold) && !CurrStyle()->emphasisBold) {
+        fs = (FontStyle)(fs & ~FontStyleBold);
+    }
     if (!source && CurrFont()->source && str::EqI(fontName, CurrFont()->GetName())) source = CurrFont()->source;
     mui::CachedFont* newFont = source ? source->Get(fontSize, fs) : nullptr;
     if (!newFont) newFont = mui::GetCachedFont(resolved, fontSize, fs);
@@ -811,8 +828,15 @@ void HtmlFormatter::ApplyStyleRule(const StyleRule& rule) {
         fontSize = rule.fontSize * factor;
     }
     int style = CurrFont()->GetStyle();
+    bool bumpedEmphasis = false;
+    bool prevEmphasis = CurrStyle()->emphasisBold;
+    size_t styleDepth = styleStack.size();
     if (rule.fontBold >= 0) {
         style = (style & ~FontStyleBold) | (rule.fontBold ? FontStyleBold : 0);
+        if (rule.fontBold) {
+            CurrStyle()->emphasisBold = true;
+            bumpedEmphasis = true;
+        }
     }
     if (rule.fontItalic >= 0) {
         style = (style & ~FontStyleItalic) | (rule.fontItalic ? FontStyleItalic : 0);
@@ -826,6 +850,9 @@ void HtmlFormatter::ApplyStyleRule(const StyleRule& rule) {
             if (str::EqI(rule.cssFamily, binding.alias)) source = binding.source;
         }
         SetFont(faceName, (FontStyle)style, fontSize, source);
+    }
+    if (bumpedEmphasis && styleStack.size() > styleDepth) {
+        styleStack[styleDepth - 1].emphasisBold = prevEmphasis;
     }
 }
 
@@ -2287,7 +2314,11 @@ void HtmlFormatter::HandleTagHx(HtmlToken* t) {
             limit = defaultFontSize * limits[level];
             fontSize = std::min(fontSize, limit);
         }
-        SetFontBasedOn(CurrFont(), FontStyleBold, fontSize);
+        FontStyle headingFontStyle = FontStyleBold;
+        if (cjkTypography && IsCjkSansFaceW(CurrFont()->GetName()) && !CurrStyle()->emphasisBold) {
+            headingFontStyle = FontStyleRegular;
+        }
+        SetFontBasedOn(CurrFont(), headingFontStyle, fontSize);
         CurrStyle()->headingLimit = limit;
         CurrStyle()->breakAfter = kf8Layout && rule.breakAfter == 1;
 
@@ -2549,7 +2580,17 @@ void HtmlFormatter::HandleHtmlTag(HtmlToken* t) {
     } else if (Tag_Hr == tag) {
         EmitHr();
     } else if ((Tag_B == tag) || (Tag_Strong == tag)) {
-        ChangeFontStyle(FontStyleBold, t->IsStartTag());
+        if (t->IsStartTag()) {
+            bool prevEmphasis = CurrStyle()->emphasisBold;
+            size_t styleDepth = styleStack.size();
+            CurrStyle()->emphasisBold = true;
+            ChangeFontStyle(FontStyleBold, true);
+            if (styleStack.size() > styleDepth) {
+                styleStack[styleDepth - 1].emphasisBold = prevEmphasis;
+            }
+        } else {
+            ChangeFontStyle(FontStyleBold, false);
+        }
     } else if ((Tag_I == tag) || (Tag_Em == tag)) {
         ChangeFontStyle(FontStyleItalic, t->IsStartTag());
     } else if (Tag_U == tag) {

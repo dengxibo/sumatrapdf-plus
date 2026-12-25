@@ -282,6 +282,7 @@ fz_htdoc_open_document_with_buffer(fz_context *ctx, fz_archive *dir, fz_buffer *
 		doc->zip = fz_keep_archive(ctx, dir);
 		doc->format = format;
 		doc->set = fz_new_html_font_set(ctx);
+		doc->set->prefer_regular_cjk_sans = 1;
 		doc->html = NULL;
 		if (format->convert_to_html)
 			doc->buf = format->convert_to_html(ctx, doc->set, buf, doc->zip);
