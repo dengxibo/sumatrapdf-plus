@@ -38,8 +38,8 @@ Supported formats include PDF, EPUB, MOBI, AZW/AZW3, FB2, CHM, CBZ/CBR, DjVu, XP
 - [源码与主页说明](https://github.com/dengxibo/sumatrapdf-plus)
 - [备用下载](https://github.com/dengxibo/sumatrapdf-plus/releases)
 
-- **首次使用：** 从上方 123 网盘选择所需程序包，或在[发布页](https://github.com/dengxibo/sumatrapdf-plus/releases/latest)选择完整程序包（如有提供），解压后运行 `SumatraPDF-Plus.exe`。
-  **First use:** choose a complete package from the [release page](https://github.com/dengxibo/sumatrapdf-plus/releases/latest), when available, and run `SumatraPDF-Plus.exe` after extraction.
+- **首次使用：** 从上方 123 网盘选择所需程序包，或在[发布页](https://github.com/dengxibo/sumatrapdf-plus/releases/latest)下载安装版 `SumatraPDF-Plus-install.exe`（默认装到 Program Files）。完整程序包仍可解压后直接运行 `SumatraPDF-Plus.exe`。
+  **First use:** download the installer `SumatraPDF-Plus-install.exe` from the [release page](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) (it installs to Program Files), or extract a complete package and run `SumatraPDF-Plus.exe`.
 - **运行库：** OCR（文字识别）需要 [Microsoft Visual C++ 2015-2022 运行库（x64）](https://aka.ms/vs/17/release/vc_redist.x64.exe)。新装或刚升级的 Windows 常常没有它，没装时程序会弹窗提示并给出下载按钮，安装后重启程序即可。
   **Runtime:** OCR needs the [Microsoft Visual C++ 2015-2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). Fresh or upgraded Windows installs often lack it; the app tells you when it is missing and offers the download. Restart the app after installing.
 - **已有完整目录：** 退出程序后，可用新版 [EXE](https://github.com/dengxibo/sumatrapdf-plus/releases/latest/download/SumatraPDF-Plus.exe) 替换旧文件；保留原有配置及配套数据。独立 EXE 不包含全部可选资源。
@@ -49,7 +49,7 @@ Supported formats include PDF, EPUB, MOBI, AZW/AZW3, FB2, CHM, CBZ/CBR, DjVu, XP
 | --- | --- |
 | `fonts` | 配套字体 / Bundled fonts |
 | `ocr` | 本地 OCR 模型和 `onnxruntime.dll` / Local OCR models and runtime |
-| `dict` | 用户词典 `.idx` / `.dat`，可带音频数据 / User dictionary files and optional audio |
+| `dict` | 用户词典 `.idx` / `.dat`。常用英文单词可带录音，其余查词发音走朗读音色 / User dictionary files. Common English words may include recordings; other lookups speak with the Read Aloud voice |
 | `opencc` | 繁体 PDF 查词所需的转换数据 / Conversion data for Traditional Chinese PDF lookup |
 
 通过工具栏切换主题、文档颜色、自动 OCR、查词和朗读；在选项窗口调整阅读及识别设置。

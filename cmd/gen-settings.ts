@@ -415,7 +415,7 @@ const comicBookUI: Field[] = [
       "WindowBgCol",
       Color,
       "",
-      "if given, sets the canvas background color for comic book files",
+      "if given, sets the canvas background color for comic book files. empty follows the current theme",
     ),
     "3.7",
   ),
@@ -423,7 +423,12 @@ const comicBookUI: Field[] = [
 
 const imageUI: Field[] = [
   setVersion(
-    mkField("WindowBgCol", Color, "", "if given, sets the canvas background color for image files"),
+    mkField(
+      "WindowBgCol",
+      Color,
+      "",
+      "if given, sets the canvas background color for image files. empty follows the current theme",
+    ),
     "3.7",
   ),
   setVersion(
@@ -762,6 +767,9 @@ const fileSettings: Field[] = [
   notSaved(mkField("ThumbnailDarkTheme", Bool, false, "runtime-only: whether thumbnail was generated for dark theme")),
   notSaved(mkField("ThumbnailBlankKnown", Bool, false, "runtime-only: cached result of IsThumbnailMostlyBlank")),
   notSaved(mkField("ThumbnailIsBlank", Bool, false, "runtime-only: whether thumbnail is mostly blank")),
+  notSaved(
+    mkField("ThumbnailGenRequested", Bool, false, "runtime-only: home page already asked for a missing preview"),
+  ),
   notSaved(mkField("ThumbnailTopWhitespace", Int, 0, "runtime-only: blank rows at the top of a thumbnail")),
   notSaved(
     mkField("Index", { name: "", ctype: "size_t" }, "0", "temporary value needed for FileHistory::cmpOpenCount"),
@@ -1281,6 +1289,12 @@ const globalPrefs: Field[] = [
     Bool,
     false,
     "if true, Ctrl+Tab and Ctrl+Shift+Tab show the tab switcher in most recently used order instead of tab-strip order",
+  ),
+  mkField(
+    "MaxOpenDocuments",
+    Int,
+    0,
+    "maximum number of documents open in one window. 0 means no limit. When opening another document would exceed this, the leftmost document tab is closed",
   ),
   setDoc(
     setExpert(

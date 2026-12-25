@@ -339,6 +339,8 @@ LoadArgs* LoadArgs::Clone() {
     res->syncLoad = syncLoad;
     res->showLoadingProgress = showLoadingProgress;
     res->activateExisting = activateExisting;
+    res->enforceOpenLimit = enforceOpenLimit;
+    res->sessionRestore = sessionRestore;
     // Deep copy. The source LoadArgs still owns its TabState; sharing the
     // pointer let one finish free it while another load still applied it.
     res->tabState = CloneTabState(tabState);
@@ -1230,6 +1232,19 @@ void RebuildMenuBarForWindow(MainWindow* win) {
             // use rebar menu bar instead of native menu when tabs are in titlebar
             if (IsShowingMenuBarRebar(win)) {
                 RebuildMenuBarButtons(win);
+                // Home and document menus are different widths. Resize the rebar
+                // to the new buttons so the old labels are not left painted over.
+                if (!win->captionRect.IsEmpty()) {
+                    RelayoutCaption(win);
+                }
+                if (win->hwndMenuReBar) {
+                    RedrawWindow(win->hwndMenuReBar, nullptr, nullptr,
+                                 RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                }
+                if (!win->captionRect.IsEmpty()) {
+                    RECT r = ToRECT(win->captionRect);
+                    InvalidateRect(win->hwndFrame, &r, TRUE);
+                }
             }
         } else {
             SyncNativeMenuBar(win);
@@ -5005,6 +5020,8 @@ static void EnsureDisplayModelPagesInfo(MainWindow* win, WindowTab* tab) {
         dm->pendingRestoreScroll.page);
 }
 
+static void EnforceMaxOpenDocuments(MainWindow* win, WindowTab* keepTab);
+
 // attach a finished async load to a tab that is not currently selected
 // (LoadDocumentFinish assumes CurrentTab() matches the tab bar selection)
 static void AttachDocumentToBackgroundTab(LoadArgs* args, WindowTab* tab) {
@@ -5122,6 +5139,9 @@ static void AttachDocumentToBackgroundTab(LoadArgs* args, WindowTab* tab) {
     if (CanAccessDisk() && !gPluginMode) {
         file::DeleteZoneIdentifier(fullPath);
     }
+    if (args->enforceOpenLimit && !args->lazyLoad && !args->sessionRestore) {
+        EnforceMaxOpenDocuments(win, tab);
+    }
 }
 
 // Apply saved reading state once the controller is attached.
@@ -5160,6 +5180,62 @@ static void ConsumeLoadTabState(WindowTab* currTab, LoadArgs* args) {
     if (fromArgs && args->tabState == fromArgs) {
         FreeTabState(fromArgs);
         args->tabState = nullptr;
+    }
+}
+
+static int CountOpenDocumentTabs(MainWindow* win) {
+    int n = 0;
+    if (!win) {
+        return 0;
+    }
+    for (WindowTab* tab : win->Tabs()) {
+        if (tab && !tab->IsAboutTab()) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static bool WindowStillHasTab(MainWindow* win, WindowTab* tab) {
+    if (!win || !tab) {
+        return false;
+    }
+    for (WindowTab* t : win->Tabs()) {
+        if (t == tab) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// MaxOpenDocuments counts document tabs in this window. The home tab is not a
+// document. Session restore reopens every saved tab, even past the limit.
+static void EnforceMaxOpenDocuments(MainWindow* win, WindowTab* keepTab) {
+    int maxDocs = gGlobalPrefs ? gGlobalPrefs->maxOpenDocuments : 0;
+    if (maxDocs <= 0 || !win || !SettingsUseTabs()) {
+        return;
+    }
+    while (CountOpenDocumentTabs(win) > maxDocs) {
+        WindowTab* victim = nullptr;
+        int nTabs = win->TabCount();
+        for (int i = 0; i < nTabs; i++) {
+            WindowTab* tab = win->GetTab(i);
+            if (!tab || tab->IsAboutTab() || tab == keepTab) {
+                continue;
+            }
+            victim = tab;
+            break;
+        }
+        if (!victim) {
+            return;
+        }
+        CloseTab(victim, false);
+        if (!IsMainWindowValid(win) || win->isBeingClosed) {
+            return;
+        }
+        if (WindowStillHasTab(win, victim)) {
+            return;
+        }
     }
 }
 
@@ -5221,6 +5297,9 @@ MainWindow* LoadDocumentFinish(LoadArgs* args) {
         WindowTab* tab = new WindowTab(win);
         tab->SetFilePath(fullPath);
         win->currentTabTemp = AddTabToWindow(win, tab);
+        if (!args->lazyLoad && !args->sessionRestore) {
+            args->enforceOpenLimit = true;
+        }
 
         if (!IsMainWindowValid(win) || win->isBeingClosed) {
             return nullptr;
@@ -5333,6 +5412,9 @@ MainWindow* LoadDocumentFinish(LoadArgs* args) {
     }
 
     WindowCompareOnDocumentReady(win, fullPath, true);
+    if (args->enforceOpenLimit && !args->lazyLoad && !args->sessionRestore) {
+        EnforceMaxOpenDocuments(win, win->CurrentTab());
+    }
     return win;
 }
 
@@ -5985,7 +6067,11 @@ void StartLoadDocument(LoadArgs* argsIn) {
     }
 
     bool willCreateNewTab = SettingsUseTabs() && !args->forceReuse;
+    int tabsBeforeLoad = win->TabCount();
     PrepareLoadingTab(win, args);
+    if (!args->lazyLoad && !args->sessionRestore && SettingsUseTabs() && win->TabCount() > tabsBeforeLoad) {
+        args->enforceOpenLimit = true;
+    }
     if (win->CurrentTab()) {
         args->forceReuse = true;
     } else if (willCreateNewTab && win->tabsCtrl) {
@@ -10836,11 +10922,24 @@ static void TogglePdfSplit(MainWindow* win, bool stacked) {
 static void ClipRestoredWindowChildrenToRoundCorners(MainWindow* win);
 static void UpdateRestoredWindowRoundRgn(MainWindow* win);
 
+static bool WindowHasFileTabs(MainWindow* win) {
+    if (!win) {
+        return false;
+    }
+    for (WindowTab* tab : win->Tabs()) {
+        if (!tab->IsAboutTab()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool IsLayoutStateEq(LayoutState* s1, LayoutState* s2) {
     return s1->rc == s2->rc && s1->presentation == s2->presentation && s1->tabsInTitlebar == s2->tabsInTitlebar &&
            s1->isFullScreen == s2->isFullScreen && s1->tabsVisible == s2->tabsVisible &&
            s1->isToolbarVisible == s2->isToolbarVisible && s1->tocVisible == s2->tocVisible &&
-           s1->showFavorites == s2->showFavorites && s1->showMenuBarRebar == s2->showMenuBarRebar;
+           s1->showFavorites == s2->showFavorites && s1->showMenuBarRebar == s2->showMenuBarRebar &&
+           s1->hasFileTabs == s2->hasFileTabs;
 }
 
 static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
@@ -10868,6 +10967,7 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
     curState.tocVisible = win->tocVisible;
     curState.showFavorites = gGlobalPrefs->showFavorites;
     curState.showMenuBarRebar = IsShowingMenuBarRebar(win);
+    curState.hasFileTabs = WindowHasFileTabs(win);
 
     // skip redundant relayouts when all layout-affecting state is unchanged
     if (IsLayoutStateEq(&curState, &win->lastLayoutState) && updateToolbars && sidebarDx == -1) {
@@ -10943,6 +11043,7 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
     }
 
     DeferWinPosHelper dh;
+    bool moveToolbars = updateToolbars;
 
     // Tabbar and toolbar at the top
     if (!win->presentation && !win->isFullScreen) {
@@ -10956,22 +11057,31 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
             }
             int tabHeight = GetTabbarHeight(win->hwndFrame);
             int captionHeight = tabHeight + 2;
+            bool hasFileTabs = WindowHasFileTabs(win);
             if (showingMenuBar) {
                 int menuBarDy = (int)SendMessageW(win->hwndMenuReBar, RB_GETBARHEIGHT, 0, 0) + 1;
-                // check if there are actual file tabs to show
-                bool hasFileTabs = false;
-                for (WindowTab* tab : win->Tabs()) {
-                    if (!tab->IsAboutTab()) {
-                        hasFileTabs = true;
-                        break;
-                    }
-                }
                 // menu bar row + optional tabs row
                 captionHeight = menuBarDy + (hasFileTabs ? tabHeight : 0);
             }
+            Rect oldCaption = win->captionRect;
+            bool tabsShown = win->tabsCtrl && win->tabsCtrl->IsVisible();
+            bool wantTabs = showingMenuBar ? hasFileTabs : win->tabsVisible;
             win->captionRect = {rc.x, rc.y, rc.dx, captionHeight};
-            if (updateToolbars) {
+            // Sidebar and document-load paths call RelayoutFrame(false). The
+            // caption still changes height when the home page opens a file, so
+            // the menu bar and tab row have to move even if toolbars are skipped.
+            if (updateToolbars || oldCaption != win->captionRect || tabsShown != wantTabs) {
                 RelayoutCaption(win);
+            }
+            if (oldCaption != win->captionRect) {
+                // The rows below the caption have to follow the new height.
+                // RelayoutFrame(false) otherwise leaves the toolbar where the
+                // tab row now sits.
+                moveToolbars = true;
+                Rect dirty = oldCaption;
+                dirty = dirty.Union(win->captionRect);
+                RECT r = ToRECT(dirty);
+                InvalidateRect(win->hwndFrame, &r, TRUE);
             }
             rc.y += captionHeight;
             rc.dy -= captionHeight;
@@ -10989,7 +11099,7 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
     if (showMenuRebar) {
         // menu bar rebar in client area (non-titlebar case, or fullscreen where there's no titlebar)
         int menuBarDy = (int)SendMessageW(win->hwndMenuReBar, RB_GETBARHEIGHT, 0, 0) + 1;
-        if (updateToolbars) {
+        if (moveToolbars) {
             dh.SetWindowPos(win->hwndMenuReBar, nullptr, rc.x, rc.y, rc.dx, menuBarDy, SWP_NOZORDER);
         }
         rc.y += menuBarDy;
@@ -11003,13 +11113,13 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
         // One device pixel, same weight as the search field's 1px stroke.
         // The toolbar child fills the rebar, so the line has to sit in the frame.
         int sep = 1;
-        if (updateToolbars) {
+        if (moveToolbars) {
             dh.SetWindowPos(win->hwndReBar, nullptr, rc.x, rc.y, rc.dx, barDy, SWP_NOZORDER);
         }
         rc.y += barDy + sep;
         rc.dy -= barDy + sep;
     }
-    if (updateToolbars) {
+    if (moveToolbars) {
         // The overlay stays visible without taking this band, so the page does not jump.
         if (win->isToolbarVisible) {
             ShowWindow(win->hwndReBar, SW_SHOW);
@@ -11165,13 +11275,13 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
     if (!liveSidebarDrag && tocVisible && favVisible) {
         InvalidateRect(win->favSplitter->hwnd, nullptr, TRUE);
     }
-    if (updateToolbars && win->isToolbarVisible) {
+    if (moveToolbars && win->isToolbarVisible) {
         RedrawWindow(win->hwndReBar, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
-    if (updateToolbars && IsShowingMenuBarRebar(win) && !win->tabsInTitlebar) {
+    if (moveToolbars && IsShowingMenuBarRebar(win) && !win->tabsInTitlebar) {
         RedrawWindow(win->hwndMenuReBar, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
-    if (updateToolbars && win->tabsInTitlebar && !win->isFullScreen) {
+    if (moveToolbars && win->tabsInTitlebar && !win->isFullScreen) {
         RECT r = ToRECT(win->captionRect);
         InvalidateRect(win->hwndFrame, &r, FALSE);
         if (win->hwndMenuReBar && IsWindowVisible(win->hwndMenuReBar)) {
@@ -16856,14 +16966,7 @@ void RelayoutCaption(MainWindow* win) {
             }
         }
 
-        // check if there are actual file tabs to show
-        bool hasFileTabs = false;
-        for (WindowTab* tab : win->Tabs()) {
-            if (!tab->IsAboutTab()) {
-                hasFileTabs = true;
-                break;
-            }
-        }
+        bool hasFileTabs = WindowHasFileTabs(win);
 
         DeferWinPosHelper dh;
         dh.SetWindowPos(win->hwndMenuReBar, nullptr, rc.x, row1Y, menuBarWidth, menuBarDy, SWP_NOZORDER);

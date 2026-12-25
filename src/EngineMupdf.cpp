@@ -5958,6 +5958,15 @@ p a, .calibre_2 a, .calibre_3 a, .sgc-toc-level a {
   text-indent: 0;
   line-height: 1.45;
 }
+a.wr-footnote, a.wr-footnote sup {
+  text-decoration: none !important;
+  font-size: 0.72em;
+  vertical-align: super;
+  line-height: 0;
+}
+aside.sumatra-fn-body {
+  display: none !important;
+}
 )";
         static const char* kFallbackFontCss =
             R"(html, body, p, span, blockquote, h1, h2, h3, h4, h5, h6, li, td, th, div {
@@ -6338,6 +6347,15 @@ p a, .calibre_2 a, .calibre_3 a, .sgc-toc-level a {
   text-indent: 0;
   line-height: 1.45;
 }
+a.wr-footnote, a.wr-footnote sup {
+  text-decoration: none !important;
+  font-size: 0.72em;
+  vertical-align: super;
+  line-height: 0;
+}
+aside.sumatra-fn-body {
+  display: none !important;
+}
 )";
         static const char* kEpubReaderLatinCss = R"(html {
   line-height: 1.52;
@@ -6462,6 +6480,35 @@ p.picture > img, p.picture1 > img {
     TempStr paletteCss = txtUsesRenderPalette ? nullptr : BuildMupdfReflowPaletteCss(isEpub);
     if (paletteCss) {
         ebookCss = ebookCss ? str::JoinTemp(ebookCss, "\n", paletteCss) : str::DupTemp(paletteCss);
+    }
+    if (isEpub) {
+        // Theme rules paint every link blue. A note marker should stay quieter
+        // than body text and sit tight against the preceding punctuation.
+        bool darkMarker = ThemePageUsesDarkPaper() && GetPdfDocumentColorMode() != PdfDocumentColorMode::Light;
+        const char* markerColor = darkMarker ? "#c4beb6" : "#8a847c";
+        TempStr footnoteCss = str::FormatTemp(R"(a.wr-footnote, a.wr-footnote:link, a.wr-footnote:visited,
+a.wr-footnote:hover, a.wr-footnote:active, p a.wr-footnote, sup a.wr-footnote,
+a.wr-footnote sup {
+  color: %s !important;
+  text-decoration: none !important;
+  font-weight: normal !important;
+}
+a.wr-footnote {
+  font-size: 0.78em !important;
+  vertical-align: super !important;
+  line-height: 0 !important;
+}
+a.wr-footnote sup {
+  font-size: 1em !important;
+  vertical-align: baseline !important;
+  line-height: 0 !important;
+}
+aside.sumatra-fn-body {
+  display: none !important;
+}
+)",
+                                              markerColor);
+        ebookCss = ebookCss ? str::JoinTemp(ebookCss, "\n", footnoteCss) : footnoteCss;
     }
     return ebookCss;
 }
@@ -15750,6 +15797,148 @@ static void InsertPdfTocEditNode(fz_context* ctx, fz_outline_iterator* iter, Pdf
     }
 }
 
+static void RewritePdfTocFromModel(fz_context* ctx, pdf_document* doc, Vec<PdfTocEditNode*>& roots);
+
+static bool PdfTocIteratorSeek(fz_context* ctx, fz_outline_iterator* iter, const Vec<int>& path) {
+    if (path.IsEmpty()) {
+        return false;
+    }
+    for (int depth = 0; depth < path.Size(); depth++) {
+        if (depth > 0 && fz_outline_iterator_down(ctx, iter) != 0) {
+            return false;
+        }
+        if (!fz_outline_iterator_item(ctx, iter)) {
+            return false;
+        }
+        int idx = path.At(depth);
+        if (idx < 0) {
+            return false;
+        }
+        for (int i = 0; i < idx; i++) {
+            if (fz_outline_iterator_next(ctx, iter) != 0) {
+                return false;
+            }
+        }
+    }
+    return fz_outline_iterator_item(ctx, iter) != nullptr;
+}
+
+static void PdfTocInsertPlainItem(fz_context* ctx, fz_outline_iterator* iter, const char* title, const char* uri) {
+    fz_outline_item item{};
+    item.title = (char*)(title ? title : "");
+    item.uri = (char*)uri;
+    fz_outline_iterator_insert(ctx, iter, &item);
+}
+
+// Edit the existing outline objects. A full rewrite drops every bookmark and
+// inserts the tree again, so deleting one item appends a copy of the rest.
+static bool PdfTocApplyEditInPlace(fz_context* ctx, pdf_document* doc, PdfTocEditAction action, const Vec<int>& path,
+                                   const char* title, const char* uri) {
+    if (action != PdfTocEditAction::AddAfter && action != PdfTocEditAction::AddChild &&
+        action != PdfTocEditAction::Update && action != PdfTocEditAction::Delete) {
+        return false;
+    }
+    fz_outline_iterator* iter = nullptr;
+    bool ok = false;
+    fz_var(iter);
+    fz_var(ok);
+    fz_try(ctx) {
+        iter = fz_new_outline_iterator(ctx, (fz_document*)doc);
+        if (action == PdfTocEditAction::AddAfter && path.IsEmpty()) {
+            if (fz_outline_iterator_item(ctx, iter)) {
+                while (fz_outline_iterator_next(ctx, iter) == 0) {
+                }
+            }
+            PdfTocInsertPlainItem(ctx, iter, title, uri);
+            ok = true;
+        } else if (PdfTocIteratorSeek(ctx, iter, path)) {
+            if (action == PdfTocEditAction::Delete) {
+                fz_outline_iterator_delete(ctx, iter);
+                ok = true;
+            } else if (action == PdfTocEditAction::Update) {
+                fz_outline_item* current = fz_outline_iterator_item(ctx, iter);
+                if (current && !str::IsEmpty(title)) {
+                    fz_outline_item item = *current;
+                    item.title = (char*)title;
+                    if (uri) {
+                        item.uri = (char*)uri;
+                    }
+                    fz_outline_iterator_update(ctx, iter, &item);
+                    ok = true;
+                }
+            } else if (action == PdfTocEditAction::AddAfter) {
+                fz_outline_iterator_next(ctx, iter);
+                PdfTocInsertPlainItem(ctx, iter, title, uri);
+                ok = true;
+            } else if (action == PdfTocEditAction::AddChild) {
+                fz_outline_iterator_down(ctx, iter);
+                PdfTocInsertPlainItem(ctx, iter, title, uri);
+                ok = true;
+            }
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_outline_iterator(ctx, iter);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        ok = false;
+    }
+    return ok;
+}
+
+static bool PdfTocDeleteManyInPlace(fz_context* ctx, pdf_document* doc, const Vec<PdfTocPath>& paths) {
+    Vec<PdfTocPath> ordered;
+    for (int i = 0; i < paths.Size(); i++) {
+        ordered.Append(paths.At(i));
+    }
+    PruneNestedPdfTocPaths(ordered);
+    SortPdfTocPathsDocumentOrder(ordered, true);
+    fz_outline_iterator* iter = nullptr;
+    bool ok = true;
+    fz_var(iter);
+    fz_var(ok);
+    fz_try(ctx) {
+        iter = fz_new_outline_iterator(ctx, (fz_document*)doc);
+        for (int i = 0; i < ordered.Size() && ok; i++) {
+            Vec<int> path;
+            PdfTocPathToVec(ordered.At(i), path);
+            if (!PdfTocIteratorSeek(ctx, iter, path)) {
+                ok = false;
+                break;
+            }
+            fz_outline_iterator_delete(ctx, iter);
+            // The iterator stays on a neighbour. The next path is earlier in
+            // the document, so start again from the first root item.
+            fz_drop_outline_iterator(ctx, iter);
+            iter = fz_new_outline_iterator(ctx, (fz_document*)doc);
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_outline_iterator(ctx, iter);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        ok = false;
+    }
+    return ok && !ordered.IsEmpty();
+}
+
+static void WritePdfTocEdit(fz_context* ctx, pdf_document* doc, Vec<PdfTocEditNode*>& roots, bool inPlace) {
+    if (inPlace) {
+        return;
+    }
+    pdf_begin_operation(ctx, doc, "Edit PDF table of contents");
+    fz_try(ctx) {
+        RewritePdfTocFromModel(ctx, doc, roots);
+        pdf_end_operation(ctx, doc);
+    }
+    fz_catch(ctx) {
+        pdf_abandon_operation(ctx, doc);
+        fz_rethrow(ctx);
+    }
+}
+
 static void RewritePdfTocFromModel(fz_context* ctx, pdf_document* doc, Vec<PdfTocEditNode*>& roots) {
     // Word/WPS thesis PDFs often store /Outlines or item /Parent as a dangling
     // indirect ref to a null object. Walking that tree to delete items throws
@@ -15994,15 +16183,8 @@ bool EngineMupdfEditPdfToc(EngineBase* engine, PdfTocEditAction action, const Ve
                 fz_throw(ctx, FZ_ERROR_ARGUMENT, "invalid PDF table of contents edit");
             }
         } else {
-            pdf_begin_operation(ctx, e->pdfdoc, "Edit PDF table of contents");
-            fz_try(ctx) {
-                RewritePdfTocFromModel(ctx, e->pdfdoc, roots);
-                pdf_end_operation(ctx, e->pdfdoc);
-            }
-            fz_catch(ctx) {
-                pdf_abandon_operation(ctx, e->pdfdoc);
-                fz_rethrow(ctx);
-            }
+            bool inPlace = PdfTocApplyEditInPlace(ctx, e->pdfdoc, action, path, title, uri);
+            WritePdfTocEdit(ctx, e->pdfdoc, roots, inPlace);
             EngineMupdfReloadOutlineAfterWrite(e);
             e->modifiedPdfToc = true;
             ok = true;
@@ -16108,15 +16290,8 @@ bool EngineMupdfEditPdfTocMany(EngineBase* engine, PdfTocEditAction action, cons
                 fz_throw(ctx, FZ_ERROR_ARGUMENT, "invalid PDF table of contents edit");
             }
         } else {
-            pdf_begin_operation(ctx, e->pdfdoc, "Edit PDF table of contents");
-            fz_try(ctx) {
-                RewritePdfTocFromModel(ctx, e->pdfdoc, roots);
-                pdf_end_operation(ctx, e->pdfdoc);
-            }
-            fz_catch(ctx) {
-                pdf_abandon_operation(ctx, e->pdfdoc);
-                fz_rethrow(ctx);
-            }
+            bool inPlace = action == PdfTocEditAction::Delete && PdfTocDeleteManyInPlace(ctx, e->pdfdoc, paths);
+            WritePdfTocEdit(ctx, e->pdfdoc, roots, inPlace);
             EngineMupdfReloadOutlineAfterWrite(e);
             e->modifiedPdfToc = true;
             ok = true;

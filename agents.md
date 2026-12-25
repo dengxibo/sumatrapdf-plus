@@ -34,7 +34,7 @@ To add a new command:
 
 ## Publishing a release
 
-GitHub release notes are bilingual. Chinese comes first under `## 中文`, then the same changes in English under `## English`. Include the upgrade note in both languages: an existing complete install replaces only the EXE; a new install starts from the complete package named in the notes.
+GitHub release notes are bilingual. Chinese comes first under `## 中文`, then the same changes in English under `## English`. Include the upgrade note in both languages: an existing complete install replaces only the EXE; a new install starts from the complete package named in the notes. Also attach the EXE installer built by `bun cmd/build-installer.ts` (`SumatraPDF-Plus-install.exe`).
 
 `docs/release-notes-X.Y.Z.md` is the text passed to `gh release create` or `gh release edit` with `--notes-file`. In `update-check.txt`, `Notes` stays English and `NotesZh` stays Chinese.
 

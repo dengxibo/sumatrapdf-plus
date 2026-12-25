@@ -165,6 +165,19 @@ static struct {
     {"PingFangSC-Ultralight", "Microsoft YaHei Light"},
     {"PingFangSC-Thin", "Microsoft YaHei Light"},
     {"PingFang SC", "Microsoft YaHei"},
+    // Lookup strips spaces first, so the CSS name "PingFang SC" arrives as PingFangSC.
+    {"PingFangSC", "Microsoft YaHei"},
+    // WeRead stacks a Heiti face, then Apple names, then Lucida Grande. Lucida
+    // Grande resolves to Segoe UI, which has no Han glyphs, so the walk must
+    // hit a CJK sans before that point.
+    {"汉仪旗黑65S", "Microsoft YaHei"},
+    {"汉仪旗黑55S", "Microsoft YaHei"},
+    {"汉仪旗黑50S", "Microsoft YaHei"},
+    {"HY-QiHei65", "Microsoft YaHei"},
+    {"HYQiHei-50s", "Microsoft YaHei"},
+    {"ETrump-QiHei55", "Microsoft YaHei"},
+    {"STheiti", "SimHei"},
+    {"STHeiti", "SimHei"},
     // Founder FangSong font fallback
     {"FZFangSong-Z02", "FangSong"},
     {"FZFangSong-Z02S", "FangSong"},
@@ -1766,6 +1779,18 @@ static fz_font* load_windows_fallback_font(fz_context* ctx, int script, int lang
         case UCDN_SCRIPT_HAN:
         case UCDN_SCRIPT_BOPOMOFO: {
             int ordering = han_ordering_for_language(language);
+            // A sans face that has no Han glyphs must not fall back to Songti.
+            // The reader CJK font is a serif, and using it here turned Heiti
+            // titles into 宋体.
+            if (!serif) {
+                font = load_windows_font(ctx, "Microsoft YaHei", bold, italic, 0);
+                if (!font) {
+                    font = load_windows_font_by_name(ctx, "SimHei");
+                }
+                if (font) {
+                    return font;
+                }
+            }
             font = load_reader_cjk_serif(ctx, "Source Han Serif", ordering);
             if (font) {
                 return font;

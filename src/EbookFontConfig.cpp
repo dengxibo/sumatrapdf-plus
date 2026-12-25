@@ -550,6 +550,14 @@ TempStr BuildEbookOverrideFontCss(EbookTypographyKind typographyKind) {
             selectors, stack);
     };
     rule("p, li, td, th, pre.sumatra-txt-paragraph");
+    // Calibre and similar books put the paragraph face on an inner span.
+    // A specified span font wins over the paragraph, so the override has to
+    // reach those spans. Heading spans stay with the book.
+    rule(
+        "p span, p b, p strong, p i, p em, p cite, p a,\n"
+        "li span, li b, li strong, li i, li em,\n"
+        "td span, th span,\n"
+        "blockquote span");
     StrBuilder sel(1024);
     int count = 0;
     auto flush = [&]() {

@@ -2082,26 +2082,176 @@ static void gen2_children(fz_context* ctx, struct genstate* g, fz_html_box* root
     }
 }
 
-static void html_load_css_link(fz_context* ctx, fz_html_font_set* set, fz_archive* zip, const char* base_uri,
-                               fz_css* css, fz_xml* root, const char* href) {
+enum { CSS_LOAD_MAX = 24 };
+
+typedef struct {
+    char path[CSS_LOAD_MAX][2048];
+    int n;
+} css_load_seen;
+
+static int css_seen_contains(const css_load_seen* seen, const char* path) {
+    int i;
+    for (i = 0; i < seen->n; i++) {
+        if (!strcmp(seen->path[i], path)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const char* css_skip_ws_and_comments(const char* s) {
+    for (;;) {
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n' || *s == '\f') {
+            s++;
+        }
+        if (s[0] == '/' && s[1] == '*') {
+            s += 2;
+            while (*s && !(s[0] == '*' && s[1] == '/')) {
+                s++;
+            }
+            if (*s) {
+                s += 2;
+            }
+            continue;
+        }
+        break;
+    }
+    return s;
+}
+
+/* Read one leading @charset or @import. Returns 1 for an import href, -1 after
+ * consuming @charset, and 0 when the next token is a normal rule. */
+static int css_take_leading_at_rule(const char** sp, char* href, size_t href_size) {
+    const char* s = css_skip_ws_and_comments(*sp);
+    char quote;
+    size_t n;
+
+    href[0] = 0;
+    if (s[0] != '@') {
+        return 0;
+    }
+    if (!fz_strncasecmp(s, "@charset", 8)) {
+        s += 8;
+        while (*s && *s != ';') {
+            s++;
+        }
+        if (*s == ';') {
+            s++;
+        }
+        *sp = s;
+        return -1;
+    }
+    if (fz_strncasecmp(s, "@import", 7)) {
+        return 0;
+    }
+    s += 7;
+    s = css_skip_ws_and_comments(s);
+    if (!fz_strncasecmp(s, "url(", 4)) {
+        s += 4;
+        s = css_skip_ws_and_comments(s);
+        quote = 0;
+        if (*s == '"' || *s == '\'') {
+            quote = *s++;
+        }
+        n = 0;
+        while (*s && n + 1 < href_size) {
+            if (quote && *s == quote) {
+                break;
+            }
+            if (!quote && (*s == ')' || *s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')) {
+                break;
+            }
+            href[n++] = *s++;
+        }
+        href[n] = 0;
+        if (quote && *s == quote) {
+            s++;
+        }
+        s = css_skip_ws_and_comments(s);
+        if (*s == ')') {
+            s++;
+        }
+    } else if (*s == '"' || *s == '\'') {
+        quote = *s++;
+        n = 0;
+        while (*s && *s != quote && n + 1 < href_size) {
+            href[n++] = *s++;
+        }
+        href[n] = 0;
+        if (*s == quote) {
+            s++;
+        }
+    } else {
+        return 0;
+    }
+    while (*s && *s != ';') {
+        s++;
+    }
+    if (*s == ';') {
+        s++;
+    }
+    *sp = s;
+    return href[0] ? 1 : 0;
+}
+
+static void html_load_css_file(fz_context* ctx, fz_html_font_set* set, fz_archive* zip, fz_css* css, const char* path,
+                               css_load_seen* seen, int depth);
+
+static void html_load_css_imports(fz_context* ctx, fz_html_font_set* set, fz_archive* zip, fz_css* css,
+                                  const char* css_base_uri, const char* source, css_load_seen* seen, int depth) {
+    const char* s = source;
+    char href[2048];
     char path[2048];
+    int kind;
+
+    if (!source || depth >= 8) {
+        return;
+    }
+    for (;;) {
+        kind = css_take_leading_at_rule(&s, href, sizeof href);
+        if (kind < 0) {
+            continue;
+        }
+        if (kind == 0) {
+            break;
+        }
+        if (!strncmp(href, "http://", 7) || !strncmp(href, "https://", 8) || !strncmp(href, "//", 2)) {
+            continue;
+        }
+        fz_strlcpy(path, css_base_uri, sizeof path);
+        fz_strlcat(path, "/", sizeof path);
+        fz_strlcat(path, href, sizeof path);
+        fz_urldecode(path);
+        fz_cleanname(path);
+        html_load_css_file(ctx, set, zip, css, path, seen, depth + 1);
+    }
+}
+
+static void html_load_css_file(fz_context* ctx, fz_html_font_set* set, fz_archive* zip, fz_css* css, const char* path,
+                               css_load_seen* seen, int depth) {
     char css_base_uri[2048];
     fz_buffer* buf;
+    const char* source;
 
-    fz_var(buf);
-
-    fz_strlcpy(path, base_uri, sizeof path);
-    fz_strlcat(path, "/", sizeof path);
-    fz_strlcat(path, href, sizeof path);
-    fz_urldecode(path);
-    fz_cleanname(path);
+    if (!path || !path[0] || depth > 8 || css_seen_contains(seen, path)) {
+        return;
+    }
+    if (seen->n < CSS_LOAD_MAX) {
+        fz_strlcpy(seen->path[seen->n], path, sizeof seen->path[0]);
+        seen->n++;
+    }
 
     fz_dirname(css_base_uri, path, sizeof css_base_uri);
 
     buf = NULL;
+    fz_var(buf);
     fz_try(ctx) {
         buf = fz_read_archive_entry(ctx, zip, path);
-        fz_parse_css(ctx, css, fz_string_from_buffer(ctx, buf), path);
+        source = fz_string_from_buffer(ctx, buf);
+        /* @import is skipped by the CSS parser. Load those sheets first so
+         * their @font-face rules and selectors apply, then parse this file. */
+        html_load_css_imports(ctx, set, zip, css, css_base_uri, source, seen, depth);
+        fz_parse_css(ctx, css, source, path);
         fz_add_css_font_faces(ctx, set, zip, css_base_uri, css, 1);
     }
     fz_always(ctx) fz_drop_buffer(ctx, buf);
@@ -2110,6 +2260,21 @@ static void html_load_css_link(fz_context* ctx, fz_html_font_set* set, fz_archiv
         fz_report_error(ctx);
         fz_warn(ctx, "ignoring stylesheet %s", path);
     }
+}
+
+static void html_load_css_link(fz_context* ctx, fz_html_font_set* set, fz_archive* zip, const char* base_uri,
+                               fz_css* css, fz_xml* root, const char* href) {
+    char path[2048];
+    css_load_seen seen;
+
+    (void)root;
+    memset(&seen, 0, sizeof seen);
+    fz_strlcpy(path, base_uri, sizeof path);
+    fz_strlcat(path, "/", sizeof path);
+    fz_strlcat(path, href, sizeof path);
+    fz_urldecode(path);
+    fz_cleanname(path);
+    html_load_css_file(ctx, set, zip, css, path, &seen, 0);
 }
 
 static void html_load_css(fz_context* ctx, fz_html_font_set* set, fz_archive* zip, const char* base_uri, fz_css* css,

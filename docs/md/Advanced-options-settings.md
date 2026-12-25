@@ -345,6 +345,10 @@ UseTabs = true
 ; used order instead of tab-strip order
 TabsMru = false
 
+; maximum number of documents open in one window. 0 means no limit. When opening
+; another document would exceed this, the leftmost document tab is closed
+MaxOpenDocuments = 0
+
 ; sequence of zoom levels when zooming in/out; all values must lie between 8.33
 ; and 6400
 ZoomLevels = 
@@ -496,15 +500,15 @@ ComicBookUI [
     ; to left if showing 2 pages at a time)
     CbxMangaMode = false
 
-    ; if given, sets the canvas background color for comic book files
-    ; (introduced in version 3.7)
+    ; if given, sets the canvas background color for comic book files. empty
+    ; follows the current theme (introduced in version 3.7)
     WindowBgCol = 
 ]
 
 ; customization options for image files UI
 ImageUI [
-    ; if given, sets the canvas background color for image files (introduced in
-    ; version 3.7)
+    ; if given, sets the canvas background color for image files. empty follows
+    ; the current theme (introduced in version 3.7)
     WindowBgCol = 
 
     ; default zoom for image files. valid values: fit page, fit width, fit

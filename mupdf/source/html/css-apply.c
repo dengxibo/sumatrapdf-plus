@@ -1751,7 +1751,17 @@ hex_color:
 		r = fz_from_css_number(number_from_value(vr, 0, N_NUMBER), 255, 255, 0);
 		g = fz_from_css_number(number_from_value(vg, 0, N_NUMBER), 255, 255, 0);
 		b = fz_from_css_number(number_from_value(vb, 0, N_NUMBER), 255, 255, 0);
-		a = fz_from_css_number(number_from_value(va, 0, N_NUMBER), 255, 255, 255);
+		/* CSS alpha is 0..1, or a percentage. Storing 1 as alpha byte 1
+		 * paints rgba(..., 1) at 1/255 and hides the text and images. */
+		{
+			fz_css_number an = number_from_value(va, 1, N_NUMBER);
+			float alpha = an.unit == N_PERCENT ? an.value / 100.0f : an.value;
+			if (alpha < 0)
+				alpha = 0;
+			if (alpha > 1)
+				alpha = 1;
+			a = (int)(alpha * 255.0f + 0.5f);
+		}
 		return make_color(r, g, b, a);
 	}
 

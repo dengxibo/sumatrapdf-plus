@@ -70,6 +70,7 @@ export const settingsInlineCommentsZh: Record<string, string> = {
   UseSysColors: "使用 Windows 系统主题色",
   UseTabs: "启用标签页",
   TabsMru: "Ctrl+Tab 按最近使用排序",
+  MaxOpenDocuments: "同一窗口最多打开的文档数。0 表示不限制。再打开时关闭最左边的文档标签",
   ZoomLevels: "自定义缩放档位",
   ZoomIncrement: "滚轮缩放步长",
   FixedPageUI: "PDF/XPS/DjVu 界面",

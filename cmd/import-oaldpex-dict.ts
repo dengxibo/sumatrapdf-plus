@@ -1,7 +1,9 @@
 // Converts a local OALDPEX MDict package into SumatraPDF's offline dictionary files.
 //
 // Requires Python modules:
-//   python -m pip install readmdict beautifulsoup4
+//   python -m pip install readmdict beautifulsoup4 wordfreq
+// After import, cmd/slim-dict-audio.py keeps common-word clips and recompresses them.
+// That step also needs ffmpeg on PATH.
 
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -537,3 +539,12 @@ if (existsSync(pyScript)) {
   unlinkSync(pyScript);
 }
 console.log(stdout.trim());
+
+const slim = Bun.spawn(["python", "cmd/slim-dict-audio.py", "--dict", out], {
+  stdout: "inherit",
+  stderr: "inherit",
+});
+const slimCode = await slim.exited;
+if (slimCode !== 0) {
+  throw new Error(`dictionary audio slim failed with exit code ${slimCode}`);
+}

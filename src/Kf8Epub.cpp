@@ -1321,6 +1321,43 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
             }
             continue;
         }
+        if (t->IsStartTag() && t->tag == Tag_Span) {
+            // GetAttrByName reuses one AttrInfo slot, so copy each value before the next lookup.
+            char cls[160];
+            char co[20];
+            size_t clsLen = 0;
+            size_t coLen = 0;
+            CopyAttrVal(t->GetAttrByName("class"), cls, sizeof(cls), &clsLen);
+            auto noteAttr = t->GetAttrByName("data-wr-footernote");
+            const char* noteVal = noteAttr ? noteAttr->val : nullptr;
+            size_t noteLen = noteAttr ? noteAttr->valLen : 0;
+            CopyAttrVal(t->GetAttrByName("data-wr-co"), co, sizeof(co), &coLen);
+            if (clsLen && noteVal && coLen && coLen < 16 && NoteTextHas(cls, clsLen, "reader_footer_note") &&
+                NoteTitleIsContent(noteVal, noteLen)) {
+                bool digits = true;
+                for (size_t i = 0; i < coLen; i++) {
+                    if (co[i] < '0' || co[i] > '9') {
+                        digits = false;
+                        break;
+                    }
+                }
+                if (digits) {
+                    StrBuilder text;
+                    const char* plain = ResolveHtmlEntitiesTemp(noteVal, noteLen);
+                    AppendNotePlain(text, plain);
+                    TrimNoteText(text);
+                    char href[32];
+                    href[0] = '#';
+                    memcpy(href + 1, "wrfn-", 5);
+                    memcpy(href + 6, co, coLen);
+                    size_t hrefLen = 6 + coLen;
+                    href[hrefLen] = 0;
+                    TempStr key = NoteHrefKey(docPath, href, hrefLen);
+                    RememberNoteRef(refs, key, text);
+                }
+            }
+            continue;
+        }
         if (!t->IsStartTag() || t->tag != Tag_A) {
             continue;
         }

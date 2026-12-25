@@ -416,6 +416,7 @@ struct MainWindow {
         bool tocVisible = false;
         bool showFavorites = false;
         bool showMenuBarRebar = false;
+        bool hasFileTabs = false;
     };
     LayoutState lastLayoutState;
 

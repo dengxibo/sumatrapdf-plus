@@ -155,14 +155,16 @@ struct ComicBookUI {
     // if true, default to displaying Comic Book files in manga mode (from
     // right to left if showing 2 pages at a time)
     bool cbxMangaMode;
-    // if given, sets the canvas background color for comic book files
+    // if given, sets the canvas background color for comic book files.
+    // empty follows the current theme
     char* windowBgCol;
     ParsedColor windowBgColParsed;
 };
 
 // customization options for image files UI
 struct ImageUI {
-    // if given, sets the canvas background color for image files
+    // if given, sets the canvas background color for image files. empty
+    // follows the current theme
     char* windowBgCol;
     ParsedColor windowBgColParsed;
     // default zoom for image files. valid values: fit page, fit width, fit
@@ -764,6 +766,10 @@ struct GlobalPrefs {
     // if true, Ctrl+Tab and Ctrl+Shift+Tab show the tab switcher in most
     // recently used order instead of tab-strip order
     bool tabsMru;
+    // maximum number of documents open in one window. 0 means no limit.
+    // When opening another document would exceed this, the leftmost
+    // document tab is closed
+    int maxOpenDocuments;
     // zoom levels which zooming steps through in addition to Fit Page, Fit
     // Width and the minimum and maximum allowed values (8.33 and 6400)
     Vec<float>* zoomLevels;
@@ -1255,8 +1261,8 @@ static const StructInfo gPointInfo = {sizeof(Point), 2, gPointFields, "X\0Y"};
 
 static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
-     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-175.html",
-     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-175.html"},
+     (intptr_t)"For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-179.html",
+     "For documentation, see https://www.sumatrapdfreader.org/settings/settings3-7-179.html"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
     {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, true, "是否每天自动检测新版本"},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0, "自定义主屏幕 DPI；0=跟随系统"},
@@ -1360,6 +1366,8 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, useSysColors), SettingType::Bool, false, "使用 Windows 系统主题色"},
     {offsetof(GlobalPrefs, useTabs), SettingType::Bool, true, "启用标签页"},
     {offsetof(GlobalPrefs, tabsMru), SettingType::Bool, false, "Ctrl+Tab 按最近使用排序"},
+    {offsetof(GlobalPrefs, maxOpenDocuments), SettingType::Int, 0,
+     "同一窗口最多打开的文档数。0 表示不限制。再打开时关闭最左边的文档标签"},
     {offsetof(GlobalPrefs, zoomLevels), SettingType::FloatArray, (intptr_t)"", "自定义缩放档位"},
     {offsetof(GlobalPrefs, zoomIncrement), SettingType::Float, (intptr_t)"0", "滚轮缩放步长"},
     {(size_t)-1, SettingType::Comment, 0, nullptr},
@@ -1439,7 +1447,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 158, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 159, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0HomePage"
     "ViewMode\0HomePageThumbnailDx\0ReloadModifiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSess"
@@ -1453,15 +1461,16 @@ static const StructInfo gGlobalPrefsInfo = {
     "reenToolbarMode\0TabWidth\0TabFontSize\0TabBarHeight\0LightWarmIntensity\0LightWarmIntensityScale\0LightWarmBright"
     "ness\0LightCustomColor\0Theme\0LastDarkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrategy\0TocDy"
     "\0ToolbarSize\0TreeFontName\0TreeFontSize\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDrawingEnhance"
-    "\0UseSysColors\0UseTabs\0TabsMru\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0I"
-    "mageOpenAfterSave\0PageImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0"
-    "ForwardSearch\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAlo"
-    "udSystemVoiceId\0ReadAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0Rea"
-    "dAloudSpeakingRate\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn"
-    "\0ReadAloudSmartOnlineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0R"
-    "eadAloudAutoFollow\0ReadAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0UseDoc"
-    "umentPageLabels\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileS"
-    "tates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
+    "\0UseSysColors\0UseTabs\0TabsMru\0MaxOpenDocuments\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBo"
+    "okUI\0\0ImageUI\0ImageOpenAfterSave\0PageImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0E"
+    "xternalViewers\0\0ForwardSearch\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0Ta"
+    "bGroups\0\0ReadAloudSystemVoiceId\0ReadAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0Rea"
+    "dAloudVoiceId\0ReadAloudSpeakingRate\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0Rea"
+    "dAloudSmartVoiceEn\0ReadAloudSmartOnlineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAlou"
+    "dHighlightColor\0ReadAloudAutoFollow\0ReadAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0Narr"
+    "ationSpeed\0UseDocumentPageLabels\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0Search"
+    "UIWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0P"
+    "ropWinPos\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)"", "主题名称"},
     {offsetof(Theme, textColor), SettingType::Color, (intptr_t)"", "文字颜色"},

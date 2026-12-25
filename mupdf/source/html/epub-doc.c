@@ -463,6 +463,410 @@ epub_load_chapter(fz_context *ctx, epub_document *doc, const char *path, int i)
         return ch;
 }
 
+static int wr_ascii_eq_ci(const char* a, const char* b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') {
+            ca = (unsigned char)(ca - 'A' + 'a');
+        }
+        if (cb >= 'A' && cb <= 'Z') {
+            cb = (unsigned char)(cb - 'A' + 'a');
+        }
+        if (ca != cb) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int wr_is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
+}
+
+static const char* wr_find_ci(const char* s, const char* end, const char* needle, size_t n) {
+    if (!s || !needle || n == 0 || end < s + n) {
+        return NULL;
+    }
+    for (const char* p = s; p + n <= end; p++) {
+        if (wr_ascii_eq_ci(p, needle, n)) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static const char* wr_find_tag_end(const char* p, const char* end) {
+    char quote = 0;
+    for (; p < end; p++) {
+        if (quote) {
+            if (*p == quote) {
+                quote = 0;
+            }
+            continue;
+        }
+        if (*p == '"' || *p == '\'') {
+            quote = *p;
+            continue;
+        }
+        if (*p == '>') {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static int wr_attr_value(const char* tag, const char* tag_end, const char* name, const char** val, size_t* val_len) {
+    size_t name_len = strlen(name);
+    const char* p = tag;
+    while (p < tag_end) {
+        while (p < tag_end && wr_is_space(*p)) {
+            p++;
+        }
+        const char* n = p;
+        while (p < tag_end && !wr_is_space(*p) && *p != '=' && *p != '/' && *p != '>') {
+            p++;
+        }
+        size_t nlen = (size_t)(p - n);
+        while (p < tag_end && wr_is_space(*p)) {
+            p++;
+        }
+        if (p >= tag_end || *p != '=') {
+            continue;
+        }
+        p++;
+        while (p < tag_end && wr_is_space(*p)) {
+            p++;
+        }
+        if (p >= tag_end) {
+            break;
+        }
+        const char* v;
+        const char* ve;
+        if (*p == '"' || *p == '\'') {
+            char quote = *p++;
+            v = p;
+            while (p < tag_end && *p != quote) {
+                p++;
+            }
+            ve = p;
+            if (p < tag_end) {
+                p++;
+            }
+        } else {
+            v = p;
+            while (p < tag_end && !wr_is_space(*p) && *p != '>') {
+                p++;
+            }
+            ve = p;
+        }
+        if (nlen == name_len && wr_ascii_eq_ci(n, name, name_len)) {
+            *val = v;
+            *val_len = (size_t)(ve - v);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int wr_class_has_footer_note(const char* val, size_t len) {
+    const char* end = val + len;
+    const char* p = val;
+    while (p < end) {
+        while (p < end && wr_is_space(*p)) {
+            p++;
+        }
+        const char* s = p;
+        while (p < end && !wr_is_space(*p)) {
+            p++;
+        }
+        if ((size_t)(p - s) == 18 && wr_ascii_eq_ci(s, "reader_footer_note", 18)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int wr_all_digits(const char* s, size_t n) {
+    if (!s || n == 0 || n > 16) {
+        return 0;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void wr_append_marker(fz_context* ctx, fz_buffer* out, int n) {
+    int cp = 0;
+    if (n >= 1 && n <= 20) {
+        cp = 0x2460 + n - 1;
+    } else if (n >= 21 && n <= 35) {
+        cp = 0x3251 + n - 21;
+    } else if (n >= 36 && n <= 50) {
+        cp = 0x32B1 + n - 36;
+    }
+    if (cp) {
+        fz_append_rune(ctx, out, cp);
+    } else {
+        fz_append_printf(ctx, out, "%d", n);
+    }
+}
+
+/* WeRead marks a footnote with an empty span. The book CSS paints that span
+   with background-image, which MuPDF does not draw, so the marker vanishes.
+   Turn each empty span into a visible noteref whose fragment matches the
+   note index collected from data-wr-footernote. */
+static fz_buffer* epub_rewrite_weread_notes(fz_context* ctx, fz_buffer* buf) {
+    unsigned char* data = NULL;
+    size_t len = fz_buffer_storage(ctx, buf, &data);
+    const char* s = (const char*)data;
+    const char* end = s + len;
+    if (!s || len < 24 || !wr_find_ci(s, end, "reader_footer_note", 18)) {
+        return buf;
+    }
+
+    fz_buffer* out = NULL;
+    fz_var(out);
+    fz_try(ctx) {
+        out = fz_new_buffer(ctx, len + 256);
+        const char* p = s;
+        int note_no = 0;
+        int changed = 0;
+        while (p < end) {
+            const char* lt = p;
+            while (lt < end && *lt != '<') {
+                lt++;
+            }
+            if (lt > p) {
+                fz_append_data(ctx, out, p, (size_t)(lt - p));
+            }
+            if (lt >= end) {
+                break;
+            }
+            int is_span = lt + 5 <= end && wr_ascii_eq_ci(lt + 1, "span", 4) &&
+                          (wr_is_space(lt[5]) || lt[5] == '>' || lt[5] == '/');
+            if (!is_span) {
+                fz_append_byte(ctx, out, '<');
+                p = lt + 1;
+                continue;
+            }
+            const char* tag_end = wr_find_tag_end(lt + 5, end);
+            if (!tag_end) {
+                fz_append_data(ctx, out, lt, (size_t)(end - lt));
+                break;
+            }
+            const char* cls = NULL;
+            const char* note = NULL;
+            const char* co = NULL;
+            size_t cls_len = 0, note_len = 0, co_len = 0;
+            int self_close = tag_end > lt && tag_end[-1] == '/';
+            if (wr_attr_value(lt + 5, tag_end, "class", &cls, &cls_len) && wr_class_has_footer_note(cls, cls_len) &&
+                wr_attr_value(lt + 5, tag_end, "data-wr-footernote", &note, &note_len) && note_len > 0 &&
+                wr_attr_value(lt + 5, tag_end, "data-wr-co", &co, &co_len) && wr_all_digits(co, co_len)) {
+                const char* after = tag_end + 1;
+                const char* close = after;
+                int empty = self_close;
+                if (!self_close) {
+                    while (close < end && wr_is_space(*close)) {
+                        close++;
+                    }
+                    if (close + 7 <= end && wr_ascii_eq_ci(close, "</span>", 7)) {
+                        empty = 1;
+                        after = close + 7;
+                    }
+                }
+                if (empty) {
+                    note_no++;
+                    changed = 1;
+                    fz_append_string(ctx, out, "<a class=\"noteref wr-footnote\" id=\"wrfn-");
+                    fz_append_data(ctx, out, co, co_len);
+                    fz_append_string(ctx, out, "\" href=\"#wrfn-");
+                    fz_append_data(ctx, out, co, co_len);
+                    fz_append_string(ctx, out, "\" title=\"");
+                    fz_append_data(ctx, out, note, note_len);
+                    fz_append_string(ctx, out, "\"><sup>");
+                    wr_append_marker(ctx, out, note_no);
+                    fz_append_string(ctx, out, "</sup></a>");
+                    p = after;
+                    continue;
+                }
+            }
+            fz_append_data(ctx, out, lt, (size_t)(tag_end + 1 - lt));
+            p = tag_end + 1;
+        }
+        if (!changed) {
+            fz_drop_buffer(ctx, out);
+            out = NULL;
+        }
+    }
+    fz_catch(ctx) {
+        fz_drop_buffer(ctx, out);
+        fz_rethrow(ctx);
+    }
+    if (!out) {
+        return buf;
+    }
+    fz_drop_buffer(ctx, buf);
+    return out;
+}
+
+static int wr_class_has_token(const char* val, size_t len, const char* token) {
+    size_t token_len = strlen(token);
+    const char* end = val + len;
+    const char* p = val;
+    while (p < end) {
+        while (p < end && wr_is_space(*p)) {
+            p++;
+        }
+        const char* s = p;
+        while (p < end && !wr_is_space(*p)) {
+            p++;
+        }
+        if ((size_t)(p - s) == token_len && wr_ascii_eq_ci(s, token, token_len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const char* wr_tag_open_before(const char* s, const char* p) {
+    while (p > s && wr_is_space(p[-1])) {
+        p--;
+    }
+    if (p <= s || p[-1] != '>') {
+        return NULL;
+    }
+    p--;
+    while (p > s && *p != '<') {
+        p--;
+    }
+    return *p == '<' ? p : NULL;
+}
+
+/* Calibre/Sigil books often mark a note with a gray "注" bitmap and leave the
+   note body in an <aside> that MuPDF then paints as a paragraph. Replace the
+   bitmap with a tight superscript number, and mark the aside so CSS can hide
+   it. The original href stays, so the existing note preview still opens. */
+static fz_buffer* epub_rewrite_image_footnotes(fz_context* ctx, fz_buffer* buf) {
+    unsigned char* data = NULL;
+    size_t len = fz_buffer_storage(ctx, buf, &data);
+    const char* s = (const char*)data;
+    const char* end = s + len;
+    if (!s || len < 24 || (!wr_find_ci(s, end, "epub-footnote", 13) && !wr_find_ci(s, end, "epub:type=\"footnote\"", 20) &&
+                           !wr_find_ci(s, end, "epub:type='footnote'", 20))) {
+        return buf;
+    }
+
+    fz_buffer* out = NULL;
+    fz_var(out);
+    fz_try(ctx) {
+        out = fz_new_buffer(ctx, len + 256);
+        const char* p = s;
+        int note_no = 0;
+        int changed = 0;
+        while (p < end) {
+            const char* lt = p;
+            while (lt < end && *lt != '<') {
+                lt++;
+            }
+            if (lt > p) {
+                fz_append_data(ctx, out, p, (size_t)(lt - p));
+            }
+            if (lt >= end) {
+                break;
+            }
+            const char* tag_end = wr_find_tag_end(lt + 1, end);
+            if (!tag_end) {
+                fz_append_data(ctx, out, lt, (size_t)(end - lt));
+                break;
+            }
+            int is_aside = lt + 6 <= end && wr_ascii_eq_ci(lt + 1, "aside", 5) &&
+                           (wr_is_space(lt[6]) || lt[6] == '>' || lt[6] == '/');
+            if (is_aside) {
+                const char* typ = NULL;
+                size_t typ_len = 0;
+                if (wr_attr_value(lt + 6, tag_end, "epub:type", &typ, &typ_len) && wr_class_has_token(typ, typ_len, "footnote")) {
+                    fz_append_string(ctx, out, "<aside class=\"sumatra-fn-body\" ");
+                    fz_append_data(ctx, out, lt + 6, (size_t)(tag_end + 1 - (lt + 6)));
+                    changed = 1;
+                    p = tag_end + 1;
+                    continue;
+                }
+            }
+            int is_img = lt + 4 <= end && wr_ascii_eq_ci(lt + 1, "img", 3) &&
+                         (wr_is_space(lt[4]) || lt[4] == '>' || lt[4] == '/');
+            if (is_img) {
+                const char* cls = NULL;
+                size_t cls_len = 0;
+                if (wr_attr_value(lt + 4, tag_end, "class", &cls, &cls_len) &&
+                    (wr_class_has_token(cls, cls_len, "epub-footnote") || wr_class_has_token(cls, cls_len, "epub-footnote1"))) {
+                    const char* a_lt = wr_tag_open_before(s, lt);
+                    const char* a_end = a_lt ? wr_find_tag_end(a_lt + 1, end) : NULL;
+                    const char* href = NULL;
+                    size_t href_len = 0;
+                    if (a_lt && a_end && a_end < lt && wr_ascii_eq_ci(a_lt + 1, "a", 1) &&
+                        (wr_is_space(a_lt[2]) || a_lt[2] == '>') &&
+                        wr_attr_value(a_lt + 2, a_end, "href", &href, &href_len) && href_len > 0 && href_len < 200) {
+                        const char* after = tag_end + 1;
+                        while (after < end && wr_is_space(*after)) {
+                            after++;
+                        }
+                        if (after + 4 <= end && wr_ascii_eq_ci(after, "</a>", 4)) {
+                            const char* sup_lt = wr_tag_open_before(s, a_lt);
+                            int wrapped = sup_lt && wr_ascii_eq_ci(sup_lt + 1, "sup", 3) &&
+                                          (wr_is_space(sup_lt[4]) || sup_lt[4] == '>');
+                            after += 4;
+                            if (wrapped) {
+                                const char* close = after;
+                                while (close < end && wr_is_space(*close)) {
+                                    close++;
+                                }
+                                if (close + 6 <= end && wr_ascii_eq_ci(close, "</sup>", 6)) {
+                                    after = close + 6;
+                                } else {
+                                    wrapped = 0;
+                                }
+                            }
+                            /* Drop the bytes already copied for <sup> and <a>. */
+                            size_t drop = (size_t)(lt - (wrapped ? sup_lt : a_lt));
+                            if (out->len >= drop) {
+                                out->len -= drop;
+                            }
+                            note_no++;
+                            changed = 1;
+                            fz_append_string(ctx, out, "<a class=\"noteref wr-footnote\" href=\"");
+                            fz_append_data(ctx, out, href, href_len);
+                            fz_append_string(ctx, out, "\"><sup>");
+                            wr_append_marker(ctx, out, note_no);
+                            fz_append_string(ctx, out, "</sup></a>");
+                            p = after;
+                            continue;
+                        }
+                    }
+                }
+            }
+            fz_append_data(ctx, out, lt, (size_t)(tag_end + 1 - lt));
+            p = tag_end + 1;
+        }
+        if (!changed) {
+            fz_drop_buffer(ctx, out);
+            out = NULL;
+        }
+    }
+    fz_catch(ctx) {
+        fz_drop_buffer(ctx, out);
+        fz_rethrow(ctx);
+    }
+    if (!out) {
+        return buf;
+    }
+    fz_drop_buffer(ctx, buf);
+    return out;
+}
+
 static fz_html* epub_parse_chapter_colors(fz_context* ctx, epub_document* doc, epub_chapter* ch) {
     fz_archive* zip = doc->zip;
     fz_buffer* buf;
@@ -475,8 +879,13 @@ static fz_html* epub_parse_chapter_colors(fz_context* ctx, epub_document* doc, e
     if (!buf)
         buf = fz_new_buffer_from_printf(ctx, "<html><body><p><i>ERROR: cannot find chapter %<</i></p></body></html>",
                                         ch->path);
-    fz_try(ctx) html = fz_parse_html(ctx, doc->set, zip, base_uri, buf, doc->super.user_css, 1, 1,
-                                     FZ_HTML_FLAVOR_DEFAULT, doc->super.publisher_css);
+    fz_var(buf);
+    fz_try(ctx) {
+        buf = epub_rewrite_weread_notes(ctx, buf);
+        buf = epub_rewrite_image_footnotes(ctx, buf);
+        html = fz_parse_html(ctx, doc->set, zip, base_uri, buf, doc->super.user_css, 1, 1, FZ_HTML_FLAVOR_DEFAULT,
+                             doc->super.publisher_css);
+    }
     fz_always(ctx) fz_drop_buffer(ctx, buf);
     fz_catch(ctx) fz_rethrow(ctx);
 

@@ -303,6 +303,11 @@ struct LoadArgs {
     // Show a determinate startup bar until a progressive ebook publishes its first batch.
     bool showLoadingProgress = false;
     bool activateExisting = false;
+    // Set when this load added a document tab. Load finish then closes the
+    // leftmost document tab if MaxOpenDocuments is exceeded.
+    bool enforceOpenLimit = false;
+    // Session restore must reopen every saved tab, even past MaxOpenDocuments.
+    bool sessionRestore = false;
 
     DocController* ctrl = nullptr;
 

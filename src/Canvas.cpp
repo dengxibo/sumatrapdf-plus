@@ -5987,8 +5987,9 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
 
     auto* engine = dm->GetEngine();
     bool isImage = engine->IsImageCollection();
-    // draw comic books and single images on a black background
-    // (without frame and shadow)
+    // Images and comic books sit on the canvas without a page frame or shadow.
+    // Presentation still uses black; otherwise the canvas follows the theme
+    // unless ComicBookUI/ImageUI WindowBgCol names a color.
     bool paintOnBlackWithoutShadow = win->presentation || isImage;
     bool isEbook = engine->kind == kindEngineMupdf && !EngineMupdfIsFixedPageDocument(engine);
     bool isReflowableEbook = isEbook || engine->kind == kindEngineMobi || engine->kind == kindEngineEpub ||
@@ -5998,9 +5999,13 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool* viewportR
     COLORREF colDocBg;
     COLORREF colDocTxt = ThemeDocumentColors(colDocBg);
     if (isImage) {
-        colDocBg = 0x0;
-        colDocTxt = 0xffffff;
-        // allow ComicBookUI/ImageUI WindowBgCol to override the default black
+        if (win->presentation) {
+            colDocBg = 0x0;
+            colDocTxt = 0xffffff;
+        } else {
+            colDocBg = ThemeCanvasBackgroundColor();
+            colDocTxt = ThemeWindowTextColor();
+        }
         ParsedColor* bgOverride = nullptr;
         if (engine->kind == kindEngineComicBooks) {
             bgOverride = GetPrefsColor(gGlobalPrefs->comicBookUI.windowBgCol);

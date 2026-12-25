@@ -436,6 +436,7 @@ static void RestoreTabOnStartup(MainWindow* win, TabState* state, bool lazyLoad 
     // to whichever tab happens to be current at that time.
     args.tabState = CloneTabState(state);
     args.lazyLoad = lazyLoad;
+    args.sessionRestore = true;
     // LoadArgs owns tabState and frees it if the load does not take the pointer.
     LoadDocument(&args);
 }
