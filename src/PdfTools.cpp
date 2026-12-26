@@ -7270,9 +7270,10 @@ void ShowPdfScanEnhanceDialog(MainWindow* win) {
                         navW, m.rowH, hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndPrevBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
     int pageEditW = DpiScale(hwnd, 52);
-    dlg->hwndPageEdit =
-        CreateWindowExW(0, WC_EDITW, L"1", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER | ES_CENTER,
-                        x + navW + m.btnGap, y, pageEditW, m.rowH, hwnd, nullptr, h, nullptr);
+    TempStr currentPageText = str::FormatTemp("%d", dlg->currentPage);
+    dlg->hwndPageEdit = CreateWindowExW(0, WC_EDITW, ToWStrTemp(currentPageText),
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER | ES_CENTER,
+                                        x + navW + m.btnGap, y, pageEditW, m.rowH, hwnd, nullptr, h, nullptr);
     SendMessageW(dlg->hwndPageEdit, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
     TempStr totalPages = str::FormatTemp("/ %d", dlg->pageCount);
     Size totalSize = HwndMeasureText(hwnd, totalPages, dlg->hFont);
@@ -7349,5 +7350,8 @@ void ShowPdfScanEnhanceDialog(MainWindow* win) {
     dlg->dpiReady = true;
     ShowWindow(hwnd, SW_SHOW);
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
-    PdfScanEnhanceStartPreview(dlg, dlg->currentPage, false);
+    // Preview the current page immediately. Searching the whole book first
+    // leaves the dialog blank when the current page is a color cover or an
+    // already bitonal scan, and the preview only appears after a click.
+    PdfScanEnhanceStartPreview(dlg, dlg->currentPage, true);
 }

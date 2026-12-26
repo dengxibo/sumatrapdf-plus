@@ -1204,6 +1204,7 @@ static LRESULT CALLBACK WndProcParent(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         case WM_SIZE:
             if (SIZE_MINIMIZED != wp) {
                 win->OnSize(Size(LOWORD(lp), HIWORD(lp)));
+                win->appScrollInnerDirty = true;
                 win->UpdateAppScrollbars();
                 return 0;
             }
@@ -1671,6 +1672,7 @@ bool HtmlWindow::OnBeforeNavigate(const WCHAR* urlW, bool newWindow) {
         ClosePageImagePreview(hwndParent);
         imageClickPending = false;
         imageClickTime = 0;
+        ForgetInnerScrollElements();
     }
     currentURL.Reset();
     if (!htmlWinCb) {
@@ -1713,6 +1715,7 @@ void HtmlWindow::OnDocumentComplete(const WCHAR* urlW) {
 
             FreeHtmlSetInProgressData();
             SetScrollbarToAuto();
+            appScrollInnerDirty = true;
             UpdateAppScrollbars();
             return;
         }
@@ -1730,6 +1733,7 @@ void HtmlWindow::OnDocumentComplete(const WCHAR* urlW) {
     if (htmlWinCb) {
         htmlWinCb->OnDocumentComplete(currentURL);
     }
+    appScrollInnerDirty = true;
     UpdateAppScrollbars();
 }
 
@@ -1830,6 +1834,8 @@ void HtmlWindow::EnableAppScrollbars() {
         appScrollInner[i] = OverlayScrollbarCreate(hwndParent, OverlayScrollbar::Type::Vert, mode);
     }
     SetScrollbarToAuto();
+    appScrollInnerDirty = true;
+    appScrollInnerDiscoverTick = 0;
     UpdateAppScrollbars();
     SetTimer(hwndParent, kAppHtmlScrollTimer, 80, nullptr);
 }
@@ -1869,7 +1875,22 @@ void HtmlWindow::UpdateAppScrollbars() {
     };
     sync(appScrollV, vert, metrics.position.y, metrics.viewport.dy, metrics.content.dy);
     sync(appScrollH, horz, metrics.position.x, metrics.viewport.dx, metrics.content.dx);
-    UpdateInnerScrollbars();
+    // Walking every DIV through COM is expensive on a help page whose contents
+    // tree has hundreds of nodes. Refresh the panes we already found, and search
+    // again after navigation, resize, or while the page is still building.
+    if (appScrollInnerDirty) {
+        appScrollInnerDirty = false;
+        appScrollInnerDiscoverTick = 0;
+    }
+    DWORD now = GetTickCount();
+    bool haveInner = HasKnownInnerScrollbars();
+    DWORD interval = haveInner ? 2000 : 400;
+    if (!haveInner || appScrollInnerDiscoverTick == 0 || now - appScrollInnerDiscoverTick >= interval) {
+        appScrollInnerDiscoverTick = now ? now : 1;
+        UpdateInnerScrollbars();
+    } else {
+        RefreshKnownInnerScrollbars();
+    }
 }
 
 static bool HtmlTagIs(IHTMLElement* el, const WCHAR* tag) {
@@ -2125,6 +2146,102 @@ void HtmlWindow::ReleaseInnerScrollbars() {
             appScrollInnerEl[i]->Release();
             appScrollInnerEl[i] = nullptr;
         }
+    }
+}
+
+bool HtmlWindow::HasKnownInnerScrollbars() const {
+    for (int i = 0; i < kAppInnerScrollMax; i++) {
+        if (appScrollInnerEl[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void HtmlWindow::ForgetInnerScrollElements() {
+    for (int i = 0; i < kAppInnerScrollMax; i++) {
+        if (appScrollInner[i]) {
+            OverlayScrollbarShow(appScrollInner[i], false);
+        }
+        if (appScrollInnerEl[i]) {
+            appScrollInnerEl[i]->Release();
+            appScrollInnerEl[i] = nullptr;
+        }
+    }
+    appScrollInnerDirty = true;
+    appScrollInnerDiscoverTick = 0;
+}
+
+void HtmlWindow::RefreshKnownInnerScrollbars() {
+    if (!appScrollV || !webBrowser) {
+        return;
+    }
+    HWND browser = appScrollBrowser ? appScrollBrowser : GetBrowserControlHwnd(hwndParent);
+    if (!browser) {
+        return;
+    }
+    POINT browserOrigin{0, 0};
+    ClientToScreen(browser, &browserOrigin);
+    POINT parentOrigin{0, 0};
+    ClientToScreen(hwndParent, &parentOrigin);
+    int originDx = browserOrigin.x - parentOrigin.x;
+    int originDy = browserOrigin.y - parentOrigin.y;
+    auto mode = ScrollbarsOverlayMode();
+    RECT browserRc{};
+    GetClientRect(browser, &browserRc);
+    for (int i = 0; i < kAppInnerScrollMax; i++) {
+        OverlayScrollbar* bar = appScrollInner[i];
+        IHTMLElement* el = appScrollInnerEl[i];
+        if (!bar) {
+            continue;
+        }
+        if (!el) {
+            OverlayScrollbarShow(bar, false);
+            continue;
+        }
+        RECT rc{};
+        if (!HtmlElementClientRect(el, appScrollInnerOx[i], appScrollInnerOy[i], &rc)) {
+            el->Release();
+            appScrollInnerEl[i] = nullptr;
+            OverlayScrollbarShow(bar, false);
+            appScrollInnerDirty = true;
+            continue;
+        }
+        long top = 0, ch = 0, sh = 0;
+        bool canScroll = HtmlElementCanScrollY(el, true, &top, &ch, &sh);
+        int pad = bar->thickWidth;
+        int x = originDx + rc.left;
+        int y = originDy + rc.top;
+        int dx = rc.right - rc.left;
+        int dy = rc.bottom - rc.top;
+        int browserLeft = originDx;
+        int browserTop = originDy;
+        int browserRight = originDx + browserRc.right;
+        int browserBottom = originDy + browserRc.bottom;
+        if (x < browserLeft) {
+            dx -= browserLeft - x;
+            x = browserLeft;
+        }
+        if (y < browserTop) {
+            dy -= browserTop - y;
+            y = browserTop;
+        }
+        if (x + dx > browserRight) {
+            dx = browserRight - x;
+        }
+        if (y + dy > browserBottom) {
+            dy = browserBottom - y;
+        }
+        OverlayScrollbarSetMode(bar, mode);
+        OverlayScrollbarSetTrackRect(bar, x, y, dx, dy);
+        SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
+        si.nMax = std::max(0, (int)sh - 1);
+        si.nPage = std::max(0, (int)ch);
+        si.nPos = (int)top;
+        OverlayScrollbarSetInfo(bar, &si, true);
+        bool show = canScroll && !ScrollbarsAreHidden() && dx > pad && dy > 0 && sh > ch + 1;
+        OverlayScrollbarShow(bar, show);
+        OverlayScrollbarUpdatePos(bar);
     }
 }
 
@@ -2521,6 +2638,7 @@ bool HtmlWindow::ToggleHtmlSidebar() {
     }
     left->Release();
     doc3->Release();
+    appScrollInnerDirty = true;
     UpdateAppScrollbars();
     return true;
 }
@@ -2731,7 +2849,11 @@ bool HtmlWindow::HandleInnerScroll(UINT msg, WPARAM wp, LPARAM lp) {
         el2->put_scrollTop(target);
     }
     el->Release();
-    UpdateInnerScrollbars();
+    if (HasKnownInnerScrollbars()) {
+        RefreshKnownInnerScrollbars();
+    } else {
+        UpdateInnerScrollbars();
+    }
     return true;
 }
 

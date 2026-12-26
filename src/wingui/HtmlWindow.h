@@ -54,6 +54,8 @@ class HtmlWindow {
     IHTMLElement* appScrollInnerEl[kAppInnerScrollMax]{};
     int appScrollInnerOx[kAppInnerScrollMax]{};
     int appScrollInnerOy[kAppInnerScrollMax]{};
+    bool appScrollInnerDirty = true;
+    DWORD appScrollInnerDiscoverTick = 0;
     AutoFreeWStr htmlSidebarWidth;
     HWND appScrollBrowser = nullptr;
     Point appScrollWheelDelta{};
@@ -86,6 +88,9 @@ class HtmlWindow {
     void UpdateAppScrollbars();
     bool HandleAppScroll(UINT msg, WPARAM wp, LPARAM lp = 0);
     void UpdateInnerScrollbars();
+    void RefreshKnownInnerScrollbars();
+    void ForgetInnerScrollElements();
+    bool HasKnownInnerScrollbars() const;
     void ReleaseInnerScrollbars();
     bool HandleInnerScroll(UINT msg, WPARAM wp, LPARAM lp);
     IHTMLElement* InnerScrollerAtCursor(int* originX, int* originY);
