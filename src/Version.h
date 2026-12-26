@@ -3,10 +3,10 @@
 
 // CURR_VERSION can be over-written externally
 #ifndef CURR_VERSION
-#define CURR_VERSION 3.7.184
+#define CURR_VERSION 3.7.185
 #endif
 #ifndef CURR_VERSION_COMMA
-#define CURR_VERSION_COMMA 3, 7, 184
+#define CURR_VERSION_COMMA 3, 7, 185
 #endif
 
 // this is sth. like "3.5"

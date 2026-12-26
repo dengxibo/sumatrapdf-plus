@@ -1658,8 +1658,16 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE, _In_ LPST
     if (flags.updateSelfTo) {
         logf(" flags.updateSelfTo: '%s'\n", flags.updateSelfTo);
         RedirectIOToExistingConsole();
-        UpdateSelfTo(flags.updateSelfTo);
-        if (flags.exitWhenDone) {
+        bool updated = UpdateSelfTo(flags.updateSelfTo);
+        if (!updated) {
+            if (!IsProcessRunningElevated()) {
+                MsgBox(nullptr, "Could not replace the existing program.", "Error", MB_OK | MB_ICONERROR);
+            }
+            exitCode = 1;
+        } else {
+            exitCode = 0;
+        }
+        if (flags.exitWhenDone || !updated) {
             fastExit = !gIsDebugBuild;
             goto Exit;
         }
@@ -1702,7 +1710,16 @@ int APIENTRY WinMain(_In_ HINSTANCE /*hInstance*/, _In_opt_ HINSTANCE, _In_ LPST
 
     if (isInstaller) {
         if (!ExeHasInstallerResources()) {
-            ShowNotValidInstallerError();
+            // Installed updates from older builds start the portable EXE with -install.
+            if (UpdateInstalledExeFromSelf()) {
+                ::ExitProcess(0);
+            }
+            AutoFreeStr installDir = GetExistingInstallationDir();
+            if (!installDir.Get()) {
+                ShowNotValidInstallerError();
+            } else {
+                MsgBox(nullptr, "Could not replace the installed program.", "Error", MB_OK | MB_ICONERROR);
+            }
             return 1;
         }
         exitCode = RunInstaller();

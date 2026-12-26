@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.184
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.184/SumatraPDF-Plus.exe
-Notes: Assigning a new shortcut turns off that command's original default key.
-NotesZh: 给命令指定新快捷键后，原来的默认快捷键会停用。
+Latest: 3.7.185
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.185/SumatraPDF-Plus.exe
+Notes: Installed copies now replace SumatraPDF-Plus.exe when updating from inside the program.
+NotesZh: 安装版在程序里更新时，会替换已安装的 SumatraPDF-Plus.exe。

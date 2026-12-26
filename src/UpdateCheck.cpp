@@ -8,6 +8,7 @@
 #include "utils/SquareTreeParser.h"
 #include "utils/HttpUtil.h"
 #include "utils/WinUtil.h"
+#include <shellapi.h>
 #include "utils/WinDynCalls.h"
 #include "utils/FileUtil.h"
 
@@ -268,19 +269,11 @@ static bool ShouldCheckForUpdate(UpdateCheck updateCheckType) {
 }
 
 bool StartInstallerAutoUpgrade(const char* installerPath) {
+    // Plus publishes a portable reader EXE, not the classic installer.
+    // Replace the running program after it exits. Older installed copies still
+    // launch that EXE with -install; startup handles that path separately.
     StrBuilder cmd;
-    if (IsOurExeInstalled()) {
-        // no need for sleep because it shows the installer dialog anyway
-        if (gIsPreReleaseBuild) {
-            cmd.Append(" -fast-install");
-        } else {
-            cmd.Append(" -install");
-        }
-    } else {
-        // we're asking to over-write over ourselves, so also wait 2 secs to allow
-        // our process to exit
-        cmd.AppendFmt(R"( -sleep-ms 2000 -exit-when-done -update-self-to "%s")", GetSelfExePathTemp());
-    }
+    cmd.AppendFmt(R"( -sleep-ms 2000 -exit-when-done -update-self-to "%s")", GetSelfExePathTemp());
     logf("StartInstallerAutoUpgrade: installer cmd: '%s'\n", cmd.Get());
     return CreateProcessHelper(installerPath, cmd.Get());
 }
@@ -926,14 +919,63 @@ bool StartAsyncUpdateCheck(MainWindow* win, UpdateCheck updateCheckType) {
     return true;
 }
 
+static bool CopySelfTo(const char* path) {
+    TempStr srcPath = GetSelfExePathTemp();
+    WCHAR* dstW = ToWStrTemp(path);
+    WCHAR* srcW = ToWStrTemp(srcPath);
+    for (int i = 0; i < 20; i++) {
+        if (CopyFileW(srcW, dstW, FALSE)) {
+            return true;
+        }
+        DWORD err = GetLastError();
+        if (err == ERROR_ACCESS_DENIED || err == ERROR_PRIVILEGE_NOT_HELD) {
+            return false;
+        }
+        ::Sleep(250);
+    }
+    return false;
+}
+
+static bool DestWasReplaced(const char* path, const FILETIME& before) {
+    TempStr srcPath = GetSelfExePathTemp();
+    FILETIME after = file::GetModificationTime(path);
+    return !FileTimeEq(before, after) && file::GetSize(path) == file::GetSize(srcPath) && file::GetSize(path) > 0;
+}
+
+static bool LaunchElevatedAndWait(const char* path, const char* cmdline) {
+    WCHAR* pathW = ToWStrTemp(path);
+    WCHAR* cmdW = ToWStrTemp(cmdline);
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = pathW;
+    sei.lpParameters = cmdW;
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) {
+        return false;
+    }
+    WaitForSingleObject(sei.hProcess, 120000);
+    DWORD code = 1;
+    GetExitCodeProcess(sei.hProcess, &code);
+    CloseHandle(sei.hProcess);
+    return code == 0;
+}
+
+static void RelaunchUpdatedExe(const char* path) {
+    TempStr srcPath = GetSelfExePathTemp();
+    TempStr args = str::FormatTemp(R"(-sleep-ms 500 -delete-file "%s")", srcPath);
+    CreateProcessHelper(path, args);
+}
+
 // the assumption is that this is a portable version downloaded to temp directory
 // we should copy ourselves over the existing file, launch ourselves and
 // tell our new copy to delete ourselves
-void UpdateSelfTo(const char* path) {
+bool UpdateSelfTo(const char* path) {
     ReportIf(!path);
     if (!file::Exists(path)) {
         logf("UpdateSelfTo: failed because destination doesn't exist\n");
-        return;
+        return false;
     }
 
     auto sleepMs = gCli->sleepMs;
@@ -942,23 +984,53 @@ void UpdateSelfTo(const char* path) {
     // had time to exit so that we can overwrite it
     ::Sleep(gCli->sleepMs);
 
-    TempStr srcPath = GetSelfExePathTemp();
-    bool ok = false;
-    for (int i = 0; i < 20; i++) {
-        ok = file::Copy(path, srcPath, false);
-        if (ok) {
-            break;
+    bool copied = CopySelfTo(path);
+    if (!copied && !IsProcessRunningElevated()) {
+        // Program Files installs cannot be overwritten unelevated.
+        TempStr srcPath = GetSelfExePathTemp();
+        TempStr args = str::FormatTemp(R"(-sleep-ms 200 -exit-when-done -update-self-to "%s")", path);
+        FILETIME before = file::GetModificationTime(path);
+        logf("UpdateSelfTo: copy failed, retrying elevated\n");
+        if (!LaunchElevatedAndWait(srcPath, args) || !DestWasReplaced(path, before)) {
+            logf("UpdateSelfTo: elevated copy failed\n");
+            return false;
         }
-        ::Sleep(250);
+        copied = true;
     }
-    // TODO: maybe retry if copy fails under the theory that the file
-    // might be temporarily locked
-    if (!ok) {
+    if (!copied) {
         logf("UpdateSelfTo: failed to copy self to file\n");
-        return;
+        return false;
     }
     logf("UpdateSelfTo: copied self to file\n");
 
-    TempStr args = str::FormatTemp(R"(-sleep-ms 500 -delete-file "%s")", srcPath);
-    CreateProcessHelper(path, args);
+    // The elevated helper only replaces the file. The unelevated caller starts
+    // the updated program so it does not stay running as administrator.
+    if (IsProcessRunningElevated()) {
+        return true;
+    }
+    RelaunchUpdatedExe(path);
+    return true;
+}
+
+// Older installed builds download the portable EXE and start it with -install.
+// That EXE is not the classic installer, so replace the registered install.
+bool UpdateInstalledExeFromSelf() {
+    AutoFreeStr installDir = GetExistingInstallationDir();
+    if (!installDir.Get()) {
+        logf("UpdateInstalledExeFromSelf: no installed copy\n");
+        return false;
+    }
+    TempStr dest = path::JoinTemp(installDir.Get(), kExeName);
+    if (!file::Exists(dest)) {
+        logf("UpdateInstalledExeFromSelf: missing '%s'\n", dest);
+        return false;
+    }
+    TempStr self = GetSelfExePathTemp();
+    if (path::IsSame(self, dest)) {
+        return true;
+    }
+    if (!gCli || gCli->sleepMs <= 0) {
+        ::Sleep(2000);
+    }
+    return UpdateSelfTo(dest);
 }
