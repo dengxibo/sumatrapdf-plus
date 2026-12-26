@@ -619,6 +619,39 @@ int FindBuiltInShortcutCommand(const char* shortcut) {
     return 0;
 }
 
+static int CommandForAccelKey(const ACCEL& key) {
+    for (int i = 0; i < gAccelsCount; i++) {
+        if (sameAccelKey(gAccels[i], key)) {
+            int cmd = gAccels[i].cmd;
+            if (CustomCommand* custom = FindCustomCommand(cmd)) {
+                return custom->origId;
+            }
+            return cmd;
+        }
+    }
+    return 0;
+}
+
+int FindCurrentShortcutCommand(const char* shortcut) {
+    ACCEL key{};
+    if (!ParseShortcutString(shortcut, key)) {
+        return 0;
+    }
+    GetAcceleratorTables();
+    return CommandForAccelKey(key);
+}
+
+// A plain Shortcuts entry replaces that command's built-in keys.
+// Entries with arguments are extra commands and leave the defaults alone.
+static bool CommandHasPlainCustomShortcut(int cmdId) {
+    for (CustomCommand* cmd = gFirstCustomCommand; cmd; cmd = cmd->next) {
+        if (cmd->id == cmdId && cmd->origId == cmdId && !cmd->firstArg && !str::IsEmptyOrWhiteSpace(cmd->key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 TempStr GetBuiltInShortcutLabelTemp(int command) {
     for (const ACCEL& accel : gBuiltInAccelerators) {
         if (accel.cmd == command) return appendAccelKeyToMenuStringTemp(str::DupTemp(""), accel);
@@ -783,7 +816,11 @@ void CreateSumatraAcceleratorTable() {
     }
 
     // add built-in but only if the shortcut doesn't conflict with custom shortcut
+    // and the command has not been given a replacement shortcut
     for (ACCEL accel : gBuiltInAccelerators) {
+        if (CommandHasPlainCustomShortcut(accel.cmd)) {
+            continue;
+        }
         addShortcutIfNotExists(accel);
     }
 

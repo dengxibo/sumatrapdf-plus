@@ -2173,10 +2173,10 @@ static void CaptureShortcut(HWND dialog, const char* key) {
     edit.changed = true;
     str::BufSet(edit.key, dimof(edit.key), key);
     RefreshShortcutOptions(dialog);
-    int builtin = FindBuiltInShortcutCommand(key);
+    int current = FindCurrentShortcutCommand(key);
     const char* status = _TRA("Shortcut changed. Click OK to save.");
-    if (builtin && builtin != kShortcutOptions[selected].command) {
-        status = str::FormatTemp(_TRA("The default shortcut for %s will be replaced."), ShortcutCommandLabel(builtin));
+    if (current && current != kShortcutOptions[selected].command) {
+        status = str::FormatTemp(_TRA("The default shortcut for %s will be replaced."), ShortcutCommandLabel(current));
     }
     HwndSetDlgItemText(dialog, IDC_SHORTCUT_STATUS, status);
 }

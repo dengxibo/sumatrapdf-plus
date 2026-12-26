@@ -678,6 +678,11 @@ static bool HandleGlobalFindShortcut(MSG& msg) {
     if (!win) {
         return false;
     }
+    // Ctrl+F is handled here so it still works while a child control has focus.
+    // If Find was remapped, or Ctrl+F now belongs to another command, leave it alone.
+    if (FindCurrentShortcutCommand("Ctrl+F") != CmdFindFirst) {
+        return false;
+    }
     FindWindowActivateForShortcut(win);
     return true;
 }
