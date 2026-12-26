@@ -175,6 +175,7 @@ enum class TocCalibOutlineOp {
 };
 bool TocCalibHandleOutlineOp(MainWindow* win, TocCalibOutlineOp op);
 bool TocCalibHandleDelete(MainWindow* win);
+bool TocCalibDeleteInvalidBookmarks(MainWindow* win);
 bool TocCalibUndo(MainWindow* win);
 bool TocCalibRedo(MainWindow* win);
 bool TocCalibHandleUndoShortcut(MainWindow* win, HWND focus, int vk, bool ctrl, bool shift);

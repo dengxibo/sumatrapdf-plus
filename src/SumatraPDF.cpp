@@ -1749,6 +1749,16 @@ void ControllerCallbackHandler::ZoomChanged(DocController* ctrl, float zoomVirtu
     UpdatePageInfoHelper(win->ctrl, wnd, win->currPageNo);
 }
 
+static void RefreshChmSidebarToolbar(MainWindow* win) {
+    if (!IsMainWindowValid(win) || !win->AsChm()) {
+        return;
+    }
+    // The help page builds #left after the document first reports loaded, so the
+    // sidebar button has to be rechecked once that page is actually on screen.
+    ToolbarUpdateStateForWindow(win, false);
+    UpdateToolbarState(win);
+}
+
 // The current page edit box is updated with the current page number
 void ControllerCallbackHandler::PageNoChanged(DocController* ctrl, int pageNo) {
     // discard page number change requests from documents
@@ -1773,6 +1783,11 @@ void ControllerCallbackHandler::PageNoChanged(DocController* ctrl, int pageNo) {
             if (GetActivePdfPageController(win) == ctrl) {
                 UpdateToolbarCurrentPageText(win, pageNo);
                 ToolbarUpdateStateForWindow(win, false, true);
+            }
+            if (win->AsChm() && win->AsChm() == ctrl) {
+                RefreshChmSidebarToolbar(win);
+                auto fn = MkFunc0<MainWindow>(RefreshChmSidebarToolbar, win);
+                uitask::Post(fn, "RefreshChmSidebarToolbar");
             }
             int totalPages = engine ? engine->PageCount() : win->ctrl->PageCount();
             // A page turn changes the value, not the geometry of the page slot.
@@ -2368,12 +2383,17 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
             MoveWindow(win->hwndFrame, rect);
         }
         if (args->showWin) {
-            if (showAsFullScreen) {
-                // Same as startup: maximizing first sticks the window to the work area.
-                if (!IsWindowVisible(win->hwndFrame)) {
-                    ShowWindow(win->hwndFrame, SW_SHOW);
+            if (!IsWindowVisible(win->hwndFrame)) {
+                // A hidden startup window still has the standard caption until
+                // ShowMainWindow applies the deferred frame change.
+                int state = WIN_STATE_NORMAL;
+                if (showType == SW_MAXIMIZE) {
+                    state = WIN_STATE_MAXIMIZED;
+                } else if (showType == SW_MINIMIZE) {
+                    state = WIN_STATE_MINIMIZED;
                 }
-            } else {
+                ShowMainWindow(win, state);
+            } else if (!showAsFullScreen) {
                 ShowWindow(win->hwndFrame, showType);
             }
         }
@@ -3974,11 +3994,22 @@ void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPa
     // Suppress an intermediate paint with stale find-control positions (issue #5456).
     SendMessageW(win->hwndFrame, WM_SETREDRAW, FALSE, 0);
 
-    // Cloak before the first ShowWindow. Otherwise DWM presents the default white
-    // frame until the theme paints, which is the compare-window flash.
+    // The standard caption is still in place until the deferred SWP_FRAMECHANGED
+    // below. DWM paints that caption with the system accent color and the native
+    // minimize/maximize/close buttons. Cloak before ShowWindow so that frame is
+    // never presented. The shell still sees a visible window and creates the
+    // taskbar button. Compare windows pass cloakFirstPaint and uncloak later.
+    bool cloakUntilCustomCaption = false;
     if (cloakFirstPaint) {
         BOOL cloak = TRUE;
         dwm::SetWindowAttribute(win->hwndFrame, DWMWA_CLOAK, &cloak, sizeof(cloak));
+    } else if (win->tabsInTitlebar && !NeedsWindowEmbeddingHacks()) {
+        if (ThemeUsesEyeCareChrome() || ThemeUsesDarkChrome()) {
+            dwm::SetWindowCaptionColors(win->hwndFrame, ThemeChromeBackgroundColor(), ThemeWindowTextColor());
+        }
+        BOOL cloak = TRUE;
+        cloakUntilCustomCaption =
+            SUCCEEDED(dwm::SetWindowAttribute(win->hwndFrame, DWMWA_CLOAK, &cloak, sizeof(cloak)));
     }
 
     // Fullscreen must not SW_MAXIMIZE first. That placement is the work area,
@@ -4055,6 +4086,10 @@ void ShowMainWindow(MainWindow* win, int windowState, const Func0* beforeFirstPa
     // Repeat it now that the frame is visible, so the taskbar goes behind the page.
     if (win->isFullScreen || win->presentation) {
         SettleFullscreenOverTaskbar(win->hwndFrame);
+    }
+    if (cloakUntilCustomCaption) {
+        BOOL cloak = FALSE;
+        dwm::SetWindowAttribute(win->hwndFrame, DWMWA_CLOAK, &cloak, sizeof(cloak));
     }
 }
 
@@ -15501,6 +15536,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             ShowPdfCompressDialog(win);
             break;
 
+        case CmdPdfScanEnhance:
+            ShowPdfScanEnhanceDialog(win);
+            break;
+
         case CmdPdfDecompress:
             ShowPdfDecompressDialog(win);
             break;
@@ -15877,6 +15916,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdPdfTocApplyOffsetBelow:
             TocCalibApplyOffsetBelow(win);
+            break;
+
+        case CmdPdfTocDeleteInvalid:
+            TocDeleteInvalidBookmarks(win);
             break;
 
         case CmdPdfTocReplaceFromSelection:

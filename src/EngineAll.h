@@ -219,6 +219,8 @@ bool EngineMupdfSetPageRotateCw(EngineBase* engine, int pageNo, int wantCw);
 // True only when the file is a PDF this command can rewrite. Ebooks and other
 // MuPDF types stay disabled in the menu.
 bool EngineMupdfCanAdjustPageView(EngineBase* engine);
+// True when the open MuPDF document is a PDF. EPUB and other MuPDF types are false.
+bool EngineMupdfIsPdf(EngineBase* engine);
 bool EngineMupdfGetPageAdjustmentSource(EngineBase* engine, int pageNo, RectF* box);
 bool EngineMupdfAdjustPageView(EngineBase* engine, int pageNo, float cwDeg, bool flipH, bool flipV, bool autoCrop,
                                const RectF* manualCrop = nullptr);
@@ -373,6 +375,13 @@ ByteSlice EngineMupdfCopyPages(EngineBase*, const Vec<int>& pages);
 bool EngineMupdfEditPageOrder(EngineBase*, const Vec<int>& order, ByteSlice paste, int insertAt);
 bool EngineMupdfUndoPageOrder(EngineBase*);
 bool EngineMupdfCanUndoPageOrder(EngineBase*);
+// Drop outline items whose internal dest no longer lands on a live page.
+// Group titles with no dest, and external links, stay. Children of a dropped
+// item move up one level. Returns how many items were removed.
+int EngineMupdfDropInvalidPdfTocItems(EngineBase* engine);
+bool EngineMupdfPdfTocDestIsDead(EngineBase* engine, IPageDestination* dest);
+// Same cleanup on a PDF file that is not the open document (delete/extract pages).
+bool EngineMupdfDropInvalidPdfTocInFile(const char* path);
 
 ByteSlice EngineMupdfImportPageData(EngineBase*, ByteSlice data);
 

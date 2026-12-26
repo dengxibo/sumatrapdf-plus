@@ -3984,6 +3984,7 @@ EngineMupdf::~EngineMupdf() {
     for (auto* order : pageOrderUndo) {
         for (auto* obj : order->pages) pdf_drop_obj(ctx, obj);
         pdf_drop_obj(ctx, order->labels);
+        DeletePdfTocEditNodes(order->tocRoots);
         delete order;
     }
     fz_drop_document(ctx, _doc);
@@ -15939,6 +15940,170 @@ static void WritePdfTocEdit(fz_context* ctx, pdf_document* doc, Vec<PdfTocEditNo
     }
 }
 
+static void CapturePdfTocSnapshot(EngineMupdf* e, Vec<PdfTocEditNode*>& roots) {
+    DeletePdfTocEditNodes(roots);
+    if (!e || !e->pdfdoc) {
+        return;
+    }
+    auto ctx = e->Ctx();
+    if (!e->outline) {
+        e->outline = fz_load_outline(ctx, e->_doc);
+    }
+    CapturePdfTocEditNodes(e->outline, roots);
+    PdfTocPrintedMetadata(ctx, PdfTocFirstObject(ctx, e->pdfdoc), roots, false);
+}
+
+static bool PdfTocUriIsExternal(const char* uri) {
+    return uri && (IsExternalLink(uri) || IsExternalUrl(uri));
+}
+
+static bool PdfTocUriIsDeadInternal(fz_context* ctx, fz_document* doc, const char* uri, int pageCount) {
+    if (str::IsEmpty(uri) || PdfTocUriIsExternal(uri)) {
+        return false;
+    }
+    int pageNo = ResolveLink(ctx, doc, uri, nullptr, nullptr);
+    return pageNo < 1 || pageNo > pageCount;
+}
+
+static int DropDeadPdfTocNodes(fz_context* ctx, fz_document* doc, int pageCount, Vec<PdfTocEditNode*>& nodes) {
+    int dropped = 0;
+    Vec<PdfTocEditNode*> kept;
+    for (int i = 0; i < nodes.Size(); i++) {
+        PdfTocEditNode* node = nodes[i];
+        if (!node) {
+            continue;
+        }
+        dropped += DropDeadPdfTocNodes(ctx, doc, pageCount, node->children);
+        if (PdfTocUriIsDeadInternal(ctx, doc, node->uri, pageCount)) {
+            dropped++;
+            for (int k = 0; k < node->children.Size(); k++) {
+                kept.Append(node->children[k]);
+            }
+            node->children.Reset();
+            delete node;
+        } else {
+            kept.Append(node);
+        }
+    }
+    nodes.Reset();
+    for (int i = 0; i < kept.Size(); i++) {
+        nodes.Append(kept[i]);
+    }
+    return dropped;
+}
+
+static int DropInvalidPdfTocItemsLocked(EngineMupdf* e) {
+    if (!e || !e->pdfdoc) {
+        return 0;
+    }
+    auto ctx = e->Ctx();
+    Vec<PdfTocEditNode*> roots;
+    int dropped = 0;
+    fz_var(dropped);
+    fz_try(ctx) {
+        CapturePdfTocSnapshot(e, roots);
+        dropped = DropDeadPdfTocNodes(ctx, e->_doc, pdf_count_pages(ctx, e->pdfdoc), roots);
+        if (dropped > 0) {
+            pdf_begin_operation(ctx, e->pdfdoc, "Drop invalid PDF bookmarks");
+            fz_try(ctx) {
+                RewritePdfTocFromModel(ctx, e->pdfdoc, roots);
+                pdf_end_operation(ctx, e->pdfdoc);
+            }
+            fz_catch(ctx) {
+                pdf_abandon_operation(ctx, e->pdfdoc);
+                fz_rethrow(ctx);
+            }
+            EngineMupdfReloadOutlineAfterWrite(e);
+            e->modifiedPdfToc = true;
+        }
+    }
+    fz_always(ctx) {
+        DeletePdfTocEditNodes(roots);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        dropped = 0;
+    }
+    return dropped;
+}
+
+int EngineMupdfDropInvalidPdfTocItems(EngineBase* engine) {
+    auto* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc || !EngineMupdfCanEditPdfToc(engine)) {
+        return 0;
+    }
+    ScopedCritSec lock(&e->docLock);
+    return DropInvalidPdfTocItemsLocked(e);
+}
+
+bool EngineMupdfPdfTocDestIsDead(EngineBase* engine, IPageDestination* dest) {
+    auto* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc || !dest || dest->GetKind() != kindDestinationMupdf) {
+        return false;
+    }
+    PageDestinationMupdf* link = (PageDestinationMupdf*)dest;
+    const char* uri = MupdfDestUri(link);
+    if (str::IsEmpty(uri) || PdfTocUriIsExternal(uri)) {
+        return false;
+    }
+    ScopedCritSec lock(&e->docLock);
+    int pageNo = ResolveLink(e->Ctx(), e->_doc, uri, nullptr, nullptr);
+    return pageNo < 1 || pageNo > e->PageCount();
+}
+
+bool EngineMupdfDropInvalidPdfTocInFile(const char* path) {
+    if (str::IsEmpty(path)) {
+        return false;
+    }
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_UNLIMITED);
+    if (!ctx) {
+        return false;
+    }
+    pdf_document* doc = nullptr;
+    fz_outline* outline = nullptr;
+    Vec<PdfTocEditNode*> roots;
+    bool ok = false;
+    fz_var(doc);
+    fz_var(outline);
+    fz_var(ok);
+    fz_try(ctx) {
+        doc = pdf_open_document(ctx, path);
+        if (pdf_needs_password(ctx, doc)) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "encrypted PDF");
+        }
+        outline = fz_load_outline(ctx, (fz_document*)doc);
+        fz_try(ctx) {
+            CapturePdfTocEditNodes(outline, roots);
+            PdfTocPrintedMetadata(ctx, PdfTocFirstObject(ctx, doc), roots, false);
+            int dropped = DropDeadPdfTocNodes(ctx, (fz_document*)doc, pdf_count_pages(ctx, doc), roots);
+            if (dropped > 0) {
+                RewritePdfTocFromModel(ctx, doc, roots);
+                pdf_write_options opts = pdf_default_write_options;
+                opts.do_compress = 1;
+                pdf_save_document(ctx, doc, path, &opts);
+            }
+            ok = true;
+        }
+        fz_always(ctx) {
+            fz_drop_outline(ctx, outline);
+        }
+        fz_catch(ctx) {
+            fz_rethrow(ctx);
+        }
+    }
+    fz_always(ctx) {
+        DeletePdfTocEditNodes(roots);
+        fz_drop_outline(ctx, outline);
+        pdf_drop_document(ctx, doc);
+        fz_drop_context(ctx);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        ok = false;
+    }
+    return ok;
+}
+
 static void RewritePdfTocFromModel(fz_context* ctx, pdf_document* doc, Vec<PdfTocEditNode*>& roots) {
     // Word/WPS thesis PDFs often store /Outlines or item /Parent as a dangling
     // indirect ref to a null object. Walking that tree to delete items throws
@@ -17871,6 +18036,10 @@ bool EngineMupdfCanAdjustPageView(EngineBase* engine) {
     return e && e->pdfdoc;
 }
 
+bool EngineMupdfIsPdf(EngineBase* engine) {
+    return EngineMupdfCanAdjustPageView(engine);
+}
+
 bool EngineMupdfGetPageAdjustmentSource(EngineBase* engine, int pageNo, RectF* box) {
     auto e = AsEngineMupdf(engine);
     if (!e || !e->pdfdoc || !box || pageNo < 1 || pageNo > engine->PageCount()) return false;
@@ -19073,6 +19242,18 @@ TempStr EngineMupdfGetPdfInfo(const char* path) {
 
 // Page references are retained by history, so undo restores ordering without
 // discarding unrelated annotation edits to pages that still exist.
+static void FreePdfPageOrderUndo(fz_context* ctx, PdfPageOrderUndo* order) {
+    if (!order) {
+        return;
+    }
+    for (auto* obj : order->pages) {
+        pdf_drop_obj(ctx, obj);
+    }
+    pdf_drop_obj(ctx, order->labels);
+    DeletePdfTocEditNodes(order->tocRoots);
+    delete order;
+}
+
 static PdfPageOrderUndo* CapturePageOrder(EngineMupdf* e) {
     auto* order = new PdfPageOrderUndo;
     fz_try(e->Ctx()) {
@@ -19081,14 +19262,23 @@ static PdfPageOrderUndo* CapturePageOrder(EngineMupdf* e) {
         for (int i = 0; i < pdf_count_pages(e->Ctx(), e->pdfdoc); i++) {
             order->pages.Append(pdf_keep_obj(e->Ctx(), pdf_lookup_page_obj(e->Ctx(), e->pdfdoc, i)));
         }
+        CapturePdfTocSnapshot(e, order->tocRoots);
+        order->modifiedPdfToc = e->modifiedPdfToc;
     }
     fz_catch(e->Ctx()) {
-        for (auto* obj : order->pages) pdf_drop_obj(e->Ctx(), obj);
-        pdf_drop_obj(e->Ctx(), order->labels);
-        delete order;
+        FreePdfPageOrderUndo(e->Ctx(), order);
         fz_rethrow(e->Ctx());
     }
     return order;
+}
+
+static void RestorePdfTocSnapshot(EngineMupdf* e, PdfPageOrderUndo* order) {
+    if (!e || !order) {
+        return;
+    }
+    RewritePdfTocFromModel(e->Ctx(), e->pdfdoc, order->tocRoots);
+    EngineMupdfReloadOutlineAfterWrite(e);
+    e->modifiedPdfToc = order->modifiedPdfToc;
 }
 
 static void RestorePageOrder(EngineMupdf* e, const Vec<pdf_obj*>& order) {
@@ -19240,15 +19430,13 @@ bool EngineMupdfEditPageOrder(EngineBase* engine, const Vec<int>& order, ByteSli
             pdf_end_operation(ctx, e->pdfdoc);
             // Bound retained page references for long editing sessions.
             if (e->pageOrderUndo.Size() >= 32) {
-                auto* oldest = e->pageOrderUndo[0];
-                for (auto* obj : oldest->pages) pdf_drop_obj(ctx, obj);
-                pdf_drop_obj(ctx, oldest->labels);
-                delete oldest;
+                FreePdfPageOrderUndo(ctx, e->pageOrderUndo[0]);
                 e->pageOrderUndo.RemoveAt(0);
             }
             e->pageOrderUndo.Append(before);
             before = nullptr;
             ResetPageStructureCaches(e);
+            DropInvalidPdfTocItemsLocked(e);
             ok = true;
         }
         fz_catch(ctx) {
@@ -19256,6 +19444,7 @@ bool EngineMupdfEditPageOrder(EngineBase* engine, const Vec<int>& order, ByteSli
             if (before) {
                 RestorePageOrder(e, before->pages);
                 RestorePageLabels(e, before->labels);
+                RestorePdfTocSnapshot(e, before);
             }
             ResetPageStructureCaches(e);
             fz_rethrow(ctx);
@@ -19263,9 +19452,7 @@ bool EngineMupdfEditPageOrder(EngineBase* engine, const Vec<int>& order, ByteSli
     }
     fz_always(ctx) {
         if (before) {
-            for (auto* obj : before->pages) pdf_drop_obj(ctx, obj);
-            pdf_drop_obj(ctx, before->labels);
-            delete before;
+            FreePdfPageOrderUndo(ctx, before);
         }
         pdf_drop_graft_map(ctx, map);
         pdf_drop_document(ctx, source);
@@ -19298,6 +19485,7 @@ bool EngineMupdfUndoPageOrder(EngineBase* engine) {
         fz_try(ctx) {
             RestorePageOrder(e, order->pages);
             RestorePageLabels(e, order->labels);
+            RestorePdfTocSnapshot(e, order);
             pdf_end_operation(ctx, e->pdfdoc);
             ResetPageStructureCaches(e);
             e->pageOrderUndo.RemoveAt(e->pageOrderUndo.Size() - 1);
@@ -19307,24 +19495,19 @@ bool EngineMupdfUndoPageOrder(EngineBase* engine) {
             pdf_abandon_operation(ctx, e->pdfdoc);
             RestorePageOrder(e, current->pages);
             RestorePageLabels(e, current->labels);
+            RestorePdfTocSnapshot(e, current);
             ResetPageStructureCaches(e);
             fz_rethrow(ctx);
         }
     }
     fz_always(ctx) {
-        if (current) {
-            for (auto* obj : current->pages) pdf_drop_obj(ctx, obj);
-            pdf_drop_obj(ctx, current->labels);
-            delete current;
-        }
+        FreePdfPageOrderUndo(ctx, current);
     }
     fz_catch(ctx) {
         fz_report_error(ctx);
     }
     if (ok) {
-        for (auto* obj : order->pages) pdf_drop_obj(ctx, obj);
-        pdf_drop_obj(ctx, order->labels);
-        delete order;
+        FreePdfPageOrderUndo(ctx, order);
     }
     return ok;
 }

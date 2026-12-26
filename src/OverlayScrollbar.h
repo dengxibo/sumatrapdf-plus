@@ -57,6 +57,12 @@ struct OverlayScrollbar {
     int dragStartY = 0;      // mouse Y (or X for horz) when drag started
     int dragStartPos = 0;    // nPos when drag started
     bool mouseOverTrack = false;
+    // Optional track in hwndOwner client coordinates. Empty uses the owner edge.
+    bool useTrackRect = false;
+    int trackX = 0;
+    int trackY = 0;
+    int trackDx = 0;
+    int trackDy = 0;
     // thumb color fade: 0 = idle color, 1 = hover color
     float hoverMix = 0.f;
     DWORD hoverTick = 0;
@@ -91,6 +97,9 @@ void OverlayScrollbarHide(OverlayScrollbar* sb);
 
 // Change the scrollbar mode (Smart vs Thick)
 void OverlayScrollbarSetMode(OverlayScrollbar* sb, OverlayScrollbar::Mode mode);
+// Place the scrollbar on a sub-rectangle of the owner, in owner client pixels.
+// Pass dx <= 0 or dy <= 0 to return to the owner edge.
+void OverlayScrollbarSetTrackRect(OverlayScrollbar* sb, int x, int y, int dx, int dy);
 // returns true if scrollbar is visible (thin, thick, or always thick)
 bool IsOverlayScrollbarVisible(OverlayScrollbar* sb);
 bool IsOverlayScrollbarActive(OverlayScrollbar* sb);

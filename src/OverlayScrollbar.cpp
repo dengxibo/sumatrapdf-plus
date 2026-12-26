@@ -199,7 +199,7 @@ static Rect GetArrowBottomRect(OverlayScrollbar* sb) {
 }
 
 static void SendScrollMsg(OverlayScrollbar* sb, UINT scrollMsg, WPARAM wp) {
-    SendMessageW(sb->hwndOwner, scrollMsg, wp, 0);
+    SendMessageW(sb->hwndOwner, scrollMsg, wp, (LPARAM)sb->hwnd);
 }
 
 static UINT ScrollMsgForType(OverlayScrollbar* sb) {
@@ -211,6 +211,13 @@ static Rect GetScrollbarScreenRect(OverlayScrollbar* sb) {
     RECT ownerRc;
     GetWindowRect(sb->hwndOwner, &ownerRc);
     int scrollW = ScaledWidth(sb, true); // use thick width for proximity
+    if (sb->useTrackRect && sb->trackDx > 0 && sb->trackDy > 0) {
+        if (IsVert(sb)) {
+            return Rect(ownerRc.left + sb->trackX + sb->trackDx - scrollW, ownerRc.top + sb->trackY, scrollW,
+                        sb->trackDy);
+        }
+        return Rect(ownerRc.left + sb->trackX, ownerRc.top + sb->trackY + sb->trackDy - scrollW, sb->trackDx, scrollW);
+    }
     if (IsVert(sb)) {
         return Rect(ownerRc.right - scrollW, ownerRc.top, scrollW, ownerRc.bottom - ownerRc.top);
     }
@@ -1220,7 +1227,21 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb) {
         siblingInset = scrollW;
     }
 
-    if (IsVert(sb)) {
+    if (sb->useTrackRect && sb->trackDx > 0 && sb->trackDy > 0) {
+        int originX = IsStandard(sb) ? 0 : ownerRc.left;
+        int originY = IsStandard(sb) ? 0 : ownerRc.top;
+        if (IsVert(sb)) {
+            x = originX + sb->trackX + sb->trackDx - scrollW;
+            y = originY + sb->trackY;
+            w = scrollW;
+            h = sb->trackDy;
+        } else {
+            x = originX + sb->trackX;
+            y = originY + sb->trackY + sb->trackDy - scrollW;
+            w = sb->trackDx;
+            h = scrollW;
+        }
+    } else if (IsVert(sb)) {
         x = ownerRc.right - scrollW;
         y = ownerRc.top;
         w = scrollW;
@@ -1307,6 +1328,22 @@ void OverlayScrollbarShow(OverlayScrollbar* sb, bool show) {
     } else {
         SetState(sb, State::Hidden);
     }
+}
+
+void OverlayScrollbarSetTrackRect(OverlayScrollbar* sb, int x, int y, int dx, int dy) {
+    if (!sb) {
+        return;
+    }
+    bool use = dx > 0 && dy > 0;
+    if (sb->useTrackRect == use && sb->trackX == x && sb->trackY == y && sb->trackDx == dx && sb->trackDy == dy) {
+        return;
+    }
+    sb->useTrackRect = use;
+    sb->trackX = x;
+    sb->trackY = y;
+    sb->trackDx = dx;
+    sb->trackDy = dy;
+    OverlayScrollbarUpdatePos(sb);
 }
 
 void OverlayScrollbarSetMode(OverlayScrollbar* sb, OverlayScrollbar::Mode mode) {

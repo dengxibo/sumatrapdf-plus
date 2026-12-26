@@ -38,6 +38,7 @@
 #include "Selection.h"
 #include "Favorites.h"
 #include "WindowTab.h"
+#include "ChmModel.h"
 #include "ReadAloudHighlight.h"
 #include "resource.h"
 #include "Commands.h"
@@ -769,6 +770,11 @@ void ClearTocBoxForTabSwitch(MainWindow* win) {
 }
 
 void ToggleTocBox(MainWindow* win) {
+    if (ChmModel* chm = win ? win->AsChm() : nullptr; chm && chm->HasHtmlSidebar()) {
+        chm->ToggleHtmlSidebar();
+        UpdateToolbarState(win);
+        return;
+    }
     ShowOrToggleSidebarView(win, SidebarView::Bookmarks);
 }
 
@@ -1550,6 +1556,93 @@ static bool TocCollectSelectedPaths(MainWindow* win, Vec<PdfTocPath>& pathsOut) 
 }
 
 constexpr UINT_PTR kTocDragExpandTimerId = 0x7160;
+constexpr UINT_PTR kTocRenameTimerId = 0x7161;
+
+static void TocStartLabelEdit(MainWindow* win, TocItem* item);
+
+static void TocCancelPendingRename(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    win->tocRenameItemId = 0;
+    if (win->tocTreeView && win->tocTreeView->hwnd) {
+        KillTimer(win->tocTreeView->hwnd, kTocRenameTimerId);
+    }
+}
+
+static void TocArmClickRename(MainWindow* win, int itemId) {
+    if (!win || !win->tocTreeView || !win->tocTreeView->hwnd || itemId <= 0) {
+        return;
+    }
+    TocCancelPendingRename(win);
+    win->tocRenameItemId = itemId;
+    UINT delay = GetDoubleClickTime();
+    if (delay < 200) {
+        delay = 200;
+    }
+    delay += 80;
+    SetTimer(win->tocTreeView->hwnd, kTocRenameTimerId, delay, nullptr);
+}
+
+static void TocFireClickRename(MainWindow* win) {
+    if (!win || !TocCalibIsActive(win) || win->tocRenameItemId <= 0) {
+        TocCancelPendingRename(win);
+        return;
+    }
+    int itemId = win->tocRenameItemId;
+    TocCancelPendingRename(win);
+    if (HasTocFilter(win) || win->tocSelectedIds.Size() > 1) {
+        return;
+    }
+    TocItem* item = TocItemFromId(win, itemId);
+    TocItem* selected = win->tocTreeView ? (TocItem*)win->tocTreeView->GetSelection() : nullptr;
+    if (!item || selected != item) {
+        return;
+    }
+    TocStartLabelEdit(win, item);
+}
+
+static int CountDeadPdfTocItems(EngineBase* engine, TocItem* item) {
+    int n = 0;
+    for (; item; item = item->next) {
+        if (EngineMupdfPdfTocDestIsDead(engine, item->dest)) {
+            n++;
+        }
+        n += CountDeadPdfTocItems(engine, item->child);
+    }
+    return n;
+}
+
+bool TocDeleteInvalidBookmarks(MainWindow* win) {
+    if (TocCalibIsActive(win)) {
+        return TocCalibDeleteInvalidBookmarks(win);
+    }
+    EngineBase* engine = PdfTocEditableEngine(win);
+    WindowTab* tab = win ? win->CurrentTab() : nullptr;
+    if (!win || !engine || !tab || !tab->currToc || !tab->currToc->root) {
+        return false;
+    }
+    int n = CountDeadPdfTocItems(engine, tab->currToc->root->child);
+    if (n <= 0) {
+        ShowTemporaryNotification(win->hwndCanvas, _TRA("No invalid bookmarks."), kNotifDefaultTimeOut);
+        return true;
+    }
+    TempStr prompt =
+        str::FormatTemp(_TRA("Delete %d invalid bookmarks? Child items will be moved up one level."), n);
+    UINT flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
+    if (AppMessageBoxW(win->hwndFrame, ToWStrTemp(prompt), ToWStrTemp(_TRA("Delete Invalid Bookmarks")), flags) !=
+        IDYES) {
+        return true;
+    }
+    int dropped = EngineMupdfDropInvalidPdfTocItems(engine);
+    ReloadPdfTocTree(win);
+    ToolbarUpdateStateForWindow(win, false);
+    if (dropped > 0) {
+        ShowTemporaryNotification(win->hwndCanvas, str::FormatTemp(_TRA("Deleted %d invalid bookmarks."), dropped),
+                                  kNotifDefaultTimeOut);
+    }
+    return dropped > 0;
+}
 
 static void TocCancelDrag(MainWindow* win) {
     if (!win) {
@@ -2302,6 +2395,10 @@ static MenuDef menuDefContextToc[] = {
         CmdPdfTocApplyOffsetBelow,
     },
     {
+        _TRN("Delete Invalid Bookmarks"),
+        CmdPdfTocDeleteInvalid,
+    },
+    {
         _TRN("Set TOC Item to Current Page"),
         CmdPdfTocSetCurrentPage,
     },
@@ -2427,10 +2524,20 @@ static void TocContextMenu(ContextMenuEvent* ev) {
     Kind destKind = dest ? dest->GetKind() : nullptr;
     bool isPdfTocItem = pdfTocItem && pdfTocItem->dest && pdfTocItem->dest->GetKind() == kindDestinationMupdf;
     bool tocMulti = win->tocSelectedIds.Size() > 1;
-    const int pdfTocCommands[] = {
-        CmdExtractPdfToc,  CmdPdfTocCalibrate, CmdPdfTocSetCurrentPage, CmdPdfTocFindInBody, CmdPdfTocApplyOffsetBelow,
-        CmdPdfTocAddAfter, CmdPdfTocAddChild,  CmdPdfTocEdit,           CmdPdfTocDelete,     CmdPdfTocMoveUp,
-        CmdPdfTocMoveDown, CmdPdfTocPromote,   CmdPdfTocDemote};
+    const int pdfTocCommands[] = {CmdExtractPdfToc,
+                                  CmdPdfTocCalibrate,
+                                  CmdPdfTocSetCurrentPage,
+                                  CmdPdfTocFindInBody,
+                                  CmdPdfTocApplyOffsetBelow,
+                                  CmdPdfTocDeleteInvalid,
+                                  CmdPdfTocAddAfter,
+                                  CmdPdfTocAddChild,
+                                  CmdPdfTocEdit,
+                                  CmdPdfTocDelete,
+                                  CmdPdfTocMoveUp,
+                                  CmdPdfTocMoveDown,
+                                  CmdPdfTocPromote,
+                                  CmdPdfTocDemote};
     bool canSetCurrentPage =
         dti && !tocMulti && destKind != kindDestinationLaunchEmbedded && destKind != kindDestinationAttachment;
     bool canFindInBody = TocCalibIsActive(win) && canSetCurrentPage;
@@ -2445,7 +2552,8 @@ static void TocContextMenu(ContextMenuEvent* ev) {
     } else if (!isPdfTocItem) {
         for (int command : pdfTocCommands) {
             if (command != CmdPdfTocAddAfter && command != CmdExtractPdfToc && command != CmdPdfTocCalibrate &&
-                command != CmdPdfTocSetCurrentPage && command != CmdPdfTocFindInBody) {
+                command != CmdPdfTocSetCurrentPage && command != CmdPdfTocFindInBody &&
+                command != CmdPdfTocDeleteInvalid) {
                 MenuRemove(popup, command);
             }
         }
@@ -2482,6 +2590,9 @@ static void TocContextMenu(ContextMenuEvent* ev) {
     }
     if (tocMulti || !TocCalibCanApplyOffsetBelow(win)) {
         MenuRemove(popup, CmdPdfTocApplyOffsetBelow);
+    }
+    if (!pdfTocEngine) {
+        MenuRemove(popup, CmdPdfTocDeleteInvalid);
     }
 
     const char* path = nullptr;
@@ -2612,6 +2723,9 @@ static void TocContextMenu(ContextMenuEvent* ev) {
             break;
         case CmdPdfTocApplyOffsetBelow:
             TocCalibApplyOffsetBelow(win);
+            break;
+        case CmdPdfTocDeleteInvalid:
+            TocDeleteInvalidBookmarks(win);
             break;
         case CmdFavoriteAdd:
             AddFavoriteFromToc(win, dti);
@@ -4340,6 +4454,7 @@ void TocTreeKeyDown2(TreeView::KeyDownEvent* ev) {
     // F2 must stay on the TOC item (in-place rename). Do not let it fall through
     // to the frame accelerator table (CmdRenameFile).
     if (ev->keyCode == VK_F2) {
+        TocCancelPendingRename(win);
         if (canEdit) {
             TocStartLabelEdit(win);
         }
@@ -4981,6 +5096,9 @@ static bool TocTreeHandleMouse(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, 
     TreeView* tv = win->tocTreeView;
 
     if (msg == WM_LBUTTONDBLCLK && TocCalibIsActive(win)) {
+        TocCancelPendingRename(win);
+        win->tocRenameSuppress = true;
+        win->tocRenameClickWasSelected = false;
         TVHITTESTINFO ht{};
         ht.pt = pt;
         TreeView_HitTest(hwnd, &ht);
@@ -5090,6 +5208,9 @@ static bool TocTreeHandleMouse(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, 
         }
         bool already = TocItemIsMultiSelected(win, item) ||
                        (win->tocSelectedIds.Size() <= 1 && (TocItem*)tv->GetSelection() == item);
+        TocCancelPendingRename(win);
+        win->tocRenameClickWasSelected =
+            TocCalibIsActive(win) && already && win->tocSelectedIds.Size() <= 1 && !ctrl && !shift;
         win->tocDragArmed = PdfTocEditableEngine(win) && !HasTocFilter(win) && IsPdfTocBookmarkItem(win, item);
         win->tocDragging = false;
         win->tocLabelWithClose->SetLocateActionEnabled(CanLocateCurrentTocItem(win));
@@ -5112,6 +5233,8 @@ static bool TocTreeHandleMouse(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, 
     }
 
     if (msg == WM_MOUSEMOVE && (win->tocDragArmed || win->tocDragging) && (wp & MK_LBUTTON)) {
+        TocCancelPendingRename(win);
+        win->tocRenameClickWasSelected = false;
         int dx = pt.x - win->tocDragStart.x;
         int dy = pt.y - win->tocDragStart.y;
         int threshX = GetSystemMetrics(SM_CXDRAG);
@@ -5155,18 +5278,30 @@ static bool TocTreeHandleMouse(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, 
             ReleaseCapture();
         }
         if (!armed && !dragging) {
+            if (win->tocRenameClickWasSelected && !win->tocRenameSuppress && clickId > 0) {
+                TocArmClickRename(win, clickId);
+            }
+            win->tocRenameClickWasSelected = false;
+            win->tocRenameSuppress = false;
             return false;
         }
         if (dragging && dropItem) {
             TocItem* dest = (TocItem*)tv->GetTreeItemByHandle(dropItem);
             ExecutePdfTocDrop(win, dest, TocDropPosFromInt(dropPos));
         } else if (!dragging && TocCalibIsActive(win) && TocCalibHandleTreeClick(win, hwnd, upPt)) {
+            win->tocRenameClickWasSelected = false;
+            win->tocRenameSuppress = false;
             InvalidateRect(hwnd, nullptr, FALSE);
             return true;
         } else if (!dragging && wasSelected) {
             TocItem* item = TocItemFromId(win, clickId);
             TocSelectOnly(win, item, !TocCalibIsActive(win));
         }
+        if (!dragging && win->tocRenameClickWasSelected && !win->tocRenameSuppress && clickId > 0) {
+            TocArmClickRename(win, clickId);
+        }
+        win->tocRenameClickWasSelected = false;
+        win->tocRenameSuppress = false;
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
     }
@@ -5191,7 +5326,14 @@ static bool TocTreeHandleMouse(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, 
         return true;
     }
 
+    if (msg == WM_TIMER && wp == kTocRenameTimerId) {
+        TocFireClickRename(win);
+        return true;
+    }
+
     if (msg == WM_RBUTTONDOWN) {
+        TocCancelPendingRename(win);
+        win->tocRenameClickWasSelected = false;
         if (GetCapture() == hwnd) {
             ReleaseCapture();
         }

@@ -50690,4 +50690,106 @@ tw:最多開啟文件數（0=不限制）(&D)：
 :Maximum open documents must be 0 (no limit) or greater.
 cn:最多打开文档数必须为 0（不限制）或更大。
 tw:最多開啟文件數必須為 0（不限制）或更大。
+:Select pages…
+cn:选择页面…
+tw:選擇頁面…
+:Select pages
+cn:选择页面
+tw:選擇頁面
+:Page range:
+cn:页面范围：
+tw:頁面範圍：
+:Current: %d
+cn:当前页：%d
+tw:目前頁：%d
+:Custom
+cn:自定义
+tw:自訂
+:Subset:
+cn:子集：
+tw:子集：
+:Odd
+cn:奇数
+tw:奇數
+:Even
+cn:偶数
+tw:偶數
+:Selected %d of %d pages
+cn:已选 %d / %d 页
+tw:已選 %d / %d 頁
+:Select
+cn:选择
+tw:選擇
+:Enter page numbers or ranges, separated by commas. Example: 1,3,5-12
+cn:输入页码或页码范围，用逗号分隔。例如：1,3,5-12
+tw:輸入頁碼或頁碼範圍，用逗號分隔。例如：1,3,5-12
+:Use ^ for pages counted from the end. Example: ^2 is the second-to-last page, ^5-^1 is the last five pages.
+cn:用 ^ 表示从末尾倒数的页。例如：^2 是倒数第 2 页，^5-^1 是最后 5 页。
+tw:用 ^ 表示從末尾倒數的頁。例如：^2 是倒數第 2 頁，^5-^1 是最後 5 頁。
+:Delete Invalid Bookmarks
+cn:删除失效书签
+tw:刪除失效書籤
+:No invalid bookmarks.
+cn:没有失效书签。
+tw:沒有失效書籤。
+:Delete %d invalid bookmarks? Child items will be moved up one level.
+cn:删除 %d 条失效书签？其子项将上移一级。
+tw:刪除 %d 條失效書籤？其子項將上移一級。
+:Deleted %d invalid bookmarks.
+cn:已删除 %d 条失效书签。
+tw:已刪除 %d 條失效書籤。
+:Scan Enhance PDF...
+cn:扫描增强…
+tw:掃描增強…
+:Scan Enhance PDF
+cn:扫描增强
+tw:掃描增強
+:Turns scanned text pages black and white and saves a new PDF. Color photos and ordinary text pages stay as they are.
+cn:把扫描文字页做成黑白，并另存为新的 PDF。彩色照片和普通文字页保持原样。
+tw:把掃描文字頁做成黑白，並另存為新的 PDF。彩色照片和普通文字頁保持原樣。
+:Enhancing scanned pages...
+cn:正在增强扫描页…
+tw:正在增強掃描頁…
+:Failed to enhance the scanned PDF.
+cn:无法增强这份扫描 PDF。
+tw:無法增強這份掃描 PDF。
+:No scanned text pages were found.
+cn:没有找到扫描文字页。
+tw:沒有找到掃描文字頁。
+:Enhanced %d scanned pages. Saved %s, was %s.
+cn:已增强 %d 个扫描页。保存为 %s，原来是 %s。
+tw:已增強 %d 個掃描頁。儲存為 %s，原來是 %s。
+:Enhancing page %d of %d...
+cn:正在增强第 %d / %d 页…
+tw:正在增強第 %d / %d 頁…
+:Compressing enhanced pages...
+cn:正在压缩增强后的页面…
+tw:正在壓縮增強後的頁面…
+:Saving enhanced PDF...
+cn:正在保存增强后的 PDF…
+tw:正在儲存增強後的 PDF…
+:Strength:
+cn:强度：
+tw:強度：
+:Scan Light
+cn:轻微
+tw:輕微
+:Scan Standard
+cn:标准
+tw:標準
+:Scan Strong
+cn:强烈
+tw:強烈
+:Preview page %d
+cn:预览第 %d 页
+tw:預覽第 %d 頁
+:Generating preview...
+cn:正在生成预览…
+tw:正在產生預覽…
+:No scanned page to preview.
+cn:没有可预览的扫描页。
+tw:沒有可預覽的掃描頁。
+:Next Page
+cn:下一页
+tw:下一頁
 

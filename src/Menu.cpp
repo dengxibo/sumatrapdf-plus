@@ -34,6 +34,7 @@
 #include "SumatraDialogs.h"
 #include "MainWindow.h"
 #include "WindowTab.h"
+#include "ChmModel.h"
 #include "resource.h"
 #include "Commands.h"
 #include "CommandAvailability.h"
@@ -150,6 +151,10 @@ static MenuDef menuDefFile[] = {
     {
         _TRN("Compress PDF..."),
         CmdPdfCompress,
+    },
+    {
+        _TRN("Scan Enhance PDF..."),
+        CmdPdfScanEnhance,
     },
     {
         _TRN("Remove PDF Permissions..."),
@@ -1721,6 +1726,7 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, UINT_PTR cmdId) {
         remove |= (cmdId == CmdPdfDecrypt);
         remove |= (cmdId == CmdPdfRemovePermissions);
         remove |= (cmdId == CmdPdfCompress);
+        remove |= (cmdId == CmdPdfScanEnhance);
         remove |= (cmdId == CmdPdfDecompress);
         remove |= (cmdId == CmdPdfDeletePages);
         remove |= (cmdId == CmdDeleteCurrentPage);
@@ -2058,7 +2064,8 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
 
     MenuUpdatePrintItem(win, win->menu);
 
-    bool enabled = win->IsDocLoaded() && tab && tab->ctrl->HasToc();
+    bool enabled = win->IsDocLoaded() && tab && tab->ctrl &&
+                   (tab->ctrl->HasToc() || (tab->AsChm() && tab->AsChm()->HasHtmlSidebar()));
     MenuSetEnabled(win->menu, CmdToggleBookmarks, enabled);
     MenuSetEnabled(win->menu, CmdTocLocateCurrentChapter, CanLocateCurrentTocItem(win));
     MenuSetEnabled(win->menu, CmdToggleThumbnails, SidebarViewAvailable(win, SidebarView::Thumbnails));
@@ -2066,7 +2073,11 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
     bool documentSpecific = win->IsDocLoaded();
     SidebarView sideView = CurrentSidebarView(win);
     bool column = documentSpecific && win->tocVisible;
-    MenuSetChecked(win->menu, CmdToggleBookmarks, column && sideView == SidebarView::Bookmarks);
+    bool bookmarksChecked = column && sideView == SidebarView::Bookmarks;
+    if (tab && tab->AsChm() && tab->AsChm()->HasHtmlSidebar()) {
+        bookmarksChecked = tab->AsChm()->IsHtmlSidebarVisible();
+    }
+    MenuSetChecked(win->menu, CmdToggleBookmarks, bookmarksChecked);
     MenuSetChecked(win->menu, CmdToggleThumbnails, column && sideView == SidebarView::Thumbnails);
     MenuSetChecked(win->menu, CmdFavoriteToggle, column && sideView == SidebarView::Favorites);
     bool toolbarChecked = gGlobalPrefs->showToolbar;
@@ -2353,8 +2364,11 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
     }
 
     MenuUpdatePrintItem(win, popup, true);
-    MenuSetEnabled(popup, CmdToggleBookmarks, win->ctrl->HasToc());
-    MenuSetChecked(popup, CmdToggleBookmarks, win->tocVisible && CurrentSidebarView(win) == SidebarView::Bookmarks);
+    bool chmSidebar = win->AsChm() && win->AsChm()->HasHtmlSidebar();
+    MenuSetEnabled(popup, CmdToggleBookmarks, win->ctrl->HasToc() || chmSidebar);
+    MenuSetChecked(popup, CmdToggleBookmarks,
+                   chmSidebar ? win->AsChm()->IsHtmlSidebarVisible()
+                              : win->tocVisible && CurrentSidebarView(win) == SidebarView::Bookmarks);
     MenuSetEnabled(popup, CmdToggleThumbnails, SidebarViewAvailable(win, SidebarView::Thumbnails));
     MenuSetChecked(popup, CmdToggleThumbnails, win->tocVisible && CurrentSidebarView(win) == SidebarView::Thumbnails);
     bool canLinkTocPage = !GetCommandIdState(ctx, CmdPdfTocSetCurrentPage).first;

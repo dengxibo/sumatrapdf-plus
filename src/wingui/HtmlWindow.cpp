@@ -1233,7 +1233,7 @@ static LRESULT CALLBACK WndProcParent(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 
         case WM_VSCROLL:
         case WM_HSCROLL:
-            if (win->HandleAppScroll(msg, wp)) return 0;
+            if (win->HandleAppScroll(msg, wp, lp)) return 0;
             win->SendMsg(msg, wp, lp);
             return 0;
     }
@@ -1390,6 +1390,7 @@ HtmlWindow::~HtmlWindow() {
     if (appScrollBrowser) RemoveWindowSubclass(appScrollBrowser, AppHtmlScrollBrowserProc, kAppHtmlScrollSubclass);
     OverlayScrollbarDestroy(appScrollV);
     OverlayScrollbarDestroy(appScrollH);
+    ReleaseInnerScrollbars();
     UnsubclassHwnd();
     auto inPlaceObj = oleInPlaceObject;
     auto cp = connectionPoint;
@@ -1825,6 +1826,9 @@ void HtmlWindow::EnableAppScrollbars() {
     auto mode = ScrollbarsOverlayMode();
     appScrollV = OverlayScrollbarCreate(hwndParent, OverlayScrollbar::Type::Vert, mode);
     appScrollH = OverlayScrollbarCreate(hwndParent, OverlayScrollbar::Type::Horz, mode);
+    for (int i = 0; i < kAppInnerScrollMax; i++) {
+        appScrollInner[i] = OverlayScrollbarCreate(hwndParent, OverlayScrollbar::Type::Vert, mode);
+    }
     SetScrollbarToAuto();
     UpdateAppScrollbars();
     SetTimer(hwndParent, kAppHtmlScrollTimer, 80, nullptr);
@@ -1865,9 +1869,875 @@ void HtmlWindow::UpdateAppScrollbars() {
     };
     sync(appScrollV, vert, metrics.position.y, metrics.viewport.dy, metrics.content.dy);
     sync(appScrollH, horz, metrics.position.x, metrics.viewport.dx, metrics.content.dx);
+    UpdateInnerScrollbars();
 }
 
-bool HtmlWindow::HandleAppScroll(UINT msg, WPARAM wp) {
+static bool HtmlTagIs(IHTMLElement* el, const WCHAR* tag) {
+    if (!el || !tag) {
+        return false;
+    }
+    BSTR name = nullptr;
+    el->get_tagName(&name);
+    bool match = name && str::EqI(name, tag);
+    SysFreeString(name);
+    return match;
+}
+
+static bool HtmlElementCanScrollY(IHTMLElement* el, bool allowDocument, long* scrollTop, long* clientH, long* scrollH) {
+    if (!el) {
+        return false;
+    }
+    ScopedComQIPtr<IHTMLElement2> el2(el);
+    if (!el2) {
+        return false;
+    }
+    long width = 0, height = 0;
+    el->get_offsetWidth(&width);
+    el->get_offsetHeight(&height);
+    if (width < 24 || height < 24) {
+        return false;
+    }
+    long top = 0, ch = 0, sh = 0;
+    el2->get_scrollTop(&top);
+    el2->get_clientHeight(&ch);
+    el2->get_scrollHeight(&sh);
+    if (ch < 24 || sh <= ch + 1) {
+        return false;
+    }
+    ScopedComPtr<IHTMLCurrentStyle> style;
+    if (FAILED(el2->get_currentStyle(&style)) || !style) {
+        return false;
+    }
+    BSTR display = nullptr;
+    BSTR visibility = nullptr;
+    style->get_display(&display);
+    style->get_visibility(&visibility);
+    bool hidden = (display && str::EqI(display, L"none")) || (visibility && str::EqI(visibility, L"hidden"));
+    SysFreeString(display);
+    SysFreeString(visibility);
+    if (hidden) {
+        return false;
+    }
+    bool documentScroller = allowDocument && (HtmlTagIs(el, L"HTML") || HtmlTagIs(el, L"BODY"));
+    if (!documentScroller) {
+        BSTR overflow = nullptr;
+        style->get_overflowY(&overflow);
+        // AutoHotkey's contents pane keeps overflow hidden until hover, then
+        // switches to auto. Hidden overflow is still a scroll container.
+        bool scrolls = overflow && (str::EqI(overflow, L"auto") || str::EqI(overflow, L"scroll") ||
+                                    str::EqI(overflow, L"overlay") || str::EqI(overflow, L"hidden"));
+        SysFreeString(overflow);
+        if (!scrolls) {
+            return false;
+        }
+    }
+    if (scrollTop) {
+        *scrollTop = top;
+    }
+    if (clientH) {
+        *clientH = ch;
+    }
+    if (scrollH) {
+        *scrollH = sh;
+    }
+    return true;
+}
+
+static void HtmlHideNativeScrollbar(IHTMLElement* el, int padPx) {
+    if (!el) {
+        return;
+    }
+    ScopedComPtr<IHTMLStyle> style;
+    if (FAILED(el->get_style(&style)) || !style) {
+        return;
+    }
+    BSTR css = nullptr;
+    style->get_cssText(&css);
+    TempWStr cur = css ? str::DupTemp((const WCHAR*)css) : str::DupTemp(L"");
+    SysFreeString(css);
+    if (cur && wcsstr(cur, L"sumatra-sb")) {
+        return;
+    }
+    TempStr pad = str::FormatTemp("%d", padPx);
+    // border-box keeps padding inside the pane. content-box would grow .toc past
+    // #left and the scrollbar would cover the chapter text.
+    WCHAR* extra = ToWStrTemp(
+        str::FormatTemp(";-ms-overflow-style:none;box-sizing:border-box;padding-right:%spx;/*sumatra-sb*/", pad));
+    TempWStr next = str::JoinTemp(cur, extra);
+    BSTR out = SysAllocString(next);
+    style->put_cssText(out);
+    SysFreeString(out);
+}
+
+static bool HtmlElementClientRect(IHTMLElement* el, int originX, int originY, RECT* out) {
+    ScopedComQIPtr<IHTMLElement2> el2(el);
+    if (!el2 || !out) {
+        return false;
+    }
+    ScopedComPtr<IHTMLRect> rc;
+    if (FAILED(el2->getBoundingClientRect(&rc)) || !rc) {
+        return false;
+    }
+    long left = 0, top = 0, right = 0, bottom = 0;
+    rc->get_left(&left);
+    rc->get_top(&top);
+    rc->get_right(&right);
+    rc->get_bottom(&bottom);
+    out->left = originX + left;
+    out->top = originY + top;
+    out->right = originX + right;
+    out->bottom = originY + bottom;
+    return out->right > out->left && out->bottom > out->top;
+}
+
+struct HtmlInnerHit {
+    IHTMLElement* el = nullptr;
+    int originX = 0;
+    int originY = 0;
+    long scrollTop = 0;
+    long clientH = 0;
+    long scrollH = 0;
+    RECT rect{};
+};
+
+static void HtmlAddOverflowHit(IHTMLElement* el, int originX, int originY, bool allowDocument,
+                               Vec<HtmlInnerHit>& hits) {
+    long top = 0, ch = 0, sh = 0;
+    if (!HtmlElementCanScrollY(el, allowDocument, &top, &ch, &sh)) {
+        return;
+    }
+    RECT rc{};
+    if (!HtmlElementClientRect(el, originX, originY, &rc)) {
+        return;
+    }
+    el->AddRef();
+    HtmlInnerHit hit;
+    hit.el = el;
+    hit.originX = originX;
+    hit.originY = originY;
+    hit.scrollTop = top;
+    hit.clientH = ch;
+    hit.scrollH = sh;
+    hit.rect = rc;
+    hits.Append(hit);
+}
+
+static void HtmlCollectTaggedOverflow(IHTMLDocument3* doc3, const WCHAR* tag, int originX, int originY,
+                                      Vec<HtmlInnerHit>& hits) {
+    if (!doc3) {
+        return;
+    }
+    BSTR tagName = SysAllocString(tag);
+    ScopedComPtr<IHTMLElementCollection> list;
+    HRESULT hr = doc3->getElementsByTagName(tagName, &list);
+    SysFreeString(tagName);
+    if (FAILED(hr) || !list) {
+        return;
+    }
+    long n = 0;
+    list->get_length(&n);
+    for (long i = 0; i < n; i++) {
+        VARIANT idx;
+        VariantInit(&idx);
+        idx.vt = VT_I4;
+        idx.lVal = i;
+        VARIANT empty;
+        VariantInit(&empty);
+        ScopedComPtr<IDispatch> disp;
+        if (FAILED(list->item(idx, empty, &disp)) || !disp) {
+            continue;
+        }
+        ScopedComQIPtr<IHTMLElement> el(disp);
+        HtmlAddOverflowHit(el, originX, originY, false, hits);
+    }
+}
+
+static void HtmlCollectOverflow(IHTMLDocument2* doc, int originX, int originY, bool frameDocument,
+                                Vec<HtmlInnerHit>& hits) {
+    if (!doc) {
+        return;
+    }
+    ScopedComQIPtr<IHTMLDocument3> doc3(doc);
+    HtmlCollectTaggedOverflow(doc3, L"DIV", originX, originY, hits);
+    HtmlCollectTaggedOverflow(doc3, L"PRE", originX, originY, hits);
+    HtmlCollectTaggedOverflow(doc3, L"TEXTAREA", originX, originY, hits);
+    if (frameDocument) {
+        ScopedComPtr<IHTMLElement> root;
+        if (doc3) {
+            doc3->get_documentElement(&root);
+        }
+        HtmlAddOverflowHit(root, originX, originY, true, hits);
+        ScopedComPtr<IHTMLElement> body;
+        doc->get_body(&body);
+        HtmlAddOverflowHit(body, originX, originY, true, hits);
+    }
+
+    ScopedComPtr<IHTMLFramesCollection2> frames;
+    if (FAILED(doc->get_frames(&frames)) || !frames) {
+        return;
+    }
+    long nFrames = 0;
+    frames->get_length(&nFrames);
+    for (long i = 0; i < nFrames; i++) {
+        VARIANT idx;
+        VariantInit(&idx);
+        idx.vt = VT_I4;
+        idx.lVal = i;
+        VARIANT frameVar;
+        VariantInit(&frameVar);
+        if (FAILED(frames->item(&idx, &frameVar)) || frameVar.vt != VT_DISPATCH || !frameVar.pdispVal) {
+            VariantClear(&frameVar);
+            continue;
+        }
+        ScopedComQIPtr<IHTMLWindow2> frameWin(frameVar.pdispVal);
+        VariantClear(&frameVar);
+        if (!frameWin) {
+            continue;
+        }
+        ScopedComPtr<IHTMLDocument2> frameDoc;
+        if (FAILED(frameWin->get_document(&frameDoc)) || !frameDoc) {
+            continue;
+        }
+        int childOx = originX;
+        int childOy = originY;
+        ScopedComPtr<IHTMLFrameBase> frameBase;
+        ScopedComQIPtr<IHTMLWindow4> frameWin4(frameWin);
+        if (frameWin4) {
+            frameWin4->get_frameElement(&frameBase);
+        }
+        ScopedComQIPtr<IHTMLElement> frameElement(frameBase);
+        if (frameElement) {
+            RECT fr{};
+            if (HtmlElementClientRect(frameElement, originX, originY, &fr)) {
+                childOx = fr.left;
+                childOy = fr.top;
+            }
+        }
+        HtmlCollectOverflow(frameDoc, childOx, childOy, true, hits);
+    }
+}
+
+void HtmlWindow::ReleaseInnerScrollbars() {
+    for (int i = 0; i < kAppInnerScrollMax; i++) {
+        OverlayScrollbarDestroy(appScrollInner[i]);
+        appScrollInner[i] = nullptr;
+        if (appScrollInnerEl[i]) {
+            appScrollInnerEl[i]->Release();
+            appScrollInnerEl[i] = nullptr;
+        }
+    }
+}
+
+void HtmlWindow::UpdateInnerScrollbars() {
+    if (!appScrollV || !webBrowser) {
+        return;
+    }
+    HWND browser = appScrollBrowser ? appScrollBrowser : GetBrowserControlHwnd(hwndParent);
+    if (!browser) {
+        return;
+    }
+    ScopedComPtr<IDispatch> dispatch;
+    if (FAILED(webBrowser->get_Document(&dispatch)) || !dispatch) {
+        return;
+    }
+    ScopedComQIPtr<IHTMLDocument2> doc(dispatch);
+    Vec<HtmlInnerHit> hits;
+    HtmlCollectOverflow(doc, 0, 0, false, hits);
+
+    // html and body can both report the same frame scroll. Keep one pane.
+    for (int i = 0; i < hits.Size(); i++) {
+        for (int j = i + 1; j < hits.Size();) {
+            RECT& a = hits[i].rect;
+            RECT& b = hits[j].rect;
+            bool same = abs(a.left - b.left) <= 2 && abs(a.top - b.top) <= 2 && abs(a.right - b.right) <= 2 &&
+                        abs(a.bottom - b.bottom) <= 2;
+            if (!same) {
+                j++;
+                continue;
+            }
+            if (hits[j].el) {
+                hits[j].el->Release();
+            }
+            hits.RemoveAt(j);
+        }
+    }
+
+    // Keep the largest visible overflow panes. The help contents list and the
+    // chapter frame are the usual pair.
+    for (int i = 0; i < hits.Size(); i++) {
+        for (int j = i + 1; j < hits.Size(); j++) {
+            int ai = (hits[i].rect.right - hits[i].rect.left) * (hits[i].rect.bottom - hits[i].rect.top);
+            int aj = (hits[j].rect.right - hits[j].rect.left) * (hits[j].rect.bottom - hits[j].rect.top);
+            if (aj > ai) {
+                HtmlInnerHit tmp = hits[i];
+                hits[i] = hits[j];
+                hits[j] = tmp;
+            }
+        }
+    }
+
+    POINT browserOrigin{0, 0};
+    ClientToScreen(browser, &browserOrigin);
+    POINT parentOrigin{0, 0};
+    ClientToScreen(hwndParent, &parentOrigin);
+    int originDx = browserOrigin.x - parentOrigin.x;
+    int originDy = browserOrigin.y - parentOrigin.y;
+
+    auto mode = ScrollbarsOverlayMode();
+    int used = 0;
+    for (int i = 0; i < hits.Size() && used < kAppInnerScrollMax; i++) {
+        HtmlInnerHit& hit = hits[i];
+        OverlayScrollbar* bar = appScrollInner[used];
+        if (!bar) {
+            hit.el->Release();
+            continue;
+        }
+        int pad = bar->thickWidth;
+        HtmlHideNativeScrollbar(hit.el, pad);
+        // Re-read after hiding the native bar; client size can grow.
+        long top = 0, ch = 0, sh = 0;
+        HtmlElementCanScrollY(hit.el, true, &top, &ch, &sh);
+        RECT rc{};
+        HtmlElementClientRect(hit.el, hit.originX, hit.originY, &rc);
+        int x = originDx + rc.left;
+        int y = originDy + rc.top;
+        int dx = rc.right - rc.left;
+        int dy = rc.bottom - rc.top;
+        RECT browserRc{};
+        GetClientRect(browser, &browserRc);
+        int browserLeft = originDx;
+        int browserTop = originDy;
+        int browserRight = originDx + browserRc.right;
+        int browserBottom = originDy + browserRc.bottom;
+        if (x < browserLeft) {
+            dx -= browserLeft - x;
+            x = browserLeft;
+        }
+        if (y < browserTop) {
+            dy -= browserTop - y;
+            y = browserTop;
+        }
+        if (x + dx > browserRight) {
+            dx = browserRight - x;
+        }
+        if (y + dy > browserBottom) {
+            dy = browserBottom - y;
+        }
+        OverlayScrollbarSetMode(bar, mode);
+        OverlayScrollbarSetTrackRect(bar, x, y, dx, dy);
+        SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
+        si.nMax = std::max(0, (int)sh - 1);
+        si.nPage = std::max(0, (int)ch);
+        si.nPos = (int)top;
+        OverlayScrollbarSetInfo(bar, &si, true);
+        bool show = !ScrollbarsAreHidden() && dx > pad && dy > 0 && sh > ch + 1;
+        OverlayScrollbarShow(bar, show);
+        OverlayScrollbarUpdatePos(bar);
+        if (appScrollInnerEl[used]) {
+            appScrollInnerEl[used]->Release();
+        }
+        appScrollInnerEl[used] = hit.el;
+        hit.el = nullptr;
+        appScrollInnerOx[used] = hit.originX;
+        appScrollInnerOy[used] = hit.originY;
+        used++;
+    }
+    for (int i = 0; i < hits.Size(); i++) {
+        if (hits[i].el) {
+            hits[i].el->Release();
+        }
+    }
+    for (int i = used; i < kAppInnerScrollMax; i++) {
+        if (appScrollInner[i]) {
+            OverlayScrollbarShow(appScrollInner[i], false);
+        }
+        if (appScrollInnerEl[i]) {
+            appScrollInnerEl[i]->Release();
+            appScrollInnerEl[i] = nullptr;
+        }
+    }
+}
+
+static IHTMLDocument3* HtmlDocument3(IWebBrowser2* browser) {
+    if (!browser) {
+        return nullptr;
+    }
+    ScopedComPtr<IDispatch> dispatch;
+    if (FAILED(browser->get_Document(&dispatch)) || !dispatch) {
+        return nullptr;
+    }
+    IHTMLDocument3* doc3 = nullptr;
+    dispatch->QueryInterface(IID_IHTMLDocument3, (void**)&doc3);
+    return doc3;
+}
+
+static IHTMLElement* HtmlElementById(IHTMLDocument3* doc3, const WCHAR* id) {
+    if (!doc3 || !id) {
+        return nullptr;
+    }
+    BSTR name = SysAllocString(id);
+    IHTMLElement* el = nullptr;
+    doc3->getElementById(name, &el);
+    SysFreeString(name);
+    return el;
+}
+
+static bool HtmlClassHas(IHTMLElement* el, const WCHAR* token) {
+    if (!el || !token) {
+        return false;
+    }
+    BSTR cls = nullptr;
+    el->get_className(&cls);
+    bool has = cls && wcsstr(cls, token);
+    SysFreeString(cls);
+    return has;
+}
+
+static IHTMLElement* HtmlFindSidebarToggle(IHTMLDocument3* doc3) {
+    if (!doc3) {
+        return nullptr;
+    }
+    BSTR tag = SysAllocString(L"BUTTON");
+    ScopedComPtr<IHTMLElementCollection> list;
+    HRESULT hr = doc3->getElementsByTagName(tag, &list);
+    SysFreeString(tag);
+    if (FAILED(hr) || !list) {
+        return nullptr;
+    }
+    long n = 0;
+    list->get_length(&n);
+    for (long i = 0; i < n; i++) {
+        VARIANT idx;
+        VariantInit(&idx);
+        idx.vt = VT_I4;
+        idx.lVal = i;
+        VARIANT empty;
+        VariantInit(&empty);
+        ScopedComPtr<IDispatch> disp;
+        if (FAILED(list->item(idx, empty, &disp)) || !disp) {
+            continue;
+        }
+        ScopedComQIPtr<IHTMLElement> el(disp);
+        if (!el) {
+            continue;
+        }
+        IHTMLElement* parent = nullptr;
+        el->get_parentElement(&parent);
+        bool match = HtmlClassHas(el, L"sidebar") || HtmlClassHas(parent, L"sidebar");
+        if (parent) {
+            parent->Release();
+        }
+        if (match) {
+            el->AddRef();
+            return el;
+        }
+    }
+    return nullptr;
+}
+
+static bool HtmlSidebarElementVisible(IHTMLElement* el) {
+    if (!el) {
+        return false;
+    }
+    long width = 0;
+    el->get_offsetWidth(&width);
+    if (width <= 8) {
+        return false;
+    }
+    ScopedComQIPtr<IHTMLElement2> el2(el);
+    if (!el2) {
+        return true;
+    }
+    ScopedComPtr<IHTMLCurrentStyle> style;
+    if (FAILED(el2->get_currentStyle(&style)) || !style) {
+        return true;
+    }
+    BSTR visibility = nullptr;
+    style->get_visibility(&visibility);
+    bool hidden = visibility && str::EqI(visibility, L"hidden");
+    SysFreeString(visibility);
+    return !hidden;
+}
+
+static void HtmlSetSidebarShown(IHTMLElement* el, bool show, const WCHAR* width) {
+    if (!el) {
+        return;
+    }
+    ScopedComPtr<IHTMLStyle> style;
+    if (FAILED(el->get_style(&style)) || !style) {
+        return;
+    }
+    BSTR vis = SysAllocString(show ? L"visible" : L"hidden");
+    style->put_visibility(vis);
+    SysFreeString(vis);
+    VARIANT w;
+    VariantInit(&w);
+    w.vt = VT_BSTR;
+    w.bstrVal = SysAllocString(show ? (width && width[0] ? width : L"18em") : L"0");
+    style->put_width(w);
+    VariantClear(&w);
+}
+
+bool HtmlWindow::HasHtmlSidebar() {
+    IHTMLDocument3* doc3 = HtmlDocument3(webBrowser);
+    if (!doc3) {
+        return false;
+    }
+    IHTMLElement* left = HtmlElementById(doc3, L"left");
+    bool has = left != nullptr;
+    if (left) {
+        left->Release();
+    }
+    doc3->Release();
+    return has;
+}
+
+bool HtmlWindow::IsHtmlSidebarVisible() {
+    IHTMLDocument3* doc3 = HtmlDocument3(webBrowser);
+    if (!doc3) {
+        return false;
+    }
+    IHTMLElement* left = HtmlElementById(doc3, L"left");
+    bool visible = HtmlSidebarElementVisible(left);
+    if (left) {
+        left->Release();
+    }
+    doc3->Release();
+    return visible;
+}
+
+bool HtmlWindow::ToggleHtmlSidebar() {
+    IHTMLDocument3* doc3 = HtmlDocument3(webBrowser);
+    if (!doc3) {
+        return false;
+    }
+    IHTMLElement* left = HtmlElementById(doc3, L"left");
+    if (!left) {
+        doc3->Release();
+        return false;
+    }
+    bool show = !HtmlSidebarElementVisible(left);
+    if (!show) {
+        long px = 0;
+        left->get_offsetWidth(&px);
+        if (px > 8) {
+            WCHAR pxWidth[32];
+            swprintf_s(pxWidth, L"%dpx", (int)px);
+            htmlSidebarWidth.SetCopy(pxWidth);
+        }
+    }
+    IHTMLElement* toggle = HtmlFindSidebarToggle(doc3);
+    if (toggle) {
+        toggle->click();
+        toggle->Release();
+        if (show && htmlSidebarWidth.Get()) {
+            HtmlSetSidebarShown(left, true, htmlSidebarWidth.Get());
+        }
+    } else {
+        if (!show) {
+            VARIANT width;
+            VariantInit(&width);
+            ScopedComPtr<IHTMLStyle> style;
+            if (SUCCEEDED(left->get_style(&style)) && style) {
+                style->get_width(&width);
+            }
+            if (width.vt == VT_BSTR && width.bstrVal && width.bstrVal[0]) {
+                htmlSidebarWidth.SetCopy(width.bstrVal);
+            } else {
+                long px = 0;
+                left->get_offsetWidth(&px);
+                WCHAR pxWidth[32];
+                swprintf_s(pxWidth, L"%dpx", (int)px);
+                htmlSidebarWidth.SetCopy(pxWidth);
+            }
+            VariantClear(&width);
+        }
+        HtmlSetSidebarShown(left, show, htmlSidebarWidth.Get());
+        BSTR tag = SysAllocString(L"DIV");
+        ScopedComPtr<IHTMLElementCollection> divs;
+        if (SUCCEEDED(doc3->getElementsByTagName(tag, &divs)) && divs) {
+            long n = 0;
+            divs->get_length(&n);
+            for (long i = 0; i < n; i++) {
+                VARIANT idx;
+                VariantInit(&idx);
+                idx.vt = VT_I4;
+                idx.lVal = i;
+                VARIANT empty;
+                VariantInit(&empty);
+                ScopedComPtr<IDispatch> disp;
+                if (FAILED(divs->item(idx, empty, &disp)) || !disp) {
+                    continue;
+                }
+                ScopedComQIPtr<IHTMLElement> el(disp);
+                if (HtmlClassHas(el, L"h-tabs")) {
+                    HtmlSetSidebarShown(el, show, htmlSidebarWidth.Get());
+                } else if (HtmlClassHas(el, L"dragbar")) {
+                    ScopedComPtr<IHTMLStyle> style;
+                    if (SUCCEEDED(el->get_style(&style)) && style) {
+                        BSTR display = SysAllocString(show ? L"" : L"none");
+                        style->put_display(display);
+                        SysFreeString(display);
+                    }
+                }
+            }
+        }
+        SysFreeString(tag);
+    }
+    if (show && htmlSidebarWidth.Get()) {
+        BSTR tag = SysAllocString(L"DIV");
+        ScopedComPtr<IHTMLElementCollection> divs;
+        if (SUCCEEDED(doc3->getElementsByTagName(tag, &divs)) && divs) {
+            long n = 0;
+            divs->get_length(&n);
+            for (long i = 0; i < n; i++) {
+                VARIANT idx;
+                VariantInit(&idx);
+                idx.vt = VT_I4;
+                idx.lVal = i;
+                VARIANT empty;
+                VariantInit(&empty);
+                ScopedComPtr<IDispatch> disp;
+                if (FAILED(divs->item(idx, empty, &disp)) || !disp) {
+                    continue;
+                }
+                ScopedComQIPtr<IHTMLElement> el(disp);
+                if (HtmlClassHas(el, L"h-tabs")) {
+                    HtmlSetSidebarShown(el, true, htmlSidebarWidth.Get());
+                } else if (HtmlClassHas(el, L"dragbar")) {
+                    ScopedComPtr<IHTMLStyle> style;
+                    if (SUCCEEDED(el->get_style(&style)) && style) {
+                        VARIANT leftPos;
+                        VariantInit(&leftPos);
+                        leftPos.vt = VT_BSTR;
+                        leftPos.bstrVal = SysAllocString(htmlSidebarWidth.Get());
+                        style->put_left(leftPos);
+                        VariantClear(&leftPos);
+                    }
+                }
+            }
+        }
+        SysFreeString(tag);
+    }
+    left->Release();
+    doc3->Release();
+    UpdateAppScrollbars();
+    return true;
+}
+
+static IHTMLElement* HtmlWalkToScroller(IHTMLElement* start, bool allowDocument) {
+    IHTMLElement* cur = start;
+    if (cur) {
+        cur->AddRef();
+    }
+    while (cur) {
+        if (HtmlElementCanScrollY(cur, allowDocument, nullptr, nullptr, nullptr)) {
+            return cur;
+        }
+        IHTMLElement* parent = nullptr;
+        cur->get_parentElement(&parent);
+        cur->Release();
+        cur = parent;
+    }
+    return nullptr;
+}
+
+IHTMLElement* HtmlWindow::InnerScrollerAtCursor(int* originX, int* originY) {
+    if (originX) {
+        *originX = 0;
+    }
+    if (originY) {
+        *originY = 0;
+    }
+    HWND browser = appScrollBrowser ? appScrollBrowser : GetBrowserControlHwnd(hwndParent);
+    if (!browser || !webBrowser) {
+        return nullptr;
+    }
+    POINT pt;
+    GetCursorPos(&pt);
+    ScreenToClient(browser, &pt);
+    ScopedComPtr<IDispatch> dispatch;
+    if (FAILED(webBrowser->get_Document(&dispatch)) || !dispatch) {
+        return nullptr;
+    }
+    ScopedComQIPtr<IHTMLDocument2> doc(dispatch);
+    if (!doc) {
+        return nullptr;
+    }
+    ScopedComPtr<IHTMLElement> hit;
+    if (FAILED(doc->elementFromPoint(pt.x, pt.y, &hit)) || !hit) {
+        return nullptr;
+    }
+    // If the point is inside an iframe, look inside that frame document.
+    BSTR tag = nullptr;
+    hit->get_tagName(&tag);
+    bool isFrame = tag && (str::EqI(tag, L"IFRAME") || str::EqI(tag, L"FRAME"));
+    SysFreeString(tag);
+    if (isFrame) {
+        ScopedComQIPtr<IHTMLFrameBase2> frameBase(hit);
+        ScopedComPtr<IHTMLWindow2> frameWin;
+        if (frameBase) {
+            frameBase->get_contentWindow(&frameWin);
+        }
+        ScopedComPtr<IHTMLDocument2> frameDoc;
+        if (frameWin) {
+            frameWin->get_document(&frameDoc);
+        }
+        RECT fr{};
+        HtmlElementClientRect(hit, 0, 0, &fr);
+        if (frameDoc) {
+            ScopedComPtr<IHTMLElement> inner;
+            frameDoc->elementFromPoint(pt.x - fr.left, pt.y - fr.top, &inner);
+            IHTMLElement* scroller = HtmlWalkToScroller(inner, true);
+            if (scroller) {
+                if (originX) {
+                    *originX = fr.left;
+                }
+                if (originY) {
+                    *originY = fr.top;
+                }
+                return scroller;
+            }
+            // The chapter frame itself may be the scroller.
+            ScopedComPtr<IHTMLElement> body;
+            ScopedComQIPtr<IHTMLDocument3> frameDoc3(frameDoc);
+            ScopedComPtr<IHTMLElement> root;
+            if (frameDoc3) {
+                frameDoc3->get_documentElement(&root);
+            }
+            scroller = HtmlWalkToScroller(root ? root.Get() : nullptr, true);
+            if (!scroller) {
+                frameDoc->get_body(&body);
+                scroller = HtmlWalkToScroller(body, true);
+            }
+            if (scroller) {
+                if (originX) {
+                    *originX = fr.left;
+                }
+                if (originY) {
+                    *originY = fr.top;
+                }
+            }
+            return scroller;
+        }
+    }
+    return HtmlWalkToScroller(hit, false);
+}
+
+static bool HtmlCursorOverFrame(HtmlWindow* win) {
+    HWND browser = win->appScrollBrowser ? win->appScrollBrowser : GetBrowserControlHwnd(win->hwndParent);
+    if (!browser || !win->webBrowser) {
+        return false;
+    }
+    POINT pt;
+    GetCursorPos(&pt);
+    ScreenToClient(browser, &pt);
+    ScopedComPtr<IDispatch> dispatch;
+    if (FAILED(win->webBrowser->get_Document(&dispatch)) || !dispatch) {
+        return false;
+    }
+    ScopedComQIPtr<IHTMLDocument2> doc(dispatch);
+    if (!doc) {
+        return false;
+    }
+    ScopedComPtr<IHTMLElement> hit;
+    if (FAILED(doc->elementFromPoint(pt.x, pt.y, &hit)) || !hit) {
+        return false;
+    }
+    return HtmlTagIs(hit, L"IFRAME") || HtmlTagIs(hit, L"FRAME");
+}
+
+bool HtmlWindow::HandleInnerScroll(UINT msg, WPARAM wp, LPARAM lp) {
+    bool wheel = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
+    IHTMLElement* el = nullptr;
+    OverlayScrollbar* bar = nullptr;
+    if (!wheel && (msg == WM_VSCROLL || msg == WM_HSCROLL) && lp) {
+        for (int i = 0; i < kAppInnerScrollMax; i++) {
+            if (appScrollInner[i] && appScrollInner[i]->hwnd == (HWND)lp) {
+                bar = appScrollInner[i];
+                el = appScrollInnerEl[i];
+                if (el) {
+                    el->AddRef();
+                }
+                break;
+            }
+        }
+        if (!bar) {
+            return false;
+        }
+    } else if (wheel && msg == WM_MOUSEWHEEL) {
+        el = InnerScrollerAtCursor(nullptr, nullptr);
+        if (!el) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if (!el) {
+        return true;
+    }
+    long top = 0, ch = 0, sh = 0;
+    if (!HtmlElementCanScrollY(el, true, &top, &ch, &sh)) {
+        el->Release();
+        return wheel ? false : true;
+    }
+    int target = (int)top;
+    constexpr int line = 40;
+    if (wheel) {
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        UINT lines = 3;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        int step = lines == WHEEL_PAGESCROLL ? (int)ch : (int)lines * line;
+        int steps = delta / WHEEL_DELTA;
+        if (!steps) {
+            steps = delta > 0 ? 1 : -1;
+        }
+        target -= steps * step;
+    } else if (bar) {
+        SCROLLINFO si{sizeof(si), SIF_TRACKPOS};
+        OverlayScrollbarGetInfo(bar, &si);
+        switch (LOWORD(wp)) {
+            case SB_LINEUP:
+                target -= line;
+                break;
+            case SB_LINEDOWN:
+                target += line;
+                break;
+            case SB_PAGEUP:
+                target -= (int)ch;
+                break;
+            case SB_PAGEDOWN:
+                target += (int)ch;
+                break;
+            case SB_TOP:
+                target = 0;
+                break;
+            case SB_BOTTOM:
+                target = (int)sh;
+                break;
+            case SB_THUMBPOSITION:
+            case SB_THUMBTRACK:
+                target = si.nTrackPos;
+                break;
+            default:
+                el->Release();
+                return true;
+        }
+    }
+    int maxPos = std::max(0, (int)(sh - ch));
+    target = std::clamp(target, 0, maxPos);
+    ScopedComQIPtr<IHTMLElement2> el2(el);
+    if (el2) {
+        el2->put_scrollTop(target);
+    }
+    el->Release();
+    UpdateInnerScrollbars();
+    return true;
+}
+
+bool HtmlWindow::HandleAppScroll(UINT msg, WPARAM wp, LPARAM lp) {
+    if (HandleInnerScroll(msg, wp, lp)) return true;
+    if ((msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && HtmlCursorOverFrame(this)) return false;
     if (!appScrollEnabledForPage) return false;
     bool wheel = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
     bool vert = msg == WM_VSCROLL || msg == WM_MOUSEWHEEL;

@@ -3,10 +3,13 @@
 
 #include "PdfCadDetect.h"
 #include "EpubMeta.h"
+#include "PdfTocEditModel.h"
 
 struct PdfPageOrderUndo {
     Vec<pdf_obj*> pages;
     pdf_obj* labels = nullptr;
+    Vec<PdfTocEditNode*> tocRoots;
+    bool modifiedPdfToc = false;
 };
 
 struct Annotation;

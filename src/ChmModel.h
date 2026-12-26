@@ -65,6 +65,9 @@ struct ChmModel : DocController {
     bool UsesNativeHtmlWindow() const;
     void ReloadCurrentPageForThemeChange();
     void ClearUrlDataCache();
+    bool HasHtmlSidebar() const;
+    bool IsHtmlSidebarVisible() const;
+    void ToggleHtmlSidebar();
 
     // for HtmlWindowCallback (called through htmlWindowCb)
     bool OnBeforeNavigate(const char* url, bool newWindow);

@@ -52,6 +52,7 @@ bool HandlePdfTocSetCurrentPage(MainWindow*);
 bool HandlePdfTocFindInBody(MainWindow*);
 bool TryAddPdfTocFromSelection(MainWindow*);
 bool TryReplacePdfTocFromSelection(MainWindow*);
+bool TocDeleteInvalidBookmarks(MainWindow* win);
 
 // shared with Favorites.cpp
 // void TocCustomizeTooltip(TreeItem::GetTooltipEvent*);

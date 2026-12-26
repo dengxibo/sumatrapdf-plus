@@ -51,6 +51,7 @@
 #include "Commands.h"
 #include "PdfPageSelection.h"
 #include "PdfTools.h"
+#include "TocCalib.h"
 
 constexpr UINT_PTR kThumbRenderTimerId = 0x106;
 constexpr const WCHAR* kThumbsClass = L"SUMATRA_SIDEBAR_THUMBS";
@@ -656,7 +657,8 @@ enum ThumbPageAction {
     ThumbInsertAfter,
     ThumbPasteImage,
     ThumbExtract,
-    ThumbOcr
+    ThumbOcr,
+    ThumbSelectPages
 };
 
 static UINT PageClipboardFormat() {
@@ -792,6 +794,9 @@ static void ThumbEditFinished(ThumbEditJob* job) {
         t->selected.Append(job->dm->CurrentPageNo());
         t->anchor = job->dm->CurrentPageNo();
         t->followedPage = 0;
+        if (TocCalibIsActive(job->win)) {
+            CloseTocCalibForTab(job->tab);
+        }
         ClearTocBox(job->win);
         LoadTocTree(job->win);
         UpdateToolbarPageText(job->win, job->engine->PageCount());
@@ -1013,6 +1018,7 @@ static void ThumbContextMenu(SidebarThumbsWnd* t, LPARAM lp) {
     AppendMenuW(menu, MF_STRING | (OcrEngineKindSupported(engine) ? 0 : MF_GRAYED), ThumbOcr,
                 _TRW("Recognize selected pages"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, enabled, ThumbSelectPages, _TRW("Select pages…"));
     AppendMenuW(menu, enabled, ThumbDelete, _TRW("Delete pages\tDelete"));
     AppendMenuW(menu, MF_STRING | (EngineMupdfCanUndoPageOrder(t->win->CurrentTab()->GetEngine()) ? 0 : MF_GRAYED),
                 ThumbUndo, _TRW("Undo page edit\tCtrl+Z"));
@@ -1024,6 +1030,8 @@ static void ThumbContextMenu(SidebarThumbsWnd* t, LPARAM lp) {
     DestroyMenu(menu);
     if (command == CmdPdfRotatePages) {
         ShowPdfRotatePagesDialog(t->win, &t->selected);
+    } else if (command == ThumbSelectPages) {
+        ShowPdfSelectPagesDialog(t->win);
     } else if (command == ThumbOcr) {
         if (t->selected.IsEmpty()) {
             OcrScheduleForPage(t->win, t->win->ctrl->CurrentPageNo(), true);
@@ -1578,6 +1586,49 @@ static bool PageDeleteBlockedByTextFocus() {
     WCHAR cls[64]{};
     GetClassNameW(focus, cls, dimof(cls));
     return str::EqI(cls, L"Edit") || str::EqI(cls, L"RichEdit20W") || str::EqI(cls, L"RICHEDIT50W");
+}
+
+void SidebarThumbsSelectPages(MainWindow* win, const int* pages, int nPages) {
+    if (!win || !win->ctrl || !pages || nPages <= 0) {
+        return;
+    }
+    CreateSidebarThumbs(win);
+    SidebarThumbsWnd* t = ThumbsFromWin(win);
+    if (!t || t->busy) {
+        return;
+    }
+    int pageCount = win->ctrl->PageCount();
+    t->selected.Reset();
+    for (int i = 0; i < nPages; i++) {
+        int page = pages[i];
+        if (page >= 1 && page <= pageCount && !t->selected.Contains(page)) {
+            t->selected.Append(page);
+        }
+    }
+    if (t->selected.IsEmpty()) {
+        return;
+    }
+    t->anchor = t->selected[0];
+    SetFocus(t->hwnd);
+    LayoutMetrics(t);
+    int idx = -1;
+    for (int i = 0; i < t->shownPages.Size(); i++) {
+        if (t->shownPages[i] == t->selected[0]) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx >= 0) {
+        Rect r = ThumbRect(t, idx);
+        Rect rc = ClientRect(t->hwnd);
+        if (r.y < 0) {
+            t->scrollY += r.y - DpiScale(t->hwnd, 8);
+        } else if (r.y + r.dy > rc.dy) {
+            t->scrollY += (r.y + r.dy) - rc.dy + DpiScale(t->hwnd, 8);
+        }
+        LayoutMetrics(t);
+    }
+    InvalidateRect(t->hwnd, nullptr, FALSE);
 }
 
 void DeleteCurrentPdfPage(MainWindow* win) {

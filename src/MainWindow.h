@@ -206,6 +206,9 @@ struct MainWindow {
     bool tocDragWasSelected = false;
     POINT tocDragStart{};
     int tocDragItemId = 0;
+    int tocRenameItemId = 0;
+    bool tocRenameClickWasSelected = false;
+    bool tocRenameSuppress = false;
     HTREEITEM tocDropItem = nullptr;
     int tocDropPos = 1; // 0=Before, 1=After, 2=Child
 

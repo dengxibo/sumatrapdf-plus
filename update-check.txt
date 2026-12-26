@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.180
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.180/SumatraPDF-Plus.exe
-Notes: Footnote popups follow the reader font and gray Jump when the note has nowhere else to go. Heiti stays regular, and WeRead missing glyphs sit inline. Settings can limit open documents.
-NotesZh: 脚注浮窗跟阅读字号，没有别处可去时跳转置灰。黑体用常规字重，微信读书缺字排进正文。选项可限制最多打开文档数。
+Latest: 3.7.181
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.181/SumatraPDF-Plus.exe
+Notes: Dark CHM pages show again. Deleting PDF pages also removes their bookmarks. Scan Enhance saves a black-and-white copy.
+NotesZh: 深色 CHM 章节可以显示。删除 PDF 页面时会去掉对应书签。扫描增强可另存黑白 PDF。

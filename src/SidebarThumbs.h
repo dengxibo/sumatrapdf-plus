@@ -42,3 +42,4 @@ const char* AnnotationSidebarFindQuery(MainWindow* win);
 
 bool SidebarThumbsHandleKey(MSG& msg);
 void DeleteCurrentPdfPage(MainWindow* win);
+void SidebarThumbsSelectPages(MainWindow* win, const int* pages, int nPages);

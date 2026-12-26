@@ -321,6 +321,8 @@ export const commands = [
     "CmdOfficeChangePassword", "Change Password",
     "CmdOfficeRemovePassword", "Remove Password",
     "CmdDeleteCurrentPage", "Delete Current Page",
+    "CmdPdfTocDeleteInvalid", "Delete Invalid Bookmarks",
+    "CmdPdfScanEnhance", "Scan Enhance PDF",
     "CmdNone", "Do nothing",
 ];
 

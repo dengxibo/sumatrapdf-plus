@@ -331,6 +331,8 @@ static SeqStrings gCommandNames =
     "CmdOfficeChangePassword\0"
     "CmdOfficeRemovePassword\0"
     "CmdDeleteCurrentPage\0"
+    "CmdPdfTocDeleteInvalid\0"
+    "CmdPdfScanEnhance\0"
     "CmdNone\0"
     "\0";
 
@@ -652,6 +654,8 @@ static i32 gCommandIds[] = {
     CmdOfficeChangePassword,
     CmdOfficeRemovePassword,
     CmdDeleteCurrentPage,
+    CmdPdfTocDeleteInvalid,
+    CmdPdfScanEnhance,
     CmdNone,
 };
 
@@ -973,6 +977,8 @@ SeqStrings gCommandDescriptions =
     "Change Password\0"
     "Remove Password\0"
     "Delete Current Page\0"
+    "Delete Invalid Bookmarks\0"
+    "Scan Enhance PDF\0"
     "Do nothing\0"
     "\0";
 // clang-format on

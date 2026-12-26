@@ -23,6 +23,7 @@
 #include "MainWindow.h"
 #include "Theme.h"
 #include "WindowTab.h"
+#include "ChmModel.h"
 #include "SumatraConfig.h"
 #include "Commands.h"
 #include "CommandAvailability.h"
@@ -450,6 +451,13 @@ static bool AllowCommand(const CommandPaletteBuildCtx& ctx, i32 cmdId) {
         return false;
     }
 
+    if (cmdId == CmdPdfScanEnhance) {
+        WindowTab* tab = ctx.win ? ctx.win->CurrentTab() : nullptr;
+        if (!tab || !EngineMupdfIsPdf(tab->GetEngine())) {
+            return false;
+        }
+    }
+
     if (!ctx.isPdf && cmdId == CmdPdfDecompress) {
         return false;
     }
@@ -552,7 +560,8 @@ static bool AllowCommand(const CommandPaletteBuildCtx& ctx, i32 cmdId) {
         }
     }
     if ((cmdId == CmdToggleBookmarks) || (cmdId == CmdToggleTableOfContents)) {
-        return ctx.hasToc;
+        bool chmSidebar = ctx.win && ctx.win->AsChm() && ctx.win->AsChm()->HasHtmlSidebar();
+        return ctx.hasToc || chmSidebar;
     }
     return true;
 #endif

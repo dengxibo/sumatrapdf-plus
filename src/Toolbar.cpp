@@ -31,6 +31,7 @@ extern "C" {
 #include "SumatraPDF.h"
 #include "MainWindow.h"
 #include "WindowTab.h"
+#include "ChmModel.h"
 #include "resource.h"
 #include "Commands.h"
 #include "AppTools.h"
@@ -801,7 +802,8 @@ static bool IsCmdEnabled(MainWindow* win, int cmdId) {
         case PageInfoId:
             return true;
         case CmdToggleBookmarks:
-            return win->IsDocLoaded() && win->ctrl && win->ctrl->HasToc();
+            return win->IsDocLoaded() && win->ctrl &&
+                   (win->ctrl->HasToc() || (win->AsChm() && win->AsChm()->HasHtmlSidebar()));
         case CmdToggleLightDarkTheme:
             return true;
         case CmdEbookFontSizeDecrease:
@@ -2591,7 +2593,11 @@ void UpdateToolbarState(MainWindow* win) {
     UpdateAutoOcrToolbarButton(win);
     UpdateFullscreenToolbarButton(win);
     UpdateToolbarViewState(win);
-    SetToolbarButtonCheckedState(win, CmdToggleBookmarks, win->tocVisible);
+    bool sidebarOn = win->tocVisible;
+    if (ChmModel* chm = win->AsChm(); chm && chm->HasHtmlSidebar()) {
+        sidebarOn = chm->IsHtmlSidebarVisible();
+    }
+    SetToolbarButtonCheckedState(win, CmdToggleBookmarks, sidebarOn);
 }
 
 void UpdateToolbarViewState(MainWindow* win) {

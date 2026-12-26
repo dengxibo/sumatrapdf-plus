@@ -326,7 +326,9 @@ enum {
     CmdOfficeChangePassword = 515,
     CmdOfficeRemovePassword = 516,
     CmdDeleteCurrentPage = 517,
-    CmdNone = 518,
+    CmdPdfTocDeleteInvalid = 518,
+    CmdPdfScanEnhance = 519,
+    CmdNone = 520,
 
     /* range for file history */
     CmdFileHistoryFirst,

@@ -1629,11 +1629,50 @@ struct PdfDeletePageDialog {
     int pageCount = 0;
 };
 
-// Parse delete page ranges like "1,3-8,13-N" where N means last page.
-// Returns a sorted list of unique 1-based page numbers to delete.
-// Returns false if the syntax is invalid or any page is out of range.
-static bool ParseDeletePages(const char* s, int pageCount, Vec<int>& pagesToDelete) {
-    if (!s || !*s) {
+enum PdfPageSubset {
+    PdfPageSubsetAll = 0,
+    PdfPageSubsetOdd = 1,
+    PdfPageSubsetEven = 2,
+};
+
+// "12", "N", "^2". N is the last page. ^N counts back from the end, so ^1 is
+// the last page and ^2 is the second-to-last page.
+static bool ParsePdfPageRef(const char* s, int pageCount, int* pageOut) {
+    if (!s || !pageOut || pageCount < 1) {
+        return false;
+    }
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    bool fromEnd = false;
+    if (*s == '^') {
+        fromEnd = true;
+        s++;
+        while (*s == ' ' || *s == '\t') {
+            s++;
+        }
+    }
+    if (!*s) {
+        return false;
+    }
+    int n = 0;
+    if (str::EqI(s, "N")) {
+        n = pageCount;
+    } else if (!str::Parse(s, "%d%$", &n)) {
+        return false;
+    }
+    if (n < 1 || n > pageCount) {
+        return false;
+    }
+    *pageOut = fromEnd ? (pageCount - n + 1) : n;
+    return *pageOut >= 1 && *pageOut <= pageCount;
+}
+
+// Parse page ranges like "1,3-8,13-N,^2,^5-^1". subset keeps all / odd / even
+// pages from that range. Returns a sorted list of unique 1-based page numbers.
+static bool ParsePdfPageSpec(const char* s, int pageCount, int subset, Vec<int>& pagesOut) {
+    pagesOut.Reset();
+    if (!s || !*s || pageCount < 1) {
         return false;
     }
     StrVec parts;
@@ -1641,12 +1680,12 @@ static bool ParseDeletePages(const char* s, int pageCount, Vec<int>& pagesToDele
     if (parts.Size() == 0) {
         return false;
     }
+    Vec<int> pages;
     for (char* part : parts) {
         str::TrimWSInPlace(part, str::TrimOpt::Both);
         if (str::IsEmpty(part)) {
             return false;
         }
-        // check for range "A-B" where A/B can be a number or "N"
         char* dash = (char*)str::FindChar(part, '-');
         if (dash) {
             *dash = 0;
@@ -1657,54 +1696,57 @@ static bool ParseDeletePages(const char* s, int pageCount, Vec<int>& pagesToDele
             if (str::IsEmpty(startStr)) {
                 return false;
             }
+            int start = 0;
+            int end = 0;
+            if (!ParsePdfPageRef(startStr, pageCount, &start)) {
+                return false;
+            }
             // "8-" means "8-N" (from page 8 to the last page)
-            bool endIsEmpty = str::IsEmpty(endStr);
-            int start, end;
-            if (str::EqI(startStr, "N")) {
-                start = pageCount;
-            } else {
-                start = str::Parse(startStr, "%d%$", &start) ? start : -1;
-            }
-            if (endIsEmpty || str::EqI(endStr, "N")) {
+            if (str::IsEmpty(endStr)) {
                 end = pageCount;
-            } else {
-                end = str::Parse(endStr, "%d%$", &end) ? end : -1;
+            } else if (!ParsePdfPageRef(endStr, pageCount, &end)) {
+                return false;
             }
-            if (start < 1 || start > pageCount || end < 1 || end > pageCount || start > end) {
+            if (start > end) {
                 return false;
             }
             for (int i = start; i <= end; i++) {
-                pagesToDelete.Append(i);
+                pages.Append(i);
             }
         } else {
-            // single page
-            int page;
-            if (str::EqI(part, "N")) {
-                page = pageCount;
-            } else {
-                page = str::Parse(part, "%d%$", &page) ? page : -1;
-            }
-            if (page < 1 || page > pageCount) {
+            int page = 0;
+            if (!ParsePdfPageRef(part, pageCount, &page)) {
                 return false;
             }
-            pagesToDelete.Append(page);
+            pages.Append(page);
         }
     }
-    if (pagesToDelete.Size() == 0) {
+    if (pages.Size() == 0) {
         return false;
     }
-    // sort and deduplicate
-    pagesToDelete.SortTyped([](const int* a, const int* b) -> int { return *a - *b; });
+    pages.SortTyped([](const int* a, const int* b) -> int { return *a - *b; });
     int prev = -1;
-    Vec<int> unique;
-    for (int p : pagesToDelete) {
-        if (p != prev) {
-            unique.Append(p);
-            prev = p;
+    for (int p : pages) {
+        if (p == prev) {
+            continue;
         }
+        prev = p;
+        if (subset == PdfPageSubsetOdd && (p % 2) == 0) {
+            continue;
+        }
+        if (subset == PdfPageSubsetEven && (p % 2) == 1) {
+            continue;
+        }
+        pagesOut.Append(p);
     }
-    pagesToDelete = unique;
-    return true;
+    return pagesOut.Size() > 0;
+}
+
+// Parse delete page ranges like "1,3-8,13-N" where N means last page.
+// Returns a sorted list of unique 1-based page numbers to delete.
+// Returns false if the syntax is invalid or any page is out of range.
+static bool ParseDeletePages(const char* s, int pageCount, Vec<int>& pagesToDelete) {
+    return ParsePdfPageSpec(s, pageCount, PdfPageSubsetAll, pagesToDelete);
 }
 
 // Build the page range string of pages to KEEP (complement of pagesToDelete).
@@ -1840,6 +1882,7 @@ static void PdfDeletePageDoIt(PdfDeletePageDialog* dlg) {
     int res = pdfclean_main(argc, argv);
     if (res == 0) {
         logf("PdfDeletePageDoIt: %s pages successfully\n", op);
+        EngineMupdfDropInvalidPdfTocInFile(destPath);
         MainWindow* win = dlg->win;
         TempStr path = str::DupTemp(destPath);
         DestroyWindow(dlg->hwnd);
@@ -2060,6 +2103,389 @@ void ShowPdfDeletePageDialog(MainWindow* win) {
 
 void ShowPdfExtractPagesDialog(MainWindow* win) {
     ShowPdfPageRangeDialog(win, true);
+}
+
+// --- Select PDF pages dialog (thumbnail sidebar) ---
+
+enum {
+    idSelectPagesCurrent = 2101,
+    idSelectPagesCustom,
+    idSelectPagesAll,
+    idSelectPagesOdd,
+    idSelectPagesEven,
+    idSelectPagesEdit,
+};
+
+struct PdfSelectPagesDialog {
+    HWND hwnd = nullptr;
+    HWND hwndStatus = nullptr;
+    HWND hwndPagesLabel = nullptr;
+    HWND hwndCurrent = nullptr;
+    HWND hwndCustom = nullptr;
+    HWND hwndPagesEdit = nullptr;
+    HWND hwndTotalLabel = nullptr;
+    HWND hwndSubsetLabel = nullptr;
+    HWND hwndAll = nullptr;
+    HWND hwndOdd = nullptr;
+    HWND hwndEven = nullptr;
+    HWND hwndHint1 = nullptr;
+    HWND hwndHint2 = nullptr;
+    HWND hwndOkBtn = nullptr;
+    HWND hwndCancelBtn = nullptr;
+    HBRUSH brBg = nullptr;
+    HBRUSH brCtrl = nullptr;
+    HFONT hFont = nullptr;
+    int dpi = 96;
+    bool fontOwned = false;
+    bool dpiReady = false;
+    MainWindow* win = nullptr;
+    int pageCount = 0;
+    int currentPage = 1;
+};
+
+static int PdfSelectPagesSubset(PdfSelectPagesDialog* dlg) {
+    if (dlg->hwndOdd && SendMessageW(dlg->hwndOdd, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+        return PdfPageSubsetOdd;
+    }
+    if (dlg->hwndEven && SendMessageW(dlg->hwndEven, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+        return PdfPageSubsetEven;
+    }
+    return PdfPageSubsetAll;
+}
+
+static bool PdfSelectPagesCollect(PdfSelectPagesDialog* dlg, Vec<int>& pagesOut) {
+    pagesOut.Reset();
+    if (!dlg) {
+        return false;
+    }
+    int subset = PdfSelectPagesSubset(dlg);
+    bool custom = dlg->hwndCustom && SendMessageW(dlg->hwndCustom, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    if (!custom) {
+        int page = dlg->currentPage;
+        if (page < 1 || page > dlg->pageCount) {
+            return false;
+        }
+        if (subset == PdfPageSubsetOdd && (page % 2) == 0) {
+            return false;
+        }
+        if (subset == PdfPageSubsetEven && (page % 2) == 1) {
+            return false;
+        }
+        pagesOut.Append(page);
+        return true;
+    }
+    char pages[512]{};
+    GetWindowTextA(dlg->hwndPagesEdit, pages, dimof(pages) - 1);
+    return ParsePdfPageSpec(pages, dlg->pageCount, subset, pagesOut);
+}
+
+static void PdfSelectPagesUpdate(PdfSelectPagesDialog* dlg) {
+    if (!dlg) {
+        return;
+    }
+    bool custom = dlg->hwndCustom && SendMessageW(dlg->hwndCustom, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    EnableWindow(dlg->hwndPagesEdit, custom);
+    Vec<int> pages;
+    bool ok = PdfSelectPagesCollect(dlg, pages);
+    int n = ok ? pages.Size() : 0;
+    TempStr status = str::FormatTemp(_TRA("Selected %d of %d pages"), n, dlg->pageCount);
+    HwndSetText(dlg->hwndStatus, status);
+    EnableWindow(dlg->hwndOkBtn, ok);
+}
+
+static void PdfSelectPagesDoIt(PdfSelectPagesDialog* dlg) {
+    Vec<int> pages;
+    if (!PdfSelectPagesCollect(dlg, pages)) {
+        return;
+    }
+    MainWindow* win = dlg->win;
+    DestroyWindow(dlg->hwnd);
+    SidebarThumbsSelectPages(win, pages.LendData(), pages.Size());
+}
+
+static LRESULT CALLBACK PdfSelectPagesDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    PdfSelectPagesDialog* dlg = nullptr;
+    if (msg == WM_CREATE) {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
+        dlg = (PdfSelectPagesDialog*)cs->lpCreateParams;
+        dlg->hwnd = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)dlg);
+        return 0;
+    }
+    dlg = (PdfSelectPagesDialog*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (!dlg) {
+        return DefWindowProc(hwnd, msg, wp, lp);
+    }
+
+    switch (msg) {
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            HWND ctl = (HWND)lp;
+            if (ctl == dlg->hwndOkBtn && code == BN_CLICKED) {
+                PdfSelectPagesDoIt(dlg);
+                return 0;
+            }
+            if (ctl == dlg->hwndCancelBtn && code == BN_CLICKED) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            if (code == BN_CLICKED && (id == idSelectPagesCurrent || id == idSelectPagesCustom ||
+                                       id == idSelectPagesAll || id == idSelectPagesOdd || id == idSelectPagesEven)) {
+                if (id == idSelectPagesCustom) {
+                    SetFocus(dlg->hwndPagesEdit);
+                }
+                PdfSelectPagesUpdate(dlg);
+                return 0;
+            }
+            if (ctl == dlg->hwndPagesEdit && code == EN_CHANGE) {
+                PdfSelectPagesUpdate(dlg);
+                return 0;
+            }
+            if (ctl == dlg->hwndPagesEdit && code == EN_SETFOCUS) {
+                SendMessageW(dlg->hwndCustom, BM_SETCHECK, BST_CHECKED, 0);
+                SendMessageW(dlg->hwndCurrent, BM_SETCHECK, BST_UNCHECKED, 0);
+                PdfSelectPagesUpdate(dlg);
+                return 0;
+            }
+            break;
+        }
+        case WM_CTLCOLORDLG:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLORLISTBOX: {
+            HBRUSH brush = AppDialogCtlColorBrush(msg, wp, lp, dlg->brBg, dlg->brCtrl);
+            if (brush) {
+                return (LRESULT)brush;
+            }
+            break;
+        }
+        case WM_ERASEBKGND:
+            if (AppDialogHandleEraseBkgnd(wp, hwnd, dlg->brBg)) {
+                return 1;
+            }
+            break;
+        case WM_DPICHANGED:
+            PdfToolHandleDpi(hwnd, &dlg->dpi, &dlg->hFont, &dlg->fontOwned, dlg->dpiReady, wp, lp);
+            return 0;
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_NCDESTROY:
+            if (dlg->fontOwned && dlg->hFont) {
+                DeleteObject(dlg->hFont);
+                dlg->hFont = nullptr;
+            }
+            if (dlg->brBg) {
+                DeleteObject(dlg->brBg);
+                dlg->brBg = nullptr;
+            }
+            if (dlg->brCtrl) {
+                DeleteObject(dlg->brCtrl);
+                dlg->brCtrl = nullptr;
+            }
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            delete dlg;
+            return DefWindowProc(hwnd, msg, wp, lp);
+    }
+    return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+// Win11 statics keep a system-gray fill until their visual style is cleared.
+// The theme brush only shows up in PrintWindow otherwise.
+static BOOL CALLBACK PdfToolUseClassicStaticChrome(HWND child, LPARAM) {
+    WCHAR cls[32]{};
+    if (GetClassNameW(child, cls, dimof(cls)) <= 0) {
+        return TRUE;
+    }
+    if (str::EqI(cls, L"Static")) {
+        SetWindowTheme(child, L"", L"");
+    }
+    return TRUE;
+}
+
+static constexpr const WCHAR* kPdfSelectPagesWinClassName = L"SUMATRA_PDF_SELECT_PAGES";
+static bool gPdfSelectPagesWinClassRegistered = false;
+
+void ShowPdfSelectPagesDialog(MainWindow* win) {
+    if (!win || !win->IsDocLoaded() || !win->ctrl) {
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    if (!tab || !CouldBePDFDoc(tab)) {
+        return;
+    }
+    int pageCount = win->ctrl->PageCount();
+    if (pageCount < 1) {
+        return;
+    }
+    HWND existing = FindWindowW(kPdfSelectPagesWinClassName, nullptr);
+    if (existing) {
+        SetForegroundWindow(existing);
+        return;
+    }
+
+    if (!gPdfSelectPagesWinClassRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = PdfSelectPagesDlgProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = kPdfSelectPagesWinClassName;
+        RegisterClassExW(&wc);
+        gPdfSelectPagesWinClassRegistered = true;
+    }
+
+    PdfSelectPagesDialog* dlg = new PdfSelectPagesDialog();
+    dlg->win = win;
+    dlg->dpi = DpiGet(win->hwndFrame);
+    if (dlg->dpi < 72) {
+        dlg->dpi = 96;
+    }
+    dlg->hFont = CreatePdfToolFont(dlg->dpi);
+    dlg->fontOwned = dlg->hFont != nullptr;
+    if (!dlg->hFont) {
+        dlg->hFont = GetDefaultGuiFont();
+    }
+    dlg->pageCount = pageCount;
+    dlg->currentPage = win->ctrl->CurrentPageNo();
+    if (dlg->currentPage < 1) {
+        dlg->currentPage = 1;
+    }
+
+    DlgMetrics m = GetDlgMetrics(win->hwndFrame, dlg->hFont);
+    int minW = DpiScale(win->hwndFrame, 560);
+    int dlgW = CalcDlgWidth(win->hwndFrame, dlg->hFont, tab->filePath, minW, m.padding);
+    int dlgH = CalcDlgHeight(win->hwndFrame, m, 6);
+
+    HINSTANCE h = GetModuleHandleW(nullptr);
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kPdfSelectPagesWinClassName, _TRW("Select pages"),
+                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+                                dlgW, dlgH, win->hwndFrame, nullptr, h, dlg);
+    if (!hwnd) {
+        delete dlg;
+        return;
+    }
+
+    int x = m.padding;
+    int y = m.padding;
+    int w = dlgW - 2 * m.padding - DpiScale(hwnd, 16);
+
+    dlg->hwndStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, x + m.editXOff, y,
+                                      w - m.editXOff, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndStatus, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + m.rowGap;
+
+    dlg->hwndPagesLabel =
+        CreateWindowExW(0, L"STATIC", _TRW("Page range:"), WS_CHILD | WS_VISIBLE | SS_LEFT, x + m.editXOff,
+                        y + m.editXOff, DpiScale(hwnd, 52), m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndPagesLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+
+    TempStr currentTxt = str::FormatTemp(_TRA("Current: %d"), dlg->currentPage);
+    Size rangeLabelSize = HwndMeasureText(hwnd, _TRA("Page range:"), dlg->hFont);
+    Size subsetLabelSize = HwndMeasureText(hwnd, _TRA("Subset:"), dlg->hFont);
+    int labelW = std::max(rangeLabelSize.dx, subsetLabelSize.dx) + DpiScale(hwnd, 8);
+    Size currentSize = HwndMeasureText(hwnd, currentTxt, dlg->hFont);
+    int radioW = currentSize.dx + DpiScale(hwnd, 22);
+    Size customSize = HwndMeasureText(hwnd, _TRA("Custom"), dlg->hFont);
+    int customW = customSize.dx + DpiScale(hwnd, 22);
+    MoveWindow(dlg->hwndPagesLabel, x + m.editXOff, y + m.editXOff, labelW, m.rowH, TRUE);
+    int cx = x + labelW;
+    dlg->hwndCurrent = CreateWindowExW(0, L"BUTTON", ToWStrTemp(currentTxt),
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, cx, y,
+                                       radioW, m.rowH, hwnd, (HMENU)(INT_PTR)idSelectPagesCurrent, h, nullptr);
+    SendMessageW(dlg->hwndCurrent, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    SendMessageW(dlg->hwndCurrent, BM_SETCHECK, BST_CHECKED, 0);
+
+    cx += radioW + m.btnGap;
+    dlg->hwndCustom =
+        CreateWindowExW(0, L"BUTTON", _TRW("Custom"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON, cx, y,
+                        customW, m.rowH, hwnd, (HMENU)(INT_PTR)idSelectPagesCustom, h, nullptr);
+    SendMessageW(dlg->hwndCustom, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+
+    TempStr totalStr = str::FormatTemp("/ %d", pageCount);
+    Size totalSize = HwndMeasureText(hwnd, totalStr, dlg->hFont);
+    int totalW = totalSize.dx + DpiScale(hwnd, 4);
+    cx += customW + m.btnGap;
+    int editW = x + w - cx - totalW - m.btnGap;
+    if (editW < DpiScale(hwnd, 80)) {
+        editW = DpiScale(hwnd, 80);
+    }
+    TempStr pagesStr = str::FormatTemp("%d", dlg->currentPage);
+    dlg->hwndPagesEdit = CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, ToWStrTemp(pagesStr),
+                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, cx, y, editW, m.rowH,
+                                         hwnd, (HMENU)(INT_PTR)idSelectPagesEdit, h, nullptr);
+    SendMessageW(dlg->hwndPagesEdit, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    dlg->hwndTotalLabel =
+        CreateWindowExW(0, L"STATIC", ToWStrTemp(totalStr), WS_CHILD | WS_VISIBLE | SS_LEFT, cx + editW + m.btnGap,
+                        y + m.editXOff, totalW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndTotalLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + m.rowGap;
+
+    dlg->hwndSubsetLabel = CreateWindowExW(0, L"STATIC", _TRW("Subset:"), WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                           x + m.editXOff, y + m.editXOff, labelW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndSubsetLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    cx = x + labelW;
+    Size allSize = HwndMeasureText(hwnd, _TRA("All"), dlg->hFont);
+    Size oddSize = HwndMeasureText(hwnd, _TRA("Odd"), dlg->hFont);
+    Size evenSize = HwndMeasureText(hwnd, _TRA("Even"), dlg->hFont);
+    int subsetW = std::max(allSize.dx, std::max(oddSize.dx, evenSize.dx)) + DpiScale(hwnd, 22);
+    dlg->hwndAll =
+        CreateWindowExW(0, L"BUTTON", _TRW("All"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+                        cx, y, subsetW, m.rowH, hwnd, (HMENU)(INT_PTR)idSelectPagesAll, h, nullptr);
+    SendMessageW(dlg->hwndAll, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    SendMessageW(dlg->hwndAll, BM_SETCHECK, BST_CHECKED, 0);
+    cx += subsetW + m.btnGap;
+    dlg->hwndOdd = CreateWindowExW(0, L"BUTTON", _TRW("Odd"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                   cx, y, subsetW, m.rowH, hwnd, (HMENU)(INT_PTR)idSelectPagesOdd, h, nullptr);
+    SendMessageW(dlg->hwndOdd, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    cx += subsetW + m.btnGap;
+    dlg->hwndEven = CreateWindowExW(0, L"BUTTON", _TRW("Even"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                                    cx, y, subsetW, m.rowH, hwnd, (HMENU)(INT_PTR)idSelectPagesEven, h, nullptr);
+    SendMessageW(dlg->hwndEven, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + m.rowGap;
+
+    dlg->hwndHint1 = CreateWindowExW(
+        0, L"STATIC", _TRW("Enter page numbers or ranges, separated by commas. Example: 1,3,5-12"),
+        WS_CHILD | WS_VISIBLE | SS_LEFT, x + m.editXOff, y, w - m.editXOff, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndHint1, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH;
+    dlg->hwndHint2 = CreateWindowExW(0, L"STATIC",
+                                     _TRW("Use ^ for pages counted from the end. Example: ^2 is the second-to-last "
+                                          "page, ^5-^1 is the last five pages."),
+                                     WS_CHILD | WS_VISIBLE | SS_LEFT, x + m.editXOff, y, w - m.editXOff, m.rowH, hwnd,
+                                     nullptr, h, nullptr);
+    SendMessageW(dlg->hwndHint2, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + m.rowGap;
+
+    int bx = x + w - m.btnW;
+    dlg->hwndCancelBtn =
+        CreateWindowExW(0, L"BUTTON", _TRW("Cancel"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, bx, y, m.btnW,
+                        m.btnH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndCancelBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    bx -= m.btnW + m.btnGap;
+    dlg->hwndOkBtn =
+        CreateWindowExW(0, L"BUTTON", _TRW("Select"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, bx, y,
+                        m.btnW, m.btnH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndOkBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+
+    PdfSelectPagesUpdate(dlg);
+    CenterDialog(hwnd, win->hwndFrame);
+    if (UseDarkModeLib()) {
+        DarkMode::setDarkWndSafe(hwnd);
+        DarkMode::setWindowEraseBgSubclass(hwnd);
+    }
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
+    EnumChildWindows(hwnd, PdfToolUseClassicStaticChrome, 0);
+    dlg->brBg = CreateSolidBrush(AppDialogPanelBackgroundColor());
+    dlg->brCtrl = CreateSolidBrush(ThemeWindowControlBackgroundColor());
+    dlg->dpiReady = true;
+    ShowWindow(hwnd, SW_SHOW);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
 }
 
 // --- Rotate PDF pages dialog ---
@@ -5008,4 +5434,1920 @@ void ShowPdfDecryptDialog(MainWindow* win) {
 
 void ShowPdfRemovePermissionsDialog(MainWindow* win) {
     ShowPdfDecryptDialogEx(win, true);
+}
+
+// --- Scan enhance PDF dialog ---
+
+enum {
+    kScanEnhanceLight = 0,
+    kScanEnhanceStandard = 1,
+    kScanEnhanceStrong = 2,
+};
+
+struct PdfScanEnhanceDialog {
+    HWND hwnd = nullptr;
+    HWND hwndPathLabel = nullptr;
+    HWND hwndSizeLabel = nullptr;
+    HWND hwndDestEdit = nullptr;
+    HWND hwndBrowseBtn = nullptr;
+    HWND hwndStrengthLabel = nullptr;
+    HWND hwndLight = nullptr;
+    HWND hwndStandard = nullptr;
+    HWND hwndStrong = nullptr;
+    HWND hwndPreviewLabel = nullptr;
+    HWND hwndPrevBtn = nullptr;
+    HWND hwndPageEdit = nullptr;
+    HWND hwndPageTotal = nullptr;
+    HWND hwndNextBtn = nullptr;
+    HWND hwndPreview = nullptr;
+    HWND hwndHint = nullptr;
+    HWND hwndProgress = nullptr;
+    HWND hwndStatus = nullptr;
+    HWND hwndSaveBtn = nullptr;
+    HWND hwndCancelBtn = nullptr;
+    HBRUSH brBg = nullptr;
+    HBRUSH brCtrl = nullptr;
+    HBITMAP previewBmp = nullptr;
+    HBITMAP previewScaledBmp = nullptr;
+    u8* previewGray = nullptr;
+    HFONT hFont = nullptr;
+    int dpi = 96;
+    int previewGrayW = 0;
+    int previewGrayH = 0;
+    int previewBmpW = 0;
+    int previewBmpH = 0;
+    int previewScaledW = 0;
+    int previewScaledH = 0;
+    int previewPageNo = 0;
+    int previewScrollY = 0;
+    int previewScrollDragAnchor = 0;
+    int previewScrollDragStart = 0;
+    int previewGeneration = 0;
+    int pageCount = 1;
+    int currentPage = 1;
+    bool fontOwned = false;
+    bool dpiReady = false;
+    bool running = false;
+    bool previewLoading = false;
+    bool previewFailed = false;
+    bool previewIsScan = true;
+    bool previewScrollHot = false;
+    bool previewScrollDrag = false;
+    char* srcPath = nullptr;
+    MainWindow* win = nullptr;
+};
+
+struct PdfScanEnhanceJob {
+    HWND hwnd = nullptr;
+    MainWindow* win = nullptr;
+    char* srcPath = nullptr;
+    char* destPath = nullptr;
+    i64 srcSize = 0;
+    i64 destSize = 0;
+    int changedPages = 0;
+    int lastPercent = -1;
+    int strength = kScanEnhanceStandard;
+    bool ok = false;
+    bool noneFound = false;
+};
+
+struct PdfScanEnhanceProgressNote {
+    HWND hwnd = nullptr;
+    int percent = 0;
+    char* text = nullptr;
+};
+
+static void PdfScanEnhanceApplyProgress(PdfScanEnhanceProgressNote* note) {
+    if (note && IsWindow(note->hwnd)) {
+        auto* dlg = (PdfScanEnhanceDialog*)GetWindowLongPtrW(note->hwnd, GWLP_USERDATA);
+        if (dlg && dlg->hwndProgress) {
+            SendMessageW(dlg->hwndProgress, PBM_SETPOS, (WPARAM)note->percent, 0);
+        }
+        if (dlg && dlg->hwndStatus && note->text) {
+            SetWindowTextW(dlg->hwndStatus, ToWStrTemp(note->text));
+        }
+    }
+    if (note) {
+        str::Free(note->text);
+        delete note;
+    }
+}
+
+static void PdfScanEnhancePostProgress(PdfScanEnhanceJob* job, int percent, const char* text) {
+    if (!job || !job->hwnd) {
+        return;
+    }
+    if (percent < 0) {
+        percent = 0;
+    }
+    if (percent > 99) {
+        percent = 99;
+    }
+    if (percent == job->lastPercent && !text) {
+        return;
+    }
+    job->lastPercent = percent;
+    auto* note = new PdfScanEnhanceProgressNote();
+    note->hwnd = job->hwnd;
+    note->percent = percent;
+    note->text = str::Dup(text);
+    uitask::Post(MkFunc0<PdfScanEnhanceProgressNote>(PdfScanEnhanceApplyProgress, note), "PdfScanEnhanceProgress");
+}
+
+static void PdfScanEnhanceRewriteProgress(fz_context*, void* opaque, int done, int total) {
+    auto* job = (PdfScanEnhanceJob*)opaque;
+    if (!job || total <= 0) {
+        return;
+    }
+    int percent = 50 + (int)((i64)limitValue(done, 0, total) * 35 / total);
+    PdfScanEnhancePostProgress(job, percent, _TRA("Compressing enhanced pages..."));
+}
+
+static int ScanEnhanceOtsu(const unsigned char* samples, int w, int h, int stride) {
+    int hist[256]{};
+    int total = w * h;
+    if (total <= 0 || !samples) {
+        return 128;
+    }
+    for (int y = 0; y < h; y++) {
+        const unsigned char* row = samples + (size_t)y * stride;
+        for (int x = 0; x < w; x++) {
+            hist[row[x]]++;
+        }
+    }
+    double sum = 0;
+    for (int i = 0; i < 256; i++) {
+        sum += (double)i * hist[i];
+    }
+    double sumB = 0;
+    int wB = 0;
+    double maxVar = -1;
+    int threshold = 128;
+    for (int t = 0; t < 256; t++) {
+        wB += hist[t];
+        if (wB == 0) {
+            continue;
+        }
+        int wF = total - wB;
+        if (wF == 0) {
+            break;
+        }
+        sumB += (double)t * hist[t];
+        double mB = sumB / wB;
+        double mF = (sum - sumB) / wF;
+        double var = (double)wB * (double)wF * (mB - mF) * (mB - mF);
+        if (var > maxVar) {
+            maxVar = var;
+            threshold = t;
+        }
+    }
+    return threshold;
+}
+
+static int ScanEnhanceClampByte(int v) {
+    if (v < 0) {
+        return 0;
+    }
+    if (v > 255) {
+        return 255;
+    }
+    return v;
+}
+
+static void ScanEnhanceAdjustGrayBuf(u8* samples, int w, int h, int stride, int strength) {
+    if (!samples || strength == kScanEnhanceStandard) {
+        return;
+    }
+    for (int y = 0; y < h; y++) {
+        u8* row = samples + (size_t)y * stride;
+        for (int x = 0; x < w; x++) {
+            int v = row[x];
+            if (strength == kScanEnhanceLight) {
+                // Keep faint strokes: pull mid-tones toward paper white.
+                v = 255 - ((255 - v) * 200 / 255);
+            } else {
+                // Strong: darken gray ink so more of it becomes black.
+                v = v * 200 / 255;
+            }
+            row[x] = (u8)ScanEnhanceClampByte(v);
+        }
+    }
+}
+
+static int ScanEnhanceThresholdForStrength(int otsu, int strength) {
+    int threshold = otsu;
+    if (strength == kScanEnhanceLight) {
+        threshold -= 28;
+    } else if (strength == kScanEnhanceStrong) {
+        threshold += 28;
+    }
+    if (threshold < 32) {
+        threshold = 32;
+    }
+    if (threshold > 230) {
+        threshold = 230;
+    }
+    return threshold;
+}
+
+static void ScanEnhanceBinarizeGrayBuf(u8* samples, int w, int h, int stride, int strength) {
+    if (!samples || w <= 0 || h <= 0) {
+        return;
+    }
+    ScanEnhanceAdjustGrayBuf(samples, w, h, stride, strength);
+    int otsu = ScanEnhanceOtsu(samples, w, h, stride);
+    int threshold = ScanEnhanceThresholdForStrength(otsu, strength);
+    for (int y = 0; y < h; y++) {
+        u8* row = samples + (size_t)y * stride;
+        for (int x = 0; x < w; x++) {
+            row[x] = row[x] > threshold ? 255 : 0;
+        }
+    }
+}
+
+static bool ScanEnhanceImageLooksLikeTextScan(fz_context* ctx, fz_image* image) {
+    if (!ctx || !image) {
+        return false;
+    }
+    bool stay = PdfDarkModeImageShouldStayOriginal(ctx, image);
+    DarkImageAnalysis analysis = PdfDarkModeAnalyzeImage(ctx, image, 0.9f, true);
+    const DarkImageFeatures& f = analysis.features;
+    if (analysis.kind == DarkImageKind::FullPageScan || PdfDarkModeFeaturesLookLikeFullPageTextScanForBinarize(f) ||
+        PdfDarkModeFeaturesLookLikeOfficePaperForDarkBinarize(f) || PdfDarkModeFeaturesLookLikeGovernmentPaperScan(f) ||
+        PdfDarkModeFeaturesLookLikeBwLineArtScan(f)) {
+        return true;
+    }
+    bool grayPaper = f.saturatedPixelRatio < 0.08f && f.chromaticPixelRatio < 0.16f && f.highLuminanceRatio > 0.52f;
+    if (!grayPaper && (analysis.kind == DarkImageKind::Photo || PdfDarkModeFeaturesLookLikePhoto(f) ||
+                       PdfDarkModeFeaturesLookLikeNotebookIllustrationPage(f) || f.saturatedPixelRatio >= 0.12f ||
+                       f.chromaticPixelRatio >= 0.25f)) {
+        return false;
+    }
+    if (PdfDarkModeFeaturesLookLikeNotebookIllustrationPage(f)) {
+        return false;
+    }
+    if (PdfDarkModeFeaturesLookLikeGrayscalePhoto(f) && f.highLuminanceRatio < 0.58f) {
+        return false;
+    }
+    if (stay && f.saturatedPixelRatio >= 0.08f) {
+        return false;
+    }
+    return f.saturatedPixelRatio < 0.08f && f.chromaticPixelRatio < 0.16f && f.highLuminanceRatio > 0.52f;
+}
+
+static fz_image* ScanEnhanceBinarizeImage(fz_context* ctx, fz_image* src, int strength) {
+    fz_pixmap* pix = nullptr;
+    fz_pixmap* gray = nullptr;
+    fz_image* out = nullptr;
+    fz_var(pix);
+    fz_var(gray);
+    fz_var(out);
+    fz_try(ctx) {
+        pix = fz_get_pixmap_from_image(ctx, src, nullptr, nullptr, nullptr, nullptr);
+        if (!pix || pix->w < 8 || pix->h < 8) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "empty scan image");
+        }
+        gray = fz_convert_pixmap(ctx, pix, fz_device_gray(ctx), nullptr, nullptr, fz_default_color_params, 0);
+        if (!gray || gray->n != 1) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "scan gray convert");
+        }
+        int maxSide = gray->w > gray->h ? gray->w : gray->h;
+        int log2 = 0;
+        while ((maxSide >> log2) > 3600) {
+            log2++;
+        }
+        if (log2 > 0) {
+            fz_subsample_pixmap(ctx, gray, log2);
+        }
+        ScanEnhanceBinarizeGrayBuf(gray->samples, gray->w, gray->h, gray->stride, strength);
+        out = fz_new_image_from_pixmap(ctx, gray, nullptr);
+    }
+    fz_always(ctx) {
+        fz_drop_pixmap(ctx, gray);
+        fz_drop_pixmap(ctx, pix);
+    }
+    fz_catch(ctx) {
+        fz_drop_image(ctx, out);
+        fz_rethrow(ctx);
+    }
+    return out;
+}
+
+static int PdfScanEnhanceSelectedStrength(PdfScanEnhanceDialog* dlg) {
+    if (dlg && dlg->hwndLight && SendMessageW(dlg->hwndLight, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+        return kScanEnhanceLight;
+    }
+    if (dlg && dlg->hwndStrong && SendMessageW(dlg->hwndStrong, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+        return kScanEnhanceStrong;
+    }
+    return kScanEnhanceStandard;
+}
+
+static fz_image* ScanEnhanceFindScanImage(fz_context* ctx, pdf_document* doc, pdf_obj* resources, int depth) {
+    if (!pdf_is_dict(ctx, resources) || depth > 6) {
+        return nullptr;
+    }
+    pdf_obj* xobj = pdf_dict_get(ctx, resources, PDF_NAME(XObject));
+    if (!pdf_is_dict(ctx, xobj)) {
+        return nullptr;
+    }
+    int n = pdf_dict_len(ctx, xobj);
+    for (int i = 0; i < n; i++) {
+        pdf_obj* obj = pdf_dict_get_val(ctx, xobj, i);
+        pdf_obj* subtype = pdf_dict_get(ctx, obj, PDF_NAME(Subtype));
+        if (pdf_name_eq(ctx, subtype, PDF_NAME(Form))) {
+            pdf_obj* formRes = pdf_dict_get(ctx, obj, PDF_NAME(Resources));
+            fz_image* nested = ScanEnhanceFindScanImage(ctx, doc, formRes, depth + 1);
+            if (nested) {
+                return nested;
+            }
+            continue;
+        }
+        if (!pdf_name_eq(ctx, subtype, PDF_NAME(Image))) {
+            continue;
+        }
+        int w = pdf_dict_get_int(ctx, obj, PDF_NAME(Width));
+        int h = pdf_dict_get_int(ctx, obj, PDF_NAME(Height));
+        int bpc = pdf_dict_get_int(ctx, obj, PDF_NAME(BitsPerComponent));
+        if (bpc == 1 || w < 200 || h < 200 || (i64)w * h < 120000) {
+            continue;
+        }
+        fz_image* image = nullptr;
+        fz_var(image);
+        fz_try(ctx) {
+            image = pdf_load_image(ctx, doc, obj);
+            if (!(image && ScanEnhanceImageLooksLikeTextScan(ctx, image))) {
+                fz_drop_image(ctx, image);
+                image = nullptr;
+            }
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            fz_drop_image(ctx, image);
+            image = nullptr;
+        }
+        if (image) {
+            return image;
+        }
+    }
+    return nullptr;
+}
+
+static fz_image* ScanEnhanceFindPageScanImage(fz_context* ctx, pdf_document* doc, int pageIndex) {
+    pdf_obj* pageObj = pdf_lookup_page_obj(ctx, doc, pageIndex);
+    if (!pageObj) {
+        return nullptr;
+    }
+    pdf_flatten_inheritable_page_items(ctx, pageObj);
+    pdf_obj* res = pdf_dict_get(ctx, pageObj, PDF_NAME(Resources));
+    return ScanEnhanceFindScanImage(ctx, doc, res, 0);
+}
+
+static bool ScanEnhanceLoadPreviewGray(const char* path, int preferPage, bool exactPage, u8** grayOut, int* wOut,
+                                       int* hOut, int* pageNoOut, bool* isScanOut) {
+    if (!path || !grayOut || !wOut || !hOut || !pageNoOut) {
+        return false;
+    }
+    *grayOut = nullptr;
+    *wOut = 0;
+    *hOut = 0;
+    *pageNoOut = 0;
+    if (isScanOut) {
+        *isScanOut = false;
+    }
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
+    if (!ctx) {
+        return false;
+    }
+    pdf_document* doc = nullptr;
+    fz_image* image = nullptr;
+    fz_pixmap* pix = nullptr;
+    fz_pixmap* gray = nullptr;
+    fz_page* page = nullptr;
+    bool ok = false;
+    fz_var(doc);
+    fz_var(image);
+    fz_var(pix);
+    fz_var(gray);
+    fz_var(page);
+    fz_var(ok);
+    fz_try(ctx) {
+        doc = pdf_open_document(ctx, path);
+        if (pdf_needs_password(ctx, doc)) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "encrypted PDF");
+        }
+        int pageCount = pdf_count_pages(ctx, doc);
+        int start = preferPage - 1;
+        if (start < 0 || start >= pageCount) {
+            start = 0;
+        }
+        int foundPage = -1;
+        bool isScan = false;
+        image = ScanEnhanceFindPageScanImage(ctx, doc, start);
+        if (image) {
+            foundPage = start;
+            isScan = true;
+        } else if (!exactPage) {
+            for (int i = 0; i < pageCount; i++) {
+                if (i == start) {
+                    continue;
+                }
+                image = ScanEnhanceFindPageScanImage(ctx, doc, i);
+                if (image) {
+                    foundPage = i;
+                    isScan = true;
+                    break;
+                }
+                fz_empty_store(ctx);
+            }
+        }
+        if (image && foundPage >= 0) {
+            pix = fz_get_pixmap_from_image(ctx, image, nullptr, nullptr, nullptr, nullptr);
+        } else if (exactPage) {
+            page = fz_load_page(ctx, (fz_document*)doc, start);
+            fz_rect box = fz_bound_page(ctx, page);
+            float pageW = box.x1 - box.x0;
+            float pageH = box.y1 - box.y0;
+            float maxSide = pageW > pageH ? pageW : pageH;
+            float scale = maxSide > 1 ? 1600.0f / maxSide : 1.0f;
+            if (scale > 2.0f) {
+                scale = 2.0f;
+            }
+            pix = fz_new_pixmap_from_page(ctx, page, fz_scale(scale, scale), fz_device_gray(ctx), 0);
+            foundPage = start;
+            isScan = false;
+        } else {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "no scan page");
+        }
+        gray = fz_convert_pixmap(ctx, pix, fz_device_gray(ctx), nullptr, nullptr, fz_default_color_params, 0);
+        if (!gray || gray->n != 1 || gray->w < 8 || gray->h < 8) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "preview gray convert");
+        }
+        int maxSide = gray->w > gray->h ? gray->w : gray->h;
+        int log2 = 0;
+        while ((maxSide >> log2) > 3600) {
+            log2++;
+        }
+        if (log2 > 0) {
+            fz_subsample_pixmap(ctx, gray, log2);
+        }
+        u8* packed = AllocArray<u8>((size_t)gray->w * gray->h);
+        for (int y = 0; y < gray->h; y++) {
+            memcpy(packed + (size_t)y * gray->w, gray->samples + (size_t)y * gray->stride, gray->w);
+        }
+        *grayOut = packed;
+        *wOut = gray->w;
+        *hOut = gray->h;
+        *pageNoOut = foundPage + 1;
+        if (isScanOut) {
+            *isScanOut = isScan;
+        }
+        ok = true;
+    }
+    fz_always(ctx) {
+        fz_drop_pixmap(ctx, gray);
+        fz_drop_pixmap(ctx, pix);
+        fz_drop_page(ctx, page);
+        fz_drop_image(ctx, image);
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        ok = false;
+    }
+    fz_drop_context(ctx);
+    return ok;
+}
+
+static HBITMAP ScanEnhancePreviewBitmapFromGray(const u8* gray, int w, int h, int strength, bool binarize, int* outW,
+                                                int* outH) {
+    if (!gray || w <= 0 || h <= 0) {
+        return nullptr;
+    }
+    u8* copy = AllocArray<u8>((size_t)w * h);
+    memcpy(copy, gray, (size_t)w * h);
+    if (binarize) {
+        ScanEnhanceBinarizeGrayBuf(copy, w, h, w, strength);
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP hbmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (hbmp && bits) {
+        u8* dst = (u8*)bits;
+        for (int y = 0; y < h; y++) {
+            const u8* src = copy + (size_t)y * w;
+            u8* row = dst + (size_t)y * w * 4;
+            for (int x = 0; x < w; x++) {
+                u8 v = src[x];
+                row[x * 4 + 0] = v;
+                row[x * 4 + 1] = v;
+                row[x * 4 + 2] = v;
+                row[x * 4 + 3] = 255;
+            }
+        }
+        if (outW) {
+            *outW = w;
+        }
+        if (outH) {
+            *outH = h;
+        }
+    }
+    free(copy);
+    return hbmp;
+}
+
+static bool ScanEnhanceGetBitmapBits(HBITMAP hbmp, int w, int h, u8* bits) {
+    if (!hbmp || !bits || w <= 0 || h <= 0) {
+        return false;
+    }
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    HDC hdc = GetDC(nullptr);
+    int got = GetDIBits(hdc, hbmp, 0, h, bits, &bmi, DIB_RGB_COLORS);
+    ReleaseDC(nullptr, hdc);
+    return got == h;
+}
+
+static HBITMAP ScanEnhanceScalePreviewBitmap(HBITMAP srcBmp, int srcW, int srcH, int dstW, int dstH) {
+    if (!srcBmp || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+        return nullptr;
+    }
+    u8* src = AllocArray<u8>((size_t)srcW * srcH * 4);
+    if (!ScanEnhanceGetBitmapBits(srcBmp, srcW, srcH, src)) {
+        free(src);
+        return nullptr;
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = dstW;
+    bmi.bmiHeader.biHeight = -dstH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dstBmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dstBmp || !bits) {
+        free(src);
+        if (dstBmp) {
+            DeleteObject(dstBmp);
+        }
+        return nullptr;
+    }
+
+    u8* dst = (u8*)bits;
+    for (int y = 0; y < dstH; y++) {
+        int sy0 = (int)((i64)y * srcH / dstH);
+        int sy1 = (int)((i64)(y + 1) * srcH / dstH);
+        if (sy1 <= sy0) {
+            sy1 = sy0 + 1;
+        }
+        if (sy1 > srcH) {
+            sy1 = srcH;
+        }
+        u8* dstRow = dst + (size_t)y * dstW * 4;
+        for (int x = 0; x < dstW; x++) {
+            int sx0 = (int)((i64)x * srcW / dstW);
+            int sx1 = (int)((i64)(x + 1) * srcW / dstW);
+            if (sx1 <= sx0) {
+                sx1 = sx0 + 1;
+            }
+            if (sx1 > srcW) {
+                sx1 = srcW;
+            }
+            int sum = 0;
+            int count = 0;
+            for (int sy = sy0; sy < sy1; sy++) {
+                const u8* srcRow = src + ((size_t)sy * srcW + sx0) * 4;
+                for (int sx = sx0; sx < sx1; sx++) {
+                    sum += srcRow[0];
+                    srcRow += 4;
+                    count++;
+                }
+            }
+            u8 v = count > 0 ? (u8)(sum / count) : 255;
+            dstRow[x * 4 + 0] = v;
+            dstRow[x * 4 + 1] = v;
+            dstRow[x * 4 + 2] = v;
+            dstRow[x * 4 + 3] = 255;
+        }
+    }
+    free(src);
+    return dstBmp;
+}
+
+static HBITMAP PdfScanEnhanceGetScaledPreview(PdfScanEnhanceDialog* dlg, int drawW, int drawH) {
+    if (!dlg || !dlg->previewBmp || drawW <= 0 || drawH <= 0) {
+        return nullptr;
+    }
+    if (dlg->previewScaledBmp && dlg->previewScaledW == drawW && dlg->previewScaledH == drawH) {
+        return dlg->previewScaledBmp;
+    }
+    if (dlg->previewScaledBmp) {
+        DeleteObject(dlg->previewScaledBmp);
+        dlg->previewScaledBmp = nullptr;
+    }
+    dlg->previewScaledBmp =
+        ScanEnhanceScalePreviewBitmap(dlg->previewBmp, dlg->previewBmpW, dlg->previewBmpH, drawW, drawH);
+    if (dlg->previewScaledBmp) {
+        dlg->previewScaledW = drawW;
+        dlg->previewScaledH = drawH;
+    } else {
+        dlg->previewScaledW = 0;
+        dlg->previewScaledH = 0;
+    }
+    return dlg->previewScaledBmp;
+}
+
+static pdf_obj* ScanEnhanceIsolateResources(fz_context* ctx, pdf_obj* owner) {
+    pdf_obj* res = pdf_dict_get(ctx, owner, PDF_NAME(Resources));
+    if (!pdf_is_dict(ctx, res)) {
+        return nullptr;
+    }
+    pdf_obj* copy = pdf_copy_dict(ctx, res);
+    pdf_dict_put_drop(ctx, owner, PDF_NAME(Resources), copy);
+    return pdf_dict_get(ctx, owner, PDF_NAME(Resources));
+}
+
+static int ScanEnhanceReplaceImages(fz_context* ctx, pdf_document* doc, pdf_obj* resources, int depth, int strength) {
+    if (!pdf_is_dict(ctx, resources) || depth > 6) {
+        return 0;
+    }
+    pdf_obj* xobj = pdf_dict_get(ctx, resources, PDF_NAME(XObject));
+    if (!pdf_is_dict(ctx, xobj)) {
+        return 0;
+    }
+    pdf_obj* xcopy = pdf_copy_dict(ctx, xobj);
+    pdf_dict_put_drop(ctx, resources, PDF_NAME(XObject), xcopy);
+    xobj = pdf_dict_get(ctx, resources, PDF_NAME(XObject));
+    int changed = 0;
+    int n = pdf_dict_len(ctx, xobj);
+    for (int i = 0; i < n; i++) {
+        pdf_obj* key = pdf_dict_get_key(ctx, xobj, i);
+        pdf_obj* obj = pdf_dict_get_val(ctx, xobj, i);
+        pdf_obj* subtype = pdf_dict_get(ctx, obj, PDF_NAME(Subtype));
+        if (pdf_name_eq(ctx, subtype, PDF_NAME(Form))) {
+            pdf_obj* formRes = ScanEnhanceIsolateResources(ctx, obj);
+            changed += ScanEnhanceReplaceImages(ctx, doc, formRes, depth + 1, strength);
+            continue;
+        }
+        if (!pdf_name_eq(ctx, subtype, PDF_NAME(Image))) {
+            continue;
+        }
+        int w = pdf_dict_get_int(ctx, obj, PDF_NAME(Width));
+        int h = pdf_dict_get_int(ctx, obj, PDF_NAME(Height));
+        int bpc = pdf_dict_get_int(ctx, obj, PDF_NAME(BitsPerComponent));
+        if (bpc == 1 || w < 200 || h < 200 || (i64)w * h < 120000) {
+            continue;
+        }
+        fz_image* image = nullptr;
+        fz_image* binary = nullptr;
+        fz_var(image);
+        fz_var(binary);
+        fz_try(ctx) {
+            image = pdf_load_image(ctx, doc, obj);
+            if (image && ScanEnhanceImageLooksLikeTextScan(ctx, image)) {
+                binary = ScanEnhanceBinarizeImage(ctx, image, strength);
+                if (binary) {
+                    pdf_obj* ref = pdf_add_image(ctx, doc, binary);
+                    pdf_dict_put_drop(ctx, xobj, key, ref);
+                    changed++;
+                }
+            }
+        }
+        fz_always(ctx) {
+            fz_drop_image(ctx, binary);
+            fz_drop_image(ctx, image);
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+        }
+    }
+    return changed;
+}
+
+static bool PdfScanEnhanceWriteFile(PdfScanEnhanceJob* job) {
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
+    if (!ctx) {
+        return false;
+    }
+    pdf_document* doc = nullptr;
+    bool ok = false;
+    fz_var(doc);
+    fz_var(ok);
+    fz_try(ctx) {
+        doc = pdf_open_document(ctx, job->srcPath);
+        if (pdf_needs_password(ctx, doc)) {
+            fz_throw(ctx, FZ_ERROR_GENERIC, "encrypted PDF");
+        }
+        int pageCount = pdf_count_pages(ctx, doc);
+        DWORD tPages = GetTickCount();
+        for (int i = 0; i < pageCount; i++) {
+            pdf_obj* pageObj = pdf_lookup_page_obj(ctx, doc, i);
+            pdf_flatten_inheritable_page_items(ctx, pageObj);
+            pdf_obj* res = ScanEnhanceIsolateResources(ctx, pageObj);
+            int changed = ScanEnhanceReplaceImages(ctx, doc, res, 0, job->strength);
+            if (changed > 0) {
+                job->changedPages++;
+            }
+            int percent = pageCount > 0 ? (int)((i64)(i + 1) * 50 / pageCount) : 0;
+            TempStr status = str::FormatTemp(_TRA("Enhancing page %d of %d..."), i + 1, pageCount);
+            PdfScanEnhancePostProgress(job, percent, status);
+            fz_empty_store(ctx);
+            if (i == 0 || (i + 1) % 50 == 0 || i + 1 == pageCount) {
+                logf("PdfScanEnhance: page %d/%d changed=%d elapsed=%ums\n", i + 1, pageCount, job->changedPages,
+                     GetTickCount() - tPages);
+            }
+        }
+        logf("PdfScanEnhance: pages done in %ums, changedPages=%d strength=%d\n", GetTickCount() - tPages,
+             job->changedPages, job->strength);
+        if (job->changedPages <= 0) {
+            job->noneFound = true;
+            ok = true;
+        } else {
+            pdf_image_rewriter_options imageOpts{};
+            imageOpts.recompress_when = FZ_RECOMPRESS_WHEN_SMALLER;
+            imageOpts.bitonal_image_recompress_method = FZ_RECOMPRESS_FAX;
+            imageOpts.gray_lossy_image_recompress_method = FZ_RECOMPRESS_NEVER;
+            imageOpts.gray_lossless_image_recompress_method = FZ_RECOMPRESS_NEVER;
+            imageOpts.color_lossy_image_recompress_method = FZ_RECOMPRESS_NEVER;
+            imageOpts.color_lossless_image_recompress_method = FZ_RECOMPRESS_NEVER;
+            imageOpts.progress = PdfScanEnhanceRewriteProgress;
+            imageOpts.progress_opaque = job;
+            DWORD tRewrite = GetTickCount();
+            fz_try(ctx) {
+                pdf_rewrite_images(ctx, doc, &imageOpts);
+            }
+            fz_catch(ctx) {
+                fz_report_error(ctx);
+            }
+            logf("PdfScanEnhance: rewrite in %ums\n", GetTickCount() - tRewrite);
+            fz_empty_store(ctx);
+
+            PdfScanEnhancePostProgress(job, 90, _TRA("Saving enhanced PDF..."));
+            pdf_write_options writeOpts = pdf_default_write_options;
+            writeOpts.do_compress = 1;
+            writeOpts.do_compress_images = 1;
+            writeOpts.do_garbage = 1;
+            DWORD tSave = GetTickCount();
+            pdf_save_document(ctx, doc, job->destPath, &writeOpts);
+            logf("PdfScanEnhance: save in %ums size=%lld\n", GetTickCount() - tSave, file::GetSize(job->destPath));
+            ok = file::GetSize(job->destPath) > 0;
+        }
+    }
+    fz_always(ctx) {
+        pdf_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        ok = false;
+    }
+    fz_drop_context(ctx);
+    return ok;
+}
+
+static void PdfScanEnhanceFinished(PdfScanEnhanceJob* job) {
+    PdfScanEnhanceDialog* dlg = nullptr;
+    if (job->hwnd && IsWindow(job->hwnd)) {
+        dlg = (PdfScanEnhanceDialog*)GetWindowLongPtrW(job->hwnd, GWLP_USERDATA);
+    }
+    if (dlg) {
+        dlg->running = false;
+        EnableWindow(dlg->hwndSaveBtn, TRUE);
+        EnableWindow(dlg->hwndCancelBtn, TRUE);
+        EnableWindow(dlg->hwndBrowseBtn, TRUE);
+        EnableWindow(dlg->hwndDestEdit, TRUE);
+        EnableWindow(dlg->hwndLight, TRUE);
+        EnableWindow(dlg->hwndStandard, TRUE);
+        EnableWindow(dlg->hwndStrong, TRUE);
+        EnableWindow(dlg->hwndPrevBtn, dlg->previewPageNo > 1);
+        EnableWindow(dlg->hwndNextBtn, dlg->previewPageNo > 0 && dlg->previewPageNo < dlg->pageCount);
+        EnableWindow(dlg->hwndPageEdit, TRUE);
+    }
+    HWND frame = (job->win && job->win->hwndFrame && IsWindow(job->win->hwndFrame)) ? job->win->hwndFrame : nullptr;
+    if (!job->ok) {
+        if (dlg) {
+            SetWindowTextW(dlg->hwndStatus, L"");
+            if (dlg->hwndProgress) {
+                SendMessageW(dlg->hwndProgress, PBM_SETPOS, 0, 0);
+            }
+            MessageBoxWarning(frame ? frame : dlg->hwnd, _TRA("Failed to enhance the scanned PDF."),
+                              _TRA("Scan Enhance PDF"));
+        }
+    } else if (job->noneFound) {
+        if (dlg) {
+            SetWindowTextW(dlg->hwndStatus, L"");
+            if (dlg->hwndProgress) {
+                SendMessageW(dlg->hwndProgress, PBM_SETPOS, 0, 0);
+            }
+            MessageBoxWarning(frame ? frame : dlg->hwnd, _TRA("No scanned text pages were found."),
+                              _TRA("Scan Enhance PDF"));
+        }
+    } else {
+        TempStr srcSize = PdfCompressFormatSizeTemp(job->srcSize);
+        TempStr destSize = PdfCompressFormatSizeTemp(job->destSize);
+        TempStr msg =
+            str::FormatTemp(_TRA("Enhanced %d scanned pages. Saved %s, was %s."), job->changedPages, destSize, srcSize);
+        if (dlg) {
+            if (dlg->hwndProgress) {
+                SendMessageW(dlg->hwndProgress, PBM_SETPOS, 100, 0);
+            }
+            MessageBoxWarning(frame ? frame : dlg->hwnd, msg, _TRA("Scan Enhance PDF"));
+            DestroyWindow(dlg->hwnd);
+        }
+        if (frame && IsWindow(frame)) {
+            if (IsIconic(frame)) {
+                ShowWindow(frame, SW_RESTORE);
+            }
+            if (job->win) {
+                job->win->Focus();
+            } else {
+                HwndToForeground(frame);
+            }
+        }
+        LoadArgs args(job->destPath, job->win);
+        StartLoadDocument(&args);
+        if (frame && IsWindow(frame) && job->win) {
+            job->win->Focus();
+        }
+    }
+    str::Free(job->srcPath);
+    str::Free(job->destPath);
+    delete job;
+}
+
+static void PdfScanEnhanceWorker(PdfScanEnhanceJob* job) {
+    job->ok = PdfScanEnhanceWriteFile(job);
+    if (job->ok && !job->noneFound) {
+        job->destSize = file::GetSize(job->destPath);
+    }
+    uitask::Post(MkFunc0<PdfScanEnhanceJob>(PdfScanEnhanceFinished, job), "PdfScanEnhanceFinished");
+}
+
+static void PdfScanEnhanceOnBrowse(PdfScanEnhanceDialog* dlg) {
+    WCHAR dstFileName[MAX_PATH + 1]{};
+    GetWindowTextW(dlg->hwndDestEdit, dstFileName, MAX_PATH);
+    OPENFILENAME ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = dlg->hwnd;
+    ofn.lpstrFile = dstFileName;
+    ofn.nMaxFile = dimof(dstFileName);
+    ofn.lpstrFilter = L"PDF Files\0*.pdf\0All Files\0*.*\0";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    ofn.lpstrDefExt = L"pdf";
+    if (AppGetSaveFileNameW(&ofn)) {
+        SetWindowTextW(dlg->hwndDestEdit, dstFileName);
+    }
+}
+
+static void PdfScanEnhanceDoIt(PdfScanEnhanceDialog* dlg) {
+    TempStr destPath = HwndGetTextTemp(dlg->hwndDestEdit);
+    if (str::IsEmpty(destPath) || dlg->running) {
+        return;
+    }
+    auto* job = new PdfScanEnhanceJob();
+    job->hwnd = dlg->hwnd;
+    job->win = dlg->win;
+    job->srcPath = str::Dup(dlg->srcPath);
+    job->destPath = str::Dup(destPath);
+    job->srcSize = file::GetSize(dlg->srcPath);
+    job->strength = kScanEnhanceStandard;
+    if (dlg->hwndLight && SendMessageW(dlg->hwndLight, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+        job->strength = kScanEnhanceLight;
+    } else if (dlg->hwndStrong && SendMessageW(dlg->hwndStrong, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+        job->strength = kScanEnhanceStrong;
+    }
+    dlg->running = true;
+    EnableWindow(dlg->hwndSaveBtn, FALSE);
+    EnableWindow(dlg->hwndCancelBtn, FALSE);
+    EnableWindow(dlg->hwndBrowseBtn, FALSE);
+    EnableWindow(dlg->hwndDestEdit, FALSE);
+    EnableWindow(dlg->hwndLight, FALSE);
+    EnableWindow(dlg->hwndStandard, FALSE);
+    EnableWindow(dlg->hwndStrong, FALSE);
+    EnableWindow(dlg->hwndPrevBtn, FALSE);
+    EnableWindow(dlg->hwndNextBtn, FALSE);
+    EnableWindow(dlg->hwndPageEdit, FALSE);
+    SetWindowTextW(dlg->hwndStatus, _TRW("Enhancing scanned pages..."));
+    if (dlg->hwndProgress) {
+        SendMessageW(dlg->hwndProgress, PBM_SETPOS, 0, 0);
+    }
+    RunAsync(MkFunc0<PdfScanEnhanceJob>(PdfScanEnhanceWorker, job), "PdfScanEnhance");
+}
+
+static constexpr const WCHAR* kPdfScanEnhancePreviewClassName = L"SUMATRA_PDF_SCAN_ENHANCE_PREVIEW";
+static bool gPdfScanEnhancePreviewClassRegistered = false;
+
+static void PdfScanEnhanceFreePreview(PdfScanEnhanceDialog* dlg) {
+    if (!dlg) {
+        return;
+    }
+    if (dlg->previewBmp) {
+        DeleteObject(dlg->previewBmp);
+        dlg->previewBmp = nullptr;
+    }
+    if (dlg->previewScaledBmp) {
+        DeleteObject(dlg->previewScaledBmp);
+        dlg->previewScaledBmp = nullptr;
+    }
+    free(dlg->previewGray);
+    dlg->previewGray = nullptr;
+    dlg->previewGrayW = 0;
+    dlg->previewGrayH = 0;
+    dlg->previewBmpW = 0;
+    dlg->previewBmpH = 0;
+    dlg->previewScaledW = 0;
+    dlg->previewScaledH = 0;
+}
+
+static void PdfScanEnhanceSetPageEdit(PdfScanEnhanceDialog* dlg, int pageNo) {
+    if (!dlg || !dlg->hwndPageEdit || pageNo < 1) {
+        return;
+    }
+    if (GetFocus() == dlg->hwndPageEdit) {
+        return;
+    }
+    TempStr text = str::FormatTemp("%d", pageNo);
+    TempWStr w = ToWStrTemp(text);
+    if (!w) {
+        return;
+    }
+    // Warm/dark edit chrome can leave the caption cache stale. Replace the
+    // digits in the edit buffer so the painted page number follows preview.
+    SendMessageW(dlg->hwndPageEdit, EM_SETSEL, 0, -1);
+    SendMessageW(dlg->hwndPageEdit, EM_REPLACESEL, FALSE, (LPARAM)w);
+    SetWindowTextW(dlg->hwndPageEdit, w);
+    InvalidateRect(dlg->hwndPageEdit, nullptr, TRUE);
+    UpdateWindow(dlg->hwndPageEdit);
+}
+
+static void PdfScanEnhanceUpdatePreviewLabel(PdfScanEnhanceDialog* dlg) {
+    if (!dlg || !dlg->hwndPreviewLabel) {
+        return;
+    }
+    if (dlg->previewPageNo > 0) {
+        TempStr text = str::FormatTemp(_TRA("Preview page %d"), dlg->previewPageNo);
+        SetWindowTextW(dlg->hwndPreviewLabel, ToWStrTemp(text));
+        PdfScanEnhanceSetPageEdit(dlg, dlg->previewPageNo);
+    } else {
+        SetWindowTextW(dlg->hwndPreviewLabel, _TRW("Preview"));
+    }
+    if (dlg->hwndPrevBtn) {
+        EnableWindow(dlg->hwndPrevBtn, !dlg->running && dlg->previewPageNo > 1);
+    }
+    if (dlg->hwndNextBtn) {
+        EnableWindow(dlg->hwndNextBtn, !dlg->running && dlg->previewPageNo > 0 && dlg->previewPageNo < dlg->pageCount);
+    }
+    if (dlg->hwndPageEdit) {
+        EnableWindow(dlg->hwndPageEdit, !dlg->running);
+    }
+}
+
+static int PdfScanEnhancePreviewPad(HWND hwnd) {
+    return DpiScale(hwnd, 6);
+}
+
+static int PdfScanEnhancePreviewBarW(HWND hwnd) {
+    int sysWidth = GetSystemMetrics(SM_CXVSCROLL);
+    int minWidth = DpiScale(hwnd, 12);
+    int width = sysWidth > minWidth ? sysWidth : DpiScale(hwnd, 16);
+    return width > 0 ? width : 16;
+}
+
+static COLORREF PdfScanEnhanceScrollTrackColor() {
+    if (ThemeUsesDarkChrome() && !ThemeUsesBlackChrome()) {
+        return ThemeWindowBackgroundColor();
+    }
+    return ThemeControlBackgroundColor();
+}
+
+static COLORREF PdfScanEnhanceLerpColor(COLORREF a, COLORREF b, float t) {
+    auto mix = [t](int x, int y) { return (BYTE)(x + (y - x) * t + 0.5f); };
+    return RGB(mix(GetRValue(a), GetRValue(b)), mix(GetGValue(a), GetGValue(b)), mix(GetBValue(a), GetBValue(b)));
+}
+
+static COLORREF PdfScanEnhanceScrollThumbColor(bool hover, bool pressed) {
+    COLORREF track = PdfScanEnhanceScrollTrackColor();
+    if (ThemeUsesEyeCareChrome()) {
+        float t = pressed ? 0.74f : hover ? 0.62f : 0.44f;
+        return PdfScanEnhanceLerpColor(track, ThemeWindowTextColor(), t);
+    }
+    int accent = pressed ? 170 : hover ? 140 : 100;
+    return AccentColor(track, accent);
+}
+
+static bool PdfScanEnhancePreviewLayout(PdfScanEnhanceDialog* dlg, HWND hwnd, RECT* innerOut, RECT* trackOut,
+                                        RECT* thumbOut, int* drawWOut, int* drawHOut, int* maxScrollOut) {
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    RECT empty{};
+    if (innerOut) {
+        *innerOut = empty;
+    }
+    if (trackOut) {
+        *trackOut = empty;
+    }
+    if (thumbOut) {
+        *thumbOut = empty;
+    }
+    int clientW = rc.right - rc.left;
+    int clientH = rc.bottom - rc.top;
+    if (clientW < 2 || clientH < 2) {
+        if (drawWOut) {
+            *drawWOut = 1;
+        }
+        if (drawHOut) {
+            *drawHOut = 0;
+        }
+        if (maxScrollOut) {
+            *maxScrollOut = 0;
+        }
+        return false;
+    }
+    int pad = PdfScanEnhancePreviewPad(hwnd);
+    if (pad * 2 >= clientW) {
+        pad = 1;
+    }
+    if (pad * 2 >= clientH) {
+        pad = 1;
+    }
+    RECT inner{rc.left + pad, rc.top + pad, rc.right - pad, rc.bottom - pad};
+    int viewW = inner.right - inner.left;
+    int viewH = inner.bottom - inner.top;
+    if (viewW < 1) {
+        viewW = 1;
+        inner.right = inner.left + 1;
+    }
+    if (viewH < 1) {
+        viewH = 1;
+        inner.bottom = inner.top + 1;
+    }
+    int drawW = viewW;
+    int drawH = 0;
+    if (dlg && dlg->previewBmpW > 0 && dlg->previewBmpH > 0) {
+        drawH = MulDiv(dlg->previewBmpH, viewW, dlg->previewBmpW);
+    }
+    bool needScroll = drawH > viewH;
+    RECT track{};
+    RECT thumb{};
+    if (needScroll) {
+        int barW = PdfScanEnhancePreviewBarW(hwnd);
+        if (barW > clientW - 2) {
+            barW = clientW - 2;
+        }
+        if (barW < 1) {
+            barW = 1;
+        }
+        track.right = rc.right - 1;
+        track.left = track.right - barW;
+        if (track.left < rc.left + 1) {
+            track.left = rc.left + 1;
+        }
+        track.top = rc.top + 1;
+        track.bottom = rc.bottom - 1;
+        if (track.bottom <= track.top) {
+            track.bottom = track.top + 1;
+        }
+        inner.right = track.left - 1;
+        if (inner.right < inner.left + 1) {
+            inner.right = inner.left + 1;
+        }
+        viewW = inner.right - inner.left;
+        viewH = inner.bottom - inner.top;
+        if (viewW < 1) {
+            viewW = 1;
+        }
+        if (viewH < 1) {
+            viewH = 1;
+        }
+        drawW = viewW;
+        if (dlg && dlg->previewBmpW > 0 && dlg->previewBmpH > 0) {
+            drawH = MulDiv(dlg->previewBmpH, viewW, dlg->previewBmpW);
+        }
+        needScroll = drawH > viewH;
+    }
+    int maxScroll = drawH > viewH ? drawH - viewH : 0;
+    if (needScroll && maxScroll > 0) {
+        int trackW = track.right - track.left;
+        int trackH = track.bottom - track.top;
+        int thumbW = DpiScale(hwnd, 4);
+        if (thumbW > trackW) {
+            thumbW = trackW;
+        }
+        if (thumbW < 1) {
+            thumbW = 1;
+        }
+        int thumbH = drawH > 0 ? MulDiv(trackH, viewH, drawH) : trackH;
+        int minThumb = DpiScale(hwnd, 18);
+        if (thumbH < minThumb) {
+            thumbH = minThumb;
+        }
+        if (thumbH > trackH) {
+            thumbH = trackH;
+        }
+        if (thumbH < 1) {
+            thumbH = 1;
+        }
+        int scrollY = dlg ? dlg->previewScrollY : 0;
+        if (scrollY < 0) {
+            scrollY = 0;
+        }
+        if (scrollY > maxScroll) {
+            scrollY = maxScroll;
+        }
+        thumb.left = track.left + (trackW - thumbW) / 2;
+        thumb.right = thumb.left + thumbW;
+        thumb.top = track.top + (maxScroll > 0 ? MulDiv(trackH - thumbH, scrollY, maxScroll) : 0);
+        thumb.bottom = thumb.top + thumbH;
+        if (thumb.bottom > track.bottom) {
+            thumb.bottom = track.bottom;
+            thumb.top = thumb.bottom - thumbH;
+        }
+        if (thumb.top < track.top) {
+            thumb.top = track.top;
+            thumb.bottom = thumb.top + thumbH;
+        }
+    }
+    if (innerOut) {
+        *innerOut = inner;
+    }
+    if (trackOut) {
+        *trackOut = track;
+    }
+    if (thumbOut) {
+        *thumbOut = thumb;
+    }
+    if (drawWOut) {
+        *drawWOut = drawW;
+    }
+    if (drawHOut) {
+        *drawHOut = drawH;
+    }
+    if (maxScrollOut) {
+        *maxScrollOut = maxScroll;
+    }
+    return needScroll && maxScroll > 0 && (track.right - track.left) > 0 && (track.bottom - track.top) > 0;
+}
+
+static void PdfScanEnhanceUpdatePreviewScroll(PdfScanEnhanceDialog* dlg) {
+    if (!dlg || !dlg->hwndPreview) {
+        return;
+    }
+    HWND hwnd = dlg->hwndPreview;
+    ShowScrollBar(hwnd, SB_VERT, FALSE);
+    int maxScroll = 0;
+    PdfScanEnhancePreviewLayout(dlg, hwnd, nullptr, nullptr, nullptr, nullptr, nullptr, &maxScroll);
+    if (dlg->previewScrollY > maxScroll) {
+        dlg->previewScrollY = maxScroll;
+    }
+    if (dlg->previewScrollY < 0) {
+        dlg->previewScrollY = 0;
+    }
+}
+
+static void PdfScanEnhanceRefreshPreviewBitmap(PdfScanEnhanceDialog* dlg) {
+    if (!dlg) {
+        return;
+    }
+    if (dlg->previewBmp) {
+        DeleteObject(dlg->previewBmp);
+        dlg->previewBmp = nullptr;
+    }
+    if (dlg->previewScaledBmp) {
+        DeleteObject(dlg->previewScaledBmp);
+        dlg->previewScaledBmp = nullptr;
+    }
+    dlg->previewBmpW = 0;
+    dlg->previewBmpH = 0;
+    dlg->previewScaledW = 0;
+    dlg->previewScaledH = 0;
+    if (dlg->previewGray && dlg->previewGrayW > 0 && dlg->previewGrayH > 0) {
+        dlg->previewBmp = ScanEnhancePreviewBitmapFromGray(dlg->previewGray, dlg->previewGrayW, dlg->previewGrayH,
+                                                           PdfScanEnhanceSelectedStrength(dlg), dlg->previewIsScan,
+                                                           &dlg->previewBmpW, &dlg->previewBmpH);
+    }
+    PdfScanEnhanceUpdatePreviewLabel(dlg);
+    PdfScanEnhanceUpdatePreviewScroll(dlg);
+    if (dlg->hwndPreview) {
+        InvalidateRect(dlg->hwndPreview, nullptr, TRUE);
+    }
+}
+
+struct PdfScanEnhancePreviewJob {
+    HWND hwnd = nullptr;
+    char* srcPath = nullptr;
+    int preferPage = 1;
+    int generation = 0;
+    u8* gray = nullptr;
+    int grayW = 0;
+    int grayH = 0;
+    int pageNo = 0;
+    bool exactPage = false;
+    bool isScan = false;
+    bool ok = false;
+};
+
+static void PdfScanEnhancePreviewReady(PdfScanEnhancePreviewJob* job) {
+    PdfScanEnhanceDialog* dlg = nullptr;
+    if (job && job->hwnd && IsWindow(job->hwnd)) {
+        dlg = (PdfScanEnhanceDialog*)GetWindowLongPtrW(job->hwnd, GWLP_USERDATA);
+    }
+    if (dlg && job->generation == dlg->previewGeneration) {
+        dlg->previewLoading = false;
+        free(dlg->previewGray);
+        dlg->previewGray = nullptr;
+        dlg->previewGrayW = 0;
+        dlg->previewGrayH = 0;
+        dlg->previewPageNo = 0;
+        dlg->previewFailed = !job->ok;
+        dlg->previewIsScan = job->isScan;
+        dlg->previewScrollY = 0;
+        if (job->ok && job->gray) {
+            dlg->previewGray = job->gray;
+            dlg->previewGrayW = job->grayW;
+            dlg->previewGrayH = job->grayH;
+            dlg->previewPageNo = job->pageNo;
+            job->gray = nullptr;
+        }
+        PdfScanEnhanceRefreshPreviewBitmap(dlg);
+    }
+    if (job) {
+        free(job->gray);
+        str::Free(job->srcPath);
+        delete job;
+    }
+}
+
+static void PdfScanEnhancePreviewWorker(PdfScanEnhancePreviewJob* job) {
+    job->ok = ScanEnhanceLoadPreviewGray(job->srcPath, job->preferPage, job->exactPage, &job->gray, &job->grayW,
+                                         &job->grayH, &job->pageNo, &job->isScan);
+    uitask::Post(MkFunc0<PdfScanEnhancePreviewJob>(PdfScanEnhancePreviewReady, job), "PdfScanEnhancePreviewReady");
+}
+
+static void PdfScanEnhanceStartPreview(PdfScanEnhanceDialog* dlg, int pageNo, bool exactPage) {
+    if (!dlg || !dlg->srcPath) {
+        return;
+    }
+    if (pageNo < 1) {
+        pageNo = 1;
+    }
+    if (dlg->pageCount > 0 && pageNo > dlg->pageCount) {
+        pageNo = dlg->pageCount;
+    }
+    dlg->previewGeneration++;
+    dlg->previewLoading = true;
+    dlg->previewFailed = false;
+    dlg->previewPageNo = exactPage ? pageNo : 0;
+    dlg->previewScrollY = 0;
+    PdfScanEnhanceUpdatePreviewLabel(dlg);
+    if (dlg->hwndPreview) {
+        InvalidateRect(dlg->hwndPreview, nullptr, TRUE);
+    }
+    auto* job = new PdfScanEnhancePreviewJob();
+    job->hwnd = dlg->hwnd;
+    job->srcPath = str::Dup(dlg->srcPath);
+    job->preferPage = pageNo;
+    job->exactPage = exactPage;
+    job->generation = dlg->previewGeneration;
+    RunAsync(MkFunc0<PdfScanEnhancePreviewJob>(PdfScanEnhancePreviewWorker, job), "PdfScanEnhancePreview");
+}
+
+static void PdfScanEnhanceGoToPreviewPage(PdfScanEnhanceDialog* dlg, int pageNo) {
+    if (!dlg || dlg->running) {
+        return;
+    }
+    PdfScanEnhanceStartPreview(dlg, pageNo, true);
+}
+
+static int PdfScanEnhancePageFromEdit(PdfScanEnhanceDialog* dlg) {
+    if (!dlg || !dlg->hwndPageEdit) {
+        return dlg ? dlg->previewPageNo : 1;
+    }
+    TempStr text = HwndGetTextTemp(dlg->hwndPageEdit);
+    int pageNo = text ? atoi(text) : 0;
+    if (pageNo < 1) {
+        pageNo = 1;
+    }
+    if (dlg->pageCount > 0 && pageNo > dlg->pageCount) {
+        pageNo = dlg->pageCount;
+    }
+    return pageNo;
+}
+
+static LRESULT CALLBACK PdfScanEnhancePreviewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    HWND parent = GetParent(hwnd);
+    auto* dlg = parent ? (PdfScanEnhanceDialog*)GetWindowLongPtrW(parent, GWLP_USERDATA) : nullptr;
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            COLORREF panel = AppDialogPanelBackgroundColor();
+            HBRUSH bg = CreateSolidBrush(panel);
+            FillRect(hdc, &rc, bg);
+            DeleteObject(bg);
+            HPEN pen = CreatePen(PS_SOLID, 1, AccentColor(panel, 30));
+            HGDIOBJ oldPen = SelectObject(hdc, pen);
+            HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+            SelectObject(hdc, oldBrush);
+            SelectObject(hdc, oldPen);
+            DeleteObject(pen);
+
+            RECT inner{};
+            RECT track{};
+            RECT thumb{};
+            int drawW = 0;
+            int drawH = 0;
+            bool needScroll = PdfScanEnhancePreviewLayout(dlg, hwnd, &inner, &track, &thumb, &drawW, &drawH, nullptr);
+            if (dlg && dlg->previewBmp && dlg->previewBmpW > 0 && dlg->previewBmpH > 0) {
+                int boxH = inner.bottom - inner.top;
+                int x = inner.left;
+                int y = inner.top - dlg->previewScrollY;
+                if (drawH <= boxH) {
+                    y = inner.top + (boxH - drawH) / 2;
+                }
+                IntersectClipRect(hdc, inner.left, inner.top, inner.right, inner.bottom);
+                HBITMAP scaled = PdfScanEnhanceGetScaledPreview(dlg, drawW, drawH);
+                HDC mem = CreateCompatibleDC(hdc);
+                HGDIOBJ oldBmp = SelectObject(mem, scaled ? scaled : dlg->previewBmp);
+                if (scaled) {
+                    BitBlt(hdc, x, y, drawW, drawH, mem, 0, 0, SRCCOPY);
+                } else {
+                    SetStretchBltMode(hdc, HALFTONE);
+                    SetBrushOrgEx(hdc, 0, 0, nullptr);
+                    StretchBlt(hdc, x, y, drawW, drawH, mem, 0, 0, dlg->previewBmpW, dlg->previewBmpH, SRCCOPY);
+                }
+                SelectObject(mem, oldBmp);
+                DeleteDC(mem);
+                SelectClipRgn(hdc, nullptr);
+            } else {
+                const char* text = _TRA("Generating preview...");
+                if (dlg && dlg->previewFailed) {
+                    text = _TRA("No scanned page to preview.");
+                } else if (dlg && !dlg->previewLoading) {
+                    text = _TRA("No scanned page to preview.");
+                }
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, ThemeWindowTextColor());
+                HFONT font = dlg && dlg->hFont ? dlg->hFont : GetDefaultGuiFont();
+                HGDIOBJ oldFont = SelectObject(hdc, font);
+                DrawTextW(hdc, ToWStrTemp(text), -1, &inner, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(hdc, oldFont);
+            }
+            if (needScroll) {
+                HBRUSH trackBr = CreateSolidBrush(PdfScanEnhanceScrollTrackColor());
+                FillRect(hdc, &track, trackBr);
+                DeleteObject(trackBr);
+                bool hover = dlg && (dlg->previewScrollHot || dlg->previewScrollDrag);
+                bool pressed = dlg && dlg->previewScrollDrag;
+                COLORREF thumbCol = PdfScanEnhanceScrollThumbColor(hover, pressed);
+                HBRUSH thumbBr = CreateSolidBrush(thumbCol);
+                HPEN thumbPen = CreatePen(PS_SOLID, 1, thumbCol);
+                HGDIOBJ oldThumbBrush = SelectObject(hdc, thumbBr);
+                HGDIOBJ oldThumbPen = SelectObject(hdc, thumbPen);
+                int radius = thumb.right - thumb.left;
+                if (radius < 1) {
+                    radius = 1;
+                }
+                RoundRect(hdc, thumb.left, thumb.top, thumb.right, thumb.bottom, radius, radius);
+                SelectObject(hdc, oldThumbPen);
+                SelectObject(hdc, oldThumbBrush);
+                DeleteObject(thumbPen);
+                DeleteObject(thumbBr);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_SIZE:
+            if (dlg) {
+                PdfScanEnhanceUpdatePreviewScroll(dlg);
+            }
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        case WM_VSCROLL: {
+            if (!dlg) {
+                break;
+            }
+            RECT inner{};
+            PdfScanEnhancePreviewLayout(dlg, hwnd, &inner, nullptr, nullptr, nullptr, nullptr, nullptr);
+            int viewH = inner.bottom - inner.top;
+            int line = DpiScale(hwnd, 32);
+            int pos = dlg->previewScrollY;
+            switch (LOWORD(wp)) {
+                case SB_LINEUP:
+                    pos -= line;
+                    break;
+                case SB_LINEDOWN:
+                    pos += line;
+                    break;
+                case SB_PAGEUP:
+                    pos -= viewH;
+                    break;
+                case SB_PAGEDOWN:
+                    pos += viewH;
+                    break;
+                case SB_THUMBTRACK:
+                case SB_THUMBPOSITION:
+                    pos = HIWORD(wp);
+                    break;
+                case SB_TOP:
+                    pos = 0;
+                    break;
+                case SB_BOTTOM:
+                    pos = dlg->previewBmpH;
+                    break;
+            }
+            dlg->previewScrollY = pos;
+            PdfScanEnhanceUpdatePreviewScroll(dlg);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            if (!dlg) {
+                break;
+            }
+            int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            dlg->previewScrollY -= (delta / WHEEL_DELTA) * DpiScale(hwnd, 48);
+            PdfScanEnhanceUpdatePreviewScroll(dlg);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            if (!dlg) {
+                break;
+            }
+            RECT track{};
+            RECT thumb{};
+            int maxScroll = 0;
+            if (!PdfScanEnhancePreviewLayout(dlg, hwnd, nullptr, &track, &thumb, nullptr, nullptr, &maxScroll) ||
+                maxScroll <= 0) {
+                break;
+            }
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            if (!PtInRect(&track, pt)) {
+                break;
+            }
+            SetCapture(hwnd);
+            dlg->previewScrollHot = true;
+            if (PtInRect(&thumb, pt)) {
+                dlg->previewScrollDrag = true;
+                dlg->previewScrollDragAnchor = pt.y;
+                dlg->previewScrollDragStart = dlg->previewScrollY;
+            } else if (pt.y < thumb.top) {
+                dlg->previewScrollY -= thumb.bottom - thumb.top;
+            } else {
+                dlg->previewScrollY += thumb.bottom - thumb.top;
+            }
+            PdfScanEnhanceUpdatePreviewScroll(dlg);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!dlg) {
+                break;
+            }
+            RECT track{};
+            RECT thumb{};
+            int maxScroll = 0;
+            bool needScroll =
+                PdfScanEnhancePreviewLayout(dlg, hwnd, nullptr, &track, &thumb, nullptr, nullptr, &maxScroll);
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            bool hot = needScroll && PtInRect(&track, pt);
+            if (hot != dlg->previewScrollHot) {
+                dlg->previewScrollHot = hot;
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            if (!dlg->previewScrollDrag) {
+                break;
+            }
+            int trackH = track.bottom - track.top;
+            int thumbH = thumb.bottom - thumb.top;
+            int travel = trackH - thumbH;
+            if (travel < 1 || maxScroll <= 0) {
+                break;
+            }
+            int dy = GET_Y_LPARAM(lp) - dlg->previewScrollDragAnchor;
+            dlg->previewScrollY = dlg->previewScrollDragStart + MulDiv(dy, maxScroll, travel);
+            PdfScanEnhanceUpdatePreviewScroll(dlg);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            if (dlg && dlg->previewScrollHot && !dlg->previewScrollDrag) {
+                dlg->previewScrollHot = false;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP:
+        case WM_CAPTURECHANGED: {
+            if (dlg) {
+                dlg->previewScrollDrag = false;
+            }
+            if (GetCapture() == hwnd) {
+                ReleaseCapture();
+            }
+            if (dlg) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+    }
+    return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK PdfScanEnhanceDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    PdfScanEnhanceDialog* dlg = nullptr;
+    if (msg == WM_CREATE) {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
+        dlg = (PdfScanEnhanceDialog*)cs->lpCreateParams;
+        dlg->hwnd = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)dlg);
+        return 0;
+    }
+    dlg = (PdfScanEnhanceDialog*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (!dlg) {
+        return DefWindowProc(hwnd, msg, wp, lp);
+    }
+    switch (msg) {
+        case WM_COMMAND: {
+            int code = HIWORD(wp);
+            HWND ctl = (HWND)lp;
+            if (ctl == dlg->hwndBrowseBtn && code == BN_CLICKED) {
+                PdfScanEnhanceOnBrowse(dlg);
+                return 0;
+            }
+            if (ctl == dlg->hwndSaveBtn && code == BN_CLICKED) {
+                PdfScanEnhanceDoIt(dlg);
+                return 0;
+            }
+            if (ctl == dlg->hwndCancelBtn && code == BN_CLICKED && !dlg->running) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            if (!dlg->running && code == BN_CLICKED &&
+                (ctl == dlg->hwndLight || ctl == dlg->hwndStandard || ctl == dlg->hwndStrong)) {
+                PdfScanEnhanceRefreshPreviewBitmap(dlg);
+                return 0;
+            }
+            if (!dlg->running && ctl == dlg->hwndPrevBtn && code == BN_CLICKED) {
+                PdfScanEnhanceGoToPreviewPage(dlg, dlg->previewPageNo - 1);
+                return 0;
+            }
+            if (!dlg->running && ctl == dlg->hwndNextBtn && code == BN_CLICKED) {
+                PdfScanEnhanceGoToPreviewPage(dlg, dlg->previewPageNo + 1);
+                return 0;
+            }
+            if (!dlg->running && ctl == dlg->hwndPageEdit && code == EN_KILLFOCUS) {
+                int pageNo = PdfScanEnhancePageFromEdit(dlg);
+                if (pageNo != dlg->previewPageNo) {
+                    PdfScanEnhanceGoToPreviewPage(dlg, pageNo);
+                }
+                return 0;
+            }
+            break;
+        }
+        case WM_CTLCOLORDLG:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLORLISTBOX: {
+            HBRUSH brush = AppDialogCtlColorBrush(msg, wp, lp, dlg->brBg, dlg->brCtrl);
+            if (brush) {
+                return (LRESULT)brush;
+            }
+            break;
+        }
+        case WM_ERASEBKGND:
+            if (AppDialogHandleEraseBkgnd(wp, hwnd, dlg->brBg)) {
+                return 1;
+            }
+            break;
+        case WM_DPICHANGED:
+            PdfToolHandleDpi(hwnd, &dlg->dpi, &dlg->hFont, &dlg->fontOwned, dlg->dpiReady, wp, lp);
+            if (dlg->hwndPreview) {
+                PdfScanEnhanceUpdatePreviewScroll(dlg);
+                InvalidateRect(dlg->hwndPreview, nullptr, TRUE);
+            }
+            return 0;
+        case WM_CLOSE:
+            if (!dlg->running) {
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        case WM_NCDESTROY:
+            if (dlg->fontOwned && dlg->hFont) {
+                DeleteObject(dlg->hFont);
+                dlg->hFont = nullptr;
+            }
+            if (dlg->brBg) {
+                DeleteObject(dlg->brBg);
+                dlg->brBg = nullptr;
+            }
+            if (dlg->brCtrl) {
+                DeleteObject(dlg->brCtrl);
+                dlg->brCtrl = nullptr;
+            }
+            PdfScanEnhanceFreePreview(dlg);
+            str::Free(dlg->srcPath);
+            delete dlg;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return DefWindowProc(hwnd, msg, wp, lp);
+    }
+    return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+static constexpr const WCHAR* kPdfScanEnhanceWinClassName = L"SUMATRA_PDF_SCAN_ENHANCE";
+static bool gPdfScanEnhanceWinClassRegistered = false;
+
+static void PdfScanEnhanceThemeRefreshCb(HWND hwnd, void* ctx) {
+    auto* dlg = (PdfScanEnhanceDialog*)ctx;
+    if (!dlg) {
+        return;
+    }
+    if (dlg->brBg) {
+        DeleteObject(dlg->brBg);
+    }
+    if (dlg->brCtrl) {
+        DeleteObject(dlg->brCtrl);
+    }
+    dlg->brBg = CreateSolidBrush(AppDialogPanelBackgroundColor());
+    dlg->brCtrl = CreateSolidBrush(ThemeWindowControlBackgroundColor());
+    AppDialogApplyChrome(hwnd);
+    if (dlg->hwndDestEdit) {
+        AppDialogStyleEdit(dlg->hwndDestEdit, true);
+    }
+    if (dlg->hwndPageEdit) {
+        AppDialogStyleEdit(dlg->hwndPageEdit, true);
+    }
+    EnumChildWindows(hwnd, PdfToolUseClassicStaticChrome, 0);
+    if (dlg->hwndProgress) {
+        SetWindowTheme(dlg->hwndProgress, L"", L"");
+    }
+    if (dlg->hwndPreview) {
+        PdfScanEnhanceUpdatePreviewScroll(dlg);
+        InvalidateRect(dlg->hwndPreview, nullptr, TRUE);
+    }
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+}
+
+void ShowPdfScanEnhanceDialog(MainWindow* win) {
+    if (!win || !win->IsDocLoaded()) {
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    if (!tab || !tab->filePath || !EngineMupdfIsPdf(tab->GetEngine())) {
+        return;
+    }
+    if (!gPdfScanEnhanceWinClassRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = PdfScanEnhanceDlgProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = kPdfScanEnhanceWinClassName;
+        RegisterClassExW(&wc);
+        gPdfScanEnhanceWinClassRegistered = true;
+    }
+    if (!gPdfScanEnhancePreviewClassRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = PdfScanEnhancePreviewProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = nullptr;
+        wc.lpszClassName = kPdfScanEnhancePreviewClassName;
+        RegisterClassExW(&wc);
+        gPdfScanEnhancePreviewClassRegistered = true;
+    }
+
+    PdfScanEnhanceDialog* dlg = new PdfScanEnhanceDialog();
+    dlg->srcPath = str::Dup(tab->filePath);
+    dlg->win = win;
+    dlg->currentPage = win->ctrl ? win->ctrl->CurrentPageNo() : 1;
+    if (dlg->currentPage < 1) {
+        dlg->currentPage = 1;
+    }
+    dlg->pageCount = win->ctrl ? win->ctrl->PageCount() : 1;
+    if (dlg->pageCount < 1) {
+        dlg->pageCount = 1;
+    }
+    dlg->dpi = DpiGet(win->hwndFrame);
+    if (dlg->dpi < 72) {
+        dlg->dpi = 96;
+    }
+    dlg->hFont = CreatePdfToolFont(dlg->dpi);
+    dlg->fontOwned = dlg->hFont != nullptr;
+    if (!dlg->hFont) {
+        dlg->hFont = GetDefaultGuiFont();
+    }
+
+    DlgMetrics m = GetDlgMetrics(win->hwndFrame, dlg->hFont);
+    int minW = DpiScale(win->hwndFrame, 760);
+    int dlgW = CalcDlgWidth(win->hwndFrame, dlg->hFont, tab->filePath, minW, m.padding);
+    // Compact vertical spacing for this dialog only. Hint height follows the
+    // wrapped text so the progress bar sits close under it.
+    int pad = DpiScale(win->hwndFrame, 6);
+    int gap = DpiScale(win->hwndFrame, 3);
+    int hintGap = DpiScale(win->hwndFrame, 2);
+    int contentW = dlgW - 2 * pad - DpiScale(win->hwndFrame, 16);
+    const char* hintText = _TRA(
+        "Turns scanned text pages black and white and saves a new PDF. Color photos "
+        "and ordinary text pages stay as they are.");
+    Size hintSz = HwndMeasureTextWrapped(win->hwndFrame, hintText, dlg->hFont, contentW - m.editXOff);
+    int hintH = hintSz.dy + DpiScale(win->hwndFrame, 2);
+    if (hintH < DpiScale(win->hwndFrame, 16)) {
+        hintH = DpiScale(win->hwndFrame, 16);
+    }
+    int chromeClientH = 2 * pad + 5 * (m.rowH + gap) + gap + hintH + hintGap + m.rowH + gap + m.btnH;
+    int previewBoxH = DpiScale(win->hwndFrame, 280);
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    DWORD dlgStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    DWORD dlgExStyle = WS_EX_DLGMODALFRAME;
+    auto scanEnhanceOuterH = [&](int clientH) -> int {
+        RECT rc{0, 0, dlgW, clientH};
+        AdjustWindowRectEx(&rc, dlgStyle, FALSE, dlgExStyle);
+        return rc.bottom - rc.top;
+    };
+    int maxDlgH = (work.bottom - work.top) - DpiScale(win->hwndFrame, 16);
+    int dlgH = scanEnhanceOuterH(chromeClientH + previewBoxH);
+    if (dlgH > maxDlgH) {
+        previewBoxH -= dlgH - maxDlgH;
+    }
+    if (previewBoxH < 1) {
+        previewBoxH = 1;
+    }
+    dlgH = scanEnhanceOuterH(chromeClientH + previewBoxH);
+    HINSTANCE h = GetModuleHandleW(nullptr);
+    HWND hwnd = CreateWindowExW(dlgExStyle, kPdfScanEnhanceWinClassName, _TRW("Scan Enhance PDF"), dlgStyle,
+                                CW_USEDEFAULT, CW_USEDEFAULT, dlgW, dlgH, win->hwndFrame, nullptr, h, dlg);
+    if (!hwnd) {
+        str::Free(dlg->srcPath);
+        delete dlg;
+        return;
+    }
+
+    int x = pad;
+    int y = pad;
+    int w = contentW;
+    dlg->hwndPathLabel =
+        CreateWindowExW(0, L"STATIC", ToWStrTemp(tab->filePath), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_PATHELLIPSIS,
+                        x + m.editXOff, y, w - m.editXOff, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndPathLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + gap;
+
+    TempStr sizeText =
+        str::FormatTemp("%s %s", _TRA("Current size:"), PdfCompressFormatSizeTemp(file::GetSize(tab->filePath)));
+    dlg->hwndSizeLabel = CreateWindowExW(0, L"STATIC", ToWStrTemp(sizeText), WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                         x + m.editXOff, y, w - m.editXOff, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndSizeLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + gap;
+
+    TempStr destPath = MakeUniqueFilePathTemp(tab->filePath);
+    dlg->hwndDestEdit = CreateWindowExW(0, WC_EDITW, ToWStrTemp(destPath), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, x, y,
+                                        w - m.browseW - m.btnGap, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndDestEdit, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    dlg->hwndBrowseBtn = CreateWindowExW(0, L"BUTTON", L"...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, x + w - m.browseW,
+                                         y, m.browseW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndBrowseBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + gap;
+
+    Size strengthSize = HwndMeasureText(hwnd, _TRA("Strength:"), dlg->hFont);
+    int strengthLabelW = strengthSize.dx + DpiScale(hwnd, 8);
+    dlg->hwndStrengthLabel =
+        CreateWindowExW(0, L"STATIC", _TRW("Strength:"), WS_CHILD | WS_VISIBLE | SS_LEFT, x + m.editXOff,
+                        y + m.editXOff, strengthLabelW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndStrengthLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    Size lightSize = HwndMeasureText(hwnd, _TRA("Scan Light"), dlg->hFont);
+    Size standardSize = HwndMeasureText(hwnd, _TRA("Scan Standard"), dlg->hFont);
+    Size strongSize = HwndMeasureText(hwnd, _TRA("Scan Strong"), dlg->hFont);
+    int radioW = std::max(lightSize.dx, std::max(standardSize.dx, strongSize.dx)) + DpiScale(hwnd, 22);
+    int cx = x + strengthLabelW;
+    dlg->hwndLight = CreateWindowExW(0, L"BUTTON", _TRW("Scan Light"),
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, cx, y, radioW,
+                                     m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndLight, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    cx += radioW + m.btnGap;
+    dlg->hwndStandard =
+        CreateWindowExW(0, L"BUTTON", _TRW("Scan Standard"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+                        cx, y, radioW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndStandard, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    SendMessageW(dlg->hwndStandard, BM_SETCHECK, BST_CHECKED, 0);
+    cx += radioW + m.btnGap;
+    dlg->hwndStrong =
+        CreateWindowExW(0, L"BUTTON", _TRW("Scan Strong"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON, cx,
+                        y, radioW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndStrong, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + gap;
+
+    Size prevSize = HwndMeasureText(hwnd, _TRA("Previous Page"), dlg->hFont);
+    Size nextSize = HwndMeasureText(hwnd, _TRA("Next Page"), dlg->hFont);
+    int navW = std::max(prevSize.dx, nextSize.dx) + DpiScale(hwnd, 18);
+    dlg->hwndPrevBtn =
+        CreateWindowExW(0, L"BUTTON", _TRW("Previous Page"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, x, y,
+                        navW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndPrevBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    int pageEditW = DpiScale(hwnd, 52);
+    dlg->hwndPageEdit =
+        CreateWindowExW(0, WC_EDITW, L"1", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER | ES_CENTER,
+                        x + navW + m.btnGap, y, pageEditW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndPageEdit, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    TempStr totalPages = str::FormatTemp("/ %d", dlg->pageCount);
+    Size totalSize = HwndMeasureText(hwnd, totalPages, dlg->hFont);
+    int totalW = totalSize.dx + DpiScale(hwnd, 8);
+    dlg->hwndPageTotal = CreateWindowExW(0, L"STATIC", ToWStrTemp(totalPages), WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                         x + navW + m.btnGap + pageEditW + m.btnGap, y + m.editXOff, totalW, m.rowH,
+                                         hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndPageTotal, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    dlg->hwndNextBtn = CreateWindowExW(
+        0, L"BUTTON", _TRW("Next Page"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        x + navW + m.btnGap + pageEditW + m.btnGap + totalW + m.btnGap, y, navW, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndNextBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    int labelX = x + navW + m.btnGap + pageEditW + m.btnGap + totalW + m.btnGap + navW + m.btnGap;
+    dlg->hwndPreviewLabel = CreateWindowExW(0, L"STATIC", _TRW("Preview"), WS_CHILD | WS_VISIBLE | SS_LEFT, labelX,
+                                            y + m.editXOff, x + w - labelX, m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndPreviewLabel, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += m.rowH + gap;
+
+    dlg->hwndPreview = CreateWindowExW(0, kPdfScanEnhancePreviewClassName, L"", WS_CHILD | WS_VISIBLE, x, y, w,
+                                       previewBoxH, hwnd, nullptr, h, nullptr);
+    y += previewBoxH + gap;
+
+    dlg->hwndHint = CreateWindowExW(0, L"STATIC", ToWStrTemp(hintText), WS_CHILD | WS_VISIBLE | SS_LEFT, x + m.editXOff,
+                                    y, w - m.editXOff, hintH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndHint, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    y += hintH + hintGap;
+
+    dlg->hwndProgress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE | PBS_SMOOTH, x, y, w,
+                                        m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndProgress, PBM_SETRANGE32, 0, 100);
+    y += m.rowH + gap;
+
+    dlg->hwndStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, x + m.editXOff, y, w / 2,
+                                      m.rowH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndStatus, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    int bx = x + w - m.btnW;
+    dlg->hwndCancelBtn = CreateWindowExW(0, L"BUTTON", _TRW("Cancel"), WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, bx, y,
+                                         m.btnW, m.btnH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndCancelBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+    bx -= m.btnW + m.btnGap;
+    dlg->hwndSaveBtn = CreateWindowExW(0, L"BUTTON", _TRW("Save"), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, bx, y,
+                                       m.btnW, m.btnH, hwnd, nullptr, h, nullptr);
+    SendMessageW(dlg->hwndSaveBtn, WM_SETFONT, (WPARAM)dlg->hFont, TRUE);
+
+    CenterDialog(hwnd, win->hwndFrame);
+    RECT placed{};
+    GetWindowRect(hwnd, &placed);
+    int placedH = placed.bottom - placed.top;
+    int placedY = placed.top;
+    if (placed.bottom > work.bottom) {
+        placedY = work.bottom - placedH;
+    }
+    if (placedY < work.top) {
+        placedY = work.top;
+    }
+    if (placedY != placed.top) {
+        SetWindowPos(hwnd, nullptr, placed.left, placedY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (UseDarkModeLib()) {
+        DarkMode::setDarkWndSafe(hwnd);
+        DarkMode::setWindowEraseBgSubclass(hwnd);
+    }
+    AppDialogUseStandardControls(hwnd);
+    AppDialogApplyChrome(hwnd);
+    AppDialogStyleEdit(dlg->hwndDestEdit, true);
+    AppDialogStyleEdit(dlg->hwndPageEdit, true);
+    EnumChildWindows(hwnd, PdfToolUseClassicStaticChrome, 0);
+    if (dlg->hwndProgress) {
+        SetWindowTheme(dlg->hwndProgress, L"", L"");
+    }
+    dlg->brBg = CreateSolidBrush(AppDialogPanelBackgroundColor());
+    dlg->brCtrl = CreateSolidBrush(ThemeWindowControlBackgroundColor());
+    RegisterAppDialogForTheme(hwnd, PdfScanEnhanceThemeRefreshCb, dlg);
+    dlg->dpiReady = true;
+    ShowWindow(hwnd, SW_SHOW);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+    PdfScanEnhanceStartPreview(dlg, dlg->currentPage, false);
 }

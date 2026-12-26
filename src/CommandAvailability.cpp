@@ -21,6 +21,7 @@
 #include "SumatraPDF.h"
 #include "MainWindow.h"
 #include "WindowTab.h"
+#include "ChmModel.h"
 #include "Commands.h"
 #include "ExternalViewers.h"
 #include "FileHistory.h"
@@ -429,6 +430,9 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         cmdId == CmdPdfTocApplyOffsetBelow || cmdId == CmdPdfTocReplaceFromSelection) {
         return ctx.canEditPdfToc ? CommandVisibility::Show : CommandVisibility::Hide;
     }
+    if (cmdId == CmdPdfTocDeleteInvalid) {
+        return ctx.canEditPdfToc ? CommandVisibility::Show : CommandVisibility::Hide;
+    }
 
     CustomCommand* cmd = FindCustomCommand(cmdId);
     int origCmdId = cmd ? cmd->origId : cmdId;
@@ -631,6 +635,12 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
             return CommandVisibility::Hide;
         }
     }
+    if (cmdId == CmdPdfScanEnhance) {
+        EngineBase* engine = ctx.tab ? ctx.tab->GetEngine() : nullptr;
+        if (!EngineMupdfIsPdf(engine)) {
+            return CommandVisibility::Hide;
+        }
+    }
     if (ctx.pageCount < 2) {
         if (cmdId == CmdPdfDeletePages || cmdId == CmdPdfExtractPages || cmdId == CmdDeleteCurrentPage) {
             return CommandVisibility::Hide;
@@ -756,7 +766,8 @@ CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, Comm
         }
     }
     if ((cmdId == CmdToggleBookmarks) || (cmdId == CmdToggleTableOfContents)) {
-        return ctx.hasToc ? CommandVisibility::Show : CommandVisibility::Hide;
+        bool chmSidebar = ctx.tab && ctx.tab->AsChm() && ctx.tab->AsChm()->HasHtmlSidebar();
+        return (ctx.hasToc || chmSidebar) ? CommandVisibility::Show : CommandVisibility::Hide;
     }
     if (cmdId == CmdToggleThumbnails) {
         return ctx.pageCount > 0 ? CommandVisibility::Show : CommandVisibility::Hide;

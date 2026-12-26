@@ -53,6 +53,19 @@ h1, h2, h3, h4, h5, h6 {
 hr {
   border-color: #44475A !important;
 }
+#left, #left .toc, #left .index, #left .search, #left .quick, #left .quick .main, #main, #right, #frame,
+#head .h-tabs, #head .h-tabs li, #head .h-tabs button {
+  background-color: #282A36 !important;
+  color: #F8F8F2 !important;
+}
+#head .h-tabs .selected, #head .h-tabs li:hover {
+  background-color: #44475A !important;
+  color: #F8F8F2 !important;
+}
+pre, code {
+  background-color: #1E1F29 !important;
+  color: #F8F8F2 !important;
+}
 </style>
 )";
 
@@ -85,11 +98,32 @@ h1, h2, h3, h4, h5, h6 {
 hr {
   border-color: #374151 !important;
 }
+#left, #left .toc, #left .index, #left .search, #left .quick, #left .quick .main, #main, #right, #frame,
+#head .h-tabs, #head .h-tabs li, #head .h-tabs button {
+  background-color: #000000 !important;
+  color: #e8eaed !important;
+}
+#head .h-tabs .selected, #head .h-tabs li:hover {
+  background-color: #1f2937 !important;
+  color: #f9fafb !important;
+}
+pre, code {
+  background-color: #111111 !important;
+  color: #e8eaed !important;
+}
 </style>
 )";
 static const char* gChmLightEyeCareCss = R"(<style type="text/css" id="sumatrapdf-chm-light">
 html, body {
   background-color: %s !important;
+  color: %s !important;
+}
+#left, #left .tab, #left .toc, #left .index, #left .search, #left .list, #left .quick, #left .quick .main,
+#main, #right, #frame {
+  background-color: %s !important;
+  color: %s !important;
+}
+#left a, #left a:link, #left a:visited {
   color: %s !important;
 }
 </style>
@@ -144,14 +178,30 @@ static TempStr ChmInjectCssTemp(const ByteSlice& html, const char* css) {
     return str::FormatTemp("%s%.*s", css, (int)n, s);
 }
 
+static TempStr ChmDragbarCssTemp() {
+    // Help pages paint .dragbar #eee. Keep that handle, but use the same
+    // separator color as the main window sidebar splitter.
+    TempStr bar = SerializeColorTemp(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal));
+    TempStr drag = SerializeColorTemp(ThemeSidebarSeparatorColor(SidebarSeparatorState::Active));
+    return str::FormatTemp(
+        "<style type=\"text/css\" id=\"sumatrapdf-chm-dragbar\">"
+        ".dragbar{background-color:%s !important;}"
+        ".ghostbar{background-color:%s !important;}"
+        "</style>",
+        bar, drag);
+}
+
 static TempStr ChmInjectDarkCssTemp(const ByteSlice& html) {
-    return ChmInjectCssTemp(html, ThemeUsesBlackChrome() ? gChmBlackCss : gChmDarkCss);
+    TempStr css = str::FormatTemp("%s%s", ThemeUsesBlackChrome() ? gChmBlackCss : gChmDarkCss, ChmDragbarCssTemp());
+    return ChmInjectCssTemp(html, css);
 }
 
 static TempStr ChmInjectLightEyeCareCssTemp(const ByteSlice& html) {
     TempStr background = SerializeColorTemp(ThemeWarmPageBackgroundColor());
     TempStr text = SerializeColorTemp(ThemeReadingTextColor());
-    return ChmInjectCssTemp(html, str::FormatTemp(gChmLightEyeCareCss, background, text));
+    TempStr css = str::FormatTemp(gChmLightEyeCareCss, background, text, background, text, text);
+    css = str::FormatTemp("%s%s", css, ChmDragbarCssTemp());
+    return ChmInjectCssTemp(html, css);
 }
 
 static IPageDestination* NewChmNamedDest(const char* url, int pageNo) {
@@ -326,6 +376,20 @@ void ChmModel::ReloadCurrentPageForThemeChange() {
         return;
     }
     DisplayPage(pages.At(currentPageNo - 1));
+}
+
+bool ChmModel::HasHtmlSidebar() const {
+    return htmlWindow && htmlWindow->HasHtmlSidebar();
+}
+
+bool ChmModel::IsHtmlSidebarVisible() const {
+    return htmlWindow && htmlWindow->IsHtmlSidebarVisible();
+}
+
+void ChmModel::ToggleHtmlSidebar() {
+    if (htmlWindow) {
+        htmlWindow->ToggleHtmlSidebar();
+    }
 }
 
 void ChmModel::ClearUrlDataCache() {
@@ -548,9 +612,15 @@ struct ChmCacheEntry {
     // owned by ChmModel::poolAllocator
     const char* url = nullptr;
     ByteSlice data;
+    // Theme CSS is injected into a copy that must outlive GetDataForUrl().
+    // The HTML protocol keeps this pointer and reads it after the call returns.
+    ByteSlice themedData;
 
     explicit ChmCacheEntry(const char* url);
-    ~ChmCacheEntry() { data.Free(); };
+    ~ChmCacheEntry() {
+        data.Free();
+        themedData.Free();
+    };
 };
 
 ChmCacheEntry::ChmCacheEntry(const char* url) {
@@ -657,7 +727,17 @@ ByteSlice ChmModel::GetDataForUrl(const char* url) {
             }
         }
         if (modified) {
-            return {(u8*)modified, str::Len(modified)};
+            if (e->themedData.empty()) {
+                size_t n = str::Len(modified);
+                u8* copy = AllocArray<u8>(n + 1);
+                if (!copy) {
+                    return data;
+                }
+                memcpy(copy, modified, n);
+                copy[n] = 0;
+                e->themedData.Set(copy, n);
+            }
+            return e->themedData;
         }
     }
     return data;

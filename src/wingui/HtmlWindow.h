@@ -4,6 +4,7 @@
 class FrameSite;
 class HtmlMoniker;
 struct OverlayScrollbar;
+struct IHTMLElement;
 
 bool IsBlankUrl(const WCHAR*);
 bool IsBlankUrl(const char*);
@@ -48,6 +49,12 @@ class HtmlWindow {
     int zoomDPI = 96;
     OverlayScrollbar* appScrollV = nullptr;
     OverlayScrollbar* appScrollH = nullptr;
+    static constexpr int kAppInnerScrollMax = 3;
+    OverlayScrollbar* appScrollInner[kAppInnerScrollMax]{};
+    IHTMLElement* appScrollInnerEl[kAppInnerScrollMax]{};
+    int appScrollInnerOx[kAppInnerScrollMax]{};
+    int appScrollInnerOy[kAppInnerScrollMax]{};
+    AutoFreeWStr htmlSidebarWidth;
     HWND appScrollBrowser = nullptr;
     Point appScrollWheelDelta{};
     bool appScrollEnabledForPage = false;
@@ -77,8 +84,15 @@ class HtmlWindow {
     void SetScrollbarToAuto();
     void EnableAppScrollbars();
     void UpdateAppScrollbars();
-    bool HandleAppScroll(UINT msg, WPARAM wp);
+    bool HandleAppScroll(UINT msg, WPARAM wp, LPARAM lp = 0);
+    void UpdateInnerScrollbars();
+    void ReleaseInnerScrollbars();
+    bool HandleInnerScroll(UINT msg, WPARAM wp, LPARAM lp);
+    IHTMLElement* InnerScrollerAtCursor(int* originX, int* originY);
     bool HandleImageClick(UINT msg, WPARAM wp, LPARAM lp);
+    bool HasHtmlSidebar();
+    bool IsHtmlSidebarVisible();
+    bool ToggleHtmlSidebar();
     void SetHtmlReal(const ByteSlice&);
     void FreeHtmlSetInProgressData();
 

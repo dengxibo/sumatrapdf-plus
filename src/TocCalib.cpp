@@ -5206,7 +5206,7 @@ static bool TocCalibPushOutline(MainWindow* win, TocCalibSession* s, bool syncFr
     if (errOut) {
         *errOut = nullptr;
     }
-    if (!win || !s || !s->engine || s->roots.Size() < 1) {
+    if (!win || !s || !s->engine) {
         return false;
     }
     if (syncFromTree) {
@@ -6130,6 +6130,55 @@ bool TocCalibHandleDelete(MainWindow* win) {
     }
     TocCalibCollectRows(s);
     return TocCalibLiveApply(win);
+}
+
+static void TocCalibCollectDeadItems(MainWindow* win, EngineBase* engine, TocItem* item,
+                                     Vec<ExtractedTocItem*>& doomed) {
+    for (; item; item = item->next) {
+        if (EngineMupdfPdfTocDestIsDead(engine, item->dest)) {
+            TocCalibRow* row = TocCalibRowForTocItem(win, item);
+            if (row && row->item && !doomed.Contains(row->item)) {
+                doomed.Append(row->item);
+            }
+        }
+        TocCalibCollectDeadItems(win, engine, item->child, doomed);
+    }
+}
+
+bool TocCalibDeleteInvalidBookmarks(MainWindow* win) {
+    WindowTab* tab = win ? win->CurrentTab() : nullptr;
+    TocCalibSession* s = tab ? tab->tocCalib : nullptr;
+    EngineBase* engine = tab ? tab->GetEngine() : nullptr;
+    if (!win || !s || !engine || !tab->currToc || !tab->currToc->root) {
+        return false;
+    }
+    TocCalibClosePageEdit(true);
+    TocCalibRebind(win);
+    Vec<ExtractedTocItem*> doomed;
+    TocCalibCollectDeadItems(win, engine, tab->currToc->root->child, doomed);
+    if (doomed.IsEmpty()) {
+        ShowTemporaryNotification(win->hwndCanvas, _TRA("No invalid bookmarks."), kNotifDefaultTimeOut);
+        return true;
+    }
+    TempStr prompt =
+        str::FormatTemp(_TRA("Delete %d invalid bookmarks? Child items will be moved up one level."), doomed.Size());
+    UINT flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
+    if (AppMessageBoxW(win->hwndFrame, ToWStrTemp(prompt), ToWStrTemp(_TRA("Delete Invalid Bookmarks")), flags) !=
+        IDYES) {
+        return true;
+    }
+    TocCalibRemember(s);
+    for (int i = 0; i < doomed.Size(); i++) {
+        TocCalibDeleteAndPromote(s, doomed[i]);
+    }
+    TocCalibCollectRows(s);
+    bool ok = TocCalibLiveApply(win);
+    if (ok) {
+        ShowTemporaryNotification(win->hwndCanvas,
+                                  str::FormatTemp(_TRA("Deleted %d invalid bookmarks."), doomed.Size()),
+                                  kNotifDefaultTimeOut);
+    }
+    return ok;
 }
 
 bool TocCalibTestDeletePromotesChildren() {
