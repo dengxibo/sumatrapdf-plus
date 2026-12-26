@@ -54,6 +54,7 @@
 #include "HandwrittenSignature.h"
 #include "SumatraDialogs.h"
 #include "WordLookup.h"
+#include "TextToSpeech.h"
 #include "DarkModeSubclass.h"
 #include "AppDialogTheme.h"
 
@@ -641,6 +642,8 @@ constexpr UINT_PTR kInputSubclassId = 0x51A7;
 constexpr UINT_PTR kChatSubclassId = 0x51A8;
 constexpr UINT_PTR kTransSubclassId = 0x51A9;
 constexpr UINT_PTR kCopiedTimerId = 1;
+constexpr UINT_PTR kSpeakTimerId = 2;
+constexpr int kSpeakPollMs = 200;
 constexpr int kCopiedFlashMs = 1200;
 
 constexpr int kHeaderH = 30;
@@ -682,6 +685,7 @@ enum class PopupHot {
     CaptureImage,
     Close,
     Copy,
+    Speak,
     Hint,
     Send,
     Context,
@@ -731,6 +735,7 @@ struct InlineTranslatePopup {
     bool deferPaint = false; // theme switch: keep the old pixels until one final paint
     bool placedAbove = false;
     bool copied = false;
+    bool speakFromPopup = false;
     bool trackingMouse = false;
     bool chatIsRich = false;
     bool chatScrollPending = false;
@@ -741,6 +746,7 @@ struct InlineTranslatePopup {
     PopupHot hot = PopupHot::None;
     Rect closeRc{};
     Rect copyRc{};
+    Rect speakRc{};
     Rect headerRc{};
     Rect modelRc{};
     Rect newChatRc{};
@@ -1720,15 +1726,25 @@ static void SyncCopyTip(InlineTranslatePopup* p) {
     ti.hwnd = p->hwnd;
     ti.uId = 1;
     SendMessageW(p->hwndTip, TTM_DELTOOLW, 0, (LPARAM)&ti);
-    if (p->copyRc.IsEmpty()) {
-        return;
+    static WCHAR copyTip[96];
+    if (!p->copyRc.IsEmpty()) {
+        ti.uFlags = TTF_SUBCLASS | TTF_TRANSPARENT;
+        ti.rect = ToRECT(p->copyRc);
+        lstrcpynW(copyTip, ToWStrTemp(_TRA("Copy translation")), dimof(copyTip));
+        ti.lpszText = copyTip;
+        SendMessageW(p->hwndTip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     }
-    ti.uFlags = TTF_SUBCLASS | TTF_TRANSPARENT;
-    ti.rect = ToRECT(p->copyRc);
-    static WCHAR tip[96];
-    lstrcpynW(tip, ToWStrTemp(_TRA("Copy translation")), dimof(tip));
-    ti.lpszText = tip;
-    SendMessageW(p->hwndTip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    ti.uId = 4;
+    ti.lpszText = nullptr;
+    SendMessageW(p->hwndTip, TTM_DELTOOLW, 0, (LPARAM)&ti);
+    static WCHAR speakTip[96];
+    if (!p->speakRc.IsEmpty()) {
+        ti.uFlags = TTF_SUBCLASS | TTF_TRANSPARENT;
+        ti.rect = ToRECT(p->speakRc);
+        lstrcpynW(speakTip, ToWStrTemp(_TRA("Read Aloud")), dimof(speakTip));
+        ti.lpszText = speakTip;
+        SendMessageW(p->hwndTip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    }
 }
 
 static void LayoutTranslateMinimal(InlineTranslatePopup* p) {
@@ -1761,6 +1777,8 @@ static void LayoutTranslateMinimal(InlineTranslatePopup* p) {
         minW = maxW;
     }
     bool showCopy = p->translation && !p->transError && !p->translating;
+    bool showSpeak = !str::IsEmptyOrWhiteSpace(p->selection) && HasPermission(Perm::CopySelection);
+    int speakSz = Px(h, 16);
     TempStr lang = TranslateLangLabelTemp(p);
     int chromeW = padX + MeasureTextWidth(h, p->titleFont ? p->titleFont : p->font, _TRA("Translate"));
     if (!str::IsEmptyOrWhiteSpace(lang)) {
@@ -1769,6 +1787,9 @@ static void LayoutTranslateMinimal(InlineTranslatePopup* p) {
     chromeW += Px(h, 8) + closeSz + padX;
     if (showCopy) {
         chromeW += iconGap + copySz;
+    }
+    if (showSpeak) {
+        chromeW += iconGap + speakSz;
     }
     int textW = MeasureTextWidth(h, reading, text) + Px(h, 8);
     int wantW = std::max(chromeW, textW + padX * 2);
@@ -1822,6 +1843,12 @@ static void LayoutTranslateMinimal(InlineTranslatePopup* p) {
             p->copyRc = Rect(p->closeRc.x - iconGap - copySz, iconY, copySz, copySz);
         } else {
             p->copyRc = {};
+        }
+        int speakRight = showCopy ? p->copyRc.x : p->closeRc.x;
+        if (showSpeak) {
+            p->speakRc = Rect(speakRight - iconGap - speakSz, iconY, speakSz, speakSz);
+        } else {
+            p->speakRc = {};
         }
         int textTop = headerH + padY;
         int editRight = rc.dx - padX;
@@ -2452,6 +2479,31 @@ static void DrawCopyGlyph(HDC hdc, const Rect& r, COLORREF col, COLORREF cover) 
     g.DrawPath(&pen, &front);
 }
 
+static void DrawSpeakGlyph(HDC hdc, const Rect& r, COLORREF col) {
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    Gdiplus::Color c;
+    c.SetFromCOLORREF(col);
+    float side = (float)std::max(1, std::min(r.dx, r.dy));
+    float penW = std::max(1.f, side * 1.25f / 16.f);
+    Gdiplus::Pen pen(c, penW);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    float x = (float)r.x;
+    float y = (float)r.y;
+    // Same optical size as the copy sheets: the horn and waves fill the glyph box.
+    Gdiplus::PointF body[6] = {
+        {x + side * 0.06f, y + side * 0.32f}, {x + side * 0.26f, y + side * 0.32f},
+        {x + side * 0.48f, y + side * 0.10f}, {x + side * 0.48f, y + side * 0.90f},
+        {x + side * 0.26f, y + side * 0.68f}, {x + side * 0.06f, y + side * 0.68f},
+    };
+    g.DrawPolygon(&pen, body, 6);
+    g.DrawArc(&pen, x + side * 0.44f, y + side * 0.24f, side * 0.28f, side * 0.52f, -50.f, 100.f);
+    g.DrawArc(&pen, x + side * 0.52f, y + side * 0.10f, side * 0.38f, side * 0.80f, -50.f, 100.f);
+}
+
 static void DrawCheckGlyph(HDC hdc, const Rect& r, COLORREF col) {
     Gdiplus::Graphics g(hdc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -2501,6 +2553,9 @@ static void PaintPopup(InlineTranslatePopup* p, HDC hdcWnd) {
     if (minimalTrans) {
         SelectObject(hdc, p->titleFont ? p->titleFont : p->font);
         int rightLimit = rc.dx - Px(h, 8);
+        if (!p->speakRc.IsEmpty()) {
+            rightLimit = std::min(rightLimit, p->speakRc.x - Px(h, 6));
+        }
         if (!p->copyRc.IsEmpty()) {
             rightLimit = std::min(rightLimit, p->copyRc.x - Px(h, 6));
         }
@@ -2562,6 +2617,19 @@ static void PaintPopup(InlineTranslatePopup* p, HDC hdcWnd) {
             } else {
                 DrawCopyGlyph(hdc, ink, mark, copyHot ? FloatingPopupCloseHoverBg(bg) : bg);
             }
+        }
+        if (!p->speakRc.IsEmpty()) {
+            bool speakHot = p->hot == PopupHot::Speak || PopupIconPressed(p, PopupHot::Speak);
+            bool speaking = p->speakFromPopup && TtsIsSpeaking();
+            COLORREF mark = (speakHot || speaking) ? txt : muted;
+            if (speakHot) {
+                DrawPopupIconHover(hdc, p->speakRc, FloatingPopupCloseHoverBg(bg));
+            }
+            int glyph = Px(h, 14);
+            int insetX = std::max(0, (p->speakRc.dx - glyph) / 2);
+            int insetY = std::max(0, (p->speakRc.dy - glyph) / 2);
+            Rect ink(p->speakRc.x + insetX, p->speakRc.y + insetY, glyph, glyph);
+            DrawSpeakGlyph(hdc, ink, speaking ? FloatingPopupAccentColor() : mark);
         }
         SelectObject(hdc, old);
         buffer.Flush(hdcWnd);
@@ -3634,9 +3702,11 @@ static InlineTranslatePopup* BeginPopupSession(MainWindow* win, const char* sele
     p->asking = false;
     p->userSized = false;
     p->copied = false;
+    p->speakFromPopup = false;
     p->engine = nullptr;
     p->srcCode = nullptr;
     KillTimer(p->hwnd, kCopiedTimerId);
+    KillTimer(p->hwnd, kSpeakTimerId);
     ClearTurns(p);
     str::ReplacePtr(&p->selection, NormalizeSelectionText(selection));
     str::FreePtr(&p->translation);
@@ -4060,6 +4130,27 @@ static void CopyTranslation(InlineTranslatePopup* p) {
     InvalidateRect(p->hwnd, nullptr, FALSE);
 }
 
+static void ToggleTranslateSpeak(InlineTranslatePopup* p) {
+    if (!p || !p->win || str::IsEmptyOrWhiteSpace(p->selection) || !HasPermission(Perm::CopySelection)) {
+        return;
+    }
+    WindowTab* tab = p->win->CurrentTab();
+    if (!tab) {
+        return;
+    }
+    if (p->speakFromPopup && TtsIsSpeaking() && GetReadAloudSourceTab() == tab) {
+        ReadAloudPauseRememberPos();
+        p->speakFromPopup = false;
+        KillTimer(p->hwnd, kSpeakTimerId);
+        InvalidateRect(p->hwnd, nullptr, FALSE);
+        return;
+    }
+    HwndSendCommand(p->win->hwndFrame, CmdReadAloudSelection);
+    p->speakFromPopup = true;
+    SetTimer(p->hwnd, kSpeakTimerId, kSpeakPollMs, nullptr);
+    InvalidateRect(p->hwnd, nullptr, FALSE);
+}
+
 static void OpenAiSettingsFromPopup() {
     InlineTranslatePopup* p = gPopup;
     MainWindow* win = p ? p->win : nullptr;
@@ -4240,6 +4331,9 @@ static PopupHot HitTestHot(InlineTranslatePopup* p, Point pt) {
     }
     if (!p->copyRc.IsEmpty() && p->copyRc.Contains(pt)) {
         return PopupHot::Copy;
+    }
+    if (!p->speakRc.IsEmpty() && p->speakRc.Contains(pt)) {
+        return PopupHot::Speak;
     }
     if (!p->hintRc.IsEmpty() && p->hintRc.Contains(pt)) {
         return PopupHot::Hint;
@@ -4439,7 +4533,7 @@ static LRESULT CALLBACK InlineTranslateWndProc(HWND hwnd, UINT msg, WPARAM wp, L
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
-            if (hot == PopupHot::Close || hot == PopupHot::Copy) {
+            if (hot == PopupHot::Close || hot == PopupHot::Copy || hot == PopupHot::Speak) {
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -4484,6 +4578,8 @@ static LRESULT CALLBACK InlineTranslateWndProc(HWND hwnd, UINT msg, WPARAM wp, L
                 LayoutPopup(p);
             } else if (hot == PopupHot::Copy) {
                 CopyTranslation(p);
+            } else if (hot == PopupHot::Speak) {
+                ToggleTranslateSpeak(p);
             } else if (hot == PopupHot::Send && sendWasDown) {
                 OnSendClicked(p);
             } else if (hot == PopupHot::NewChat) {
@@ -4505,6 +4601,14 @@ static LRESULT CALLBACK InlineTranslateWndProc(HWND hwnd, UINT msg, WPARAM wp, L
             if (wp == kCopiedTimerId) {
                 KillTimer(hwnd, kCopiedTimerId);
                 p->copied = false;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == kSpeakTimerId) {
+                if (!p->speakFromPopup || !TtsIsSpeaking()) {
+                    KillTimer(hwnd, kSpeakTimerId);
+                    p->speakFromPopup = false;
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }

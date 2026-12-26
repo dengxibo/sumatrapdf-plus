@@ -222,8 +222,7 @@ static void WordLookupResumeReadAloudIfNeeded(WordLookupWnd* wnd) {
 }
 
 static COLORREF LookupPopupBg() {
-    COLORREF bg = FloatingPopupBg();
-    return ThemeUsesDarkChrome() ? BlendFloatingPopupColors(bg, ThemeReadingTextColor(), 0.065f) : bg;
+    return FloatingPopupBg();
 }
 
 static COLORREF LookupPopupText() {
@@ -1912,8 +1911,7 @@ static int LayoutLookupSense(WordLookupWnd* wnd, HDC dc, const DictSense* sense,
         if (y + lead + gap + CalcFontLineDy(dc, firstExampleFont) <= bottom) {
             y += lead;
             if (hits) {
-                COLORREF separator =
-                    IsCurrentThemeDefault() ? AccentColor(LookupPopupBg(), 10) : FloatingPopupSeparatorColor();
+                COLORREF separator = FloatingPopupSeparatorColor();
                 HPEN pen = CreatePen(PS_SOLID, 1, separator);
                 HGDIOBJ oldPen = SelectObject(dc, pen);
                 MoveToEx(dc, area.x, y, nullptr);

@@ -277,6 +277,13 @@ void HideAnnotHoverCard() {
     DestroyAnnotHoverWindow();
 }
 
+void RefreshAnnotHoverTheme() {
+    if (!gAnnotHover || !gAnnotHover->hwnd) {
+        return;
+    }
+    RedrawWindow(gAnnotHover->hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW);
+}
+
 static void PlacePopupNearCursor(HWND canvas, int width, int height, POINT clientPt, int& left, int& top) {
     POINT origin = clientPt;
     ClientToScreen(canvas, &origin);
@@ -3461,40 +3468,20 @@ void CloseEbookNotePopup() {
 static void EbookNoteColors(COLORREF& bg, COLORREF& edge, COLORREF& text, COLORREF& thumb) {
     COLORREF page = 0;
     text = ThemePageRenderColors(page, true);
-    // Same family as the annotation note card. That card steps a little off the
-    // page; the footnote takes a step of the same size, but deeper than the page.
-    COLORREF note = MarkupNoteSurface();
-    if (IsLightColor(page)) {
-        float step = GetLightness(note) - GetLightness(page);
-        if (step < 0.f) {
-            step = -step;
-        }
-        if (step < 6.f) {
-            step = 8.f;
-        }
-        bg = AdjustLightness2(page, -step);
-        edge = AccentColor(bg, 20);
-    } else {
-        // Dark paper: keep the theme hue and lift the card clearly off the page.
-        // A control surface can sit darker than the paper, so mix it in only
-        // when it is already lighter than the page.
-        float lift = ThemeUsesBlackChrome() ? 36.f : 28.f;
-        bg = AdjustLightness2(page, lift);
-        COLORREF tint = ThemeWindowControlBackgroundColor();
-        if (GetLightness(tint) <= GetLightness(page)) {
-            tint = ThemeWindowBackgroundColor();
-        }
-        if (GetLightness(tint) > GetLightness(page) + 4.f) {
-            bg = BlendFloatingPopupColors(bg, tint, 0.24f);
-        }
-        float minLift = ThemeUsesBlackChrome() ? 30.f : 22.f;
-        if (GetLightness(bg) < GetLightness(page) + minLift) {
-            bg = AdjustLightness2(page, lift);
-        }
-        edge = AccentColor(bg, 28);
+    // Same surface and edge as the note editor and the other floating cards.
+    bg = FloatingPopupBg();
+    edge = FloatingPopupBorderColor();
+    if (!IsLightColor(page)) {
         text = ThemeReadingTextColor();
     }
     thumb = BlendFloatingPopupColors(bg, text, 0.36f);
+}
+
+void RefreshEbookNoteTheme() {
+    if (!gEbookNote || !gEbookNote->hwnd) {
+        return;
+    }
+    EbookNoteRedraw(gEbookNote);
 }
 
 static Gdiplus::Color EbookNoteGdip(COLORREF col, BYTE alpha = 255) {
@@ -5248,23 +5235,30 @@ struct MarkupNoteLayout {
     RECT hintRc{};
 };
 
-// Warm paper is already the floating-popup tint, so a card in that color
-// sinks into the page. A short step toward cream is enough; more than that
-// and the card reads as a pale sticker on the page.
+// Same paper and edge as the selection toolbar, dictionary, and translate popup.
+// Each theme keeps the old note-editor surface for that theme.
 static COLORREF MarkupNoteSurface() {
-    if (ThemePageUsesDarkPaper() || ThemeUsesOriginalPageColors()) {
-        return FloatingPopupBg();
-    }
-    COLORREF page;
-    ThemePageRenderColors(page, true);
-    return BlendFloatingPopupColors(page, RGB(255, 248, 236), 0.34f);
+    return FloatingPopupBg();
 }
 
 static COLORREF MarkupNoteEdge() {
-    if (ThemePageUsesDarkPaper() || ThemeUsesOriginalPageColors()) {
-        return FloatingPopupBorderColor();
+    return FloatingPopupBorderColor();
+}
+
+void RefreshMarkupNoteTheme() {
+    MarkupNotePopup* note = gMarkupNote;
+    if (!note || !note->hwnd) {
+        return;
     }
-    return AccentColor(MarkupNoteSurface(), 20);
+    if (note->editBrush) {
+        DeleteObject(note->editBrush);
+    }
+    note->editBrush = CreateSolidBrush(MarkupNoteSurface());
+    uint flags = RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN;
+    RedrawWindow(note->hwnd, nullptr, nullptr, flags);
+    if (note->edit) {
+        InvalidateRect(note->edit, nullptr, TRUE);
+    }
 }
 
 static COLORREF MarkupNoteOpaque(COLORREF color) {

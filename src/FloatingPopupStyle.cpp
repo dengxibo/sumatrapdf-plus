@@ -13,7 +13,24 @@ static Gdiplus::Color GdipColor(COLORREF col, BYTE alpha = 255) {
     return Gdiplus::Color(alpha, GetRValue(col), GetGValue(col), GetBValue(col));
 }
 
+static bool LightPageIsWarmPaper(COLORREF page) {
+    int r = GetRValue(page);
+    int g = GetGValue(page);
+    int b = GetBValue(page);
+    return r >= b && r + 4 >= g && g + 8 >= b;
+}
+
 COLORREF FloatingPopupBg() {
+    // Same surface as the old annotation note editor. Warm paper lifts the
+    // card toward cream. Green, mist, and custom light pages keep their own
+    // hue and lift toward white. Dark paper and Light-White keep the previous
+    // step off the page.
+    if (!ThemePageUsesDarkPaper() && !ThemeUsesOriginalPageColors()) {
+        COLORREF page;
+        ThemePageRenderColors(page, true);
+        COLORREF lift = LightPageIsWarmPaper(page) ? RGB(255, 248, 236) : RGB(255, 255, 255);
+        return BlendFloatingPopupColors(page, lift, 0.34f);
+    }
     if (ThemeUsesDarkChrome()) {
         return ThemeWindowBackgroundColor();
     }
@@ -23,6 +40,9 @@ COLORREF FloatingPopupBg() {
 }
 
 COLORREF FloatingPopupBorderColor() {
+    if (!ThemePageUsesDarkPaper() && !ThemeUsesOriginalPageColors()) {
+        return AccentColor(FloatingPopupBg(), 20);
+    }
     if (ThemeUsesDarkChrome()) {
         return AccentColor(ThemeWindowControlBackgroundColor(), 35);
     }

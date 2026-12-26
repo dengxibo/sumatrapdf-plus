@@ -35,6 +35,9 @@ extern Kind kNotifAnnotation;
 void CloseEbookNotePopup();
 // accept saves the text. Esc and a discarded open pass false.
 void CloseMarkupNotePopup(bool accept);
+void RefreshAnnotHoverTheme();
+void RefreshMarkupNoteTheme();
+void RefreshEbookNoteTheme();
 void RegisterCanvasDropTarget(HWND hwndCanvas);
 void RevokeCanvasDropTarget(HWND hwndCanvas);
 

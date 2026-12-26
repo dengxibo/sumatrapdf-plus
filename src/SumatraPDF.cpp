@@ -4839,6 +4839,9 @@ void UpdateAfterThemeChange() {
     RefreshAllAppDialogsTheme();
     RefreshWordLookupTheme();
     RefreshSelectionToolbarTheme();
+    RefreshAnnotHoverTheme();
+    RefreshMarkupNoteTheme();
+    RefreshEbookNoteTheme();
     // Prepare the translation / Ask AI popup while the frame is still frozen,
     // but do not paint it yet. Its controls update together with the frame below.
     RefreshInlineTranslatePopupTheme();
