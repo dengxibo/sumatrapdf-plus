@@ -1303,9 +1303,10 @@ static void CompactSettingsPage(HWND hwnd) {
         }
     }
     if (firstGroupTop == INT_MAX) return;
-    int pad = DpiScale(hwnd, 10);
+    int dpi = gSettingsLayoutDpi > 0 ? gSettingsLayoutDpi : DpiGet(hwnd);
+    int pad = MulDiv(10, dpi, 96);
     int originalBottom = firstGroupTop;
-    int compactBottom = gSettingsViewport.y + DpiScale(hwnd, 4);
+    int compactBottom = gSettingsViewport.y + MulDiv(4, dpi, 96);
     for (;;) {
         SettingsScrollItem* group = nullptr;
         for (auto& item : gSettingsScrollItems) {
@@ -1388,11 +1389,12 @@ static int SettingsMinTrackWidth(HWND hwnd) {
     Rect window = WindowRect(hwnd);
     Rect client = ClientRect(hwnd);
     int nc = std::max(0, window.dx - client.dx);
-    int pad = DpiScale(hwnd, 12);
-    int contentMin = gSettingsCategoryRect.Right() + pad + DpiScale(hwnd, 240);
-    int buttonsMin = pad + gSettingsOkRect.dx + DpiScale(hwnd, 8) + gSettingsCancelRect.dx + pad;
+    int dpi = gSettingsLayoutDpi > 0 ? gSettingsLayoutDpi : DpiGet(hwnd);
+    int pad = MulDiv(12, dpi, 96);
+    int contentMin = gSettingsCategoryRect.Right() + pad + MulDiv(240, dpi, 96);
+    int buttonsMin = pad + gSettingsOkRect.dx + MulDiv(8, dpi, 96) + gSettingsCancelRect.dx + pad;
     int minClient = std::max(contentMin, buttonsMin) + GetSystemMetrics(SM_CXVSCROLL);
-    int minW = std::max(minClient + nc, DpiScale(hwnd, 360));
+    int minW = std::max(minClient + nc, MulDiv(360, dpi, 96));
     Rect work = GetWorkAreaRect(window, hwnd);
     if (work.dx > 0) {
         minW = std::min(minW, work.dx);
@@ -1457,7 +1459,7 @@ static void LayoutSettingsViewport(HWND hwnd, int pos) {
     }
     gSettingsScrollLayout = true;
     Rect client = ClientRect(hwnd);
-    int pad = DpiScale(hwnd, 12);
+    int pad = MulDiv(12, gSettingsLayoutDpi, 96);
     Size okSize = AppDialogButtonSize(GetDlgItem(hwnd, IDOK), gSettingsLayoutDpi);
     Size cancelSize = AppDialogButtonSize(GetDlgItem(hwnd, IDCANCEL), gSettingsLayoutDpi);
     gSettingsOkRect.dx = okSize.dx;
@@ -1490,8 +1492,8 @@ static void LayoutSettingsViewport(HWND hwnd, int pos) {
     SetWindowPos(GetDlgItem(hwnd, IDCANCEL), HWND_TOP, client.dx - pad - gSettingsCancelRect.dx, footerY,
                  gSettingsCancelRect.dx, gSettingsCancelRect.dy, SWP_NOACTIVATE | SWP_NOREDRAW);
     SetWindowPos(GetDlgItem(hwnd, IDOK), HWND_TOP,
-                 client.dx - pad - DpiScale(hwnd, 8) - gSettingsCancelRect.dx - gSettingsOkRect.dx, footerY,
-                 gSettingsOkRect.dx, gSettingsOkRect.dy, SWP_NOACTIVATE | SWP_NOREDRAW);
+                 client.dx - pad - MulDiv(8, gSettingsLayoutDpi, 96) - gSettingsCancelRect.dx - gSettingsOkRect.dx,
+                 footerY, gSettingsOkRect.dx, gSettingsOkRect.dy, SWP_NOACTIVATE | SWP_NOREDRAW);
     MoveWindow(gSettingsScrollbar, client.dx - barW, gSettingsViewport.y, barW, gSettingsViewport.dy, FALSE);
     SCROLLINFO si{sizeof(si)};
     si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
@@ -3933,9 +3935,11 @@ static void SettingsDialogThemeRefresh(HWND hwnd, void*) {
 static constexpr UINT_PTR kSettingsCategorySubclassId = 1;
 static int gSettingsCategoryHover = -1;
 
-// Extra pixels around the label so rows are not packed against each other.
-static int SettingsCategoryRowExtra(HWND hwnd) {
-    return DpiScale(hwnd, 14);
+static int SettingsCategoryDip(HWND hwnd, int px) {
+    // WM_DPICHANGED publishes gSettingsLayoutDpi before GetDpiForWindow catches
+    // up. Row padding has to follow that DPI or the sidebar keeps the old size.
+    int dpi = gSettingsLayoutDpi > 0 ? gSettingsLayoutDpi : DpiGet(hwnd);
+    return MulDiv(px, dpi, 96);
 }
 
 static int SettingsCategoryItemHeight(HWND hwnd, HFONT font) {
@@ -3954,11 +3958,11 @@ static int SettingsCategoryItemHeight(HWND hwnd, HFONT font) {
     if (dc) {
         ReleaseDC(hwnd, dc);
     }
-    int h = tm.tmHeight + SettingsCategoryRowExtra(hwnd);
+    int h = tm.tmHeight + SettingsCategoryDip(hwnd, 14);
     if (h < 1) {
-        h = DpiScale(hwnd, 22);
+        h = SettingsCategoryDip(hwnd, 22);
     }
-    return std::max(h, DpiScale(hwnd, 32));
+    return std::max(h, SettingsCategoryDip(hwnd, 32));
 }
 
 static COLORREF SettingsCategoryBlend(COLORREF bg, COLORREF foreground, int percent) {
@@ -4013,6 +4017,14 @@ static int SettingsCategoryItemFromPoint(HWND category, POINTS pts) {
 static LRESULT CALLBACK SettingsCategorySubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR subclassId,
                                                      DWORD_PTR) {
     switch (msg) {
+        case WM_SETFONT: {
+            // SumatraList treats WM_SETFONT as a request to size rows to the
+            // text. The settings sidebar uses a taller designed row, and a DPI
+            // change sends WM_SETFONT, which otherwise packs the labels together.
+            LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+            SettingsCategoryListSetItemHeight(hwnd);
+            return result;
+        }
         case WM_PAINT: {
             LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
             HDC dc = GetDC(hwnd);
@@ -4101,10 +4113,10 @@ static void SettingsCategoryDrawItem(HWND category, DRAWITEMSTRUCT* dis) {
     DeleteObject(rowBr);
 
     // Leave a gap between rows. The highlight sits inside that gap so it does not touch the next label.
-    int gap = DpiScale(category, 3);
+    int gap = SettingsCategoryDip(category, 3);
     RECT box = rc;
-    box.left += DpiScale(category, 4);
-    box.right -= DpiScale(category, 6);
+    box.left += SettingsCategoryDip(category, 4);
+    box.right -= SettingsCategoryDip(category, 6);
     box.top += gap;
     box.bottom -= gap;
     if (box.bottom <= box.top) {
@@ -4117,13 +4129,13 @@ static void SettingsCategoryDrawItem(HWND category, DRAWITEMSTRUCT* dis) {
         ScopedGdiObj<HBRUSH> brush(CreateSolidBrush(boxBg));
         ScopedSelectObject selectBrush(hdc, brush);
         ScopedSelectObject selectPen(hdc, GetStockObject(NULL_PEN));
-        int radius = DpiScale(category, 6);
+        int radius = SettingsCategoryDip(category, 6);
         RoundRect(hdc, box.left, box.top, box.right, box.bottom, radius, radius);
     }
     if ((dis->itemState & ODS_FOCUS) && !(dis->itemState & ODS_NOFOCUSRECT) &&
         !(SendMessageW(category, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
         RECT focus = box;
-        InflateRect(&focus, -DpiScale(category, 2), -DpiScale(category, 2));
+        InflateRect(&focus, -SettingsCategoryDip(category, 2), -SettingsCategoryDip(category, 2));
         DrawFocusRect(hdc, &focus);
     }
 
@@ -4140,7 +4152,7 @@ static void SettingsCategoryDrawItem(HWND category, DRAWITEMSTRUCT* dis) {
     TEXTMETRICW tm{};
     GetTextMetricsW(hdc, &tm);
     RECT textRc = box;
-    int padX = DpiScale(category, 12);
+    int padX = SettingsCategoryDip(category, 12);
     textRc.left += padX;
     textRc.right -= padX;
     // DT_VCENTER centers the em box. Internal leading sits above the glyphs, so the
@@ -4277,6 +4289,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             AiTocInitProfiles(hDlg, prefs);
 
             HWND category = GetDlgItem(hDlg, IDC_SETTINGS_CATEGORY);
+            gSettingsLayoutDpi = DpiGet(hDlg);
             SettingsCategoryListSetItemHeight(category);
             SettingsCategoryListInstallHover(category);
             SendMessageW(category, LB_ADDSTRING, 0, (LPARAM)(WCHAR*)ToWStrTemp(_TRA("General")));
@@ -4563,13 +4576,22 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                 // Let the per-monitor dialog manager scale controls and fonts
                 // first. WM_SIZE during that pass must not restore old geometry.
                 gSettingsScrollLayout = true;
-                ScaleSettingsLayout(HIWORD(wp));
+                int dpi = RoundUp((int)HIWORD(wp), 4);
+                if (dpi < 72) {
+                    dpi = 96;
+                }
+                ScaleSettingsLayout(dpi);
                 PostMessageW(hDlg, kSettingsDpiLayoutMsg, 0, 0);
             }
             return FALSE;
 
         case kSettingsDpiLayoutMsg:
             gSettingsScrollLayout = false;
+            // Dialog fonts are created once at open. Rebuild them for the DPI
+            // from WM_DPICHANGED, then restore the sidebar row height that
+            // WM_SETFONT collapsed to the text size.
+            AppDialogRefreshFontsForDpi(hDlg, gSettingsLayoutDpi);
+            SettingsCategoryListSetItemHeight(GetDlgItem(hDlg, IDC_SETTINGS_CATEGORY));
             LayoutSettingsViewport(hDlg, gSettingsScrollPos);
             EnsureSettingsFocusVisible(hDlg);
             return TRUE;
@@ -4578,7 +4600,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             if (gSettingsScrollbar) {
                 auto info = (MINMAXINFO*)lp;
                 info->ptMinTrackSize.x = SettingsMinTrackWidth(hDlg);
-                info->ptMinTrackSize.y = DpiScale(hDlg, 220);
+                info->ptMinTrackSize.y = MulDiv(220, gSettingsLayoutDpi > 0 ? gSettingsLayoutDpi : DpiGet(hDlg), 96);
                 return TRUE;
             }
             return FALSE;

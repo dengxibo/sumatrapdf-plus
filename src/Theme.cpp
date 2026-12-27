@@ -102,10 +102,10 @@ static constexpr int kThemeIdxLightWhite = 1;
 static constexpr int kThemeIdxLightPaper = 2;
 static constexpr int kThemeIdxLightGreen = 3;
 static constexpr int kThemeIdxLightMist = 4;
-static constexpr int kThemeIdxDarkDracula = 5;
-static constexpr int kThemeIdxDarkBlack = 6;
-static constexpr int kThemeIdxLightCustom = 7;
-static constexpr int kFirstImportedDarkTheme = kThemeIdxLightCustom + 1;
+static constexpr int kThemeIdxLightCustom = 5;
+static constexpr int kThemeIdxDarkDracula = 6;
+static constexpr int kThemeIdxDarkBlack = 7;
+static constexpr int kFirstImportedDarkTheme = kThemeIdxDarkBlack + 1;
 static int GetResolvedThemeIndex();
 
 static COLORREF CustomLightTint(int amount, int neutral) {
@@ -281,6 +281,14 @@ static const char* themesTxt = R"(Themes [
         ColorizeControls = true
     ]
     [
+        Name = Light-Custom
+        TextColor = #292929
+        BackgroundColor = #e3eaf0
+        ControlBackgroundColor = #eff3f7
+        LinkColor = #315f9c
+        ColorizeControls = true
+    ]
+    [
         Name = Dark-Dracula
         TextColor = #F8F8F2
         BackgroundColor = #282A36
@@ -294,14 +302,6 @@ static const char* themesTxt = R"(Themes [
         BackgroundColor = #000000
         ControlBackgroundColor = #050505
         LinkColor = #7AA2F7
-        ColorizeControls = true
-    ]
-    [
-        Name = Light-Custom
-        TextColor = #292929
-        BackgroundColor = #e3eaf0
-        ControlBackgroundColor = #eff3f7
-        LinkColor = #315f9c
         ColorizeControls = true
     ]
     [

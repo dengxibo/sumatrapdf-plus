@@ -1663,8 +1663,11 @@ void SidebarScrollbarSync(HWND host) {
         info = sb->info;
         // Use the part of the host the parent actually shows. A child taller
         // than the sidebar otherwise puts the bar past the bottom edge.
+        // A popup host is placed outside its owner, so clipping it to the
+        // owner would leave the bar covering only the overlapping part.
         GetClientRect(host, &bar.rcScrollBar);
-        HWND clipParent = GetParent(host);
+        bool popupHost = (GetWindowLongPtrW(host, GWL_STYLE) & WS_POPUP) != 0;
+        HWND clipParent = popupHost ? nullptr : GetParent(host);
         if (clipParent) {
             RECT parentRc{};
             GetClientRect(clipParent, &parentRc);

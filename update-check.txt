@@ -1,5 +1,5 @@
 [SumatraPDF]
-Latest: 3.7.186
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.186/SumatraPDF-Plus.exe
-Notes: CHM help uses the system web view, and annotation, dictionary, and selection popups follow the window theme again.
-NotesZh: CHM 帮助改用系统网页控件，标注、词典和划词弹窗重新跟随窗口主题。
+Latest: 3.7.187
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.187/SumatraPDF-Plus.exe
+Notes: Offline voice lists scroll to the end, Settings lists light themes first, and the Settings sidebar keeps its row height after a monitor DPI change.
+NotesZh: 离线语音列表可以滚到底，设置里的主题先列出浅色，跨屏拖动后设置侧栏的行高会恢复。

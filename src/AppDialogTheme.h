@@ -37,6 +37,9 @@ void AppDialogApplyChrome(HWND hwnd);
 // Shared annotation-sidebar panel layer and application font for native dialogs.
 COLORREF AppDialogPanelBackgroundColor();
 void AppDialogUseStandardControls(HWND hwnd, bool registerForTheme = true);
+// Rebuild the dialog fonts for `dpi` and send them to the children. Call this
+// from WM_DPICHANGED: the fonts created at open stay at the previous monitor.
+void AppDialogRefreshFontsForDpi(HWND hwnd, int dpi);
 
 // Warm chrome replaces paper-white Win11 push buttons and drop-down lists.
 // Safe on other themes: it removes the custom paint when eye-care chrome is off.

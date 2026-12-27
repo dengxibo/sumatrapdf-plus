@@ -2837,7 +2837,9 @@ void TestRenderPage(const Flags& i) {
         str::ReplaceWithCopy(&gGlobalPrefs->documentColorMode, "theme");
         bool ok = GetThemeCount() >= 8 && str::Eq(GetThemeName(2), "Light-Paper") &&
                   str::Eq(GetThemeName(3), "Light-Green") && str::Eq(GetThemeName(4), "Light-Mist") &&
-                  !IsDarkThemeIndex(2) && !IsDarkThemeIndex(3) && !IsDarkThemeIndex(4) && IsDarkThemeIndex(5);
+                  str::Eq(GetThemeName(5), "Light-Custom") && str::Eq(GetThemeName(6), "Dark-Dracula") &&
+                  !IsDarkThemeIndex(2) && !IsDarkThemeIndex(3) && !IsDarkThemeIndex(4) && !IsDarkThemeIndex(5) &&
+                  IsDarkThemeIndex(6);
         SetTheme("Light-White");
         ok = ThemeUsesOriginalPageColors() && ThemeFrameBorderColor() == RGB(0x8a, 0x8a, 0x8a) && ok;
         COLORREF pageBg = 0;

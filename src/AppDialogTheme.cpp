@@ -1503,6 +1503,41 @@ static LRESULT CALLBACK StandardDialogControlsProc(HWND hwnd, UINT msg, WPARAM w
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+static void ApplyStandardDialogFonts(HWND hwnd, AppDialogFonts* fonts) {
+    if (!hwnd || !fonts) {
+        return;
+    }
+    EnumChildWindows(
+        hwnd,
+        [](HWND child, LPARAM ctx) -> BOOL {
+            auto fonts = (AppDialogFonts*)ctx;
+            LOGFONTW lf{};
+            HFONT current = GetWindowFont(child);
+            GetObjectW(current, sizeof(lf), &lf);
+            HFONT font = lf.lfWeight >= FW_SEMIBOLD ? fonts->semibold : fonts->body;
+            if (font) SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
+            return TRUE;
+        },
+        (LPARAM)fonts);
+}
+
+void AppDialogRefreshFontsForDpi(HWND hwnd, int dpi) {
+    auto data = (StandardDialogControls*)GetPropW(hwnd, L"SumatraStandardDialogControls");
+    if (!data || dpi <= 0) {
+        return;
+    }
+    // Keep the old faces alive until every child has been measured and given
+    // the new font. CreateForDpi deletes the faces the children still hold.
+    HFONT oldBody = data->fonts.body;
+    HFONT oldSemibold = data->fonts.semibold;
+    data->fonts.body = nullptr;
+    data->fonts.semibold = nullptr;
+    data->fonts.CreateForDpi(dpi);
+    ApplyStandardDialogFonts(hwnd, &data->fonts);
+    DeleteObject(oldBody);
+    DeleteObject(oldSemibold);
+}
+
 void AppDialogUseStandardControls(HWND hwnd, bool registerForTheme) {
     auto data = (StandardDialogControls*)GetPropW(hwnd, L"SumatraStandardDialogControls");
     if (!data) {
@@ -1510,18 +1545,7 @@ void AppDialogUseStandardControls(HWND hwnd, bool registerForTheme) {
         data->registerForTheme = registerForTheme;
         data->fonts.CreateForHwnd(hwnd);
         SetPropW(hwnd, L"SumatraStandardDialogControls", (HANDLE)data);
-        EnumChildWindows(
-            hwnd,
-            [](HWND child, LPARAM ctx) -> BOOL {
-                auto fonts = (AppDialogFonts*)ctx;
-                LOGFONTW lf{};
-                HFONT current = GetWindowFont(child);
-                GetObjectW(current, sizeof(lf), &lf);
-                HFONT font = lf.lfWeight >= FW_SEMIBOLD ? fonts->semibold : fonts->body;
-                if (font) SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
-                return TRUE;
-            },
-            (LPARAM)&data->fonts);
+        ApplyStandardDialogFonts(hwnd, &data->fonts);
         if (data->registerForTheme) {
             bool registered = false;
             for (auto& entry : gAppDialogThemeEntries) {
