@@ -15,6 +15,12 @@
 
 **全新安装**　下载 `SumatraPDF-Plus-install.exe`，默认安装到 Program Files，安装后带上主程序、OCR、字体、朗读运行库和精简词典。便携完整包是 `SumatraPDF-Plus-portable.zip`。单文件可下载 `SumatraPDF-Plus.exe`。macOS 下载 `SumatraPDF-Plus-3.7.186-arm64.dmg`。
 
+macOS 对从网上下载且未签名的安装包会有安全限制。安装前请先执行：
+
+```
+sudo xattr -rd com.apple.quarantine SumatraPDF-Plus-3.7.186-arm64.dmg
+```
+
 ## English
 
 - CHM help now uses the system web view. Contents links and links inside the page can be clicked. Dropping a file onto a CHM page opens that file.
@@ -29,3 +35,9 @@
 **Upgrade**  Exit the reader and replace only `SumatraPDF-Plus.exe` in an existing complete installation.
 
 **New installation**  Download `SumatraPDF-Plus-install.exe`. It installs to Program Files by default and includes the program, OCR, fonts, speech runtime, and the slim dictionary. The portable complete package is `SumatraPDF-Plus-portable.zip`. The single file is `SumatraPDF-Plus.exe`. On macOS, download `SumatraPDF-Plus-3.7.186-arm64.dmg`.
+
+macOS restricts unsigned packages downloaded from the internet. Before installing, run:
+
+```
+sudo xattr -rd com.apple.quarantine SumatraPDF-Plus-3.7.186-arm64.dmg
+```
