@@ -4,6 +4,7 @@
 struct ChmFile;
 struct ChmTocTraceItem;
 class HtmlWindow;
+class HtmlView;
 struct HtmlWindowCallback;
 struct ChmCacheEntry;
 
@@ -64,6 +65,7 @@ struct ChmModel : DocController {
 
     bool UsesNativeHtmlWindow() const;
     void ReloadCurrentPageForThemeChange();
+    void SyncSurface();
     void ClearUrlDataCache();
     bool HasHtmlSidebar() const;
     bool IsHtmlSidebarVisible() const;
@@ -86,11 +88,14 @@ struct ChmModel : DocController {
 
     StrVec pages;
     int currentPageNo = 1;
-    HtmlWindow* htmlWindow = nullptr;
+    HtmlView* htmlWindow = nullptr;
     HtmlWindowCallback* htmlWindowCb = nullptr;
     // Logical zoom requested by Sumatra. The embedded browser can reset optical
     // zoom while navigating, so this must survive every document load.
     float zoomVirtual = 100.0f;
+    bool reloadForTheme = false;
+    AutoFreeStr currentTopic;
+    void RestoreCurrentTopic();
     int pendingScrollPage = 0;
     Point pendingScrollPosition{};
 

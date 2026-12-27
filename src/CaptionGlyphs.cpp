@@ -243,9 +243,9 @@ static void BuildClosePath(Gdiplus::GraphicsPath* path) {
 }
 
 // Same outer square and same 205-unit band as the maximize glyph, so the
-// corners share its size and ink weight. Enter: two outward corners.
-// Exit: four inward corners that do not meet. Overlap at the elbow is filled
-// with winding so the joint stays solid.
+// corners share its size and ink weight. Enter and exit both use four corner
+// brackets. Enter opens outward; exit turns inward and the brackets do not
+// meet. Overlap at the elbow is filled with winding so the joint stays solid.
 static void AddThickH(Gdiplus::GraphicsPath* path, float x, float y, float dx) {
     path->AddRectangle(Gdiplus::RectF(x, y, dx, 205.0f));
 }
@@ -257,13 +257,17 @@ static void AddThickV(Gdiplus::GraphicsPath* path, float x, float y, float dy) {
 static void BuildEnterFullscreenPath(Gdiplus::GraphicsPath* path) {
     path->SetFillMode(Gdiplus::FillModeWinding);
     const float s = kCaptionGlyphEm;
-    const float arm = s * 0.5f;
+    const float arm = s * (5.0f / 16.0f);
     const float w = 205.0f;
-    // Top-right and bottom-left, outer edges on the same box as maximize.
+    // Four outward corner brackets on the same box as maximize.
+    AddThickH(path, 0, s - w, arm);
+    AddThickV(path, 0, s - arm, arm);
     AddThickH(path, s - arm, s - w, arm);
     AddThickV(path, s - w, s - arm, arm);
     AddThickH(path, 0, 0, arm);
     AddThickV(path, 0, 0, arm);
+    AddThickH(path, s - arm, 0, arm);
+    AddThickV(path, s - w, 0, arm);
 }
 
 static void BuildExitFullscreenPath(Gdiplus::GraphicsPath* path) {
@@ -271,18 +275,19 @@ static void BuildExitFullscreenPath(Gdiplus::GraphicsPath* path) {
     const float s = kCaptionGlyphEm;
     const float arm = s * (5.0f / 16.0f);
     const float w = 205.0f;
-    const float half = w * 0.5f;
-    // Elbow sits 5/16 in from the corner. Tips lie on the outer box.
-    auto corner = [&](float elbowX, float elbowY, float tipX, float tipY) {
-        float x = tipX < elbowX ? tipX : elbowX;
-        AddThickH(path, x, elbowY - half, fabsf(elbowX - tipX));
-        float y = tipY < elbowY ? tipY : elbowY;
-        AddThickV(path, elbowX - half, y, fabsf(elbowY - tipY));
-    };
-    corner(arm, s - arm, 0, s);
-    corner(s - arm, s - arm, s, s);
-    corner(arm, arm, 0, 0);
-    corner(s - arm, arm, s, 0);
+    const float inset = arm - w;
+    // Same 205-unit stroke as maximize and enter. Elbows sit 5/16 in from each
+    // corner, and the arms run out to the outer box so the glyph keeps that size.
+    // Align the stroke to the elbow instead of centering it, so a 10px raster
+    // lands on the same pixel coverage as the maximize outline.
+    AddThickH(path, 0, s - arm, arm);
+    AddThickV(path, inset, s - arm, arm);
+    AddThickH(path, s - arm, s - arm, arm);
+    AddThickV(path, s - arm, s - arm, arm);
+    AddThickH(path, 0, inset, arm);
+    AddThickV(path, inset, 0, arm);
+    AddThickH(path, s - arm, inset, arm);
+    AddThickV(path, s - arm, 0, arm);
 }
 
 static void BuildCaptionSysButtonPath(CaptionSysButtonKind kind, Gdiplus::GraphicsPath* path) {
@@ -314,30 +319,9 @@ void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, COLO
     }
     Gdiplus::GraphicsPath path(Gdiplus::FillModeAlternate);
     BuildCaptionSysButtonPath(kind, &path);
-    // Same box as maximize. Scale around the em center so the ink stays on
-    // the same point as minimize, maximize, and close.
-    if (kind == CaptionSysButtonKind::EnterFullscreen || kind == CaptionSysButtonKind::ExitFullscreen) {
-        Gdiplus::Matrix shrink;
-        float c = kCaptionGlyphEm * 0.5f;
-        // Enter stays a little inside the maximize box. Exit is drawn larger
-        // so its inward corners keep their weight. Scale about the em center,
-        // then shift the bounds back onto the same horizontal line.
-        float glyphScale = kind == CaptionSysButtonKind::ExitFullscreen ? 1.00f : 0.93f;
-        shrink.Translate(-c, -c, Gdiplus::MatrixOrderAppend);
-        shrink.Scale(glyphScale, glyphScale, Gdiplus::MatrixOrderAppend);
-        shrink.Translate(c, c, Gdiplus::MatrixOrderAppend);
-        path.Transform(&shrink);
-        // Keep the ink's bounding-box center on the same em point as the other glyphs.
-        Gdiplus::RectF bounds;
-        path.GetBounds(&bounds);
-        float dx = c - (bounds.X + bounds.Width * 0.5f);
-        float dy = c - (bounds.Y + bounds.Height * 0.5f);
-        if (dx != 0.f || dy != 0.f) {
-            Gdiplus::Matrix recenter;
-            recenter.Translate(dx, dy);
-            path.Transform(&recenter);
-        }
-    }
+    // Fullscreen brackets use the same 2048 box and 205-unit stroke as maximize.
+    // Scaling them down made the stroke thinner and the ink lighter than the
+    // neighboring caption buttons.
 
     float scale = (float)iconPx / kCaptionGlyphEm;
     float ox = (float)rc.x + ((float)rc.dx - (float)iconPx) / 2.0f;

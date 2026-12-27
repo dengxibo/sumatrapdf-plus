@@ -36,6 +36,8 @@ void FullscreenToolbarOnTimer(MainWindow* win);
 void ApplyFullscreenToolbarMode(MainWindow* win);
 void FullscreenToolbarHideOverlay(MainWindow* win);
 void SyncFullscreenToolbarOverlay(MainWindow* win);
+// Screen Y below the fullscreen menu bar and toolbar overlay, or 0.
+int FullscreenToolbarClipBottom(HWND hwndFrame);
 bool ShouldShowToolbar(MainWindow*);
 void ShowOrHideToolbar(MainWindow*);
 void UpdateAnnotToolToolbarButtons(MainWindow* win);

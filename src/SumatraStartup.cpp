@@ -687,6 +687,23 @@ static bool HandleGlobalFindShortcut(MSG& msg) {
     return true;
 }
 
+bool HandleChmWebViewAccelerator(HWND parent, UINT message, WPARAM key, LPARAM lParam, bool editable) {
+    MSG msg{};
+    msg.hwnd = parent;
+    msg.message = message;
+    msg.wParam = key;
+    msg.lParam = lParam;
+    msg.time = (DWORD)GetMessageTime();
+    GetCursorPos(&msg.pt);
+    if (HandleGlobalFindShortcut(msg)) {
+        return true;
+    }
+    if (editable && message == WM_KEYDOWN && key == VK_ESCAPE) {
+        return false;
+    }
+    return MaybeTranslateAccelerator(msg);
+}
+
 static bool HandleTocCalibUndoShortcut(const MSG& msg) {
     if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) {
         return false;

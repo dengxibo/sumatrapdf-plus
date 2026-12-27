@@ -404,8 +404,12 @@ AppCommandCtx NewAppCommandCtx(MainWindow* win, Point cursorPos) {
 }
 
 CommandVisibility GetCommandVisibility(int cmdId, const AppCommandCtx& ctx, CommandSurface surface) {
-    if ((cmdId == CmdTogglePdfSplit || cmdId == CmdToggleStackedSplit) && !ctx.isDocLoaded)
-        return CommandVisibility::Disable;
+    if (cmdId == CmdTogglePdfSplit || cmdId == CmdToggleStackedSplit) {
+        // CHM keeps the split buttons on the toolbar, but the view cannot split.
+        if (!ctx.isDocLoaded || ctx.isChm) {
+            return CommandVisibility::Disable;
+        }
+    }
     if (cmdId == CmdTocLocateCurrentChapter) {
         if (CanLocateCurrentTocItem(ctx.win)) {
             return CommandVisibility::Show;

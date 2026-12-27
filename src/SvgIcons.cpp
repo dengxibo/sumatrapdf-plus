@@ -549,12 +549,14 @@ static const char* gIconAnnotStamp =
   <path d="M12 3.5 C9.9 3.5 8.3 5.1 8.3 7.1 C8.3 8.5 9 9.7 10 10.4 V12.7 C10 13.3 9.6 13.7 9 13.7 H6.8 C5.8 13.7 5 14.5 5 15.5 V18.5 H19 V15.5 C19 14.5 18.2 13.7 17.2 13.7 H15 C14.4 13.7 14 13.3 14 12.7 V10.4 C15 9.7 15.7 8.5 15.7 7.1 C15.7 5.1 14.1 3.5 12 3.5 Z" fill="none"/>
 </svg>)";
 
-// Compact four-corner expand icon. Reduce the filled path's opacity so its
-// visual weight matches the neighboring 1px toolbar strokes.
+// Four outward corner brackets. Stroke weight matches the neighboring toolbar icons.
 static const char* gIconFullscreen =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 1024 1024">
-  <rect x="0" y="0" width="1024" height="1024" stroke="none" fill="none"></rect>
-  <path d="M285.866667 810.666667H384v42.666666H213.333333v-170.666666h42.666667v98.133333l128-128 29.866667 29.866667-128 128z m494.933333 0l-128-128 29.866667-29.866667 128 128V682.666667h42.666666v170.666666h-170.666666v-42.666666h98.133333zM285.866667 256l128 128-29.866667 29.866667-128-128V384H213.333333V213.333333h170.666667v42.666667H285.866667z m494.933333 0H682.666667V213.333333h170.666666v170.666667h-42.666666V285.866667l-128 128-29.866667-29.866667 128-128z" fill="currentColor" fill-opacity="0.66"></path>
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="0" y="0" width="24" height="24" stroke="none" fill="none"/>
+  <path d="M4 8V5a1 1 0 0 1 1-1h3" />
+  <path d="M16 4h3a1 1 0 0 1 1 1v3" />
+  <path d="M4 16v3a1 1 0 0 0 1 1h3" />
+  <path d="M16 20h3a1 1 0 0 0 1-1v-3" />
 </svg>)";
 
 // Matching 4-corner inward when already fullscreen (tabler arrows-minimize).

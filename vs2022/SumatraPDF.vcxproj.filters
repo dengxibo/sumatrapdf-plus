@@ -489,6 +489,9 @@
     <ClInclude Include="..\src\wingui\WebView.h">
       <Filter>src\wingui</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\wingui\ChmWebView.h">
+      <Filter>src\wingui</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\wingui\TreeViewCustom.h">
       <Filter>src\wingui</Filter>
     </ClInclude>
@@ -1144,6 +1147,9 @@
       <Filter>src\wingui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\wingui\WebView.cpp">
+      <Filter>src\wingui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\wingui\ChmWebView.cpp">
       <Filter>src\wingui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\wingui\Wnd.cpp">

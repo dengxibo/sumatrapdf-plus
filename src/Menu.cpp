@@ -2037,9 +2037,9 @@ void MenuUpdateDisplayMode(MainWindow* win) {
     MenuSetChecked(win->menu, CmdToggleContinuousView, IsContinuous(displayMode));
 
     DisplayModel* dm = win->AsFixed();
-    MenuSetEnabled(win->menu, CmdTogglePdfSplit, dm != nullptr || win->AsChm());
+    MenuSetEnabled(win->menu, CmdTogglePdfSplit, dm != nullptr);
     MenuSetChecked(win->menu, CmdTogglePdfSplit, IsReadingSplitChecked(win, CmdTogglePdfSplit));
-    MenuSetEnabled(win->menu, CmdToggleStackedSplit, dm != nullptr || win->AsChm());
+    MenuSetEnabled(win->menu, CmdToggleStackedSplit, dm != nullptr);
     MenuSetChecked(win->menu, CmdToggleStackedSplit, IsReadingSplitChecked(win, CmdToggleStackedSplit));
     if (dm && win->CurrentTab()) {
         bool mangaMode = dm->GetDisplayR2L();

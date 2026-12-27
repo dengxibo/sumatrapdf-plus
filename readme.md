@@ -5,7 +5,7 @@ A Windows document reader based on SumatraPDF, with Chinese ebook improvements, 
 
 **非官方社区增强版 / Unofficial fork** · 与 [sumatrapdfreader.org](https://www.sumatrapdfreader.org/) 无隶属关系 / Not affiliated with the official project.
 
-**当前版本 / Current release: [3.7.44](https://github.com/dengxibo/sumatrapdf-plus/releases/tag/3.7.44)** · [下载 / Downloads](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) · [更新记录 / Changelog](docs/md/Version-history.md) · [反馈 / Issues](https://github.com/dengxibo/sumatrapdf-plus/issues)
+**当前版本 / Current release: [3.7.186](https://github.com/dengxibo/sumatrapdf-plus/releases/tag/3.7.186)** · [下载 / Downloads](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) · [更新记录 / Changelog](docs/md/Version-history.md) · [反馈 / Issues](https://github.com/dengxibo/sumatrapdf-plus/issues)
 
 ![Sumatra PDF Plus](docs/github-social-preview.png)
 
@@ -29,17 +29,17 @@ Supported formats include PDF, EPUB, MOBI, AZW/AZW3, FB2, CHM, CBZ/CBR, DjVu, XP
 
 ### 123 网盘 · 推荐
 
-① [主程序 + 带发音中英词典](https://1828067303.share.123pan.cn/123pan/2cwUjv-IWQVd)
+① [便携完整包](https://1828067303.share.123pan.cn/123pan/2cwUjv-IWQVd)
 
-② [仅主程序](https://1828067303.share.123pan.cn/123pan/2cwUjv-A5xyd)
+② [单文件](https://1828067303.share.123pan.cn/123pan/2cwUjv-A5xyd)
 
 ### GitHub · 源码 / 备用下载
 
 - [源码与主页说明](https://github.com/dengxibo/sumatrapdf-plus)
 - [备用下载](https://github.com/dengxibo/sumatrapdf-plus/releases)
 
-- **首次使用：** 从上方 123 网盘选择所需程序包，或在[发布页](https://github.com/dengxibo/sumatrapdf-plus/releases/latest)下载安装版 `SumatraPDF-Plus-install.exe`（默认装到 Program Files）。完整程序包仍可解压后直接运行 `SumatraPDF-Plus.exe`。
-  **First use:** download the installer `SumatraPDF-Plus-install.exe` from the [release page](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) (it installs to Program Files), or extract a complete package and run `SumatraPDF-Plus.exe`.
+- **首次使用：** 从上方 123 网盘选择所需程序包，或在[发布页](https://github.com/dengxibo/sumatrapdf-plus/releases/latest)下载安装版 `SumatraPDF-Plus-install.exe`（默认装到 Program Files）。便携完整包是 `SumatraPDF-Plus-portable.zip`，解压后直接运行 `SumatraPDF-Plus.exe`。
+  **First use:** download the installer `SumatraPDF-Plus-install.exe` from the [release page](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) (it installs to Program Files), or extract `SumatraPDF-Plus-portable.zip` and run `SumatraPDF-Plus.exe`.
 - **运行库：** OCR（文字识别）需要 [Microsoft Visual C++ 2015-2022 运行库（x64）](https://aka.ms/vs/17/release/vc_redist.x64.exe)。新装或刚升级的 Windows 常常没有它，没装时程序会弹窗提示并给出下载按钮，安装后重启程序即可。
   **Runtime:** OCR needs the [Microsoft Visual C++ 2015-2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). Fresh or upgraded Windows installs often lack it; the app tells you when it is missing and offers the download. Restart the app after installing.
 - **已有完整目录：** 退出程序后，可用新版 [EXE](https://github.com/dengxibo/sumatrapdf-plus/releases/latest/download/SumatraPDF-Plus.exe) 替换旧文件；保留原有配置及配套数据。独立 EXE 不包含全部可选资源。

@@ -8,6 +8,7 @@
 #include "utils/WinUtil.h"
 
 #include "wingui/HtmlWindow.h"
+#include "wingui/ChmWebView.h"
 #include "wingui/UIModels.h"
 
 #include "Settings.h"
@@ -62,9 +63,61 @@ hr {
   background-color: #44475A !important;
   color: #F8F8F2 !important;
 }
+#left .tab, #left .list, #left input, #left select, #left option, #left textarea,
+.lyt_left, .lyt_left [class^="lyt_tab_page_"], .lyt_left .lyt_list, .lyt_left .lyt_quick,
+.lyt_left .lyt_quick_main, .lyt_left input, .lyt_left select, .lyt_left option, .lyt_left textarea,
+.lyt_main, .lyt_right, .lyt_frame, .lyt_head .lyt_tab_row, .lyt_head .lyt_tab_row li,
+.lyt_head .lyt_tab_row button {
+  background-color: #282A36 !important;
+  color: #F8F8F2 !important;
+}
+#left input, #left select, .lyt_left input, .lyt_left select, #left .list, .lyt_left .lyt_list {
+  border-color: #6b6b6b !important;
+}
+#left .list > a:hover, #left .list > a.selected,
+.lyt_left .lyt_list > a:hover, .lyt_left .lyt_list > a.selected,
+.lyt_head .lyt_tab_row .selected, .lyt_head .lyt_tab_row li:hover {
+  background-color: #44475A !important;
+  color: #F8F8F2 !important;
+}
+#left ul, #left button, #left label, .lyt_left ul, .lyt_left button, .lyt_left label {
+  color: #F8F8F2 !important;
+}
+/* Page links and expand-only categories share the sidebar text color. */
+#left a, #left a:link, #left a:visited, #left a:hover, #left a:active,
+.lyt_left a, .lyt_left a:link, .lyt_left a:visited, .lyt_left a:hover, .lyt_left a:active {
+  color: #F8F8F2 !important;
+}
 pre, code {
   background-color: #1E1F29 !important;
   color: #F8F8F2 !important;
+}
+/* The page-wide li/a colors above cancel the help toolbar hover.
+   Keep idle icons muted and brighten them on hover, including a short fade. */
+#head, #head div, #head li, #head span, #head button,
+#head a, #head a:link, #head a:visited,
+.lyt_head, .lyt_head div, .lyt_head li, .lyt_head span, .lyt_head button,
+.lyt_head a, .lyt_head a:link, .lyt_head a:visited {
+  color: #A3A3A3 !important;
+}
+#head, .lyt_head {
+  background-color: #171717 !important;
+}
+#head li, #head li button, #head li a,
+.lyt_head li, .lyt_head li button, .lyt_head li a {
+  transition: color .15s ease, background-color .15s ease;
+}
+#head li:hover, #head li:hover button, #head li:hover span,
+#head li:hover a, #head li:hover a:link, #head li:hover a:visited,
+.lyt_head li:hover, .lyt_head li:hover button, .lyt_head li:hover span,
+.lyt_head li:hover a, .lyt_head li:hover a:link, .lyt_head li:hover a:visited {
+  color: #FFFFFF !important;
+  background-color: #2A2A2A !important;
+}
+#head .selected, #head .selected button, #head li.selected:hover,
+.lyt_head .selected, .lyt_head .selected button, .lyt_head li.selected:hover {
+  background-color: #6A6E72 !important;
+  color: #FFFFFF !important;
 }
 </style>
 )";
@@ -107,9 +160,61 @@ hr {
   background-color: #1f2937 !important;
   color: #f9fafb !important;
 }
+#left .tab, #left .list, #left input, #left select, #left option, #left textarea,
+.lyt_left, .lyt_left [class^="lyt_tab_page_"], .lyt_left .lyt_list, .lyt_left .lyt_quick,
+.lyt_left .lyt_quick_main, .lyt_left input, .lyt_left select, .lyt_left option, .lyt_left textarea,
+.lyt_main, .lyt_right, .lyt_frame, .lyt_head .lyt_tab_row, .lyt_head .lyt_tab_row li,
+.lyt_head .lyt_tab_row button {
+  background-color: #000000 !important;
+  color: #e8eaed !important;
+}
+#left input, #left select, .lyt_left input, .lyt_left select, #left .list, .lyt_left .lyt_list {
+  border-color: #6b6b6b !important;
+}
+#left .list > a:hover, #left .list > a.selected,
+.lyt_left .lyt_list > a:hover, .lyt_left .lyt_list > a.selected,
+.lyt_head .lyt_tab_row .selected, .lyt_head .lyt_tab_row li:hover {
+  background-color: #1f2937 !important;
+  color: #e8eaed !important;
+}
+#left ul, #left button, #left label, .lyt_left ul, .lyt_left button, .lyt_left label {
+  color: #e8eaed !important;
+}
+/* Page links and expand-only categories share the sidebar text color. */
+#left a, #left a:link, #left a:visited, #left a:hover, #left a:active,
+.lyt_left a, .lyt_left a:link, .lyt_left a:visited, .lyt_left a:hover, .lyt_left a:active {
+  color: #e8eaed !important;
+}
 pre, code {
   background-color: #111111 !important;
   color: #e8eaed !important;
+}
+/* The page-wide li/a colors above cancel the help toolbar hover.
+   Keep idle icons muted and brighten them on hover, including a short fade. */
+#head, #head div, #head li, #head span, #head button,
+#head a, #head a:link, #head a:visited,
+.lyt_head, .lyt_head div, .lyt_head li, .lyt_head span, .lyt_head button,
+.lyt_head a, .lyt_head a:link, .lyt_head a:visited {
+  color: #A3A3A3 !important;
+}
+#head, .lyt_head {
+  background-color: #000000 !important;
+}
+#head li, #head li button, #head li a,
+.lyt_head li, .lyt_head li button, .lyt_head li a {
+  transition: color .15s ease, background-color .15s ease;
+}
+#head li:hover, #head li:hover button, #head li:hover span,
+#head li:hover a, #head li:hover a:link, #head li:hover a:visited,
+.lyt_head li:hover, .lyt_head li:hover button, .lyt_head li:hover span,
+.lyt_head li:hover a, .lyt_head li:hover a:link, .lyt_head li:hover a:visited {
+  color: #FFFFFF !important;
+  background-color: #1F1F1F !important;
+}
+#head .selected, #head .selected button, #head li.selected:hover,
+.lyt_head .selected, .lyt_head .selected button, .lyt_head li.selected:hover {
+  background-color: #6A6E72 !important;
+  color: #FFFFFF !important;
 }
 </style>
 )";
@@ -185,8 +290,8 @@ static TempStr ChmDragbarCssTemp() {
     TempStr drag = SerializeColorTemp(ThemeSidebarSeparatorColor(SidebarSeparatorState::Active));
     return str::FormatTemp(
         "<style type=\"text/css\" id=\"sumatrapdf-chm-dragbar\">"
-        ".dragbar{background-color:%s !important;}"
-        ".ghostbar{background-color:%s !important;}"
+        ".dragbar,.lyt_dragbar{background-color:%s !important;}"
+        ".ghostbar,.lyt_ghostbar{background-color:%s !important;}"
         "</style>",
         bar, drag);
 }
@@ -200,7 +305,16 @@ static TempStr ChmInjectLightEyeCareCssTemp(const ByteSlice& html) {
     TempStr background = SerializeColorTemp(ThemeWarmPageBackgroundColor());
     TempStr text = SerializeColorTemp(ThemeReadingTextColor());
     TempStr css = str::FormatTemp(gChmLightEyeCareCss, background, text, background, text, text);
-    css = str::FormatTemp("%s%s", css, ChmDragbarCssTemp());
+    TempStr newer = str::FormatTemp(
+        "<style type=\"text/css\">"
+        ".lyt_left,.lyt_left [class^=\"lyt_tab_page_\"],.lyt_left .lyt_list,.lyt_left .lyt_quick,"
+        ".lyt_left .lyt_quick_main,.lyt_left input,.lyt_left select,.lyt_left option,"
+        ".lyt_main,.lyt_right,.lyt_frame,.lyt_head .lyt_tab_row,.lyt_head .lyt_tab_row li,"
+        ".lyt_head .lyt_tab_row button{background-color:%s !important;color:%s !important;}"
+        ".lyt_left a,.lyt_left a:link,.lyt_left a:visited{color:%s !important;}"
+        "</style>",
+        background, text, text);
+    css = str::FormatTemp("%s%s%s", css, newer, ChmDragbarCssTemp());
     return ChmInjectCssTemp(html, css);
 }
 
@@ -238,9 +352,27 @@ class HtmlWindowHandler : public HtmlWindowCallback {
 
     bool OnBeforeNavigate(const char* url, bool newWindow) override { return cm->OnBeforeNavigate(url, newWindow); }
     void OnDocumentComplete(const char* url) override { cm->OnDocumentComplete(url); }
+    void OnTopicChanged(const char* url) override { cm->currentTopic.SetCopy(url); }
     void OnLButtonDown() override { cm->OnLButtonDown(); }
     ByteSlice GetDataForUrl(const char* url) override { return cm->GetDataForUrl(url); }
     void DownloadData(const char* url, const ByteSlice& data) override { cm->DownloadData(url, data); }
+    void OnActivatePane() override {
+        if (cm->cb) {
+            cm->cb->ActivateChmPane();
+            cm->cb->FocusFrame(true);
+        }
+    }
+    void OnZoomChanged(int zoomPercent) override {
+        cm->zoomVirtual = (float)zoomPercent;
+        if (cm->cb) {
+            cm->cb->ZoomChanged(cm, cm->zoomVirtual);
+        }
+    }
+    void OnDocumentColorScheme(bool dark) override {
+        if (cm->cb) {
+            cm->cb->ChmDocumentColorScheme(dark);
+        }
+    }
 };
 
 struct ChmTocTraceItem {
@@ -306,7 +438,12 @@ bool ChmModel::SetParentHwnd(HWND hwnd) {
         RemoveParentHwnd();
     }
     htmlWindowCb = new HtmlWindowHandler(this);
-    htmlWindow = HtmlWindow::Create(hwnd, htmlWindowCb);
+    htmlWindow = CreateChmWebView(hwnd, htmlWindowCb, fileName);
+    if (htmlWindow) {
+        htmlWindow->SetColorScheme(GetPdfDocumentColorMode() != PdfDocumentColorMode::Light && ThemeUsesDarkChrome());
+    } else {
+        htmlWindow = HtmlWindow::Create(hwnd, htmlWindowCb);
+    }
     if (!htmlWindow) {
         delete htmlWindowCb;
         htmlWindowCb = nullptr;
@@ -375,7 +512,16 @@ void ChmModel::ReloadCurrentPageForThemeChange() {
     if (!htmlWindow || !ValidPageNo(currentPageNo)) {
         return;
     }
-    DisplayPage(pages.At(currentPageNo - 1));
+    htmlWindow->SetColorScheme(GetPdfDocumentColorMode() != PdfDocumentColorMode::Light && ThemeUsesDarkChrome());
+    reloadForTheme = true;
+    RestoreCurrentTopic();
+    reloadForTheme = false;
+}
+
+void ChmModel::SyncSurface() {
+    if (htmlWindow) {
+        htmlWindow->SyncSurface();
+    }
 }
 
 bool ChmModel::HasHtmlSidebar() const {
@@ -446,8 +592,28 @@ bool ChmModel::DisplayPage(const char* pageUrl) {
         pageUrl++;
     }
 
-    htmlWindow->NavigateToDataUrl(pageUrl);
+    if (htmlWindow && htmlWindow->TracksCurrentTopic()) {
+        TempStr topic = str::DupTemp(pageUrl);
+        currentTopic.SetCopy(topic);
+    }
+    if (reloadForTheme) {
+        htmlWindow->ReloadForTheme(pageUrl);
+    } else {
+        htmlWindow->NavigateToDataUrl(pageUrl);
+    }
     return pageNo > 0;
+}
+
+void ChmModel::RestoreCurrentTopic() {
+    if (!htmlWindow) {
+        return;
+    }
+    if (htmlWindow->TracksCurrentTopic() && !currentTopic.empty()) {
+        TempStr topic = str::DupTemp(currentTopic);
+        DisplayPage(topic);
+    } else {
+        GoToPage(CurrentPageNo(), false);
+    }
 }
 
 void ChmModel::ScrollTo(int, RectF, float) {
@@ -693,6 +859,45 @@ bool ChmModel::OnBeforeNavigate(const char* url, bool newWindow) {
     return false;
 }
 
+// AutoHotkey help recognizes the Windows CHM viewer by looking for "::" in the
+// URL. Change only the toolbar selection so its other browser-specific behavior
+// continues to work with Sumatra's URLs.
+static ByteSlice ChmPatchHelpToolbar(const char* path, const ByteSlice& data) {
+    if (!str::EqI(path, "content.js") && !str::EndsWithI(path, "/content.js")) {
+        return {};
+    }
+    static const struct {
+        const char* from;
+        const char* to;
+    } patches[] = {
+        {"(isInsideCHM) ? $chm.show().addClass('visible') : $online.show().addClass('visible');",
+         "(true) ? $chm.show().addClass('visible') : $online.show().addClass('visible');"},
+        {"tools.element.querySelector(site.inCHM ? '.online' : '.chm').hide();",
+         "tools.element.querySelector('.online').hide();"},
+    };
+    const char* src = (const char*)data.data();
+    for (int i = 0; i < dimofi(patches); i++) {
+        const char* found = str::Find(src, patches[i].from);
+        if (!found) {
+            continue;
+        }
+        StrBuilder out;
+        out.Append(src, (size_t)(found - src));
+        out.Append(patches[i].to);
+        const char* rest = found + str::Len(patches[i].from);
+        out.Append(rest, data.size() - (size_t)(rest - src));
+        size_t n = out.size();
+        u8* copy = AllocArray<u8>(n + 1);
+        if (!copy) {
+            return {};
+        }
+        memcpy(copy, out.Get(), n);
+        copy[n] = 0;
+        return ByteSlice(copy, n);
+    }
+    return {};
+}
+
 // Load and cache data for a given url inside CHM file.
 ByteSlice ChmModel::GetDataForUrl(const char* url) {
     ScopedCritSec scope(&docAccess);
@@ -702,9 +907,29 @@ ByteSlice ChmModel::GetDataForUrl(const char* url) {
         char* s = str::Dup(poolAlloc, plainUrl);
         e = new ChmCacheEntry(s);
         e->data = doc->GetData(plainUrl);
+        if (e->data.empty() && doc->codepage != CP_UTF8 && doc->codepage != 0) {
+            bool nonAscii = false;
+            for (const unsigned char* c = (const unsigned char*)plainUrl; *c; c++) {
+                if (*c >= 0x80) {
+                    nonAscii = true;
+                    break;
+                }
+            }
+            if (nonAscii) {
+                TempStr legacy = strconv::ToMultiByteTemp(plainUrl, CP_UTF8, doc->codepage);
+                if (legacy && !str::Eq(legacy, plainUrl)) {
+                    e->data = doc->GetData(legacy);
+                }
+            }
+        }
         if (e->data.empty()) {
             delete e;
             return {};
+        }
+        ByteSlice patched = ChmPatchHelpToolbar(plainUrl, e->data);
+        if (!patched.empty()) {
+            e->data.Free();
+            e->data = patched;
         }
         urlDataCache.Append(e);
     }

@@ -1181,8 +1181,18 @@ static bool CursorOverFullscreenToolbar(MainWindow* win) {
     if (!GetCursorPos(&pt)) {
         return false;
     }
+    RECT rc{};
+    if (GetWindowRect(win->hwndReBar, &rc) && PtInRect(&rc, pt)) {
+        return true;
+    }
     HWND hit = WindowFromPoint(pt);
     return hit == win->hwndReBar || (hit && IsChild(win->hwndReBar, hit));
+}
+
+static void SyncChmSurfaceAfterFullscreenToolbar(MainWindow* win) {
+    if (win && win->AsChm()) {
+        win->AsChm()->SyncSurface();
+    }
 }
 
 static bool HwndBelongsToFullscreenToolbar(MainWindow* win, HWND hwnd) {
@@ -1236,6 +1246,7 @@ static void HideFullscreenToolbarPopup(MainWindow* win) {
     if (win->hwndFrame) {
         RelayoutNotifications(win->hwndFrame);
     }
+    SyncChmSurfaceAfterFullscreenToolbar(win);
 }
 
 void FullscreenToolbarHideOverlay(MainWindow* win) {
@@ -1247,6 +1258,28 @@ void FullscreenToolbarHideOverlay(MainWindow* win) {
     }
     win->fullscreenToolbarOutsideTick = 0;
     HideFullscreenToolbarPopup(win);
+}
+
+int FullscreenToolbarClipBottom(HWND hwndFrame) {
+    MainWindow* win = FindMainWindowByHwnd(hwndFrame);
+    if (!win || !win->isFullScreen || win->presentation) {
+        return 0;
+    }
+    int bottom = 0;
+    auto consider = [&](HWND hwnd) {
+        if (!hwnd || !IsWindowVisible(hwnd)) {
+            return;
+        }
+        RECT rc{};
+        if (GetWindowRect(hwnd, &rc) && rc.bottom > bottom) {
+            bottom = rc.bottom;
+        }
+    };
+    consider(win->hwndMenuReBar);
+    if (win->fullscreenToolbarOverlay || win->isToolbarVisible) {
+        consider(win->hwndReBar);
+    }
+    return bottom;
 }
 
 void SyncFullscreenToolbarOverlay(MainWindow* win) {
@@ -1274,6 +1307,7 @@ void SyncFullscreenToolbarOverlay(MainWindow* win) {
     if (win->hwndFrame) {
         RelayoutNotifications(win->hwndFrame);
     }
+    SyncChmSurfaceAfterFullscreenToolbar(win);
 }
 
 static void ShowFullscreenToolbarOverlay(MainWindow* win) {
@@ -1317,6 +1351,10 @@ void FullscreenToolbarOnTimer(MainWindow* win) {
         FullscreenToolbarHideOverlay(win);
         return;
     }
+    // Keep the 100 ms poll alive. Another SetTimer on this id used to replace it
+    // with a longer period, and a CHM page never delivers the canvas mouse move
+    // that would otherwise show the overlay.
+    SetTimer(win->hwndFrame, kFullscreenToolbarTimerId, 100, nullptr);
     // Keep polling after a hide so the top edge still works over the menu bar.
     if (CursorInFullscreenToolbarHotZone(win)) {
         ShowFullscreenToolbarOverlay(win);

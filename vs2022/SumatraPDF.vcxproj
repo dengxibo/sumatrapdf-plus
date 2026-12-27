@@ -1260,6 +1260,7 @@ cd /d "$(OutDir)" &amp;&amp; ..\..\bin\MakeLZSA.exe ..\..\src\PreviewPayload.dat
     <ClInclude Include="..\src\wingui\UIModels.h" />
     <ClInclude Include="..\src\wingui\VirtWnd.h" />
     <ClInclude Include="..\src\wingui\WebView.h" />
+    <ClInclude Include="..\src\wingui\ChmWebView.h" />
     <ClInclude Include="..\src\wingui\TreeViewCustom.h" />
     <ClInclude Include="..\src\wingui\ListBoxCustom.h" />
     <ClInclude Include="..\src\wingui\ComboBoxCustom.h" />
@@ -1813,6 +1814,7 @@ cd /d "$(OutDir)" &amp;&amp; ..\..\bin\MakeLZSA.exe ..\..\src\PreviewPayload.dat
     <ClCompile Include="..\src\wingui\UIModels.cpp" />
     <ClCompile Include="..\src\wingui\VirtWnd.cpp" />
     <ClCompile Include="..\src\wingui\WebView.cpp" />
+    <ClCompile Include="..\src\wingui\ChmWebView.cpp" />
     <ClCompile Include="..\src\wingui\Wnd.cpp" />
   </ItemGroup>
   <ItemGroup>

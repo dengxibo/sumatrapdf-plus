@@ -3466,14 +3466,10 @@ void CloseEbookNotePopup() {
 }
 
 static void EbookNoteColors(COLORREF& bg, COLORREF& edge, COLORREF& text, COLORREF& thumb) {
-    COLORREF page = 0;
-    text = ThemePageRenderColors(page, true);
-    // Same surface and edge as the note editor and the other floating cards.
+    // Same surface, edge, and text as the note editor and the other floating cards.
     bg = FloatingPopupBg();
     edge = FloatingPopupBorderColor();
-    if (!IsLightColor(page)) {
-        text = ThemeReadingTextColor();
-    }
+    text = FloatingPopupTextColor();
     thumb = BlendFloatingPopupColors(bg, text, 0.36f);
 }
 

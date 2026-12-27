@@ -50,6 +50,9 @@ struct DocControllerCallback {
     // (if always == false, then focus is only moved if it's inside
     // an HtmlWindow and thus outside the reach of the main UI)
     virtual void FocusFrame(bool always) = 0;
+    virtual void ActivateChmPane() { FocusFrame(true); }
+    // The CHM page switched its own light/dark scheme.
+    virtual void ChmDocumentColorScheme(bool /*dark*/) {}
     // tell the UI to let the user save the provided data to a file
     virtual void SaveDownload(const char* url, const ByteSlice&) = 0;
 };

@@ -1296,6 +1296,10 @@ struct ControllerCallbackHandler : DocControllerCallback {
     void RenderThumbnail(DisplayModel* dm, Size size, const OnBitmapRendered*) override;
     void GotoLink(IPageDestination* dest) override { win->linkHandler->GotoLink(dest); }
     void FocusFrame(bool always) override;
+    void ActivateChmPane() override {
+        if (win->AsChm()) ActivatePrimaryPdfPane(win);
+    }
+    void ChmDocumentColorScheme(bool dark) override;
     void SaveDownload(const char* url, const ByteSlice&) override;
 };
 
@@ -1605,7 +1609,20 @@ void ControllerCallbackHandler::CleanUp(DisplayModel* dm) {
 }
 
 void ControllerCallbackHandler::FocusFrame(bool always) {
-    if (always && win->AsChm()) ActivatePrimaryPdfPane(win);
+    if (always && win->AsChm()) {
+        ActivatePrimaryPdfPane(win);
+    }
+    // The CHM host is an owned popup. A click can leave that popup, or another
+    // window, as the foreground window, so Alt+F4 never reaches this frame.
+    if (always && win->hwndFrame && GetForegroundWindow() != win->hwndFrame) {
+        SetForegroundWindow(win->hwndFrame);
+    }
+    if (win->AsChm()) {
+        // WebView2 must keep keyboard focus for the click that activated this
+        // pane. Moving focus to the frame cancels the link activation.
+        // Alt+F4 is forwarded from the WebView accelerator handler.
+        return;
+    }
     if (always || !FindMainWindowByHwnd(GetFocus())) {
         HwndSetFocus(win->hwndFrame);
     }
@@ -1615,6 +1632,38 @@ void ControllerCallbackHandler::SaveDownload(const char* url, const ByteSlice& d
     TempStr path = url::GetFileNameTemp(url);
     // LinkSaver linkSaver(win->CurrentTab(), win->hwndFrame, fileName);
     SaveDataToFile(win->hwndFrame, path, data);
+}
+
+void ControllerCallbackHandler::ChmDocumentColorScheme(bool dark) {
+    static bool syncing = false;
+    if (syncing || !win) {
+        return;
+    }
+    bool sumatraDark = GetPdfDocumentColorMode() != PdfDocumentColorMode::Light && ThemeUsesDarkChrome();
+    if (dark == sumatraDark) {
+        return;
+    }
+
+    syncing = true;
+    if (dark) {
+        bool modeChanged = false;
+        if (GetPdfDocumentColorMode() == PdfDocumentColorMode::Light) {
+            SetPdfDocumentColorMode(PdfDocumentColorMode::Auto);
+            modeChanged = true;
+        }
+        if (!ThemeUsesDarkChrome()) {
+            ToggleLightDarkTheme();
+        } else if (modeChanged) {
+            UpdateDocumentColors(true);
+        }
+    } else if (ThemeUsesDarkChrome()) {
+        ToggleLightDarkTheme();
+    }
+    for (MainWindow* w : gWindows) {
+        UpdatePdfDocumentColorModeToolbarButton(w);
+    }
+    SaveSettings();
+    syncing = false;
 }
 
 static void makeFullScrollbar(SCROLLINFO& si) {
@@ -6479,7 +6528,7 @@ void LoadModelIntoTab(WindowTab* tab) {
              tab->filePath, actual.page, actual.x, actual.y, dm->hasPendingRestoreScroll,
              dm->pendingRestoreScroll.page);
     } else if (win->AsChm()) {
-        win->ctrl->GoToPage(win->ctrl->CurrentPageNo(), false);
+        win->AsChm()->RestoreCurrentTopic();
     }
     RestorePdfSplit(win, tab);
     tab->canvasRc = win->canvasRc;
@@ -6821,7 +6870,7 @@ struct EbookFontSizeChangeTask {
 };
 
 static constexpr UINT_PTR kEbookFontSizeDebounceTimerId = 0x104;
-static constexpr UINT_PTR kOnlineSpeechPreparationTimerId = 0x105;
+static constexpr UINT_PTR kOnlineSpeechPreparationTimerId = 0x107;
 static constexpr UINT kEbookFontSizeDebounceMs = 280;
 static EbookFontSizeChangeTask gEbookFontSizeTask;
 static bool gEbookFontSizeTaskPosted = false;
@@ -10003,6 +10052,7 @@ struct PdfSplitView final : DocControllerCallback {
             SetFocus(hwnd);
         }
     }
+    void ActivateChmPane() override { SetActivePdfPane(this, true); }
     void RequestRendering(int page, bool prioritize) override {
         gRenderCache->RequestRendering(model, page, prioritize);
     }
@@ -10848,7 +10898,8 @@ static void SuspendPdfSplit(MainWindow* win) {
 static void OpenPdfSplit(MainWindow* win, const WindowTab::SplitViewState* restore, bool stacked) {
     auto* primary = win->AsFixed();
     auto* chm = win->AsChm();
-    if ((!primary && !chm) || win->presentation) return;
+    // CHM tabs keep the split buttons visible but disabled.
+    if (!primary || chm || win->presentation) return;
     static const WCHAR* className = L"SumatraPdfSplitView";
     HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
@@ -10934,11 +10985,18 @@ static void OpenPdfSplit(MainWindow* win, const WindowTab::SplitViewState* resto
 
 static void RestorePdfSplit(MainWindow* win, WindowTab* tab) {
     if (win->hwndPdfSplit || win->ctrl != tab->ctrl || !tab->splitView.otherPage) return;
+    if (tab->AsChm()) {
+        tab->splitView = {};
+        return;
+    }
     OpenPdfSplit(win, &tab->splitView, tab->splitView.stacked);
     if (win->hwndPdfSplit) tab->splitView = {};
 }
 
 static void TogglePdfSplit(MainWindow* win, bool stacked) {
+    if (win->AsChm()) {
+        return;
+    }
     if (auto* split = GetPdfSplit(win->hwndPdfSplit)) {
         if (split->stacked == stacked) {
             ClosePdfSplit(win, true);
