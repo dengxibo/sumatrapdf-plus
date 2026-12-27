@@ -1069,11 +1069,9 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
         editX = 4;
     }
     int editW = w - editX - right - edge;
-    if (st->hasQuery && editW < minEdit && st->showDetail) {
-        st->showDetail = false;
-        right = clusterW(false);
-        editW = w - editX - right - edge;
-    }
+    // The ellipsis opens Detailed Search. Drop the count, then the arrows,
+    // before hiding it. A field that is only a few pixels short used to
+    // remove the ellipsis first, so the detailed search window had no button.
     if (editW < minEdit && st->showStatus) {
         st->showStatus = false;
         statusW = 0;
@@ -1083,6 +1081,11 @@ static void ToolbarFindLayoutInner(ToolbarFindState* st) {
     if (editW < minEdit && st->showNav) {
         st->showNav = false;
         right = clusterW(st->showDetail);
+        editW = w - editX - right - edge;
+    }
+    if (st->hasQuery && editW < minEdit && st->showDetail) {
+        st->showDetail = false;
+        right = clusterW(false);
         editW = w - editX - right - edge;
     }
     if (editW < 1) {
@@ -1803,6 +1806,13 @@ void ToolbarFindLayout(MainWindow* win) {
     int cue = HwndMeasureText(box, _TRA("Find in document..."), font).dx;
     int status = HwndMeasureText(box, "0000 / 0000", font).dx + edge * 2;
     int queryMin = HwndMeasureText(box, "0000", font).dx;
+    // The query layout keeps this much room for the edit. Size the field from
+    // that minimum as well as the cue, so the ellipsis still fits after typing.
+    int minEdit = std::max(DpiScale(box, 80), HwndMeasureText(box, "00000000", font).dx);
+    if (cue < minEdit) {
+        cue = minEdit;
+    }
+    cue += DpiScale(box, 8);
     ToolbarFindCluster cluster;
     ToolbarFindClusterMetrics(box, slot, &cluster);
     int fullRight = cluster.clear + cluster.gapNavToDetail + cluster.nav + cluster.gapNavToDetail + cluster.nav +

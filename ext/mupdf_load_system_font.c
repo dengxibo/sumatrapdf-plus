@@ -497,6 +497,11 @@ static void remove_spaces(char* srcDest) {
     *dest = '\0';
 }
 
+static int font_style_is_regular(const char* style) {
+    return !style || !style[0] || streqi(style, "Regular") || streqi(style, "Normal") || streqi(style, "Roman") ||
+           streqi(style, "Book");
+}
+
 static void makeFakePSName(char szName[MAX_FACENAME], const char* szStyle) {
     // append the font's subfamily, unless it's a Regular font
     if (*szStyle && !streqi(szStyle, "Regular")) {
@@ -603,14 +608,29 @@ static void parseTTF(fz_context* ctx, fz_stream* file, int offset, int index, co
     }
 
     if (szPSName[0]) {
-        append_mapping(ctx, szPSName, path, index);
+        // Georgia Italic's PostScript name is Georgia-Italic, but some faces
+        // reuse the bare family name. Registering that name for a styled face
+        // lets a regular lookup return the italic file.
+        if (font_style_is_regular(szStyle) || !szTTName[0] || !font_name_eq(szPSName, szTTName)) {
+            append_mapping(ctx, szPSName, path, index);
+        }
     }
-    if (szTTName[0]) {
+    if (szTTName[0] && font_style_is_regular(szStyle)) {
         // derive a PostScript-like name and add it, if it's different from the font's
         // included PostScript name; cf. https://code.google.com/p/sumatrapdf/issues/detail?id=376
         // compare the two names before adding this one
+        // Only the regular face owns the bare family name. Georgia Italic and
+        // Georgia Bold are also named "Georgia", and bsearch can return those.
         if (!font_name_eq(szTTName, szPSName)) {
             append_mapping(ctx, szTTName, path, index);
+        }
+    } else if (szTTName[0]) {
+        char styled[MAX_FACENAME];
+        if (fz_strlcpy(styled, szTTName, sizeof(styled)) < sizeof(styled)) {
+            makeFakePSName(styled, szStyle);
+            if (styled[0] && !font_name_eq(styled, szPSName) && !font_name_eq(styled, szTTName)) {
+                append_mapping(ctx, styled, path, index);
+            }
         }
     }
     // Several faces in a family can share the bare family name. The styled

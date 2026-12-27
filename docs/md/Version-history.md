@@ -1,6 +1,17 @@
 # Version history
 
-## next
+## 3.7.188 (2026-12-28)
+
+- 电子书里用小图代替的缺字，笔画改成和旁边汉字接近的深浅和粗细，笔画之间不再留灰影。字面大小、左右间距和水平位置也按旁边的汉字对齐。
+  Missing-glyph pictures in ebooks now use a stroke weight and darkness close to the neighboring Han, without the gray shadow between strokes. Size, side spacing, and horizontal position follow the surrounding characters.
+- AZW3 正文里上标的「(22)」这类注释号，悬停或点一下会弹出注文。以前这种记号没有被当成脚注，浮窗不会出现。
+  In AZW3 books, a superscript note mark such as "(22)" shows the note on hover or click. Those marks were not treated as footnotes, so the popup did not appear.
+- 工具栏搜索框在输入关键词后重新显示三个点。点它可以打开详细搜索。以前搜索框只差一点宽度时，会先藏掉这三个点，详细搜索就打不开。
+  After a query is typed, the toolbar search box shows the three dots again. Clicking them opens Detailed Search. The box used to hide those dots when it was only a few pixels too narrow, so Detailed Search could not be opened.
+- 电子书注释号如「[1]」「[2]」恢复为正体。阅读字体文件不在时，西文会误用斜体的 Georgia，方括号和数字就斜了。
+  Ebook note marks such as "[1]" and "[2]" are upright again. When the reading font files were missing, Latin text fell back to italic Georgia, so the brackets and digits slanted.
+- 翻译浮窗标题「翻译」改用微软雅黑正体，并比「中文 → 英语」略大、颜色更深。语言方向小一号、颜色更淡。喇叭和复制图标按浮窗尺寸重画，线条比工具栏图标更清楚。
+  The translation popup title "翻译" now uses regular Microsoft YaHei, a little larger and darker than "中文 → 英语". The language direction is one step smaller and quieter. The speaker and copy icons are redrawn for the popup size, with clearer strokes than the toolbar icons.
 
 ## 3.7.187 (2026-12-27)
 

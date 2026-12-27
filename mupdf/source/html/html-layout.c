@@ -25,6 +25,7 @@
 #include "html-imp.h"
 
 #include <float.h>
+#include <math.h>
 
 /* Sumatra: dark-theme EPUB images. NULL keeps the original image.
    A returned image is owned by the caller. */
@@ -57,11 +58,26 @@ static fz_pixmap* glyph_rgb_pixmap(fz_context* ctx, fz_image* image);
 static int glyph_luma(const unsigned char* p, int n, int alpha);
 
 static int glyph_coverage(int lum) {
-    /* JPEG strokes are mid-gray. Push the body to solid text color and keep
-     * only the outer edge as antialiasing. */
-    if (lum >= 228) return 0;
-    if (lum <= 200) return 255;
-    return (228 - lum) * 255 / (228 - 200);
+    /* JPEG paper stays transparent. Stroke cores reach the text color, and the
+     * gray fringe stays partial so the weight matches neighboring Han. */
+    const int paper = 226;
+    const int ink = 56;
+    int cov;
+    if (lum >= paper) return 0;
+    if (lum <= ink) return 255;
+    cov = (paper - lum) * 255 / (paper - ink);
+    /* JPEG edges stay lighter than hinted Han. Darken partial coverage without
+     * growing the stroke into the gaps. */
+    cov = cov * 9 / 8;
+    if (cov > 255) cov = 255;
+    return cov;
+}
+
+static int glyph_dest_px(float a, float b) {
+    int px = (int)(sqrtf(a * a + b * b) + 0.5f);
+    if (px < 1) px = 1;
+    if (px > 512) px = 512;
+    return px;
 }
 
 /* JPEG missing-glyph pictures are gray. Paint the strokes in the text color
@@ -69,17 +85,22 @@ static int glyph_coverage(int lum) {
 static void html_fill_glyph_image(fz_context* ctx, fz_device* dev, fz_image* image, fz_matrix itm, float alpha,
                                   const float* color) {
     fz_pixmap* src = NULL;
+    fz_pixmap* scaled = NULL;
     fz_pixmap* mask = NULL;
     fz_image* mask_image = NULL;
     int x, y, n, a, stride;
+    int dest_w, dest_h, tw, th;
     unsigned char* samples;
     unsigned char* out;
 
     fz_var(src);
+    fz_var(scaled);
     fz_var(mask);
     fz_var(mask_image);
     fz_try(ctx) {
         src = glyph_rgb_pixmap(ctx, image);
+        dest_w = glyph_dest_px(itm.a, itm.b);
+        dest_h = glyph_dest_px(itm.c, itm.d);
         mask = fz_new_pixmap(ctx, NULL, src->w, src->h, NULL, 0);
         n = src->n;
         a = src->alpha;
@@ -96,30 +117,23 @@ static void html_fill_glyph_image(fz_context* ctx, fz_device* dev, fz_image* ima
                 dst[x] = (unsigned char)cov;
             }
         }
-        /* Source strokes are only 2-3 pixels wide. Drawn at body size they
-         * thin out to gray. Spread each stroke by a pixel so the weight
-         * matches neighboring Han. */
-        {
-            unsigned char* dilated = fz_malloc(ctx, (size_t)mask->stride * (size_t)mask->h);
-            int stride_m = (int)mask->stride;
-            for (y = 0; y < mask->h; y++) {
-                for (x = 0; x < mask->w; x++) {
-                    int best = out[y * stride_m + x];
-                    int xx, yy;
-                    for (yy = y - 1; yy <= y + 1; yy++) {
-                        if (yy < 0 || yy >= mask->h) continue;
-                        for (xx = x - 1; xx <= x + 1; xx++) {
-                            int v;
-                            if (xx < 0 || xx >= mask->w || (xx == x && yy == y)) continue;
-                            v = out[yy * stride_m + xx] * 3 / 4;
-                            if (v > best) best = v;
-                        }
-                    }
-                    dilated[y * stride_m + x] = (unsigned char)best;
-                }
+        /* Scale the coverage mask, not the JPEG, so a 35px picture keeps its
+         * stroke width and a clean edge when it is drawn at body size. */
+        tw = src->w * 3;
+        th = src->h * 3;
+        if (tw < dest_w * 2) tw = dest_w * 2;
+        if (th < dest_h * 2) th = dest_h * 2;
+        if (tw > 240) tw = 240;
+        if (th > 240) th = 240;
+        if (tw < src->w) tw = src->w;
+        if (th < src->h) th = src->h;
+        if (tw != mask->w || th != mask->h) {
+            scaled = fz_scale_pixmap(ctx, mask, 0, 0, (float)tw, (float)th, NULL);
+            if (scaled) {
+                fz_drop_pixmap(ctx, mask);
+                mask = scaled;
+                scaled = NULL;
             }
-            memcpy(out, dilated, (size_t)mask->stride * (size_t)mask->h);
-            fz_free(ctx, dilated);
         }
         mask_image = fz_new_image_from_pixmap(ctx, mask, NULL);
         fz_fill_image_mask(ctx, dev, mask_image, itm, fz_device_rgb(ctx), color, alpha, fz_default_color_params);
@@ -127,6 +141,7 @@ static void html_fill_glyph_image(fz_context* ctx, fz_device* dev, fz_image* ima
     fz_always(ctx) {
         fz_drop_image(ctx, mask_image);
         fz_drop_pixmap(ctx, mask);
+        fz_drop_pixmap(ctx, scaled);
         fz_drop_pixmap(ctx, src);
     }
     fz_catch(ctx) {
@@ -378,7 +393,6 @@ static int walk_string(string_walker* walker) {
         }
         walker->end = walker->s;
     }
-
     /* Disable harfbuzz shaping if script is common or LGC and there are no opentype tables. */
     quickshape = 0;
     if (walker->script <= 3 && !walker->rtl && !fz_font_flags(walker->font)->has_opentype) quickshape = 1;
@@ -616,7 +630,7 @@ static int measure_glyph_ink(fz_context* ctx, fz_image* image, float* l, float* 
                 unsigned char* p = row + x * n;
                 int lum = glyph_luma(p, n, alpha);
                 if (alpha && p[n - 1] < 16) continue;
-                if (lum < 210) {
+                if (glyph_coverage(lum) >= 96) {
                     if (x < minx) minx = x;
                     if (x > maxx) maxx = x;
                     if (y < miny) miny = y;
@@ -659,9 +673,13 @@ static void fit_inline_glyph_image(fz_context* ctx, fz_html_flow* node, float em
         measure_glyph_ink(ctx, node->content.image, &node->glyph_l, &node->glyph_t, &node->glyph_r, &node->glyph_b);
     ink_h = node->h * (node->glyph_b - node->glyph_t);
     if (!(ink_h > 0)) return;
-    /* Match the ink height of neighboring Han, then keep a 1em advance.
-     * Stroke dilation adds about a pixel, so the ink target sits a little under 1em. */
-    scale = (em * 0.88f) / ink_h;
+    /* Match the ink height of neighboring Han. A naturally wide character may
+     * use most of the 1em advance; only shrink it when the ink would collide. */
+    scale = (em * 0.90f) / ink_h;
+    {
+        float ink_w = node->w * (node->glyph_r - node->glyph_l);
+        if (ink_w > 0 && ink_w * scale > em * 0.90f) scale = (em * 0.90f) / ink_w;
+    }
     node->glyph_image = 1;
     node->w *= scale;
     node->h *= scale;
@@ -806,12 +824,11 @@ static void layout_line(fz_context* ctx, float indent, float page_w, float line_
             switch (node->box->style->vertical_align) {
                 default:
                 case VA_BASELINE:
-                    /* Sit the ink on the same baseline as neighboring Han.
-                     * The bitmap still has a little padding under the strokes. */
+                    /* Sit the ink bottom on the same baseline as neighboring Han. */
                     if (node->glyph_image) {
                         float em = node->box->s.layout.em;
                         float ink_b = node->h * node->glyph_b;
-                        node->y = y + baseline - ink_b + em * 0.12f;
+                        node->y = y + baseline - ink_b + em * 0.04f;
                     } else {
                         node->y = y + baseline - node->h;
                     }

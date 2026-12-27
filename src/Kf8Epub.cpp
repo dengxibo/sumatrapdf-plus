@@ -1211,8 +1211,70 @@ static bool SuperscriptTextIsZhuNote(const char* s) {
     return !*s;
 }
 
-// <a><sup>注3</sup></a>, or <sup><a>注3</a></sup> when already inside a superscript.
-// A plain <a>注3</a> is the note page's link back to the citation, so it stays a jump.
+static bool TakeNoteClose(const char*& s, char asciiOpen) {
+    if (asciiOpen == '(' && *s == ')') {
+        s++;
+        return true;
+    }
+    if (asciiOpen == '[' && *s == ']') {
+        s++;
+        return true;
+    }
+    if (asciiOpen == '(' && str::StartsWith(s, "）")) {
+        s += str::Len("）");
+        return true;
+    }
+    if (asciiOpen == '[' && str::StartsWith(s, "〕")) {
+        s += str::Len("〕");
+        return true;
+    }
+    return false;
+}
+
+// "(22)", "（22）", "[22]", or "〔22〕". A bare superscript number is not enough.
+static bool SuperscriptTextIsParenNote(const char* s) {
+    if (!s) {
+        return false;
+    }
+    while (*s == ' ') {
+        s++;
+    }
+    char open = 0;
+    if (*s == '(' || *s == '[') {
+        open = *s;
+        s++;
+    } else if (str::StartsWith(s, "（")) {
+        open = '(';
+        s += str::Len("（");
+    } else if (str::StartsWith(s, "〔")) {
+        open = '[';
+        s += str::Len("〔");
+    } else {
+        return false;
+    }
+    while (*s == ' ') {
+        s++;
+    }
+    if (!str::IsDigit(*s)) {
+        return false;
+    }
+    while (str::IsDigit(*s)) {
+        s++;
+    }
+    while (*s == ' ') {
+        s++;
+    }
+    if (!TakeNoteClose(s, open)) {
+        return false;
+    }
+    while (*s == ' ') {
+        s++;
+    }
+    return !*s;
+}
+
+// <a><sup>注3</sup></a>, <a><sup>(22)</sup></a>, or the same marker already inside a superscript.
+// A plain <a>注3</a> or <a>(22)</a> is the note page's link back to the citation, so it stays a jump.
 static bool AnchorIsSuperscriptZhuNote(const char* tagStart, const char* fileEnd, bool outerSup) {
     if (!tagStart || !fileEnd || tagStart >= fileEnd) {
         return false;
@@ -1274,7 +1336,7 @@ static bool AnchorIsSuperscriptZhuNote(const char* tagStart, const char* fileEnd
         AppendNotePlain(inside, plain);
     }
     TrimNoteText(inside);
-    return !outside && SuperscriptTextIsZhuNote(inside.Get());
+    return !outside && (SuperscriptTextIsZhuNote(inside.Get()) || SuperscriptTextIsParenNote(inside.Get()));
 }
 
 static bool HrefFragmentLooksLikeNote(const char* href, size_t n) {
@@ -1381,7 +1443,7 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
                 TrimNoteText(inlineText);
             }
         }
-        // Superscript 注N points at the note. A plain 注N link is the way back.
+        // Superscript 注N or (N) points at the note. A plain link with the same text is the way back.
         bool zhuSup = false;
         if (!isRef && inlineText.IsEmpty()) {
             zhuSup = AnchorIsSuperscriptZhuNote(t->GetReparsePoint(), html + len, sup > 0);

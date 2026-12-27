@@ -44,6 +44,8 @@
 #include "SumatraConfig.h"
 #include "Selection.h"
 #include "SelectionToolbar.h"
+#include "SvgIcons.h"
+#include "Toolbar.h"
 #include "WindowTab.h"
 #include "SidebarThumbs.h"
 #include "wingui/LabelWithCloseWnd.h"
@@ -703,6 +705,7 @@ struct InlineTranslatePopup {
     HFONT font = nullptr;
     unsigned fontGeneration = 0;
     HFONT titleFont = nullptr; // owned
+    HFONT langFont = nullptr;  // owned; quieter language-direction label
     HFONT bodyFont = nullptr;  // owned; translation and AI answers, two points above the UI font
     HBRUSH fieldBrush = nullptr;
     HBRUSH chatBrush = nullptr;
@@ -884,6 +887,10 @@ static void FreePopupData(InlineTranslatePopup* p) {
     if (p->titleFont) {
         DeleteObject(p->titleFont);
         p->titleFont = nullptr;
+    }
+    if (p->langFont) {
+        DeleteObject(p->langFont);
+        p->langFont = nullptr;
     }
     if (p->bodyFont) {
         DeleteObject(p->bodyFont);
@@ -1761,9 +1768,9 @@ static void LayoutTranslateMinimal(InlineTranslatePopup* p) {
     int padY = Px(h, 4);
     int padBottom = Px(h, 18);
     int headerH = Px(h, 36);
-    // Same box as the word-lookup close button.
-    int closeSz = Px(h, 16);
-    int copySz = Px(h, 16);
+    // Slightly larger than the old 16 px marks so the speaker and copy strokes stay clear.
+    int closeSz = Px(h, 18);
+    int copySz = Px(h, 18);
     int iconGap = Px(h, 6);
     HFONT reading = p->bodyFont ? p->bodyFont : p->font;
     const char* text = TransDisplayText(p);
@@ -1778,11 +1785,12 @@ static void LayoutTranslateMinimal(InlineTranslatePopup* p) {
     }
     bool showCopy = p->translation && !p->transError && !p->translating;
     bool showSpeak = !str::IsEmptyOrWhiteSpace(p->selection) && HasPermission(Perm::CopySelection);
-    int speakSz = Px(h, 16);
+    int speakSz = Px(h, 18);
     TempStr lang = TranslateLangLabelTemp(p);
     int chromeW = padX + MeasureTextWidth(h, p->titleFont ? p->titleFont : p->font, _TRA("Translate"));
     if (!str::IsEmptyOrWhiteSpace(lang)) {
-        chromeW += Px(h, 10) + MeasureTextWidth(h, p->font, lang);
+        HFONT langFace = p->langFont ? p->langFont : p->font;
+        chromeW += Px(h, 12) + MeasureTextWidth(h, langFace, lang);
     }
     chromeW += Px(h, 8) + closeSz + padX;
     if (showCopy) {
@@ -2429,6 +2437,19 @@ static bool PopupIconPressed(InlineTranslatePopup* p, PopupHot which) {
     return p && p->hot == which && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
 }
 
+// Popup header icons. Stroke is heavier than the 1px toolbar glyphs so the
+// speaker and copy marks stay readable at 16–18 px.
+static const char* kPopupCopySvg =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6.4A1.8 1.8 0 0 0 14.2 4.6H6.4A1.8 1.8 0 0 0 4.6 6.4v7.8A1.8 1.8 0 0 0 6.4 16H8"/></svg>)";
+static const char* kPopupSpeakSvg =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 8.7h2.5L11.1 5.1v13.8l-4.8-3.6H3.8A1.3 1.3 0 0 1 2.5 14.0v-4.0A1.3 1.3 0 0 1 3.8 8.7z"/><path d="M14.0 8.6a3.8 3.8 0 0 1 0 6.8"/><path d="M16.9 6.4a6.6 6.6 0 0 1 0 11.2"/></svg>)";
+
+static void DrawPopupHeaderIcon(HDC hdc, const Rect& r, const char* svg, COLORREF col) {
+    int inset = std::max(1, r.dx / 12);
+    Rect ink(r.x + inset, r.y + inset, r.dx - inset * 2, r.dy - inset * 2);
+    DrawSvgIconData(hdc, ink, svg, col, 255);
+}
+
 static void DrawPopupIconHover(HDC hdc, const Rect& r, COLORREF col) {
     Gdiplus::Graphics g(hdc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -2437,71 +2458,6 @@ static void DrawPopupIconHover(HDC hdc, const Rect& r, COLORREF col) {
     c.SetFromCOLORREF(col);
     Gdiplus::SolidBrush b(c);
     g.FillEllipse(&b, r.x, r.y, r.dx - 2, r.dy - 2);
-}
-
-static void AddRoundRect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float radius) {
-    float d = std::min(radius * 2.f, std::min(w, h));
-    path.AddArc(x + w - d, y, d, d, 270, 90);
-    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
-    path.AddArc(x, y + h - d, d, d, 90, 90);
-    path.AddArc(x, y, d, d, 180, 90);
-    path.CloseFigure();
-}
-
-static void DrawCopyGlyph(HDC hdc, const Rect& r, COLORREF col, COLORREF cover) {
-    Gdiplus::Graphics g(hdc);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-    Gdiplus::Color c;
-    c.SetFromCOLORREF(col);
-    float side = (float)std::max(1, std::min(r.dx, r.dy));
-    // ChatGPT copy: two equal rounded sheets. The rear one sits up-right.
-    float penW = std::max(1.f, side * 1.25f / 16.f);
-    float sheet = side * 0.50f;
-    float shift = side * 0.20f;
-    float margin = (side - sheet - shift) * 0.5f;
-    float rad = sheet * 0.22f;
-    Gdiplus::Pen pen(c, penW);
-    pen.SetLineJoin(Gdiplus::LineJoinRound);
-    float backX = (float)r.x + margin + shift;
-    float backY = (float)r.y + margin;
-    float frontX = (float)r.x + margin;
-    float frontY = (float)r.y + margin + shift;
-    Gdiplus::GraphicsPath back;
-    AddRoundRect(back, backX, backY, sheet, sheet, rad);
-    g.DrawPath(&pen, &back);
-    Gdiplus::GraphicsPath front;
-    AddRoundRect(front, frontX, frontY, sheet, sheet, rad);
-    Gdiplus::Color coverCol;
-    coverCol.SetFromCOLORREF(cover);
-    Gdiplus::SolidBrush coverBr(coverCol);
-    g.FillPath(&coverBr, &front);
-    g.DrawPath(&pen, &front);
-}
-
-static void DrawSpeakGlyph(HDC hdc, const Rect& r, COLORREF col) {
-    Gdiplus::Graphics g(hdc);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-    Gdiplus::Color c;
-    c.SetFromCOLORREF(col);
-    float side = (float)std::max(1, std::min(r.dx, r.dy));
-    float penW = std::max(1.f, side * 1.25f / 16.f);
-    Gdiplus::Pen pen(c, penW);
-    pen.SetStartCap(Gdiplus::LineCapRound);
-    pen.SetEndCap(Gdiplus::LineCapRound);
-    pen.SetLineJoin(Gdiplus::LineJoinRound);
-    float x = (float)r.x;
-    float y = (float)r.y;
-    // Same optical size as the copy sheets: the horn and waves fill the glyph box.
-    Gdiplus::PointF body[6] = {
-        {x + side * 0.06f, y + side * 0.32f}, {x + side * 0.26f, y + side * 0.32f},
-        {x + side * 0.48f, y + side * 0.10f}, {x + side * 0.48f, y + side * 0.90f},
-        {x + side * 0.26f, y + side * 0.68f}, {x + side * 0.06f, y + side * 0.68f},
-    };
-    g.DrawPolygon(&pen, body, 6);
-    g.DrawArc(&pen, x + side * 0.44f, y + side * 0.24f, side * 0.28f, side * 0.52f, -50.f, 100.f);
-    g.DrawArc(&pen, x + side * 0.52f, y + side * 0.10f, side * 0.38f, side * 0.80f, -50.f, 100.f);
 }
 
 static void DrawCheckGlyph(HDC hdc, const Rect& r, COLORREF col) {
@@ -2568,13 +2524,14 @@ static void PaintPopup(InlineTranslatePopup* p, HDC hdcWnd) {
         DrawTextW(hdc, ToWStrTemp(title), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         RECT measured = titleRc;
         DrawTextW(hdc, ToWStrTemp(title), -1, &measured, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(hdc, p->font);
+        SelectObject(hdc, p->langFont ? p->langFont : p->font);
         TempStr lang = TranslateLangLabelTemp(p);
         if (!str::IsEmptyOrWhiteSpace(lang)) {
             RECT langRc = titleRc;
-            langRc.left = measured.right + Px(h, 10);
+            langRc.left = measured.right + Px(h, 12);
             if (langRc.left < langRc.right) {
-                SetTextColor(hdc, muted);
+                // Keep the direction quieter than the title, without looking disabled.
+                SetTextColor(hdc, BlendFloatingPopupColors(muted, bg, 0.22f));
                 DrawTextW(hdc, ToWStrTemp(lang), -1, &langRc,
                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
             }
@@ -2606,16 +2563,14 @@ static void PaintPopup(InlineTranslatePopup* p, HDC hdcWnd) {
             if (copyHot) {
                 DrawPopupIconHover(hdc, p->copyRc, FloatingPopupCloseHoverBg(bg));
             }
-            // The overlapping sheets occupy only part of the glyph box, so use
-            // a larger box to match the close mark visually.
-            int glyph = Px(h, 14);
-            int insetX = std::max(0, (p->copyRc.dx - glyph) / 2);
-            int insetY = std::max(0, (p->copyRc.dy - glyph) / 2);
-            Rect ink(p->copyRc.x + insetX, p->copyRc.y + insetY, glyph, glyph);
             if (p->copied) {
+                int glyph = Px(h, 14);
+                int insetX = std::max(0, (p->copyRc.dx - glyph) / 2);
+                int insetY = std::max(0, (p->copyRc.dy - glyph) / 2);
+                Rect ink(p->copyRc.x + insetX, p->copyRc.y + insetY, glyph, glyph);
                 DrawCheckGlyph(hdc, ink, mark);
             } else {
-                DrawCopyGlyph(hdc, ink, mark, copyHot ? FloatingPopupCloseHoverBg(bg) : bg);
+                DrawPopupHeaderIcon(hdc, p->copyRc, kPopupCopySvg, mark);
             }
         }
         if (!p->speakRc.IsEmpty()) {
@@ -2625,11 +2580,7 @@ static void PaintPopup(InlineTranslatePopup* p, HDC hdcWnd) {
             if (speakHot) {
                 DrawPopupIconHover(hdc, p->speakRc, FloatingPopupCloseHoverBg(bg));
             }
-            int glyph = Px(h, 14);
-            int insetX = std::max(0, (p->speakRc.dx - glyph) / 2);
-            int insetY = std::max(0, (p->speakRc.dy - glyph) / 2);
-            Rect ink(p->speakRc.x + insetX, p->speakRc.y + insetY, glyph, glyph);
-            DrawSpeakGlyph(hdc, ink, speaking ? FloatingPopupAccentColor() : mark);
+            DrawPopupHeaderIcon(hdc, p->speakRc, kPopupSpeakSvg, speaking ? FloatingPopupAccentColor() : mark);
         }
         SelectObject(hdc, old);
         buffer.Flush(hdcWnd);
@@ -3154,13 +3105,97 @@ static void RegisterPopupClass() {
     atom = RegisterClassExW(&wc);
 }
 
-static HFONT CreateTitleFont(HFONT base) {
+static bool TitleFaceNameIs(const WCHAR* got, const WCHAR* face) {
+    if (!got || !face) {
+        return false;
+    }
+    if (str::EqI(got, face)) {
+        return true;
+    }
+    // GetTextFaceW returns the localized family name on Chinese Windows.
+    if (str::EqI(face, L"SimHei") || str::EqI(face, L"黑体")) {
+        return str::EqI(got, L"SimHei") || str::EqI(got, L"黑体");
+    }
+    if (str::EqI(face, L"Microsoft YaHei") || str::EqI(face, L"微软雅黑")) {
+        return str::EqI(got, L"Microsoft YaHei") || str::EqI(got, L"微软雅黑");
+    }
+    return false;
+}
+
+static bool TitleFaceIs(HFONT font, const WCHAR* face) {
+    if (!font || !face) {
+        return false;
+    }
+    HDC dc = GetDC(nullptr);
+    if (!dc) {
+        return false;
+    }
+    HFONT old = (HFONT)SelectObject(dc, font);
+    WCHAR got[LF_FACESIZE]{};
+    int n = GetTextFaceW(dc, dimof(got), got);
+    SelectObject(dc, old);
+    ReleaseDC(nullptr, dc);
+    return n > 0 && TitleFaceNameIs(got, face);
+}
+
+static void NudgeLogFontHeight(LOGFONTW& lf, int growPx) {
+    if (growPx == 0) {
+        return;
+    }
+    if (lf.lfHeight < 0) {
+        lf.lfHeight -= growPx;
+        if (lf.lfHeight > -8) {
+            lf.lfHeight = -8;
+        }
+    } else if (lf.lfHeight > 0) {
+        lf.lfHeight += growPx;
+        if (lf.lfHeight < 8) {
+            lf.lfHeight = 8;
+        }
+    }
+}
+
+static HFONT CreateYaHeiFace(HFONT base, int growPx) {
     LOGFONTW lf{};
     if (!base || !GetObjectW(base, sizeof(lf), &lf)) {
         return nullptr;
     }
-    lf.lfWeight = FW_SEMIBOLD;
+    // Microsoft YaHei regular. Chinese Windows reports that face as 微软雅黑,
+    // so TitleFaceIs accepts both names. YaHei UI is only the fallback.
+    lf.lfWeight = FW_NORMAL;
+    lf.lfItalic = FALSE;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    lf.lfOutPrecision = OUT_TT_PRECIS;
+    NudgeLogFontHeight(lf, growPx);
+    const WCHAR* faces[] = {L"Microsoft YaHei", L"微软雅黑", L"SimHei", L"黑体", L"Microsoft YaHei UI"};
+    for (const WCHAR* face : faces) {
+        lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+        lf.lfCharSet = (str::EqI(face, L"SimHei") || str::EqI(face, L"黑体")) ? GB2312_CHARSET : DEFAULT_CHARSET;
+        HFONT font = CreateFontIndirectW(&lf);
+        if (font && TitleFaceIs(font, face)) {
+            return font;
+        }
+        if (font) {
+            DeleteObject(font);
+        }
+    }
+    if (!GetObjectW(base, sizeof(lf), &lf)) {
+        return nullptr;
+    }
+    lf.lfWeight = FW_NORMAL;
+    lf.lfItalic = FALSE;
+    NudgeLogFontHeight(lf, growPx);
     return CreateFontIndirectW(&lf);
+}
+
+static HFONT CreateTitleFont(HFONT base) {
+    // One pixel above the UI face: 「翻译」 reads as the heading, still regular.
+    return CreateYaHeiFace(base, 1);
+}
+
+static HFONT CreateLangFont(HFONT base) {
+    // One pixel below the UI face so 「中文 → 英语」 sits behind the title.
+    return CreateYaHeiFace(base, -1);
 }
 
 // A modest reading step above UI text: one point in the sidebar, two in popups.
@@ -3186,7 +3221,8 @@ static HFONT CreateReadingFont(HFONT base, int dpi, int extraPoints = 2) {
 
 static void ApplyPopupFonts(InlineTranslatePopup* p, int dpi) {
     unsigned generation = GetUiFontGeneration();
-    if (!p || !p->hwnd || dpi < 72 || (p->dpi == dpi && p->font && p->bodyFont && p->fontGeneration == generation)) {
+    if (!p || !p->hwnd || dpi < 72 ||
+        (p->dpi == dpi && p->font && p->titleFont && p->langFont && p->bodyFont && p->fontGeneration == generation)) {
         return;
     }
     p->dpi = dpi;
@@ -3196,12 +3232,17 @@ static void ApplyPopupFonts(InlineTranslatePopup* p, int dpi) {
         DeleteObject(p->titleFont);
         p->titleFont = nullptr;
     }
+    if (p->langFont) {
+        DeleteObject(p->langFont);
+        p->langFont = nullptr;
+    }
     if (p->bodyFont) {
         DeleteObject(p->bodyFont);
         p->bodyFont = nullptr;
     }
     p->font = GetAppFontForDpi(dpi);
     p->titleFont = CreateTitleFont(p->font);
+    p->langFont = CreateLangFont(p->font);
     p->bodyFont = CreateReadingFont(p->font, dpi, p->docked ? 1 : 2);
     HFONT reading = p->bodyFont ? p->bodyFont : p->font;
     if (p->hwndTrans) {
@@ -3394,6 +3435,7 @@ bool TestAskAiChatLayout() {
         }
         if (input) DestroyWindow(input);
         if (popup.titleFont) DeleteObject(popup.titleFont);
+        if (popup.langFont) DeleteObject(popup.langFont);
         if (popup.bodyFont) DeleteObject(popup.bodyFont);
     }
     const char* themes[] = {"Light-Warm", "Light-White", "Dark-Dracula", "Dark-Black"};
@@ -3602,6 +3644,7 @@ static InlineTranslatePopup* CreatePopup(MainWindow* win, bool docked) {
     p->dpi = dpi;
     p->font = GetAppFontForDpi(dpi);
     p->titleFont = CreateTitleFont(p->font);
+    p->langFont = CreateLangFont(p->font);
     p->bodyFont = CreateReadingFont(p->font, dpi, p->docked ? 1 : 2);
     // Floating: owned by the frame, stays above it, hides with it.
     // Docked: a child of the sidebar column, the AI page.
