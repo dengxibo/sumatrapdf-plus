@@ -5,7 +5,7 @@ A Windows document reader based on SumatraPDF, with Chinese ebook improvements, 
 
 **非官方社区增强版 / Unofficial fork** · 与 [sumatrapdfreader.org](https://www.sumatrapdfreader.org/) 无隶属关系 / Not affiliated with the official project.
 
-**当前版本 / Current release: [3.7.190](https://github.com/dengxibo/sumatrapdf-plus/releases/tag/3.7.190)** · [下载 / Downloads](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) · [手册 / Manual](docs/plus-manual.md) · [快捷键 / Shortcuts](docs/plus-shortcuts.md) · [更新记录 / Changelog](docs/md/Version-history.md) · [反馈 / Issues](https://github.com/dengxibo/sumatrapdf-plus/issues)
+**当前版本 / Current release: [3.7.191](https://github.com/dengxibo/sumatrapdf-plus/releases/tag/3.7.191)** · [下载 / Downloads](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) · [Gitee 下载](https://gitee.com/dengxibo/sumatrapdf-plus/releases) · [手册 / Manual](docs/plus-manual.md) · [快捷键 / Shortcuts](docs/plus-shortcuts.md) · [更新记录 / Changelog](docs/md/Version-history.md) · [反馈 / Issues](https://github.com/dengxibo/sumatrapdf-plus/issues)
 
 ![Sumatra PDF Plus](docs/github-social-preview.png)
 
@@ -37,6 +37,12 @@ Supported formats include PDF, EPUB, MOBI, AZW/AZW3, FB2, CHM, CBZ/CBR, DjVu, XP
 
 - [源码与主页说明](https://github.com/dengxibo/sumatrapdf-plus)
 - [备用下载](https://github.com/dengxibo/sumatrapdf-plus/releases)
+
+### Gitee · 备用下载
+
+- [源码与发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases)
+- GitHub 连不上时，可从 Gitee 下载 `SumatraPDF-Plus.exe` 和 `SumatraPDF-Plus-3.7.191-arm64.dmg`。安装包和便携完整包超过 Gitee 单文件 100 MB 限制，所以是分卷：`SumatraPDF-Plus-install.part1.rar` 与 `part2`，以及 `SumatraPDF-Plus-portable.part1.rar` 与 `part2`。两个分卷放在同一文件夹，用 WinRAR 或 7-Zip 打开 `part1`。
+  If GitHub cannot be reached, download `SumatraPDF-Plus.exe` and `SumatraPDF-Plus-3.7.191-arm64.dmg` from Gitee. The installer and portable package are split there because a Gitee file cannot exceed 100 MB. Put both volumes in one folder and open `part1` with WinRAR or 7-Zip.
 
 - **首次使用：** 从上方 123 网盘选择所需程序包，或在[发布页](https://github.com/dengxibo/sumatrapdf-plus/releases/latest)下载安装版 `SumatraPDF-Plus-install.exe`（默认装到 Program Files）。便携完整包是 `SumatraPDF-Plus-portable.zip`，解压后直接运行 `SumatraPDF-Plus.exe`。
   **First use:** download the installer `SumatraPDF-Plus-install.exe` from the [release page](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) (it installs to Program Files), or extract `SumatraPDF-Plus-portable.zip` and run `SumatraPDF-Plus.exe`.

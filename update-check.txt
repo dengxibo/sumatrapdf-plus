@@ -1,6 +1,6 @@
 [SumatraPDF]
-Latest: 3.7.190
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.190/SumatraPDF-Plus.exe
-DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.190/SumatraPDF-Plus-3.7.190-arm64.dmg
-Notes: Left-drag on a full-page scan or a large image now pans the page. Vector CAD drawings skip high-sample graphics anti-aliasing on screen, so zooming back to a sharp view is faster. The document color button is pressed when the page keeps its own colors.
-NotesZh: 大图或整页扫描图上，左键拖动改为平移页面。CAD 矢量工程图在屏幕上不再对线条做高倍抗锯齿，放大或缩小后重新变清晰更快。文档颜色按钮按下时页面用原稿颜色，不按时跟随主题。
+Latest: 3.7.191
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.191/SumatraPDF-Plus.exe
+DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.191/SumatraPDF-Plus-3.7.191-arm64.dmg
+Notes: The installer uses the same icon as the program. If GitHub cannot be reached, the update check reads the version file from Gitee and downloads the update from Gitee. The authors list names the Plus author, contributors, and testers. Help and About pages point at this fork, and open from Gitee when GitHub cannot be reached.
+NotesZh: 安装包使用和主程序相同的图标。GitHub 连不上时，检查更新会改从 Gitee 读取版本信息并下载更新。作者名单写上了本分支作者、贡献者和测试网友。帮助和关于窗口的页面改到本分支，GitHub 连不上时改从 Gitee 打开。
