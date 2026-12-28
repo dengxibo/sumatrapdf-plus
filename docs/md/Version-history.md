@@ -1,5 +1,18 @@
 # Version history
 
+## next
+
+## 3.7.191 (2026-12-28)
+
+- 安装包 `SumatraPDF-Plus-install.exe` 使用和主程序相同的图标。以前资源管理器里显示的是 Windows 默认程序图标。
+  The `SumatraPDF-Plus-install.exe` installer now uses the same icon as the program. Explorer previously showed the generic Windows application icon.
+- 检查更新时，如果 GitHub 连不上，会改从 Gitee 读取版本信息，并从 Gitee 下载更新用的程序。
+  If GitHub cannot be reached, the update check reads the version file from Gitee and downloads the update from Gitee.
+- 作者名单把 dengxibo 写为 Sumatra PDF Plus 的作者和维护者，并补上代码贡献者，以及按反馈和复测多少排列的测试网友。龙泉铸剑等在小众软件帖和 GitHub 上长期提意见、认真测试的人都写进去了。
+  The authors list names dengxibo as the author and maintainer of Sumatra PDF Plus, and includes code contributors and testers ordered by how much they reported and retested, including 龙泉铸剑 and other readers on the Appinn thread and GitHub issues.
+- 帮助菜单的「手册」仍打开程序内置页面。「在线手册」和「快捷键」打开 Sumatra PDF Plus 自己的页面。关于窗口的主页、用户手册和讨论页也改到本分支。GitHub 连不上时，这些网页改从 Gitee 打开。
+  Help > Manual still opens the built-in page. Manual On Website and Keyboard Shortcuts open Sumatra PDF Plus's own pages. The About window home, user manual, and discussions links also point at this fork. If GitHub cannot be reached, those web pages open from Gitee.
+
 ## 3.7.190 (2026-12-28)
 
 - 大图或整页扫描图上，左键拖动改为平移页面。以前会先取出整张图，几十 MB 的图会把窗口卡住。小插图仍可拖出；大图可用右键菜单复制。

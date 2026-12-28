@@ -1905,9 +1905,9 @@ fn default_download_path(filename: String) -> String {
 }
 
 #[tauri::command]
-fn download_update(url: String, dest_path: String) -> Result<(), ApiError> {
-    let curl = make_cstring(&url)?;
-    let cdest = make_cstring(&dest_path)?;
+fn download_update_once(url: &str, dest_path: &str) -> Result<(), ApiError> {
+    let curl = make_cstring(url)?;
+    let cdest = make_cstring(dest_path)?;
     let mut raw: CoreHttpResponse = unsafe { std::mem::zeroed() };
     let rc = unsafe { c_http_download_file(curl.as_ptr(), cdest.as_ptr(), 120000, &mut raw) };
     let status = raw.status;
@@ -1931,6 +1931,23 @@ fn download_update(url: String, dest_path: String) -> Result<(), ApiError> {
         return Err(ApiError::invalid(format!("下载更新返回 HTTP {status}")));
     }
     Ok(())
+}
+
+#[tauri::command]
+fn download_update(url: String, dest_path: String) -> Result<(), ApiError> {
+    match download_update_once(&url, &dest_path) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            const GITHUB: &str = "https://github.com/dengxibo/sumatrapdf-plus/";
+            const GITEE: &str = "https://gitee.com/dengxibo/sumatrapdf-plus/";
+            if let Some(rest) = url.strip_prefix(GITHUB) {
+                let gitee_url = format!("{GITEE}{rest}");
+                download_update_once(&gitee_url, &dest_path).map_err(|_| first)
+            } else {
+                Err(first)
+            }
+        }
+    }
 }
 
 #[tauri::command]

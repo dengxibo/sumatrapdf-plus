@@ -45838,4 +45838,34 @@ tw:沒有可預覽的掃描頁。
 :Next Page
 cn:下一页
 tw:下一頁
+:User guide (readme.md)
+cn:用户指南 (readme.md)
+tw:使用者指南 (readme.md)
+:website
+cn:网站
+tw:網站
+:Sumatra PDF Plus home
+cn:Sumatra PDF Plus 主页
+tw:Sumatra PDF Plus 主頁
+:manual
+cn:手册
+tw:手冊
+:User manual
+cn:用户手册
+tw:使用者手冊
+:discussions
+cn:讨论
+tw:討論
+:Discussions
+cn:讨论区
+tw:討論區
+:authors
+cn:作者
+tw:作者
+:Authors
+cn:作者名单
+tw:作者名單
+:License
+cn:许可证
+tw:授權條款
 

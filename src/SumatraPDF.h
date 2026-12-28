@@ -44,8 +44,8 @@ bool IsSidebarSplitterHit(MainWindow* win, HWND sourceHwnd, POINT screenPoint);
 void EnsureSidebarDxAtLeast(MainWindow* win, int minDx);
 void SetSidebarColumnDx(MainWindow* win, int dx);
 
-constexpr const char* kWebsiteURL = "https://www.sumatrapdfreader.org/";
-constexpr const char* kManualURL = "https://www.sumatrapdfreader.org/manual";
+constexpr const char* kWebsiteURL = "https://github.com/dengxibo/sumatrapdf-plus";
+constexpr const char* kManualURL = "https://github.com/dengxibo/sumatrapdf-plus/blob/main/docs/plus-manual.md";
 constexpr const char* kContributeTranslationsURL = "https://www.sumatrapdfreader.org/docs/Contribute-translation";
 
 #ifndef CRASH_REPORT_URL
@@ -169,6 +169,8 @@ bool IsUIRtl();
 void SaveSearchablePdfAs(MainWindow* win, bool extractTocWhenDone = false);
 bool ConfirmOcrAutoSave(MainWindow* win);
 bool SumatraLaunchBrowser(const char* url);
+void OpenPlusManual();
+void OpenPlusShortcuts();
 bool OpenFileExternally(const char* path);
 void CloseCurrentTab(MainWindow* win, bool quitIfLast);
 void CloseTab(WindowTab* tab, bool quitIfLast);

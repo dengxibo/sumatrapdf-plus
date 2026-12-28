@@ -74,13 +74,18 @@ async function compileStub(version: string) {
   const vcvars = join(vsRoot, "VC", "Auxiliary", "Build", "vcvars64.bat");
   requirePath(vcvars);
   const src = join(root, "cmd", "plus-installer.cpp");
+  const rc = join(root, "cmd", "plus-installer.rc");
+  const res = join(root, "out", "plus-installer.res");
   const bat = join(root, "out", "build-installer-stub.bat");
   writeFileSync(
     bat,
     [
       "@echo off",
       `call "${vcvars}"`,
-      `cl /nologo /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE /DPLUS_VERSION=\\"${version}\\" /Fe:"${stub}" "${src}" /link /SUBSYSTEM:WINDOWS`,
+      `rc /nologo /8 /fo "${res}" "${rc}"`,
+      "if errorlevel 1 exit /b 1",
+      `cl /nologo /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE /DPLUS_VERSION=\\"${version}\\" /Fe:"${stub}" "${src}" "${res}" /link /SUBSYSTEM:WINDOWS`,
+      "if errorlevel 1 exit /b 1",
       "",
     ].join("\r\n"),
   );

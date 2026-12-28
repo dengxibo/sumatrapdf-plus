@@ -43,14 +43,17 @@
 
 static const char* kNotifUpdateCheckInProgress = "notifUpdateCheckInProgress";
 
-// Sumatra PDF Plus: update info and downloads are hosted on GitHub.
-// update-check.txt lives in the repo root; releases are published as GitHub Releases.
+// Sumatra PDF Plus: update info and downloads are hosted on GitHub, with Gitee as a mirror.
+// update-check.txt lives in the repo root; releases are published as GitHub Releases
+// and the update EXE / DMG are also attached on Gitee.
 // GitHub raw updates immediately when main changes; jsDelivr can lag behind on @main.
-// We fetch both and use whichever reports the highest Latest version.
+// Gitee raw is the fallback when GitHub and jsDelivr cannot be reached.
+// We fetch all three and use whichever reports the highest Latest version.
 
 // clang-format off
 constexpr const char* kUpdateInfoURL = "https://raw.githubusercontent.com/dengxibo/sumatrapdf-plus/main/update-check.txt";
 constexpr const char* kUpdateInfoURL2 = "https://cdn.jsdelivr.net/gh/dengxibo/sumatrapdf-plus@main/update-check.txt";
+constexpr const char* kUpdateInfoURL3 = "https://gitee.com/dengxibo/sumatrapdf-plus/raw/main/update-check.txt";
 
 #ifndef kWebisteDownloadPageURL
 #define kWebisteDownloadPageURL "https://github.com/dengxibo/sumatrapdf-plus/releases/latest"
@@ -521,6 +524,8 @@ static void DownloadUpdateFinish(DownloadUpdateAsyncData* data) {
     ::ExitProcess(0);
 }
 
+static char* GiteeMirrorDownloadUrl(const char* githubUrl);
+
 static void DownloadUpdateAsync(DownloadUpdateAsyncData* data) {
     auto hwndForNotif = data->hwndForNotif;
     auto updateInfo = data->updateInfo;
@@ -534,6 +539,16 @@ static void DownloadUpdateAsync(DownloadUpdateAsyncData* data) {
     auto cb = MkFunc1<UpdateProgressData, HttpProgress*>(UpdateProgressCb, &pd);
     bool ok = HttpGetToFile(updateInfo->dlURL, installerPath, cb);
     logf("ShowAutoUpdateDialog: HttpGetToFile(): ok=%d, downloaded to '%s'\n", (int)ok, installerPath);
+    if (!ok) {
+        file::Delete(installerPath);
+        char* giteeUrl = GiteeMirrorDownloadUrl(updateInfo->dlURL);
+        if (giteeUrl) {
+            logf("ShowAutoUpdateDialog: retrying download from '%s'\n", giteeUrl);
+            ok = HttpGetToFile(giteeUrl, installerPath, cb);
+            logf("ShowAutoUpdateDialog: Gitee HttpGetToFile(): ok=%d\n", (int)ok);
+            str::Free(giteeUrl);
+        }
+    }
     if (ok) {
         updateInfo->installerPath = str::Dup(installerPath);
     } else {
@@ -576,6 +591,18 @@ static HRESULT CALLBACK TaskDialogHyperlinkCallback(HWND hwnd, UINT msg, WPARAM 
 }
 
 constexpr const char* kExpectedDlHost = "https://github.com/dengxibo/sumatrapdf-plus/";
+constexpr const char* kGiteeDlHost = "https://gitee.com/dengxibo/sumatrapdf-plus/";
+
+static bool IsAllowedUpdateDownloadUrl(const char* url) {
+    return url && (str::StartsWith(url, kExpectedDlHost) || str::StartsWith(url, kGiteeDlHost));
+}
+
+static char* GiteeMirrorDownloadUrl(const char* githubUrl) {
+    if (!githubUrl || !str::StartsWith(githubUrl, kExpectedDlHost)) {
+        return nullptr;
+    }
+    return str::Format("%s%s", kGiteeDlHost, githubUrl + str::Len(kExpectedDlHost));
+}
 
 static void NotifySuspiciousUpdate(HWND hwndParent, const char* dlURL) {
     logf("NotifySuspiciousUpdate: suspicious download url '%s'\n", dlURL);
@@ -658,7 +685,8 @@ static DWORD MaybeStartUpdateDownload(HWND hwndParent, HttpRsp* rsp, UpdateCheck
         return ERROR_INTERNET_INVALID_URL;
     }
 
-    bool isValidURL = str::StartsWith(url, kUpdateInfoURL) || str::StartsWith(url, kUpdateInfoURL2);
+    bool isValidURL = str::StartsWith(url, kUpdateInfoURL) || str::StartsWith(url, kUpdateInfoURL2) ||
+                      str::StartsWith(url, kUpdateInfoURL3);
     if (!isValidURL) {
         logf("ShowAutoUpdateDialog: '%s' is not a valid url\n", url);
         return ERROR_INTERNET_INVALID_URL;
@@ -713,7 +741,7 @@ static DWORD MaybeStartUpdateDownload(HWND hwndParent, HttpRsp* rsp, UpdateCheck
         SaveSettings();
     }
 
-    if (updateInfo->dlURL && !str::StartsWith(updateInfo->dlURL, kExpectedDlHost)) {
+    if (updateInfo->dlURL && !IsAllowedUpdateDownloadUrl(updateInfo->dlURL)) {
         RemoveNotificationsForGroup(win->hwndCanvas, kNotifUpdateCheckInProgress);
         NotifySuspiciousUpdate(hwndParent, updateInfo->dlURL);
         delete updateInfo;
@@ -845,7 +873,7 @@ static void UpdateCheckFinish(UpdateCheckAsyncData* data) {
 }
 
 static HttpRsp* FetchUpdateCheckResponse(UpdateCheck updateCheckType) {
-    const char* urls[2] = {kUpdateInfoURL, kUpdateInfoURL2};
+    const char* urls[3] = {kUpdateInfoURL, kUpdateInfoURL2, kUpdateInfoURL3};
     HttpRsp* bestRsp = nullptr;
     UpdateInfo* bestInfo = nullptr;
 

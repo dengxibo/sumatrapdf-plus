@@ -115,9 +115,9 @@ bool WriteUninstallerRegistryInfo(HKEY hkey, bool allUsers, const char* installD
     ok &= LoggedWriteRegStr(hkey, regPathUninst, "UninstallString", uninstallCmdLine);
     TempStr uninstallCmdLineSilent = str::JoinTemp(uninstallCmdLine, " -silent");
     ok &= LoggedWriteRegStr(hkey, regPathUninst, "QuietUninstallString", uninstallCmdLineSilent);
-    ok &= LoggedWriteRegStr(hkey, regPathUninst, "URLInfoAbout", "https://www.sumatrapdfreader.org/");
+    ok &= LoggedWriteRegStr(hkey, regPathUninst, "URLInfoAbout", kPlusRepoURL);
     ok &= LoggedWriteRegStr(hkey, regPathUninst, "URLUpdateInfo",
-                            "https://www.sumatrapdfreader.org/docs/Version-history.html");
+                            "https://github.com/dengxibo/sumatrapdf-plus/blob/main/docs/md/Version-history.md");
     if (!ok) {
         log("WriteUninstallerRegistryInfo() failed\n");
     }

@@ -3178,26 +3178,36 @@ int32_t update_check_fetch(const char* feedUrl, const char* currentVersion, Core
         return CORE_ERR_INVALID_ARG;
     }
     ZeroMemory(out, sizeof(*out));
-    const char* url = feedUrl && feedUrl[0]
-                          ? feedUrl
-                          : "https://raw.githubusercontent.com/dengxibo/sumatrapdf-plus/main/update-check.txt";
-    CoreHttpResponse resp{};
-    int32_t rc = http_request(url, "GET", nullptr, nullptr, 15000, &resp);
-    if (rc != CORE_OK) {
-        SetCoreError(resp.error ? resp.error : "update check http failed");
+    const char* urls[2] = {
+        "https://raw.githubusercontent.com/dengxibo/sumatrapdf-plus/main/update-check.txt",
+        "https://gitee.com/dengxibo/sumatrapdf-plus/raw/main/update-check.txt",
+    };
+    int urlCount = (feedUrl && feedUrl[0]) ? 1 : 2;
+    int32_t lastRc = CORE_ERR_IO;
+    for (int i = 0; i < urlCount; i++) {
+        const char* url = (feedUrl && feedUrl[0]) ? feedUrl : urls[i];
+        CoreHttpResponse resp{};
+        int32_t rc = http_request(url, "GET", nullptr, nullptr, 15000, &resp);
+        if (rc != CORE_OK || resp.status != 200 || !resp.body) {
+            lastRc = rc != CORE_OK ? rc : CORE_ERR_IO;
+            if (rc != CORE_OK) {
+                SetCoreError(resp.error ? resp.error : "update check http failed");
+            } else {
+                char buf[96];
+                snprintf(buf, sizeof(buf), "update check HTTP %d", resp.status);
+                SetCoreError(buf);
+            }
+            core_free_http_response(&resp);
+            continue;
+        }
+        int32_t parseRc = update_check_parse(resp.body, currentVersion, out);
         core_free_http_response(&resp);
-        return rc;
+        if (parseRc == CORE_OK) {
+            return CORE_OK;
+        }
+        lastRc = parseRc;
     }
-    if (resp.status != 200 || !resp.body) {
-        char buf[96];
-        snprintf(buf, sizeof(buf), "update check HTTP %d", resp.status);
-        SetCoreError(buf);
-        core_free_http_response(&resp);
-        return CORE_ERR_IO;
-    }
-    int32_t parseRc = update_check_parse(resp.body, currentVersion, out);
-    core_free_http_response(&resp);
-    return parseRc;
+    return lastRc;
 }
 
 char* core_current_version(void) {

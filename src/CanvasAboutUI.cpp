@@ -19,6 +19,7 @@
 #include "FileThumbnails.h"
 #include "Annotation.h"
 #include "SumatraPDF.h"
+#include "Version.h"
 #include "MainWindow.h"
 #include "resource.h"
 #include "Commands.h"
@@ -180,7 +181,11 @@ static void OnMouseLeftButtonUpAbout(MainWindow* win, int x, int y, WPARAM wp) {
             HwndSendCommand(win->hwndFrame, cmdId);
         }
     } else if (IsLink(url)) {
-        SumatraLaunchBrowser(url);
+        if (str::Eq(url, kPlusManualURL)) {
+            OpenPlusManual();
+        } else {
+            SumatraLaunchBrowser(url);
+        }
     } else {
         // assume it's a thumbnail of a document
         auto path = url;

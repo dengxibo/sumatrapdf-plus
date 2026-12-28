@@ -123,7 +123,7 @@ static TempStr ResolveLinkCmdTemp(const char* cmd) {
         return str::DupTemp(cmd);
     }
     if (str::StartsWith(cmd, "Help/")) {
-        return str::FormatTemp("https://www.sumatrapdfreader.org/docs/%s", cmd + 5);
+        return str::FormatTemp("https://github.com/dengxibo/sumatrapdf-plus/blob/main/docs/md/%s.md", cmd + 5);
     }
     // Cmd* - use as-is, will be resolved to command ID on click
     return str::DupTemp(cmd);
@@ -377,15 +377,12 @@ struct AboutLayoutInfoEl {
 static AboutLayoutInfoEl gAboutLayoutInfo[] = {
     {_TRN("Plus source"), _TRN("Sumatra PDF Plus on GitHub"), kPlusRepoURL},
     {_TRN("Plus issues"), _TRN("Report bugs (this fork only)"), kPlusIssuesURL},
-    {_TRN("Plus guide"), _TRN("User guide (readme.txt)"), kPlusReadmeURL},
-    {_TRN("official site"), _TRN("SumatraPDF website (upstream)"), kWebsiteURL},
-    {_TRN("official manual"), _TRN("SumatraPDF manual (upstream)"), kManualURL},
-    {_TRN("official forums"), _TRN("SumatraPDF forums (upstream)"),
-     "https://github.com/sumatrapdfreader/sumatrapdf/discussions"},
-    {_TRN("programming"), _TRN("The Programmers"),
-     "https://github.com/sumatrapdfreader/sumatrapdf/blob/master/AUTHORS"},
-    {_TRN("licenses"), _TRN("Various Open Source"),
-     "https://github.com/sumatrapdfreader/sumatrapdf/blob/master/AUTHORS"},
+    {_TRN("Plus guide"), _TRN("User guide (readme.md)"), kPlusReadmeURL},
+    {_TRN("website"), _TRN("Sumatra PDF Plus home"), kPlusRepoURL},
+    {_TRN("manual"), _TRN("User manual"), kPlusManualURL},
+    {_TRN("discussions"), _TRN("Discussions"), kPlusDiscussionsURL},
+    {_TRN("authors"), _TRN("Authors"), kPlusAuthorsURL},
+    {_TRN("licenses"), _TRN("License"), kPlusLicenseURL},
 #if defined(GIT_COMMIT_ID_STR)
     {_TRN("last change"), _TRN("git commit"), kPlusRepoURL "/commit/" GIT_COMMIT_ID_STR},
 #endif
@@ -828,7 +825,11 @@ LRESULT CALLBACK WndProcAbout(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONUP:
             url = GetStaticLinkAtTemp(gStaticLinks, x, y, nullptr);
             if (url && str::Eq(url, gClickedURL)) {
-                SumatraLaunchBrowser(url);
+                if (str::Eq(url, kPlusManualURL)) {
+                    OpenPlusManual();
+                } else {
+                    SumatraLaunchBrowser(url);
+                }
             }
             break;
 
@@ -894,12 +895,11 @@ void ShowAboutWindow(MainWindow* win) {
     HwndSetRtl(gHwndAbout, IsUIRtl());
 
     // get the dimensions required for the about box's content
-    Rect rc;
-    PAINTSTRUCT ps;
-    HDC hdc = BeginPaint(gHwndAbout, &ps);
+    HDC hdc = GetDC(gHwndAbout);
     SetLayout(hdc, LAYOUT_LTR);
+    Rect rc;
     UpdateAboutLayoutInfo(gHwndAbout, hdc, &rc);
-    EndPaint(gHwndAbout, &ps);
+    ReleaseDC(gHwndAbout, hdc);
     int rectPadding = DpiScale(gHwndAbout, kAboutRectPadding);
     rc.Inflate(rectPadding, rectPadding);
 

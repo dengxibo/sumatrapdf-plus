@@ -1,0 +1,33 @@
+#include <windows.h>
+#include "../src/Version.h"
+
+// Lowest icon ID is the file icon Explorer shows for the installer.
+1 ICON "..\\gfx\\SumatraPDF-smaller.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION VER_RESOURCE
+ PRODUCTVERSION VER_RESOURCE
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName", "SumatraPDF Plus"
+            VALUE "FileDescription", "SumatraPDF Plus Installer"
+            VALUE "FileVersion", VER_RESOURCE_STR
+            VALUE "InternalName", "SumatraPDF-Plus-install"
+            VALUE "OriginalFilename", "SumatraPDF-Plus-install.exe"
+            VALUE "ProductName", "Sumatra PDF Plus"
+            VALUE "ProductVersion", VER_RESOURCE_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1252
+    END
+END

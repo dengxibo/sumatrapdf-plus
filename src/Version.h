@@ -3,10 +3,10 @@
 
 // CURR_VERSION can be over-written externally
 #ifndef CURR_VERSION
-#define CURR_VERSION 3.7.190
+#define CURR_VERSION 3.7.191
 #endif
 #ifndef CURR_VERSION_COMMA
-#define CURR_VERSION_COMMA 3, 7, 190
+#define CURR_VERSION_COMMA 3, 7, 191
 #endif
 
 // this is sth. like "3.5"
@@ -58,4 +58,9 @@
 
 #define kPlusRepoURL "https://github.com/dengxibo/sumatrapdf-plus"
 #define kPlusIssuesURL "https://github.com/dengxibo/sumatrapdf-plus/issues"
-#define kPlusReadmeURL "https://github.com/dengxibo/sumatrapdf-plus/blob/main/readme.txt"
+#define kPlusReadmeURL "https://github.com/dengxibo/sumatrapdf-plus/blob/main/readme.md"
+#define kPlusManualURL "https://github.com/dengxibo/sumatrapdf-plus/blob/main/docs/plus-manual.md"
+#define kPlusShortcutsURL "https://github.com/dengxibo/sumatrapdf-plus/blob/main/docs/plus-shortcuts.md"
+#define kPlusDiscussionsURL "https://github.com/dengxibo/sumatrapdf-plus/discussions"
+#define kPlusAuthorsURL "https://github.com/dengxibo/sumatrapdf-plus/blob/main/AUTHORS"
+#define kPlusLicenseURL "https://github.com/dengxibo/sumatrapdf-plus/blob/main/COPYING"

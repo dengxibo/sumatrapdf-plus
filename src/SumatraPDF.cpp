@@ -448,9 +448,12 @@ bool AnnotationsAreDisabled() {
     return false;
 }
 
+static TempStr PlusUrlForBrowserTemp(const char* url);
+
 // lets the shell open a URI for any supported scheme in
 // the appropriate application (web browser, mail client, etc.)
 bool SumatraLaunchBrowser(const char* url) {
+    TempStr openUrl = PlusUrlForBrowserTemp(url);
     if (gPluginMode) {
         // pass the URI back to the browser
         ReportIf(gWindows.empty());
@@ -459,11 +462,11 @@ bool SumatraLaunchBrowser(const char* url) {
         }
         HWND plugin = gWindows.at(0)->hwndFrame;
         HWND parent = GetAncestor(plugin, GA_PARENT);
-        int urlLen = str::Leni(url);
-        if (!parent || !url || (urlLen > 4096)) {
+        int urlLen = str::Leni(openUrl);
+        if (!parent || !openUrl || (urlLen > 4096)) {
             return false;
         }
-        COPYDATASTRUCT cds = {0x4C5255 /* URL */, (DWORD)urlLen + 1, (char*)url};
+        COPYDATASTRUCT cds = {0x4C5255 /* URL */, (DWORD)urlLen + 1, (char*)openUrl};
         return SendMessageW(parent, WM_COPYDATA, (WPARAM)plugin, (LPARAM)&cds);
     }
 
@@ -481,7 +484,71 @@ bool SumatraLaunchBrowser(const char* url) {
         return false;
     }
 
-    return LaunchFileShell(url, nullptr, "open");
+    return LaunchFileShell(openUrl, nullptr, "open");
+}
+
+static bool UrlHostResponds(const char* urlA) {
+    DWORD timeoutMs = 3000;
+    HINTERNET hInet = InternetOpenW(L"SumatraPdfHTTP", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    if (!hInet) {
+        return false;
+    }
+    InternetSetOptionW(hInet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+    InternetSetOptionW(hInet, INTERNET_OPTION_SEND_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+    InternetSetOptionW(hInet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+
+    DWORD flags = INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE;
+    WCHAR* url = ToWStrTemp(urlA);
+    HINTERNET hReq = InternetOpenUrlW(hInet, url, nullptr, 0, flags, 0);
+    bool ok = false;
+    if (hReq) {
+        DWORD status = 0;
+        DWORD size = sizeof(status);
+        if (HttpQueryInfoW(hReq, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &size, nullptr)) {
+            ok = status > 0 && status < 500;
+        }
+        InternetCloseHandle(hReq);
+    }
+    InternetCloseHandle(hInet);
+    return ok;
+}
+
+static bool GitHubPlusReachable() {
+    static int cached = -1;
+    static DWORD cachedAt = 0;
+    DWORD now = GetTickCount();
+    if (cached >= 0 && now - cachedAt < 60 * 1000) {
+        return cached == 1;
+    }
+    bool ok = UrlHostResponds(kPlusRepoURL);
+    cached = ok ? 1 : 0;
+    cachedAt = now;
+    logf("GitHubPlusReachable: %d\n", cached);
+    return ok;
+}
+
+static TempStr PlusUrlForBrowserTemp(const char* url) {
+    constexpr const char* kGitHubPrefix = "https://github.com/dengxibo/sumatrapdf-plus";
+    if (!url || !str::StartsWith(url, kGitHubPrefix) || GitHubPlusReachable()) {
+        return str::DupTemp(url);
+    }
+
+    const char* rest = url + str::Len(kGitHubPrefix);
+    if (str::StartsWith(rest, "/discussions")) {
+        return str::DupTemp("https://gitee.com/dengxibo/sumatrapdf-plus/issues");
+    }
+    if (str::Eq(rest, "/releases/latest")) {
+        return str::DupTemp("https://gitee.com/dengxibo/sumatrapdf-plus/releases");
+    }
+    return str::FormatTemp("https://gitee.com/dengxibo/sumatrapdf-plus%s", rest);
+}
+
+void OpenPlusManual() {
+    SumatraLaunchBrowser(kPlusManualURL);
+}
+
+void OpenPlusShortcuts() {
+    SumatraLaunchBrowser(kPlusShortcutsURL);
 }
 
 bool DocIsSupportedFileType(Kind kind) {
@@ -14300,7 +14367,6 @@ static bool ExtractFiles(lzma::SimpleArchive* archive, const char* destDir) {
 }
 
 constexpr const char* kManualIndex = "SumatraPDF-documentation.html";
-constexpr const char* kManualKeyboard = "Keyboard-shortcuts.html";
 
 static LoadedDataResource gManualArchiveData;
 static lzma::SimpleArchive gManualArchive{};
@@ -15483,7 +15549,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
 
         case CmdHelpVisitWebsite:
-            SumatraLaunchBrowser(kWebsiteURL);
+            SumatraLaunchBrowser(kPlusRepoURL);
             break;
 
         case CmdHelpOpenManual:
@@ -15491,11 +15557,11 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
 
         case CmdHelpOpenKeyboardShortcuts:
-            OpenManualAtFile(kManualKeyboard);
+            OpenPlusShortcuts();
             break;
 
         case CmdHelpOpenManualOnWebsite:
-            SumatraLaunchBrowser(kManualURL);
+            OpenPlusManual();
             break;
 
         case CmdContributeTranslation:
