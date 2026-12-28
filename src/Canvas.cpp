@@ -4355,6 +4355,32 @@ static void ShowEbookNotePopup(MainWindow* win, WindowTab* tab, EngineBase* engi
     }
 }
 
+// Image files and comics still drag the page image out. A PDF scan or a large
+// stitched tile pans instead, so left-drag does not decode the whole bitmap.
+static bool LeftDragOnImagePansPage(DisplayModel* dm, IPageElement* el, int pageNo) {
+    if (!dm || !el || !el->Is(kindPageElementImage) || !dm->ValidPageNo(pageNo)) {
+        return false;
+    }
+    EngineBase* engine = dm->GetEngine();
+    if (!engine) {
+        return false;
+    }
+    Kind k = engine->kind;
+    if (k == kindEngineImage || k == kindEngineImageDir || k == kindEngineComicBooks) {
+        return false;
+    }
+    if (k == kindEngineMupdf) {
+        return EngineMupdfLeftDragOnImagePans(engine, pageNo, el);
+    }
+    RectF pageRc = engine->PageMediabox(pageNo);
+    float pageArea = pageRc.dx * pageRc.dy;
+    if (pageArea <= 0) {
+        return false;
+    }
+    RectF imgRc = el->GetRect();
+    return imgRc.dx * imgRc.dy >= 0.8f * pageArea;
+}
+
 static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     // lf("Left button clicked on %d %d", x, y);
     if (IsRightDragging(win)) {
@@ -4641,8 +4667,8 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     bool isOverText = win->AsFixed()->IsOverText(pt, true);
 
     bool inSel = win->showSelection && IsPointInSelection(win, pt);
-    IPageElement* hitEl = dm->GetElementAtPos(pt, nullptr, true);
-    const char* hitKind = (hitEl && hitEl->kind) ? hitEl->kind : "";
+    int hitPageNo = -1;
+    IPageElement* hitEl = dm->GetElementAtPos(pt, &hitPageNo, true);
     bool hitImage = hitEl && hitEl->Is(kindPageElementImage);
 
     // Clicking the current selection (glyphs or the highlight over a page image)
@@ -4658,7 +4684,7 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     if (canCopy && !isShift && !isCtrl && !isOverText) {
         Annotation* mediaAnnot = dm->GetAnnotationAtPos(pt, tab->selectedAnnotation);
         if (!(mediaAnnot && AnnotationSupportsMediaPlayback(mediaAnnot->type))) {
-            if (hitImage) {
+            if (hitImage && !LeftDragOnImagePansPage(dm, hitEl, hitPageNo)) {
                 win->imageDragPending = true;
                 win->imageDragElement = hitEl;
                 win->linkOnLastButtonDown = nullptr;

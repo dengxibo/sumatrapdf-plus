@@ -205,6 +205,8 @@ EXPORTS
 	fz_drop_context
 	fz_aa_level
 	fz_set_aa_level
+	fz_set_graphics_aa_level
+	fz_set_text_aa_level
 	fz_malloc
 	fz_calloc
 	fz_strdup

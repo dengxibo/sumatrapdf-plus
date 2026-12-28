@@ -349,6 +349,9 @@ bool EngineSupportsSmartDarkMode(EngineBase* engine);
 void EngineMupdfToggleCadEnhance(EngineBase* engine);
 void EngineMupdfEnsurePageLinksForHitTest(EngineBase* engine, int pageNo);
 void EngineMupdfEnsurePageImagesForHitTest(EngineBase* engine, int pageNo);
+// Full-page scans and very large embedded images pan on left-drag. Dragging
+// those images out decodes the whole bitmap on the UI thread.
+bool EngineMupdfLeftDragOnImagePans(EngineBase* engine, int pageNo, IPageElement* el);
 // Full-load the page (links included) and return its elements. Works headless,
 // unlike GetElements() which requires fullyLoaded (rendered) pages.
 Vec<IPageElement*> EngineMupdfGetPageElementsForExtraction(EngineBase* engine, int pageNo);

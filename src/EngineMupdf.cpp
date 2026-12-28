@@ -13140,6 +13140,12 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
             aa = atoi(aaBuf);
         }
         fz_set_aa_level(ctx, aa);
+        // Vector CAD pages spend most of a zoom re-render in 8-bit graphics AA
+        // (17x15 samples). Hairline enhance already keeps thin strokes visible,
+        // so screen tiles skip graphics AA and keep text AA.
+        if (pdfdoc && args.target == RenderTarget::View && CadEnhanceActive() && !cadRasterDominant) {
+            fz_set_graphics_aa_level(ctx, 0);
+        }
     }
 
     bool sharpenText = pdfdoc && args.target == RenderTarget::View && args.sharpenText && fz_text_aa_level(ctx) >= 8;
@@ -13647,6 +13653,39 @@ void EngineMupdfEnsurePageImagesForHitTest(EngineBase* engine, int pageNo) {
         FzCollectImagesFromPageContent(ctx, pageNo, pageInfo, pageInfo->page, nullptr);
         pageInfo->contentImagesCollected = true;
     }
+}
+
+bool EngineMupdfLeftDragOnImagePans(EngineBase* engine, int pageNo, IPageElement* el) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !el || !el->Is(kindPageElementImage) || pageNo < 1 || pageNo > e->pageCount) {
+        return false;
+    }
+    pageNo = MapJoinDisplayPageNo(e, pageNo);
+    if (pageNo < 1) {
+        return false;
+    }
+    RectF pageRc = e->PageMediabox(pageNo);
+    float pageArea = pageRc.dx * pageRc.dy;
+    RectF imgRc = el->GetRect();
+    float imgArea = imgRc.dx * imgRc.dy;
+    // Same rule as upstream: a scan that fills the page is dragged to pan.
+    if (pageArea > 0 && imgArea >= 0.8f * pageArea) {
+        return true;
+    }
+    auto* pel = (PageElementImage*)el;
+    FzPageInfo* pageInfo = e->GetFzPageInfoCanFail(pageNo);
+    if (!pageInfo || pel->imageID < 0 || pel->imageID >= pageInfo->images.Size()) {
+        return false;
+    }
+    FitzPageImageInfo* info = pageInfo->images.at(pel->imageID);
+    if (!info || !info->image) {
+        return false;
+    }
+    // Stitched tiles can each cover less than the page and still be tens of MB.
+    // Decoding one of those for drag-out blocks the UI; Copy Image still works.
+    constexpr i64 kPanPixelCount = 2 * 1024 * 1024;
+    i64 pixels = (i64)info->image->w * (i64)info->image->h;
+    return pixels >= kPanPixelCount;
 }
 
 // TOOD: optimize by returning reference or pointer so that
