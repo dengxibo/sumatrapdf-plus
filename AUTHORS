@@ -1,4 +1,59 @@
-﻿SumatraPDF contains code by:
+﻿Sumatra PDF Plus is written and maintained by:
+
+* dengxibo (https://github.com/dengxibo, https://meta.appinn.net/u/xibo_deng), author of this fork: Chinese ebook reading, document dark mode, OCR, PDF page editing, table-of-contents recognition, annotations and read aloud
+
+Code contributions to Sumatra PDF Plus:
+
+* sch401 (https://github.com/sch401), search position markers and precision touchpad scrolling
+* HorkyChen (https://github.com/HorkyChen), macOS reader
+* ufobugs (https://github.com/ufobugs), native OFD reading
+* orbisai0security (https://github.com/orbisai0security), bin2coff buffer fix
+
+Testing and suggestions, most active first.
+Many of these reports were posted on the Appinn thread
+https://meta.appinn.net/t/topic/87128 and on GitHub issues.
+
+* 龙泉铸剑 / david9310 (https://meta.appinn.net/u/david9310), repeated testing of dark-mode reading, scan annotation, region OCR, bookmarks, page export and ebook layout, and sent complex sample books
+* yangfanqihang2000 (https://meta.appinn.net/u/yangfanqihang2000), PDF text lookup, OCR tab switching, offline speech, dictionary window and the installer icon, with test files and retests
+* netcharm (https://github.com/netcharm), detailed reports on settings, thumbnails, tabs, annotations, the table of contents, the sidebar and offline speech
+* AHK0 (https://github.com/AHK0), tab bar, settings location, toolbar, language pack, a domestic download mirror and the feature poll
+* Evilfoxster1981 (https://github.com/Evilfoxster1981), dark-mode colors, scanned pages and home-page behavior
+* dshuiewhui (https://meta.appinn.net/u/dshuiewhui), table of contents on the right, zoom step, home page and annotation text
+* G.B (https://meta.appinn.net/u/G.B), EPUB paragraph layout and copied-text line breaks, then retested the fixes
+* hzhbest 天平那方重力异常 (https://meta.appinn.net/u/hzhbest), scan-page color filtering and keeping original image colors
+* xiaokonglong 小恐龙 (https://meta.appinn.net/u/xiaokonglong), thin CAD lines in exported PDFs, and retested the line enhancement
+* idealkindom (https://github.com/idealkindom), selection with read-aloud, math fonts, background colors and matrix rendering
+* M-seas (https://github.com/M-seas), bookmarks, highlight colors, underline and wavy-line style, and a save crash
+* heizhugan 安达 (https://meta.appinn.net/u/heizhugan), export PDF pages as images, with a shortcut and opening the output folder
+* wffty 吴天宇 (https://meta.appinn.net/u/wffty), a selection toolbar for highlight and underline
+* ginneylover Dooo (https://meta.appinn.net/u/ginneylover), window buttons and saving annotations with Ctrl+S
+* Thomas_Young (https://meta.appinn.net/u/Thomas_Young), selection-toolbar flicker on an external display, and confirmed the fix
+* ferngherng (https://meta.appinn.net/u/ferngherng), PDF page labels, dictionary source and MDX dictionaries
+* Duah (https://meta.appinn.net/u/Duah), update check, tab menu and speech voices
+* Fireman (https://meta.appinn.net/u/Fireman), maximized-window taskbar color and an AI sidebar
+* cherub0507 风舞淼痕 (https://meta.appinn.net/u/cherub0507), GitHub releases and diagonal watermark display
+* kamiksyoung 阳 (https://meta.appinn.net/u/kamiksyoung), large-file zoom lag and inverted images in dark mode
+* JFSY (https://meta.appinn.net/u/JFSY), files failing to open when tabs were turned off
+* t35t (https://meta.appinn.net/u/t35t) and weile (https://meta.appinn.net/u/weile), annotation text missing from PDFs edited in Adobe
+* xiaoyu485 秋蝉 (https://meta.appinn.net/u/xiaoyu485), copy image to the clipboard and title-bar contrast
+* Phosphorite (https://meta.appinn.net/u/Phosphorite), a pure-black dark theme
+* BH2WFR (https://github.com/BH2WFR), Open With, history cleanup, touchpad zoom and page labels
+* ffion0n (https://github.com/ffion0n), MDX dictionaries, excerpt display and several bugs
+* xlzoom (https://github.com/xlzoom), hyperlinks, scanned-PDF OCR, wheel zoom and scrolling to the top
+* Tback1 (https://github.com/Tback1), unpaginated EPUB crash, icons, the warm theme and settings layout
+* guang19 (https://github.com/guang19), OCR errors and copying or importing a table of contents
+* imgaoyuan (https://github.com/imgaoyuan), EPUB image scaling, home-page covers and dual TTS engines
+* freework2000 (https://github.com/freework2000), theme rendering of images, text selection and a Traditional Chinese dictionary
+* bywhat123 (https://github.com/bywhat123), selection toolbar in ebooks, Ask AI and scanned-PDF annotation
+* t4n1ac0b (https://github.com/t4n1ac0b), thin CAD lines and slow large-page switching and dragging
+* 4965898 (https://github.com/4965898), printed table-of-contents recognition and online translation
+* Eclipse258 (https://github.com/Eclipse258), scrollbar acceleration and a separate cover in two-page view
+* Hwrion (https://github.com/Hwrion), search and reloading a changed document
+* PumpkinSin (https://github.com/PumpkinSin), quick table-of-contents editing and a right-side bookmark pane
+
+Other readers on the same Appinn thread and on GitHub issues also reported problems and retested new builds.
+
+SumatraPDF contains code by:
 
 * Alexander Klenin
 * Củ Văn Chuối (mrchuoi at gmail.com)
