@@ -1,6 +1,6 @@
 [SumatraPDF]
-Latest: 3.7.188
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.188/SumatraPDF-Plus.exe
-DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.188/SumatraPDF-Plus-3.7.188-arm64.dmg
-Notes: Ebook missing-glyph pictures match neighboring Han, AZW3 superscript notes open, search keeps Detailed Search, note marks stay upright, and the translation popup title uses Microsoft YaHei.
-NotesZh: 电子书缺字图和旁边汉字更接近，AZW3 上标注释可以打开，搜索后仍能进详细搜索，注释号恢复正体，翻译浮窗标题改用微软雅黑。
+Latest: 3.7.189
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.189/SumatraPDF-Plus.exe
+DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.189/SumatraPDF-Plus-3.7.189-arm64.dmg
+Notes: Warm and the other tinted light themes now paint CHM table headers, the footer bar, list rules, and scrollbars with the current paper color.
+NotesZh: Warm 等浅色主题下，CHM 表头、页脚导航、列表竖线和滚动条改跟当前纸色。
