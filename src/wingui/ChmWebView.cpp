@@ -12,6 +12,8 @@
 #include "AppTools.h"
 #include "ImageSaveCropResize.h"
 #include "Toolbar.h"
+#include "Theme.h"
+#include "PdfDarkMode.h"
 #include "utils/Log.h"
 
 // The bundled WebView2 SDK (1.0.992) predates these interfaces. The installed
@@ -1323,9 +1325,15 @@ class ChmWebView : public HtmlView {
         if (SUCCEEDED(controller->QueryInterface(IID_ICoreWebView2Controller2, (void**)&c2)) && c2) {
             COREWEBVIEW2_COLOR color{};
             color.A = 255;
-            color.R = dark ? 0x28 : 0xFF;
-            color.G = dark ? 0x2A : 0xFF;
-            color.B = dark ? 0x36 : 0xFF;
+            COLORREF bg = RGB(255, 255, 255);
+            if (dark) {
+                bg = RGB(0x28, 0x2A, 0x36);
+            } else if (GetPdfDocumentColorMode() != PdfDocumentColorMode::Light && ThemeUsesEyeCareChrome()) {
+                bg = ThemeWarmPageBackgroundColor();
+            }
+            color.R = GetRValue(bg);
+            color.G = GetGValue(bg);
+            color.B = GetBValue(bg);
             c2->put_DefaultBackgroundColor(color);
             c2->Release();
         }
@@ -1750,8 +1758,13 @@ class ChmWebView : public HtmlView {
     void SetColorScheme(bool isDark) override {
         bool changed = dark != isDark;
         dark = isDark;
-        if (changed && ready) {
+        if (!ready) {
+            return;
+        }
+        if (changed) {
             ApplyColorScheme(false);
+        } else {
+            ApplyBackground();
         }
     }
     void SyncSurface() override {

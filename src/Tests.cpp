@@ -2125,13 +2125,22 @@ static bool TestChmWarmTheme(const Flags& flags, const char* reportPath) {
     bool ok = true;
     COLORREF previous = CLR_INVALID;
     for (int warmth : {20, 100}) {
+        // Theme CSS is cached per URL. A new model picks up the new paper color.
+        delete chm;
+        chm = ChmModel::Create(flags.fileNames[0]);
+        if (!chm || chm->pages.Size() == 0) {
+            fprintf(report, "Warmth %d: FAIL reopen\n", warmth);
+            return false;
+        }
         gGlobalPrefs->lightWarmIntensity = warmth;
         gGlobalPrefs->lightWarmBrightness = warmth == 20 ? 100 : 85;
         COLORREF bg = ThemeWarmPageBackgroundColor();
         TempStr expected = str::FormatTemp("background-color: %s !important", SerializeColorTemp(bg));
         ByteSlice data = chm->GetDataForUrl(chm->pages.At(0));
         TempStr html = str::FormatTemp("%.*s", (int)data.size(), (const char*)data.data());
-        bool pass = bg != previous && str::Find(html, "sumatrapdf-chm-light") && str::Find(html, expected);
+        bool pass = bg != previous && str::Find(html, "sumatrapdf-chm-light") && str::Find(html, expected) &&
+                    str::Find(html, "sumatrapdf-chm-light-surfaces") && str::Find(html, ".footerNavBar") &&
+                    str::Find(html, "scrollbar-color:");
         fprintf(report, "Warmth %d, %s: %s\n", warmth, expected, pass ? "PASS" : "FAIL");
         ok &= pass;
         previous = bg;

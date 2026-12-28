@@ -1,5 +1,10 @@
 # Version history
 
+## 3.7.189 (2026-12-28)
+
+- Warm 等浅色主题下，CHM 表头、页脚导航、列表竖线和滚动条改跟当前纸色。以前只换了页面底色，这些位置还留着帮助页自己的浅灰和白底。
+  In Warm and the other tinted light themes, CHM table headers, the footer bar, list rules, and scrollbars now follow the current paper color. Previously only the page background changed, so those parts kept the help file's own light gray and white.
+
 ## 3.7.188 (2026-12-28)
 
 - 电子书里用小图代替的缺字，笔画改成和旁边汉字接近的深浅和粗细，笔画之间不再留灰影。字面大小、左右间距和水平位置也按旁边的汉字对齐。

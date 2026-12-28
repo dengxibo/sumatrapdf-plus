@@ -5,6 +5,15 @@ on:
     types: [published]
   workflow_dispatch:
 
+# A second run for the same branch or tag waits. It does not cancel a build
+# that already has a runner, and it does not cancel a job still waiting for one.
+concurrency:
+  group: macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
 jobs:
   macos:
     name: Build and test macOS
@@ -44,3 +53,14 @@ jobs:
           name: SumatraPDF-Plus-macos-arm64
           path: dist/macos/*.dmg
           if-no-files-found: error
+      - name: Attach DMG to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver=$(sed -n 's/^#define CURR_VERSION //p' src/Version.h | head -n 1)
+          dmg="dist/macos/SumatraPDF-Plus-${ver}-arm64.dmg"
+          if gh release view "$ver" >/dev/null 2>&1; then
+            gh release upload "$ver" "$dmg" --clobber
+          else
+            echo "Release $ver is not published yet; the DMG stays in the workflow artifact."
+          fi

@@ -302,8 +302,15 @@ static TempStr ChmInjectDarkCssTemp(const ByteSlice& html) {
 }
 
 static TempStr ChmInjectLightEyeCareCssTemp(const ByteSlice& html) {
-    TempStr background = SerializeColorTemp(ThemeWarmPageBackgroundColor());
+    COLORREF pageCol = ThemeWarmPageBackgroundColor();
+    TempStr background = SerializeColorTemp(pageCol);
     TempStr text = SerializeColorTemp(ThemeReadingTextColor());
+    // Help pages paint table headers, code blocks and the footer with their own
+    // light gray. Keep those bands, but step them off the current paper color.
+    TempStr header = SerializeColorTemp(AccentColor(pageCol, 18));
+    TempStr bar = SerializeColorTemp(AccentColor(pageCol, 12));
+    TempStr line = SerializeColorTemp(ThemeSidebarSeparatorColor(SidebarSeparatorState::Normal));
+    TempStr thumb = SerializeColorTemp(AccentColor(pageCol, 44));
     TempStr css = str::FormatTemp(gChmLightEyeCareCss, background, text, background, text, text);
     TempStr newer = str::FormatTemp(
         "<style type=\"text/css\">"
@@ -314,7 +321,28 @@ static TempStr ChmInjectLightEyeCareCssTemp(const ByteSlice& html) {
         ".lyt_left a,.lyt_left a:link,.lyt_left a:visited{color:%s !important;}"
         "</style>",
         background, text, text);
-    css = str::FormatTemp("%s%s%s", css, newer, ChmDragbarCssTemp());
+    TempStr surfaces = str::FormatTemp(
+        "<style type=\"text/css\" id=\"sumatrapdf-chm-light-surfaces\">"
+        "html{color-scheme:light;scrollbar-color:%s %s;}"
+        "::-webkit-scrollbar{width:12px;height:12px;background:%s;}"
+        "::-webkit-scrollbar-track{background:%s;}"
+        "::-webkit-scrollbar-thumb{background:%s;border-radius:6px;}"
+        "th,.tableBorder table th,.tableNoBorder table th,.sectionTitleTab,.sectionTitleTab li.active,"
+        "pre.screen,pre.codeblock,.base,.grayBtn,.filterBtn,.filterListBox,.colHidden .colHiddenBody,"
+        ".zoomPreload,.zoomPup,.zoomOverlay,.zoomWindow{"
+        "background-color:%s !important;background-image:none !important;color:%s !important;}"
+        "td,table{background-color:%s !important;}"
+        "table,.tableBorder table,.tableBorder table th,.tableBorder table td,.tableNoBorder table,"
+        ".tableNoBorder table th,.tableNoBorder table td,.ullinks,.sectionTitleTab,.sectionTitleTab li,"
+        ".sectionTitleTab li a{border-color:%s !important;}"
+        ".ullinks{border-left-color:%s !important;}"
+        ".footerNavBar,.footerNavBar .bottomNavBtn{background-color:%s !important;background-image:none !important;"
+        "color:%s !important;}"
+        ".footerNavBar .parentlink,.footerNavBar .copyrightBottomBar,.footerNavBar a,"
+        ".footerNavBar a:link,.footerNavBar a:visited{color:%s !important;}"
+        "</style>",
+        thumb, background, background, background, thumb, header, text, background, line, line, bar, text, text);
+    css = str::FormatTemp("%s%s%s%s", css, newer, surfaces, ChmDragbarCssTemp());
     return ChmInjectCssTemp(html, css);
 }
 
