@@ -27,25 +27,19 @@ Supported formats include PDF, EPUB, MOBI, AZW/AZW3, FB2, CHM, CBZ/CBR, DjVu, XP
 
 ## 下载与开始使用 · Download and get started
 
-### 123 网盘 · 推荐
+### Gitee · 推荐下载
 
-① [便携完整包](https://1828067303.share.123pan.cn/123pan/2cwUjv-IWQVd)
-
-② [单文件](https://1828067303.share.123pan.cn/123pan/2cwUjv-A5xyd)
+- [3.7.191 发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases)
+- 可下载 `SumatraPDF-Plus.exe` 和 `SumatraPDF-Plus-3.7.191-arm64.dmg`。安装包和便携完整包超过 Gitee 单文件 100 MB 限制，所以是分卷：`SumatraPDF-Plus-install.part1.rar` 与 `part2`，以及 `SumatraPDF-Plus-portable.part1.rar` 与 `part2`。两个分卷放在同一文件夹，用 WinRAR 或 7-Zip 打开 `part1`。
+  Download `SumatraPDF-Plus.exe` and `SumatraPDF-Plus-3.7.191-arm64.dmg` from the [Gitee release page](https://gitee.com/dengxibo/sumatrapdf-plus/releases). The installer and portable package are split there because a Gitee file cannot exceed 100 MB. Put both volumes in one folder and open `part1` with WinRAR or 7-Zip.
 
 ### GitHub · 源码 / 备用下载
 
 - [源码与主页说明](https://github.com/dengxibo/sumatrapdf-plus)
 - [备用下载](https://github.com/dengxibo/sumatrapdf-plus/releases)
 
-### Gitee · 备用下载
-
-- [源码与发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases)
-- GitHub 连不上时，可从 Gitee 下载 `SumatraPDF-Plus.exe` 和 `SumatraPDF-Plus-3.7.191-arm64.dmg`。安装包和便携完整包超过 Gitee 单文件 100 MB 限制，所以是分卷：`SumatraPDF-Plus-install.part1.rar` 与 `part2`，以及 `SumatraPDF-Plus-portable.part1.rar` 与 `part2`。两个分卷放在同一文件夹，用 WinRAR 或 7-Zip 打开 `part1`。
-  If GitHub cannot be reached, download `SumatraPDF-Plus.exe` and `SumatraPDF-Plus-3.7.191-arm64.dmg` from Gitee. The installer and portable package are split there because a Gitee file cannot exceed 100 MB. Put both volumes in one folder and open `part1` with WinRAR or 7-Zip.
-
-- **首次使用：** 从上方 123 网盘选择所需程序包，或在[发布页](https://github.com/dengxibo/sumatrapdf-plus/releases/latest)下载安装版 `SumatraPDF-Plus-install.exe`（默认装到 Program Files）。便携完整包是 `SumatraPDF-Plus-portable.zip`，解压后直接运行 `SumatraPDF-Plus.exe`。
-  **First use:** download the installer `SumatraPDF-Plus-install.exe` from the [release page](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) (it installs to Program Files), or extract `SumatraPDF-Plus-portable.zip` and run `SumatraPDF-Plus.exe`.
+- **首次使用：** 从上方 [Gitee 发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases) 下载分卷后解压，或在 GitHub [发布页](https://github.com/dengxibo/sumatrapdf-plus/releases/latest)下载安装版 `SumatraPDF-Plus-install.exe`（默认装到 Program Files）。便携完整包是 `SumatraPDF-Plus-portable.zip`，解压后直接运行 `SumatraPDF-Plus.exe`。
+  **First use:** download the split packages from the [Gitee release page](https://gitee.com/dengxibo/sumatrapdf-plus/releases) and extract them, or download the installer `SumatraPDF-Plus-install.exe` from the GitHub [release page](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) (it installs to Program Files), or extract `SumatraPDF-Plus-portable.zip` and run `SumatraPDF-Plus.exe`.
 - **运行库：** OCR（文字识别）需要 [Microsoft Visual C++ 2015-2022 运行库（x64）](https://aka.ms/vs/17/release/vc_redist.x64.exe)。新装或刚升级的 Windows 常常没有它，没装时程序会弹窗提示并给出下载按钮，安装后重启程序即可。
   **Runtime:** OCR needs the [Microsoft Visual C++ 2015-2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). Fresh or upgraded Windows installs often lack it; the app tells you when it is missing and offers the download. Restart the app after installing.
 - **已有完整目录：** 退出程序后，可用新版 [EXE](https://github.com/dengxibo/sumatrapdf-plus/releases/latest/download/SumatraPDF-Plus.exe) 替换旧文件；保留原有配置及配套数据。独立 EXE 不包含全部可选资源。

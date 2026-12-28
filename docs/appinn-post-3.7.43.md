@@ -141,11 +141,10 @@ PPTX 这里说的是文字内容阅读，不是原样播放幻灯片；Office �
 
 ## Sumatra PDF Plus 下载
 
-### 123 网盘 · 推荐
+### Gitee · 推荐下载
 
-① [主程序 + 带发音中英词典](https://1828067303.share.123pan.cn/123pan/2cwUjv-IWQVd)
-
-② [仅主程序](https://1828067303.share.123pan.cn/123pan/2cwUjv-A5xyd)
+- [3.7.191 发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases)
+- 可下载 `SumatraPDF-Plus.exe`。安装包和便携完整包超过 Gitee 单文件 100 MB 限制，所以是分卷：`SumatraPDF-Plus-install.part1.rar` 与 `part2`，以及 `SumatraPDF-Plus-portable.part1.rar` 与 `part2`。两个分卷放在同一文件夹，用 WinRAR 或 7-Zip 打开 `part1`。
 
 ### GitHub · 源码 / 备用下载
 
@@ -155,11 +154,11 @@ PPTX 这里说的是文字内容阅读，不是原样播放幻灯片；Office �
 - **更新记录：** [Version history](https://github.com/dengxibo/sumatrapdf-plus/blob/main/docs/md/Version-history.md)
 - **问题反馈：** [GitHub Issues](https://github.com/dengxibo/sumatrapdf-plus/issues)，也欢迎在本帖交流。
 
-**第一次使用**，可从上方 123 网盘选择所需程序包，整包解压，运行 **`SumatraPDF-Plus.exe`**。字体、本地 OCR、词典等配套数据要放在对应目录，独立 EXE 不包含全部资源。
+**第一次使用**，可从上方 [Gitee 发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases) 下载分卷后解压，运行 **`SumatraPDF-Plus.exe`**。字体、本地 OCR、词典等配套数据要放在对应目录，独立 EXE 不包含全部资源。
 
 **已经有完整程序目录**，退出软件后用新版 EXE 替换旧文件即可，保留配置和 `fonts`、`ocr`、`dict`、`opencc` 等原有配套文件。词典按需使用，不查词就不必配置。
 
-如继续使用本帖原有网盘下载，请核对包内版本；新版本信息以发布页为准。
+新版本信息以 [Gitee 发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases) 为准。
 
 我希望它仍然是一个打开文档就能开始阅读的工具，同时把扫描件处理和常用的页面整理做顺手。大家遇到问题，反馈时请带上版本、文件类型和操作步骤；界面问题也请说明主题、显示缩放比例，方便复现。
 
