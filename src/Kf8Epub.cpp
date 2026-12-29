@@ -7,6 +7,7 @@
 #include "utils/WinUtil.h"
 #include "mui/Mui.h"
 #include "utils/GuessFileType.h"
+#include "utils/Dict.h"
 #include "utils/HtmlParserLookup.h"
 #include "utils/CssParser.h"
 #include "utils/HtmlPullParser.h"
@@ -31,12 +32,219 @@ struct EbookNoteRefs {
 
 using EbookNoteHrefResolve = bool (*)(void* ctx, const char* href, size_t hrefLen, StrBuilder& out);
 
-static void CollectHtmlNoteBodies(const char* html, size_t len, const char* docPath, StrVec& keys, StrVec& notes);
+struct NoteKeyIndex {
+    dict::MapStrToInt map;
+    explicit NoteKeyIndex(size_t initialSize = 1024) : map(initialSize) {}
+    int Find(const char* key) const {
+        int at = -1;
+        if (!key || !map.Get(key, &at)) {
+            return -1;
+        }
+        return at;
+    }
+    void Add(const char* key, int at) {
+        if (key) {
+            map.Insert(key, at);
+        }
+    }
+};
+
+static void CollectHtmlNoteBodies(const char* html, size_t len, const char* docPath, StrVec& keys, StrVec& notes,
+                                  NoteKeyIndex& noteIndex);
 static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPath, EbookNoteRefs& refs,
-                                EbookNoteHrefResolve resolve, void* ctx);
+                                NoteKeyIndex& refIndex, EbookNoteHrefResolve resolve, void* ctx);
+struct NoteRefDocIndex;
 static void CollectHtmlNoteRefBodies(const char* html, size_t len, const char* docPath, const EbookNoteRefs& refs,
-                                     StrVec& keys, StrVec& notes);
-static void ApplyHtmlNoteTitles(const EbookNoteRefs& refs, StrVec& keys, StrVec& notes);
+                                     StrVec& keys, StrVec& notes, NoteKeyIndex& noteIndex, NoteRefDocIndex& docIndex);
+static void ApplyHtmlNoteTitles(const EbookNoteRefs& refs, StrVec& keys, StrVec& notes, NoteKeyIndex& noteIndex);
+static bool NoteSameDoc(const char* key, const char* docPath);
+static bool NoteKeyFragmentIs(const char* key, const char* id, size_t idLen);
+
+static void NoteLowerCopy(char* dst, size_t cap, const char* src, size_t n) {
+    if (!dst || cap == 0) {
+        return;
+    }
+    size_t m = n;
+    if (m >= cap) {
+        m = cap - 1;
+    }
+    for (size_t i = 0; i < m; i++) {
+        char c = src ? src[i] : 0;
+        dst[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    dst[m] = 0;
+}
+
+static void NotePathBase(const char* path, size_t n, const char** baseOut, size_t* baseLenOut) {
+    size_t start = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (path[i] == '/') {
+            start = i + 1;
+        }
+    }
+    *baseOut = path + start;
+    *baseLenOut = n - start;
+}
+
+// NoteSameDoc accepts a relative path, an OEBPS/OPS prefix, and case differences.
+// Those forms cannot share one DocId, but every match shares the final path
+// segment. Basename buckets keep the candidate set small. Target paths are
+// grouped only by case-insensitive exact string, then NoteSameDoc is cached
+// per distinct path. Suffix-equivalent spellings stay separate.
+struct NoteRefDocIndex {
+    StrVec targetPaths;
+    Vec<int> refPathId;
+    Vec<int> pathRefNext;
+    dict::MapStrToInt basePathHead;
+    dict::MapStrToInt baseRefHead;
+    Vec<int> basePathNext;
+    Vec<int> baseRefNext;
+    dict::MapStrToInt* fragHead = nullptr;
+    Vec<int> fragNext;
+    Vec<int> pathMatch;
+    int hashLookups = 0;
+    int pathCompares = 0;
+    int fragCompares = 0;
+    int docsSelected = 0;
+    int docsSkipped = 0;
+
+    explicit NoteRefDocIndex(int refCount) : basePathHead(1024), baseRefHead(1024) {
+        for (int i = 0; i < refCount; i++) {
+            refPathId.Append(-1);
+            pathRefNext.Append(-1);
+            baseRefNext.Append(-1);
+            fragNext.Append(-1);
+        }
+    }
+    NoteRefDocIndex(const NoteRefDocIndex&) = delete;
+    NoteRefDocIndex& operator=(const NoteRefDocIndex&) = delete;
+    ~NoteRefDocIndex() { delete fragHead; }
+
+    void AddChain(dict::MapStrToInt& head, Vec<int>& next, const char* key, int index) {
+        int first = -1;
+        if (!head.Get(key, &first)) {
+            head.Insert(key, index);
+            next[index] = -1;
+            return;
+        }
+        int cur = first;
+        while (next[cur] >= 0) {
+            cur = next[cur];
+        }
+        next[cur] = index;
+        next[index] = -1;
+    }
+
+    int FindTargetPath(const char* path, size_t pathLen, const char* baseLower) {
+        int pathId = -1;
+        if (!basePathHead.Get(baseLower, &pathId)) {
+            return -1;
+        }
+        for (; pathId >= 0; pathId = basePathNext[pathId]) {
+            pathCompares++;
+            const char* existing = targetPaths[pathId];
+            if (existing && str::Len(existing) == pathLen && str::EqNI(existing, path, pathLen)) {
+                return pathId;
+            }
+        }
+        return -1;
+    }
+
+    void Build(const EbookNoteRefs& refs) {
+        for (int i = 0; i < refs.keys.Size(); i++) {
+            const char* key = refs.keys[i];
+            const char* hash = key ? str::FindChar(key, '#') : nullptr;
+            if (!hash || hash == key) {
+                continue;
+            }
+            size_t pathLen = (size_t)(hash - key);
+            const char* base = nullptr;
+            size_t baseLen = 0;
+            NotePathBase(key, pathLen, &base, &baseLen);
+            char lower[512];
+            NoteLowerCopy(lower, sizeof(lower), base, baseLen);
+            AddChain(baseRefHead, baseRefNext, lower, i);
+
+            TempStr path = str::DupTemp(key, pathLen);
+            int pathId = FindTargetPath(path, pathLen, lower);
+            if (pathId < 0) {
+                pathId = targetPaths.Size();
+                targetPaths.Append(path);
+                basePathNext.Append(-1);
+                pathMatch.Append(-1);
+                AddChain(basePathHead, basePathNext, lower, pathId);
+            }
+            refPathId[i] = pathId;
+        }
+    }
+
+    bool SelectDoc(const EbookNoteRefs& refs, const char* docPath) {
+        delete fragHead;
+        fragHead = new dict::MapStrToInt(1024);
+        for (int i = 0; i < fragNext.Size(); i++) {
+            fragNext[i] = -1;
+        }
+        for (int i = 0; i < pathMatch.Size(); i++) {
+            pathMatch[i] = -1;
+        }
+        if (!docPath) {
+            docsSkipped++;
+            return false;
+        }
+        const char* base = nullptr;
+        size_t baseLen = 0;
+        NotePathBase(docPath, str::Len(docPath), &base, &baseLen);
+        char lower[512];
+        NoteLowerCopy(lower, sizeof(lower), base, baseLen);
+        int refIndex = -1;
+        if (!baseRefHead.Get(lower, &refIndex)) {
+            docsSkipped++;
+            return false;
+        }
+        bool any = false;
+        for (; refIndex >= 0; refIndex = baseRefNext[refIndex]) {
+            int pathId = refPathId[refIndex];
+            if (pathId < 0) {
+                continue;
+            }
+            if (pathMatch[pathId] < 0) {
+                pathCompares++;
+                pathMatch[pathId] = NoteSameDoc(refs.keys[refIndex], docPath) ? 1 : 0;
+            }
+            if (!pathMatch[pathId]) {
+                continue;
+            }
+            const char* hash = str::FindChar(refs.keys[refIndex], '#');
+            if (!hash || !hash[1]) {
+                continue;
+            }
+            char frag[512];
+            NoteLowerCopy(frag, sizeof(frag), hash + 1, str::Len(hash + 1));
+            AddChain(*fragHead, fragNext, frag, refIndex);
+            any = true;
+        }
+        if (any) {
+            docsSelected++;
+        } else {
+            docsSkipped++;
+        }
+        return any;
+    }
+
+    int FragHead(const char* id, size_t idLen) {
+        hashLookups++;
+        if (!fragHead) {
+            return -1;
+        }
+        char frag[512];
+        NoteLowerCopy(frag, sizeof(frag), id, idLen);
+        int head = -1;
+        if (!fragHead->Get(frag, &head)) {
+            return -1;
+        }
+        return head;
+    }
+};
 
 namespace {
 static void XmlText(StrBuilder& out, const char* s) {
@@ -247,6 +455,8 @@ struct Kf8Package : EbookTocVisitor {
 
     void CollectAllNotes() {
         EbookNoteRefs refs;
+        NoteKeyIndex noteIndex;
+        NoteKeyIndex refIndex;
         auto resolve = [](void* ctx, const char* href, size_t n, StrBuilder& out) -> bool {
             return static_cast<Kf8Package*>(ctx)->ResolveNoteHref(href, n, out);
         };
@@ -257,17 +467,19 @@ struct Kf8Package : EbookTocVisitor {
             size_t n = ChapterEnd((size_t)i) - book.kf8ChapterStarts[i];
             char path[48];
             snprintf(path, sizeof(path), "c%d.xhtml", i);
-            CollectHtmlNoteBodies(begin, n, path, noteKeys, notes);
-            CollectHtmlNoteRefs(begin, n, path, refs, resolve, this);
+            CollectHtmlNoteBodies(begin, n, path, noteKeys, notes, noteIndex);
+            CollectHtmlNoteRefs(begin, n, path, refs, refIndex, resolve, this);
         }
+        NoteRefDocIndex docIndex(refs.keys.Size());
+        docIndex.Build(refs);
         for (int i = 0; i < nCh; i++) {
             const char* begin = raw + book.kf8ChapterStarts[i];
             size_t n = ChapterEnd((size_t)i) - book.kf8ChapterStarts[i];
             char path[48];
             snprintf(path, sizeof(path), "c%d.xhtml", i);
-            CollectHtmlNoteRefBodies(begin, n, path, refs, noteKeys, notes);
+            CollectHtmlNoteRefBodies(begin, n, path, refs, noteKeys, notes, noteIndex, docIndex);
         }
-        ApplyHtmlNoteTitles(refs, noteKeys, notes);
+        ApplyHtmlNoteTitles(refs, noteKeys, notes, noteIndex);
     }
 
     bool Chapter(int i) {
@@ -607,7 +819,8 @@ static bool NoteVoidTag(HtmlToken* t) {
            t->tag == Tag_Image || t->tag == Tag_Area || t->tag == Tag_Base || t->tag == Tag_Col || t->tag == Tag_Input;
 }
 
-static void AppendEpubNote(StrVec& keys, StrVec& notes, const char* path, HtmlToken* t, const char* fileEnd) {
+static void AppendEpubNote(StrVec& keys, StrVec& notes, NoteKeyIndex& noteIndex, const char* path, HtmlToken* t,
+                           const char* fileEnd) {
     auto begin = t->GetReparsePoint();
     if (!begin || begin >= fileEnd) {
         return;
@@ -712,11 +925,12 @@ static void AppendEpubNote(StrVec& keys, StrVec& notes, const char* path, HtmlTo
     }
     for (auto noteId : ids) {
         TempStr key = str::FormatTemp("%s#%s", path, noteId);
-        if (keys.Find(key) >= 0) {
+        if (noteIndex.Find(key) >= 0) {
             continue;
         }
         keys.Append(key);
         notes.Append(text.Get());
+        noteIndex.Add(key, keys.Size() - 1);
     }
 }
 
@@ -1074,15 +1288,17 @@ static bool ExtractNoteText(const char* begin, const char* fileEnd, StrBuilder& 
     return !text.IsEmpty() && !NoteTextIsOnlyMarker(text.Get());
 }
 
-static void AddNoteOnce(StrVec& keys, StrVec& notes, const char* key, const char* text) {
-    if (!key || !text || !*text || keys.Find(key) >= 0) {
+static void AddNoteOnce(StrVec& keys, StrVec& notes, NoteKeyIndex& noteIndex, const char* key, const char* text) {
+    if (!key || !text || !*text || noteIndex.Find(key) >= 0) {
         return;
     }
     keys.Append(key);
     notes.Append(text);
+    noteIndex.Add(key, keys.Size() - 1);
 }
 
-static void CollectHtmlNoteBodies(const char* html, size_t len, const char* docPath, StrVec& keys, StrVec& notes) {
+static void CollectHtmlNoteBodies(const char* html, size_t len, const char* docPath, StrVec& keys, StrVec& notes,
+                                  NoteKeyIndex& noteIndex) {
     if (!html || len < 32 || !docPath) {
         return;
     }
@@ -1138,7 +1354,7 @@ static void CollectHtmlNoteBodies(const char* html, size_t len, const char* docP
         role = std::max(role, NoteAttrRole(t->GetAttrByName("role"), true));
         role = std::max(role, NoteIdRole(idBuf, idLen));
         if (NoteHostTag(t) && (role == 2 || (parent && item && idLen))) {
-            AppendEpubNote(keys, notes, docPath, t, fileEnd);
+            AppendEpubNote(keys, notes, noteIndex, docPath, t, fileEnd);
         }
         if (sp < 64) {
             noteStack[sp++] = parent || role > 0;
@@ -1148,11 +1364,11 @@ static void CollectHtmlNoteBodies(const char* html, size_t len, const char* docP
     }
 }
 
-static void RememberNoteRef(EbookNoteRefs& refs, const char* key, const StrBuilder& text) {
+static void RememberNoteRef(EbookNoteRefs& refs, NoteKeyIndex& refIndex, const char* key, const StrBuilder& text) {
     if (!key || !str::FindChar(key, '#')) {
         return;
     }
-    int at = refs.keys.Find(key);
+    int at = refIndex.Find(key);
     if (at >= 0) {
         if ((!refs.titles[at] || !refs.titles[at][0]) && !text.IsEmpty()) {
             refs.titles.SetAt(at, text.Get());
@@ -1161,6 +1377,7 @@ static void RememberNoteRef(EbookNoteRefs& refs, const char* key, const StrBuild
     }
     refs.keys.Append(key);
     refs.titles.Append(text.IsEmpty() ? "" : text.Get());
+    refIndex.Add(key, refs.keys.Size() - 1);
 }
 
 static bool NoteFragmentLooksLikeNote(const char* frag, size_t n) {
@@ -1354,7 +1571,7 @@ static bool HrefFragmentLooksLikeNote(const char* href, size_t n) {
 }
 
 static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPath, EbookNoteRefs& refs,
-                                EbookNoteHrefResolve resolve, void* ctx) {
+                                NoteKeyIndex& refIndex, EbookNoteHrefResolve resolve, void* ctx) {
     if (!html || !len || !docPath) {
         return;
     }
@@ -1415,7 +1632,7 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
                     size_t hrefLen = 6 + coLen;
                     href[hrefLen] = 0;
                     TempStr key = NoteHrefKey(docPath, href, hrefLen);
-                    RememberNoteRef(refs, key, text);
+                    RememberNoteRef(refs, refIndex, key, text);
                 }
             }
             continue;
@@ -1464,7 +1681,7 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
                 key = str::DupTemp(resolved.Get());
             }
         }
-        RememberNoteRef(refs, key, inlineText);
+        RememberNoteRef(refs, refIndex, key, inlineText);
     }
 }
 
@@ -1477,8 +1694,14 @@ struct NoteOpenBlock {
 };
 
 static void CollectHtmlNoteRefBodies(const char* html, size_t len, const char* docPath, const EbookNoteRefs& refs,
-                                     StrVec& keys, StrVec& notes) {
-    if (!html || !len || !docPath || refs.keys.IsEmpty()) {
+                                     StrVec& keys, StrVec& notes, NoteKeyIndex& noteIndex, NoteRefDocIndex& docIndex) {
+    if (!html || !len || !docPath) {
+        return;
+    }
+    if (refs.keys.IsEmpty() || !docIndex.SelectDoc(refs, docPath)) {
+        if (refs.keys.IsEmpty()) {
+            docIndex.docsSkipped++;
+        }
         return;
     }
     const char* fileEnd = html + len;
@@ -1533,12 +1756,13 @@ static void CollectHtmlNoteRefBodies(const char* html, size_t len, const char* d
             if (!idLens[n]) {
                 continue;
             }
-            for (int i = 0; i < refs.keys.Size(); i++) {
-                if (!NoteSameDoc(refs.keys[i], docPath) || !NoteKeyFragmentIs(refs.keys[i], ids[n], idLens[n])) {
+            for (int i = docIndex.FragHead(ids[n], idLens[n]); i >= 0; i = docIndex.fragNext[i]) {
+                docIndex.fragCompares++;
+                if (!NoteKeyFragmentIs(refs.keys[i], ids[n], idLens[n])) {
                     continue;
                 }
                 // The link already carries the note text. Don't replace it with the target element.
-                if ((refs.titles[i] && refs.titles[i][0]) || keys.Find(refs.keys[i]) >= 0) {
+                if ((refs.titles[i] && refs.titles[i][0]) || noteIndex.Find(refs.keys[i]) >= 0) {
                     continue;
                 }
                 const char* from = nullptr;
@@ -1557,7 +1781,7 @@ static void CollectHtmlNoteRefBodies(const char* html, size_t len, const char* d
                 }
                 StrBuilder text;
                 if (from && ExtractNoteText(from, fileEnd, text)) {
-                    AddNoteOnce(keys, notes, refs.keys[i], text.Get());
+                    AddNoteOnce(keys, notes, noteIndex, refs.keys[i], text.Get());
                 }
             }
         }
@@ -1574,12 +1798,12 @@ static void CollectHtmlNoteRefBodies(const char* html, size_t len, const char* d
     }
 }
 
-static void ApplyHtmlNoteTitles(const EbookNoteRefs& refs, StrVec& keys, StrVec& notes) {
+static void ApplyHtmlNoteTitles(const EbookNoteRefs& refs, StrVec& keys, StrVec& notes, NoteKeyIndex& noteIndex) {
     for (int i = 0; i < refs.keys.Size(); i++) {
         if (!refs.titles[i] || !refs.titles[i][0]) {
             continue;
         }
-        AddNoteOnce(keys, notes, refs.keys[i], refs.titles[i]);
+        AddNoteOnce(keys, notes, noteIndex, refs.keys[i], refs.titles[i]);
     }
 }
 
@@ -1598,6 +1822,8 @@ void EngineMupdfCollectEpubNotes(EngineBase* engine, const char* path) {
     StrVec keys;
     StrVec notes;
     EbookNoteRefs refs;
+    NoteKeyIndex noteIndex;
+    NoteKeyIndex refIndex;
     StrVec archNames;
     StrVec docPaths;
     for (auto* fi : arch->GetFileInfos()) {
@@ -1622,17 +1848,20 @@ void EngineMupdfCollectEpubNotes(EngineBase* engine, const char* path) {
         }
         archNames.Append(fi->name);
         docPaths.Append(docPath);
-        CollectHtmlNoteBodies(html->data, html->fileSizeUncompressed, docPath, keys, notes);
-        CollectHtmlNoteRefs(html->data, html->fileSizeUncompressed, docPath, refs, nullptr, nullptr);
+        CollectHtmlNoteBodies(html->data, html->fileSizeUncompressed, docPath, keys, notes, noteIndex);
+        CollectHtmlNoteRefs(html->data, html->fileSizeUncompressed, docPath, refs, refIndex, nullptr, nullptr);
     }
+    NoteRefDocIndex docIndex(refs.keys.Size());
+    docIndex.Build(refs);
     for (int i = 0; i < archNames.Size(); i++) {
         auto* html = arch->GetFileDataByName(archNames[i]);
         if (!html || !html->data) {
             continue;
         }
-        CollectHtmlNoteRefBodies(html->data, html->fileSizeUncompressed, docPaths[i], refs, keys, notes);
+        CollectHtmlNoteRefBodies(html->data, html->fileSizeUncompressed, docPaths[i], refs, keys, notes, noteIndex,
+                                 docIndex);
     }
-    ApplyHtmlNoteTitles(refs, keys, notes);
+    ApplyHtmlNoteTitles(refs, keys, notes, noteIndex);
     if (!notes.IsEmpty()) {
         EngineMupdfSetNotePreviews(engine, keys, notes);
     }

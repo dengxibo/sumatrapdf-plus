@@ -2,6 +2,9 @@
 
 ## next
 
+- 打开带大量脚注的 EPUB 时，注释索引不再逐个对照全书引用。像《中华经典藏书》这种拆成很多小 HTML 的书，以前要等一两分钟才出现第 1 页，现在可以马上阅读。脚注卡片、悬停预览和普通链接跳转不变。
+  Opening an EPUB with many footnotes no longer compares every note reference with every HTML id. A book split into many small HTML files, such as 中华经典藏书, used to wait one or two minutes before the first page. It now opens promptly. Note cards, hover previews, and ordinary link jumps stay the same.
+
 ## 3.7.191 (2026-12-28)
 
 - 安装包 `SumatraPDF-Plus-install.exe` 使用和主程序相同的图标。以前资源管理器里显示的是 Windows 默认程序图标。

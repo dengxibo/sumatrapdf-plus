@@ -195,6 +195,7 @@ class EngineMupdf : public EngineBase {
     EngineBase* (*reopenSource)(const char*, int) = nullptr;
     StrVec noteKeys;
     StrVec notePreviews;
+    void* notePreviewIndex = nullptr;
     fz_document* _doc = nullptr;
     pdf_document* pdfdoc = nullptr;
     Vec<PdfPageOrderUndo*> pageOrderUndo;

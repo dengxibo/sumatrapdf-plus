@@ -21,6 +21,7 @@ int fz_epub_fragment_rects(fz_context* ctx, fz_document* doc, int chapter, const
 }
 
 #include "utils/BaseUtil.h"
+#include "utils/Dict.h"
 #include "PdfAdjustmentGeometry.h"
 #include <math.h>
 #include "utils/Archive.h"
@@ -678,11 +679,69 @@ bool EngineMupdfUsesEpubLayout(EngineBase* engine) {
     return e && (e->reopenSource || str::EqI(e->defaultExt, ".epub"));
 }
 
+struct NotePreviewIndex {
+    dict::MapStrToInt fragHead;
+    Vec<int> fragNext;
+    explicit NotePreviewIndex() : fragHead(1024) {}
+};
+
+static void NotePreviewLowerCopy(char* dst, size_t cap, const char* src) {
+    if (!dst || cap == 0) {
+        return;
+    }
+    size_t i = 0;
+    for (; src && src[i] && i + 1 < cap; i++) {
+        char c = src[i];
+        dst[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    dst[i] = 0;
+}
+
+static void EngineMupdfFreeNotePreviewIndex(EngineMupdf* e) {
+    if (!e || !e->notePreviewIndex) {
+        return;
+    }
+    delete (NotePreviewIndex*)e->notePreviewIndex;
+    e->notePreviewIndex = nullptr;
+}
+
+static void EngineMupdfBuildNotePreviewIndex(EngineMupdf* e) {
+    EngineMupdfFreeNotePreviewIndex(e);
+    if (!e || e->noteKeys.IsEmpty()) {
+        return;
+    }
+    auto* idx = new NotePreviewIndex();
+    for (int i = 0; i < e->noteKeys.Size(); i++) {
+        idx->fragNext.Append(-1);
+    }
+    for (int i = 0; i < e->noteKeys.Size(); i++) {
+        const char* key = e->noteKeys[i];
+        const char* hash = key ? str::FindChar(key, '#') : nullptr;
+        if (!hash || !hash[1]) {
+            continue;
+        }
+        char frag[512];
+        NotePreviewLowerCopy(frag, sizeof(frag), hash + 1);
+        int first = -1;
+        if (!idx->fragHead.Get(frag, &first)) {
+            idx->fragHead.Insert(frag, i);
+            continue;
+        }
+        int cur = first;
+        while (idx->fragNext[cur] >= 0) {
+            cur = idx->fragNext[cur];
+        }
+        idx->fragNext[cur] = i;
+    }
+    e->notePreviewIndex = idx;
+}
+
 void EngineMupdfSetNotePreviews(EngineBase* engine, const StrVec& keys, const StrVec& notes) {
     auto e = AsEngineMupdf(engine);
     if (!e || keys.Size() != notes.Size()) return;
     e->noteKeys = keys;
     e->notePreviews = notes;
+    EngineMupdfBuildNotePreviewIndex(e);
 }
 
 static const char* SkipNotePathDots(const char* s, const char* end) {
@@ -735,6 +794,21 @@ const char* EngineMupdfNotePreview(EngineBase* engine, IPageDestination* dest) {
     auto uri = static_cast<PageDestinationMupdf*>(dest)->uriOwned;
     if (!uri) return nullptr;
     while (*uri == '/') uri++;
+    auto* idx = (NotePreviewIndex*)e->notePreviewIndex;
+    const char* hash = str::FindChar(uri, '#');
+    if (idx && hash && hash[1]) {
+        char frag[512];
+        NotePreviewLowerCopy(frag, sizeof(frag), hash + 1);
+        int i = -1;
+        if (idx->fragHead.Get(frag, &i)) {
+            for (; i >= 0; i = idx->fragNext[i]) {
+                if (NoteKeyMatchesUri(e->noteKeys[i], uri)) {
+                    return e->notePreviews[i];
+                }
+            }
+        }
+        return nullptr;
+    }
     for (int i = 0; i < e->noteKeys.Size(); i++) {
         if (NoteKeyMatchesUri(e->noteKeys[i], uri)) {
             return e->notePreviews[i];
@@ -3908,6 +3982,7 @@ fz_context* EngineMupdf::Ctx() const {
 }
 
 EngineMupdf::~EngineMupdf() {
+    EngineMupdfFreeNotePreviewIndex(this);
     InterlockedExchange(&reflowableLoadAbort, 1);
     for (int i = 0; i < 120000; i++) {
         if (InterlockedCompareExchange(&reflowableLoadingInProgress, 0, 0) == 0) {
