@@ -236,6 +236,10 @@ struct Annotations {
     // last drawn style of each annotation type, used the next time that
     // type is drawn
     char* lastDrawStyle;
+    // selection toolbar buttons and their order, as "|"-separated command
+    // names (e.g. CmdCopySelection|CmdTranslateSelection). An empty value
+    // hides the toolbar after text selection
+    char* selectionToolbarButtons;
 };
 
 // list of additional external viewers for various file types. See [docs
@@ -1039,12 +1043,17 @@ static const FieldInfo gAnnotationsFields[] = {
     {offsetof(Annotations, freeTextHeight), SettingType::Int, 0, "文本批注框高"},
     {offsetof(Annotations, freeTextRecentFonts), SettingType::String, (intptr_t)"", "最近使用的文本批注字体"},
     {offsetof(Annotations, lastDrawStyle), SettingType::String, (intptr_t)"", "按类型记住最近绘制的标注参数"},
+    {offsetof(Annotations, selectionToolbarButtons), SettingType::String,
+     (intptr_t)"CmdCopySelection|CmdLookupSelection|CmdTranslateSelection|CmdAnalyzeSelectionWithDoubao|"
+               "CmdReadAloudSelection|CmdCreateAnnotHighlight|CmdCreateAnnotUnderline|CmdCreateAnnotSquiggly|"
+               "CmdCreateAnnotStrikeOut|CmdCreateCover",
+     "划词工具栏按钮及顺序，用 | 分隔命令名"},
 };
 static const StructInfo gAnnotationsInfo = {
-    sizeof(Annotations), 18, gAnnotationsFields,
+    sizeof(Annotations), 19, gAnnotationsFields,
     "HighlightColor\0UnderlineColor\0SquigglyColor\0StrikeOutColor\0FreeTextColor\0FreeTextBackgroundColor\0FreeTextOpa"
     "city\0FreeTextSize\0FreeTextBorderWidth\0TextIconColor\0TextIconType\0DefaultAuthor\0SelectionToolbar\0FreeTextFon"
-    "t\0FreeTextWidth\0FreeTextHeight\0FreeTextRecentFonts\0LastDrawStyle"};
+    "t\0FreeTextWidth\0FreeTextHeight\0FreeTextRecentFonts\0LastDrawStyle\0SelectionToolbarButtons"};
 
 static const FieldInfo gExternalViewerFields[] = {
     {offsetof(ExternalViewer, commandLine), SettingType::String, 0, "外部程序命令行"},

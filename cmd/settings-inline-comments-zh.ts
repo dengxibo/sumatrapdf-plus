@@ -131,6 +131,7 @@ export const settingsInlineCommentsZh: Record<string, string> = {
   "Annotations.FreeTextHeight": "文本批注框高",
   "Annotations.FreeTextRecentFonts": "最近使用的文本批注字体",
   "Annotations.LastDrawStyle": "按类型记住最近绘制的标注参数",
+  "Annotations.SelectionToolbarButtons": "划词工具栏按钮及顺序，用 | 分隔命令名",
   ExternalViewers: "外部程序打开方式",
   "ExternalViewer.CommandLine": "外部程序命令行",
   "ExternalViewer.Name": "菜单显示名称",
