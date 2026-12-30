@@ -378,11 +378,13 @@ ByteSlice EngineMupdfCopyPages(EngineBase*, const Vec<int>& pages);
 bool EngineMupdfEditPageOrder(EngineBase*, const Vec<int>& order, ByteSlice paste, int insertAt);
 bool EngineMupdfUndoPageOrder(EngineBase*);
 bool EngineMupdfCanUndoPageOrder(EngineBase*);
-// Drop outline items whose internal dest no longer lands on a live page.
-// Group titles with no dest, and external links, stay. Children of a dropped
+// Drop outline items whose internal dest no longer lands on a live page,
+// and items with no destination. External links stay. Children of a dropped
 // item move up one level. Returns how many items were removed.
 int EngineMupdfDropInvalidPdfTocItems(EngineBase* engine);
 bool EngineMupdfPdfTocDestIsDead(EngineBase* engine, IPageDestination* dest);
+int EngineMupdfCountDeadPdfTocItems(EngineBase* engine);
+bool EngineMupdfPdfTocDeadFlags(EngineBase* engine, Vec<u8>& flags);
 // Same cleanup on a PDF file that is not the open document (delete/extract pages).
 bool EngineMupdfDropInvalidPdfTocInFile(const char* path);
 

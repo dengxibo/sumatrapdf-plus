@@ -218,7 +218,7 @@ CmdPdfTocCalibrate,,Calibrate TOC Pages,"PDF only, ver next: View menu, bookmark
 CmdPdfTocSetCurrentPage,,Set TOC Item to Current Page,"PDF only, ver next: page context menu, bookmark context menu, and command palette; bind the selected TOC item to the current view (enhance mode pins the mapping; otherwise updates the outline dest)"
 CmdPdfTocFindInBody,,Find TOC Item in Body,"PDF only, ver next: bookmark context menu and command palette in enhance mode; BM25-lite locate of the selected heading in the body (does not change printed page). Enhance-mode row button finds and pins the dest"
 CmdPdfTocApplyOffsetBelow,,Apply This Page Offset Below,"PDF only, ver next: bookmark context menu in enhance mode; from the selected row down, set unedited rows' PDF dests to that row's PDF-minus-printed offset. Printed folios stay. Rows above and hand-edited rows stay"
-CmdPdfTocDeleteInvalid,,Delete Invalid Bookmarks,"PDF only, ver 3.7.181: bookmark context menu and command palette; remove bookmarks whose dest no longer lands on a live page and promote their children"
+CmdPdfTocDeleteInvalid,,Delete Invalid Bookmarks,"PDF only, ver 3.7.181: bookmark context menu and command palette; remove bookmarks whose dest page object is gone, whose page index is outside the document, or that have no destination, and promote their children. In calibrate view, a printed-page question mark is also an invalid bookmark."
 CmdPdfTocReplaceFromSelection,Ctrl + Shift + B,Replace TOC Item from Selection,"PDF only, ver next: replace the selected bookmark title and dest with the current text selection (enhance mode updates the session only)"
 CmdShowAnnotations,,Show Annotations,"ver 3.6+, for current document"
 CmdHideAnnotations,,Hide Annotations,"ver 3.6+, for current document"

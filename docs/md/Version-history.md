@@ -6,6 +6,10 @@
   Opening an EPUB with many footnotes no longer compares every note reference with every HTML id. A book split into many small HTML files, such as 中华经典藏书, used to wait one or two minutes before the first page. It now opens promptly. Note cards, hover previews, and ordinary link jumps stay the same.
 - CAD 工程图上不再显示有备注标注旁边的小便签。尺寸和构件号旁边原来会铺满这些角标。标注本身还在，双击仍可看备注。普通 PDF 的角标不变。
   CAD drawings no longer show the small note badge beside annotations that have a note. Those badges used to cover dimensions and member marks. The annotations stay, and a double-click still opens the note. Ordinary PDFs keep the badges.
+- 删除 PDF 页面后，指向已删页面的书签会去掉。以前目标页删掉后，书签会被当成指向第 1 页，所以还留着。「删除失效书签」也按同一标准处理，没有目标的书签也会去掉。校准目录里印刷页显示问号的书签也会删掉。
+  After a PDF page is deleted, bookmarks that pointed at that page are removed. Previously the missing page was treated as page 1, so the bookmark stayed. Delete Invalid Bookmarks uses the same check, and also removes bookmarks that have no destination. In the calibrate view, a bookmark whose printed page shows a question mark is removed as well.
+- 扫描增强预览平时显示当前强度的增强页。按住「按住显示原图」时显示原页，松开后回到增强页。
+  Scan enhance preview shows the enhanced page at the current strength. Hold "Hold to show original" to see the original page, and release to return to the enhanced page.
 
 ## 3.7.191 (2026-12-28)
 

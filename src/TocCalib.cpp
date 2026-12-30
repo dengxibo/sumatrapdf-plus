@@ -6132,16 +6132,48 @@ bool TocCalibHandleDelete(MainWindow* win) {
     return TocCalibLiveApply(win);
 }
 
-static void TocCalibCollectDeadItems(MainWindow* win, EngineBase* engine, TocItem* item,
-                                     Vec<ExtractedTocItem*>& doomed) {
+static int TocCalibCountTocItems(TocItem* item) {
+    int n = 0;
     for (; item; item = item->next) {
-        if (EngineMupdfPdfTocDestIsDead(engine, item->dest)) {
-            TocCalibRow* row = TocCalibRowForTocItem(win, item);
-            if (row && row->item && !doomed.Contains(row->item)) {
-                doomed.Append(row->item);
-            }
+        n++;
+        n += TocCalibCountTocItems(item->child);
+    }
+    return n;
+}
+
+static bool TocCalibRowShowsQuestionMark(TocCalibRow* row) {
+    if (!row || !row->item || !row->needsConfirm) {
+        return false;
+    }
+    if (TocCalibHasPrinted(row->item->printedPage)) {
+        return false;
+    }
+    if (row->item->printedLabel && row->item->printedLabel[0]) {
+        return false;
+    }
+    return true;
+}
+
+static void TocCalibCollectDeadItems(MainWindow* win, EngineBase* engine, TocItem* item, const Vec<u8>* deadFlags,
+                                     int* index, Vec<ExtractedTocItem*>& doomed) {
+    for (; item; item = item->next) {
+        bool dead = false;
+        if (deadFlags && index && *index >= 0 && *index < deadFlags->Size()) {
+            dead = deadFlags->At(*index) != 0;
+        } else {
+            dead = EngineMupdfPdfTocDestIsDead(engine, item->dest);
         }
-        TocCalibCollectDeadItems(win, engine, item->child, doomed);
+        if (index) {
+            (*index)++;
+        }
+        TocCalibRow* row = TocCalibRowForTocItem(win, item);
+        if (!dead) {
+            dead = TocCalibRowShowsQuestionMark(row);
+        }
+        if (dead && row && row->item && !doomed.Contains(row->item)) {
+            doomed.Append(row->item);
+        }
+        TocCalibCollectDeadItems(win, engine, item->child, deadFlags, index, doomed);
     }
 }
 
@@ -6155,7 +6187,14 @@ bool TocCalibDeleteInvalidBookmarks(MainWindow* win) {
     TocCalibClosePageEdit(true);
     TocCalibRebind(win);
     Vec<ExtractedTocItem*> doomed;
-    TocCalibCollectDeadItems(win, engine, tab->currToc->root->child, doomed);
+    Vec<u8> deadFlags;
+    const Vec<u8>* deadFlagList = nullptr;
+    int index = 0;
+    if (EngineMupdfPdfTocDeadFlags(engine, deadFlags) &&
+        deadFlags.Size() == TocCalibCountTocItems(tab->currToc->root->child)) {
+        deadFlagList = &deadFlags;
+    }
+    TocCalibCollectDeadItems(win, engine, tab->currToc->root->child, deadFlagList, &index, doomed);
     if (doomed.IsEmpty()) {
         ShowTemporaryNotification(win->hwndCanvas, _TRA("No invalid bookmarks."), kNotifDefaultTimeOut);
         return true;

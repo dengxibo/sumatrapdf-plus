@@ -50780,6 +50780,15 @@ tw:標準
 :Scan Strong
 cn:强烈
 tw:強烈
+:Original
+cn:原图
+tw:原圖
+:Enhanced
+cn:增强
+tw:增強
+:Hold to show original
+cn:按住显示原图
+tw:按住顯示原圖
 :Preview page %d
 cn:预览第 %d 页
 tw:預覽第 %d 頁

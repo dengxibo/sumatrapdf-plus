@@ -1603,14 +1603,8 @@ static void TocFireClickRename(MainWindow* win) {
 }
 
 static int CountDeadPdfTocItems(EngineBase* engine, TocItem* item) {
-    int n = 0;
-    for (; item; item = item->next) {
-        if (EngineMupdfPdfTocDestIsDead(engine, item->dest)) {
-            n++;
-        }
-        n += CountDeadPdfTocItems(engine, item->child);
-    }
-    return n;
+    (void)item;
+    return EngineMupdfCountDeadPdfTocItems(engine);
 }
 
 bool TocDeleteInvalidBookmarks(MainWindow* win) {

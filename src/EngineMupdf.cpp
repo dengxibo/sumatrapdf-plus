@@ -16072,14 +16072,105 @@ static bool PdfTocUriIsExternal(const char* uri) {
 }
 
 static bool PdfTocUriIsDeadInternal(fz_context* ctx, fz_document* doc, const char* uri, int pageCount) {
-    if (str::IsEmpty(uri) || PdfTocUriIsExternal(uri)) {
+    if (PdfTocUriIsExternal(uri)) {
         return false;
+    }
+    if (str::IsEmpty(uri)) {
+        return true;
     }
     int pageNo = ResolveLink(ctx, doc, uri, nullptr, nullptr);
     return pageNo < 1 || pageNo > pageCount;
 }
 
-static int DropDeadPdfTocNodes(fz_context* ctx, fz_document* doc, int pageCount, Vec<PdfTocEditNode*>& nodes) {
+// MuPDF clamps a missing page object to page 1, and an out-of-range page index
+// to the last page. The outline URI then looks live. Read the raw dest instead.
+static pdf_obj* PdfTocResolveDestObject(fz_context* ctx, pdf_document* doc, pdf_obj* dest, int depth) {
+    if (!dest || depth > 10) {
+        return nullptr;
+    }
+    dest = pdf_resolve_indirect(ctx, dest);
+    if (pdf_is_name(ctx, dest) || pdf_is_string(ctx, dest)) {
+        pdf_obj* found = pdf_lookup_dest(ctx, doc, dest);
+        return PdfTocResolveDestObject(ctx, doc, found, depth + 1);
+    }
+    if (pdf_is_dict(ctx, dest)) {
+        return PdfTocResolveDestObject(ctx, doc, pdf_dict_get(ctx, dest, PDF_NAME(D)), depth + 1);
+    }
+    if (pdf_is_array(ctx, dest)) {
+        return dest;
+    }
+    return nullptr;
+}
+
+static bool PdfTocDestObjectIsDead(fz_context* ctx, pdf_document* doc, pdf_obj* dest, int pageCount) {
+    pdf_obj* arr = PdfTocResolveDestObject(ctx, doc, dest, 0);
+    if (!arr || pdf_array_len(ctx, arr) < 1) {
+        return dest != nullptr;
+    }
+    pdf_obj* page = pdf_array_get(ctx, arr, 0);
+    if (pdf_is_int(ctx, page)) {
+        int pageIndex = pdf_to_int(ctx, page);
+        return pageIndex < 0 || pageIndex >= pageCount;
+    }
+    if (!page) {
+        return true;
+    }
+    return pdf_lookup_page_number(ctx, doc, page) < 0;
+}
+
+static bool PdfTocOutlineItemIsDead(fz_context* ctx, pdf_document* doc, pdf_obj* item, int pageCount) {
+    if (!pdf_is_dict(ctx, item)) {
+        return false;
+    }
+    pdf_obj* dest = pdf_dict_get(ctx, item, PDF_NAME(Dest));
+    if (!dest) {
+        pdf_obj* action = pdf_dict_get(ctx, item, PDF_NAME(A));
+        if (!action) {
+            // No Dest and no action: the bookmark has nowhere to go.
+            return true;
+        }
+        pdf_obj* kind = pdf_dict_get(ctx, action, PDF_NAME(S));
+        if (!pdf_name_eq(ctx, kind, PDF_NAME(GoTo))) {
+            return false;
+        }
+        dest = pdf_dict_get(ctx, action, PDF_NAME(D));
+        if (!dest) {
+            return true;
+        }
+    }
+    return PdfTocDestObjectIsDead(ctx, doc, dest, pageCount);
+}
+
+static pdf_obj* PdfTocOutlineFirst(fz_context* ctx, pdf_document* doc) {
+    if (!doc) {
+        return nullptr;
+    }
+    return pdf_dict_getp(ctx, pdf_trailer(ctx, doc), "Root/Outlines/First");
+}
+
+static int CountDeadPdfTocOutlineItems(fz_context* ctx, pdf_document* doc, pdf_obj* item, int pageCount) {
+    int n = 0;
+    while (pdf_is_dict(ctx, item)) {
+        if (PdfTocOutlineItemIsDead(ctx, doc, item, pageCount)) {
+            n++;
+        }
+        n += CountDeadPdfTocOutlineItems(ctx, doc, pdf_dict_get(ctx, item, PDF_NAME(First)), pageCount);
+        item = pdf_dict_get(ctx, item, PDF_NAME(Next));
+    }
+    return n;
+}
+
+static void CollectDeadPdfTocOutlineFlags(fz_context* ctx, pdf_document* doc, pdf_obj* item, int pageCount,
+                                          Vec<u8>& flags) {
+    while (pdf_is_dict(ctx, item)) {
+        flags.Append(PdfTocOutlineItemIsDead(ctx, doc, item, pageCount) ? 1 : 0);
+        CollectDeadPdfTocOutlineFlags(ctx, doc, pdf_dict_get(ctx, item, PDF_NAME(First)), pageCount, flags);
+        item = pdf_dict_get(ctx, item, PDF_NAME(Next));
+    }
+}
+
+static int DropDeadPdfTocNodes(fz_context* ctx, fz_document* doc, pdf_document* pdfdoc, pdf_obj* item, int pageCount,
+                               Vec<PdfTocEditNode*>& nodes) {
     int dropped = 0;
     Vec<PdfTocEditNode*> kept;
     for (int i = 0; i < nodes.Size(); i++) {
@@ -16087,8 +16178,11 @@ static int DropDeadPdfTocNodes(fz_context* ctx, fz_document* doc, int pageCount,
         if (!node) {
             continue;
         }
-        dropped += DropDeadPdfTocNodes(ctx, doc, pageCount, node->children);
-        if (PdfTocUriIsDeadInternal(ctx, doc, node->uri, pageCount)) {
+        pdf_obj* child = pdf_is_dict(ctx, item) ? pdf_dict_get(ctx, item, PDF_NAME(First)) : nullptr;
+        dropped += DropDeadPdfTocNodes(ctx, doc, pdfdoc, child, pageCount, node->children);
+        bool dead = pdfdoc && pdf_is_dict(ctx, item) ? PdfTocOutlineItemIsDead(ctx, pdfdoc, item, pageCount)
+                                                     : PdfTocUriIsDeadInternal(ctx, doc, node->uri, pageCount);
+        if (dead) {
             dropped++;
             for (int k = 0; k < node->children.Size(); k++) {
                 kept.Append(node->children[k]);
@@ -16098,6 +16192,7 @@ static int DropDeadPdfTocNodes(fz_context* ctx, fz_document* doc, int pageCount,
         } else {
             kept.Append(node);
         }
+        item = pdf_is_dict(ctx, item) ? pdf_dict_get(ctx, item, PDF_NAME(Next)) : nullptr;
     }
     nodes.Reset();
     for (int i = 0; i < kept.Size(); i++) {
@@ -16116,7 +16211,8 @@ static int DropInvalidPdfTocItemsLocked(EngineMupdf* e) {
     fz_var(dropped);
     fz_try(ctx) {
         CapturePdfTocSnapshot(e, roots);
-        dropped = DropDeadPdfTocNodes(ctx, e->_doc, pdf_count_pages(ctx, e->pdfdoc), roots);
+        dropped = DropDeadPdfTocNodes(ctx, e->_doc, e->pdfdoc, PdfTocOutlineFirst(ctx, e->pdfdoc),
+                                      pdf_count_pages(ctx, e->pdfdoc), roots);
         if (dropped > 0) {
             pdf_begin_operation(ctx, e->pdfdoc, "Drop invalid PDF bookmarks");
             fz_try(ctx) {
@@ -16152,17 +16248,69 @@ int EngineMupdfDropInvalidPdfTocItems(EngineBase* engine) {
 
 bool EngineMupdfPdfTocDestIsDead(EngineBase* engine, IPageDestination* dest) {
     auto* e = AsEngineMupdf(engine);
-    if (!e || !e->pdfdoc || !dest || dest->GetKind() != kindDestinationMupdf) {
+    if (!e || !e->pdfdoc) {
+        return false;
+    }
+    if (!dest) {
+        return true;
+    }
+    if (dest->GetKind() != kindDestinationMupdf) {
         return false;
     }
     PageDestinationMupdf* link = (PageDestinationMupdf*)dest;
     const char* uri = MupdfDestUri(link);
-    if (str::IsEmpty(uri) || PdfTocUriIsExternal(uri)) {
+    if (PdfTocUriIsExternal(uri)) {
         return false;
+    }
+    if (str::IsEmpty(uri)) {
+        return true;
     }
     ScopedCritSec lock(&e->docLock);
     int pageNo = ResolveLink(e->Ctx(), e->_doc, uri, nullptr, nullptr);
     return pageNo < 1 || pageNo > e->PageCount();
+}
+
+int EngineMupdfCountDeadPdfTocItems(EngineBase* engine) {
+    auto* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc) {
+        return 0;
+    }
+    ScopedCritSec lock(&e->docLock);
+    auto ctx = e->Ctx();
+    int n = 0;
+    fz_var(n);
+    fz_try(ctx) {
+        n = CountDeadPdfTocOutlineItems(ctx, e->pdfdoc, PdfTocOutlineFirst(ctx, e->pdfdoc),
+                                        pdf_count_pages(ctx, e->pdfdoc));
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        n = 0;
+    }
+    return n;
+}
+
+bool EngineMupdfPdfTocDeadFlags(EngineBase* engine, Vec<u8>& flags) {
+    flags.Reset();
+    auto* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc) {
+        return false;
+    }
+    ScopedCritSec lock(&e->docLock);
+    auto ctx = e->Ctx();
+    bool ok = false;
+    fz_var(ok);
+    fz_try(ctx) {
+        CollectDeadPdfTocOutlineFlags(ctx, e->pdfdoc, PdfTocOutlineFirst(ctx, e->pdfdoc),
+                                      pdf_count_pages(ctx, e->pdfdoc), flags);
+        ok = true;
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        flags.Reset();
+        ok = false;
+    }
+    return ok;
 }
 
 bool EngineMupdfDropInvalidPdfTocInFile(const char* path) {
@@ -16189,7 +16337,8 @@ bool EngineMupdfDropInvalidPdfTocInFile(const char* path) {
         fz_try(ctx) {
             CapturePdfTocEditNodes(outline, roots);
             PdfTocPrintedMetadata(ctx, PdfTocFirstObject(ctx, doc), roots, false);
-            int dropped = DropDeadPdfTocNodes(ctx, (fz_document*)doc, pdf_count_pages(ctx, doc), roots);
+            int dropped = DropDeadPdfTocNodes(ctx, (fz_document*)doc, doc, PdfTocOutlineFirst(ctx, doc),
+                                              pdf_count_pages(ctx, doc), roots);
             if (dropped > 0) {
                 RewritePdfTocFromModel(ctx, doc, roots);
                 pdf_write_options opts = pdf_default_write_options;
