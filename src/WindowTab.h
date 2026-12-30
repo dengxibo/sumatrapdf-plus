@@ -241,7 +241,7 @@ struct WindowTab {
 
     const char* GetTabTitle() const;
     bool IsDocLoaded() const;
-    void MoveDocBy(int dx, int dy) const;
+    void MoveDocBy(int dx, int dy, bool turnPageAtEdge = true) const;
     void ToggleZoom() const;
 };
 

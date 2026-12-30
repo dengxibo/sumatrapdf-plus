@@ -10,6 +10,8 @@
   After a PDF page is deleted, bookmarks that pointed at that page are removed. Previously the missing page was treated as page 1, so the bookmark stayed. Delete Invalid Bookmarks uses the same check, and also removes bookmarks that have no destination. In the calibrate view, a bookmark whose printed page shows a question mark is removed as well.
 - 扫描增强预览平时显示当前强度的增强页。按住「按住显示原图」时显示原页，松开后回到增强页。
   Scan enhance preview shows the enhanced page at the current strength. Hold "Hold to show original" to see the original page, and release to return to the enhanced page.
+- PDF 上左键或右键拖动只在开始拖动的那一页内平移。连续滚动时，以前会拖到下一页。
+  Left- or right-drag on a PDF now pans only within the page where the drag started. In continuous view, the drag previously moved onto the next page.
 
 ## 3.7.191 (2026-12-28)
 

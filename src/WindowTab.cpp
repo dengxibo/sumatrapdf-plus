@@ -132,7 +132,7 @@ const char* WindowTab::GetTabTitle() const {
     return path::GetBaseNameTemp(filePath);
 }
 
-void WindowTab::MoveDocBy(int dx, int dy) const {
+void WindowTab::MoveDocBy(int dx, int dy, bool turnPageAtEdge) const {
     if (!ctrl) {
         return;
     }
@@ -153,7 +153,7 @@ void WindowTab::MoveDocBy(int dx, int dy) const {
         dm->ScrollYBy(dy, false);
         // Middle-button trackpoint scroll repeats while the stick is held.
         // When the page already fits, the view does not move; turn the page.
-        if (dm->GetViewPort().y == yBefore && abs(dy) >= abs(dx)) {
+        if (turnPageAtEdge && dm->GetViewPort().y == yBefore && abs(dy) >= abs(dx)) {
             bool goPrev = dy < 0;
             DWORD now = GetTickCount();
             if (now - win->edgePageTurnTick >= 350) {

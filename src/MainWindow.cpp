@@ -616,9 +616,9 @@ void MainWindow::ToggleZoom() const {
     }
 }
 
-void MainWindow::MoveDocBy(int dx, int dy) const {
+void MainWindow::MoveDocBy(int dx, int dy, bool turnPageAtEdge) const {
     ReportIf(!CurrentTab());
-    CurrentTab()->MoveDocBy(dx, dy);
+    CurrentTab()->MoveDocBy(dx, dy, turnPageAtEdge);
 }
 
 void MainWindow::ShowToolTip(const char* text, Rect& rc, bool multiline) const {

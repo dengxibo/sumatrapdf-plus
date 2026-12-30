@@ -271,6 +271,8 @@ struct MainWindow {
     Point dragPrevPos;
     /* when dragging, mouse x/y position when dragging was started */
     Point dragStart;
+    // Page where a left- or right-button pan started. The drag stays on that page.
+    int dragPanPageNo = 0;
 
     Size annotationBeingMovedSize;
     Point annotationBeingMovedOffset;
@@ -577,7 +579,7 @@ struct MainWindow {
     void Focus() const;
 
     void ToggleZoom() const;
-    void MoveDocBy(int dx, int dy) const;
+    void MoveDocBy(int dx, int dy, bool turnPageAtEdge = true) const;
 
     void ShowToolTip(const char* text, Rect& rc, bool multiline = false) const;
     void DeleteToolTip() const;

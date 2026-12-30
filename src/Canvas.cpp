@@ -1198,9 +1198,74 @@ static void StartMouseDrag(MainWindow* win, int x, int y, bool right = false) {
     win->mouseAction = MouseAction::Dragging;
     win->dragRightClick = right;
     win->dragPrevPos = Point(x, y);
+    win->dragPanPageNo = 0;
+    DisplayModel* dm = win->AsFixed();
+    if (dm) {
+        int pageNo = dm->GetPageNoByPoint(Point(x, y));
+        if (!dm->ValidPageNo(pageNo)) {
+            pageNo = dm->CurrentPageNo();
+        }
+        if (dm->ValidPageNo(pageNo)) {
+            win->dragPanPageNo = pageNo;
+        }
+    }
     if (GetCursor()) {
         SetCursor(gCursorDrag);
     }
+}
+
+// Continuous view can scroll into the next page. A left or right drag stays
+// on the page row where the drag started. Single-page view already stops at
+// the page edge once MoveDocBy is told not to turn the page.
+static void ClampDragPanDelta(MainWindow* win, int& dx, int& dy) {
+    DisplayModel* dm = win->AsFixed();
+    if (!dm || !dm->ValidPageNo(win->dragPanPageNo) || !IsContinuous(dm->GetDisplayMode())) {
+        return;
+    }
+    PageInfo* start = dm->GetPageInfo(win->dragPanPageNo);
+    if (!start || start->pos.dy <= 0) {
+        return;
+    }
+    Rect row = start->pos;
+    int rowTop = start->pos.y;
+    int rowBot = start->pos.y + start->pos.dy;
+    for (int i = 1; i <= dm->PageCount(); i++) {
+        PageInfo* pi = dm->GetPageInfo(i);
+        if (!pi || pi->pos.dy <= 0) {
+            continue;
+        }
+        int top = pi->pos.y;
+        int bot = pi->pos.y + pi->pos.dy;
+        if (bot <= rowTop || top >= rowBot) {
+            continue;
+        }
+        int x0 = std::min(row.x, pi->pos.x);
+        int y0 = std::min(row.y, pi->pos.y);
+        int x1 = std::max(row.x + row.dx, pi->pos.x + pi->pos.dx);
+        int y1 = std::max(row.y + row.dy, pi->pos.y + pi->pos.dy);
+        row = Rect(x0, y0, x1 - x0, y1 - y0);
+    }
+
+    Rect vp = dm->GetViewPort();
+    auto clampAxis = [](int view, int viewSize, int rowStart, int rowSize, int delta) -> int {
+        if (rowSize <= viewSize) {
+            return 0;
+        }
+        int minOff = rowStart;
+        int maxOff = rowStart + rowSize - viewSize;
+        int next = limitValue(view + delta, minOff, maxOff);
+        return next - view;
+    };
+    dx = clampAxis(vp.x, vp.dx, row.x, row.dx, dx);
+    dy = clampAxis(vp.y, vp.dy, row.y, row.dy, dy);
+}
+
+static void PanDocumentByMouseDrag(MainWindow* win, int dx, int dy) {
+    ClampDragPanDelta(win, dx, dy);
+    if (dx == 0 && dy == 0) {
+        return;
+    }
+    win->MoveDocBy(dx, dy, false);
 }
 
 // Dotted selection frame in canvas pixels. Empty if the page is not on screen.
@@ -1474,15 +1539,18 @@ static void StopMouseDrag(MainWindow* win, int x, int y, bool aborted) {
     win->dragRightClick = false;
 
     if (StopDraggingEbookAnnotation(win, x, y, aborted) || StopDraggingAnnotation(win, x, y, aborted)) {
+        win->dragPanPageNo = 0;
         return;
     }
 
     if (aborted) {
+        win->dragPanPageNo = 0;
         return;
     }
 
     Size drag(x - win->dragPrevPos.x, y - win->dragPrevPos.y);
-    win->MoveDocBy(drag.dx, -2 * drag.dy);
+    PanDocumentByMouseDrag(win, drag.dx, -2 * drag.dy);
+    win->dragPanPageNo = 0;
 }
 
 static bool StopEbookAnnotationResize(MainWindow* win, bool aborted);
@@ -1517,6 +1585,7 @@ void CancelDrag(MainWindow* win) {
         StopMouseDrag(win, x, y, true);
     }
     win->mouseAction = MouseAction::None;
+    win->dragPanPageNo = 0;
     win->linkOnLastButtonDown = nullptr;
     win->annotationBeingDragged = nullptr;
     win->ocrImageLinkSelection = false;
@@ -1833,7 +1902,7 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
                     DragAnnotationMove(win, x, y, annot);
                 }
             } else {
-                win->MoveDocBy(win->dragPrevPos.x - x, win->dragPrevPos.y - y);
+                PanDocumentByMouseDrag(win, win->dragPrevPos.x - x, win->dragPrevPos.y - y);
             }
             break;
         }
@@ -4918,6 +4987,7 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
     }
 
     win->mouseAction = MouseAction::None;
+    win->dragPanPageNo = 0;
 
     if (didDragMouse && win->showSelection && (ma == MouseAction::SelectingText || ma == MouseAction::Selecting)) {
         ShowSelectionToolbar(win);
@@ -6185,6 +6255,7 @@ static void OnMouseRightButtonUp(MainWindow* win, int x, int y, WPARAM key) {
     StopMouseDrag(win, x, y, !didDragMouse);
 
     win->mouseAction = MouseAction::None;
+    win->dragPanPageNo = 0;
 
     if (didDragMouse) {
         /* pass */;
