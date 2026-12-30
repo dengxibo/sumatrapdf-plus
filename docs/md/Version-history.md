@@ -4,6 +4,8 @@
 
 - 打开带大量脚注的 EPUB 时，注释索引不再逐个对照全书引用。像《中华经典藏书》这种拆成很多小 HTML 的书，以前要等一两分钟才出现第 1 页，现在可以马上阅读。脚注卡片、悬停预览和普通链接跳转不变。
   Opening an EPUB with many footnotes no longer compares every note reference with every HTML id. A book split into many small HTML files, such as 中华经典藏书, used to wait one or two minutes before the first page. It now opens promptly. Note cards, hover previews, and ordinary link jumps stay the same.
+- CAD 工程图上不再显示有备注标注旁边的小便签。尺寸和构件号旁边原来会铺满这些角标。标注本身还在，双击仍可看备注。普通 PDF 的角标不变。
+  CAD drawings no longer show the small note badge beside annotations that have a note. Those badges used to cover dimensions and member marks. The annotations stay, and a double-click still opens the note. Ordinary PDFs keep the badges.
 
 ## 3.7.191 (2026-12-28)
 

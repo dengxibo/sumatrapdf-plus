@@ -1021,12 +1021,25 @@ static bool PdfNoteBadgeRect(Annotation* annot, DisplayModel* dm, HWND hwndDpi, 
     return PdfShapeNoteBadgeRect(annot, dm, hwndDpi, out);
 }
 
+// CAD sheets often carry a note on every dimension or member mark. The folded
+// badge then covers the drawing. Use the CAD detection result itself, not the
+// engineering-drawing enhance switch, which the reader can turn off.
+static bool PdfCadHidesNoteBadges(EngineMupdf* engine) {
+    if (!engine || !engine->pdfdoc) {
+        return false;
+    }
+    if (!engine->cadDetectDone) {
+        engine->RunCadDetection();
+    }
+    return engine->cadDetectEnable;
+}
+
 void PaintPdfMarkupNoteBadgesPage(WindowTab* tab, HDC hdc, DisplayModel* dm, int pageNo) {
     if (!tab || tab->hideAnnotations || !dm || !dm->PageVisible(pageNo)) {
         return;
     }
     EngineMupdf* engine = AsEngineMupdf(dm->GetEngine());
-    if (!engine || !engine->pdfdoc) {
+    if (!engine || !engine->pdfdoc || PdfCadHidesNoteBadges(engine)) {
         return;
     }
     FzPageInfo* pi = engine->GetFzPageInfoCanFail(pageNo);
@@ -1052,7 +1065,7 @@ Annotation* PdfMarkupNoteBadgeAt(WindowTab* tab, DisplayModel* dm, Point pt) {
         return nullptr;
     }
     EngineMupdf* engine = AsEngineMupdf(dm->GetEngine());
-    if (!engine || !engine->pdfdoc) {
+    if (!engine || !engine->pdfdoc || PdfCadHidesNoteBadges(engine)) {
         return nullptr;
     }
     FzPageInfo* pi = engine->GetFzPageInfoCanFail(pageNo);
