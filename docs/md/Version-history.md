@@ -2,6 +2,13 @@
 
 ## next
 
+## 3.7.193 (2026-12-30)
+
+- 《中华经典藏书》里用 `math-super` 标成上标的 `[N]`、`(N)` 注释，悬停时会显示注释内容。以前这些记号看起来是上标，程序却没有把它们当成注释。普通链接跳转不变。
+  In 中华经典藏书, a `[N]` or `(N)` note mark raised by the `math-super` class now shows the note on hover. Those marks already looked like superscripts, but the reader did not treat them as notes. Ordinary link jumps stay the same.
+- 翻译弹出窗口的复制和朗读图标线条改细，关闭叉号加大，大小接近复制图标。只改这个窗口，查词窗口和标签页的关闭按钮不变。
+  The translation popup uses thinner copy and speak icons, and a larger close mark about the size of the copy icon. Only this popup changes. The lookup window and tab close buttons stay the same.
+
 ## 3.7.192 (2026-12-30)
 
 - 打开带大量脚注的 EPUB 时，注释索引不再逐个对照全书引用。像《中华经典藏书》这种拆成很多小 HTML 的书，以前要等一两分钟才出现第 1 页，现在可以马上阅读。脚注卡片、悬停预览和普通链接跳转不变。
