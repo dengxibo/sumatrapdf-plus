@@ -1074,6 +1074,28 @@ static bool AnchorIsNoteRef(HtmlToken* t) {
     return t->tag == Tag_A && AttrIsNoteRef(t->GetAttrByName("type"));
 }
 
+// class="math-super" raises a note mark with CSS. math-super1 is a different class.
+static bool ClassHasExactToken(const char* cls, size_t n, const char* token) {
+    if (!cls || !n || !token || !*token) {
+        return false;
+    }
+    size_t tokenLen = str::Len(token);
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && str::IsWs(cls[i])) {
+            i++;
+        }
+        size_t start = i;
+        while (i < n && !str::IsWs(cls[i])) {
+            i++;
+        }
+        if (i - start == tokenLen && str::EqNIx(cls + start, tokenLen, token)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool TakeDataNote(HtmlToken* t, StrBuilder& text) {
     const char* names[] = {"data-note", "data-footnote", "data-endnote", "data-fn"};
     for (auto name : names) {
@@ -1578,6 +1600,9 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
     HtmlPullParser parser(html, html + len);
     int skipRaw = 0;
     int sup = 0;
+    int spanDepth = 0;
+    int mathSuperOpen[32];
+    int mathSuperSp = 0;
     while (auto t = parser.Next()) {
         if (t->IsError()) {
             break;
@@ -1600,6 +1625,15 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
             }
             continue;
         }
+        if (t->IsEndTag() && t->tag == Tag_Span) {
+            if (mathSuperSp && mathSuperOpen[mathSuperSp - 1] == spanDepth) {
+                mathSuperSp--;
+            }
+            if (spanDepth) {
+                spanDepth--;
+            }
+            continue;
+        }
         if (t->IsStartTag() && t->tag == Tag_Span) {
             // GetAttrByName reuses one AttrInfo slot, so copy each value before the next lookup.
             char cls[160];
@@ -1607,6 +1641,10 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
             size_t clsLen = 0;
             size_t coLen = 0;
             CopyAttrVal(t->GetAttrByName("class"), cls, sizeof(cls), &clsLen);
+            spanDepth++;
+            if (ClassHasExactToken(cls, clsLen, "math-super") && mathSuperSp < 32) {
+                mathSuperOpen[mathSuperSp++] = spanDepth;
+            }
             auto noteAttr = t->GetAttrByName("data-wr-footernote");
             const char* noteVal = noteAttr ? noteAttr->val : nullptr;
             size_t noteLen = noteAttr ? noteAttr->valLen : 0;
@@ -1663,7 +1701,7 @@ static void CollectHtmlNoteRefs(const char* html, size_t len, const char* docPat
         // Superscript 注N or (N) points at the note. A plain link with the same text is the way back.
         bool zhuSup = false;
         if (!isRef && inlineText.IsEmpty()) {
-            zhuSup = AnchorIsSuperscriptZhuNote(t->GetReparsePoint(), html + len, sup > 0);
+            zhuSup = AnchorIsSuperscriptZhuNote(t->GetReparsePoint(), html + len, sup > 0 || mathSuperSp > 0);
         }
         if (!isRef && !zhuSup && inlineText.IsEmpty()) {
             continue;

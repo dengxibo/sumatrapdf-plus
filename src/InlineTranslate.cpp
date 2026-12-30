@@ -2437,12 +2437,12 @@ static bool PopupIconPressed(InlineTranslatePopup* p, PopupHot which) {
     return p && p->hot == which && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
 }
 
-// Popup header icons. Stroke is heavier than the 1px toolbar glyphs so the
-// speaker and copy marks stay readable at 16–18 px.
+// Popup header icons. Thinner than the old 1.7 stroke so the copy and speaker
+// marks sit closer to the title weight at 18 px.
 static const char* kPopupCopySvg =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6.4A1.8 1.8 0 0 0 14.2 4.6H6.4A1.8 1.8 0 0 0 4.6 6.4v7.8A1.8 1.8 0 0 0 6.4 16H8"/></svg>)";
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6.4A1.8 1.8 0 0 0 14.2 4.6H6.4A1.8 1.8 0 0 0 4.6 6.4v7.8A1.8 1.8 0 0 0 6.4 16H8"/></svg>)";
 static const char* kPopupSpeakSvg =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 8.7h2.5L11.1 5.1v13.8l-4.8-3.6H3.8A1.3 1.3 0 0 1 2.5 14.0v-4.0A1.3 1.3 0 0 1 3.8 8.7z"/><path d="M14.0 8.6a3.8 3.8 0 0 1 0 6.8"/><path d="M16.9 6.4a6.6 6.6 0 0 1 0 11.2"/></svg>)";
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 8.7h2.5L11.1 5.1v13.8l-4.8-3.6H3.8A1.3 1.3 0 0 1 2.5 14.0v-4.0A1.3 1.3 0 0 1 3.8 8.7z"/><path d="M14.0 8.6a3.8 3.8 0 0 1 0 6.8"/><path d="M16.9 6.4a6.6 6.6 0 0 1 0 11.2"/></svg>)";
 
 static void DrawPopupHeaderIcon(HDC hdc, const Rect& r, const char* svg, COLORREF col) {
     int inset = std::max(1, r.dx / 12);
@@ -2458,6 +2458,39 @@ static void DrawPopupIconHover(HDC hdc, const Rect& r, COLORREF col) {
     c.SetFromCOLORREF(col);
     Gdiplus::SolidBrush b(c);
     g.FillEllipse(&b, r.x, r.y, r.dx - 2, r.dy - 2);
+}
+
+// Translation popup close mark only. Shared DrawCloseButton stays unchanged
+// for the lookup window and tabs.
+static void DrawTranslatePopupClose(HDC hdc, const Rect& r, bool hot, COLORREF col, COLORREF hoverBg) {
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    g.SetPageUnit(Gdiplus::UnitPixel);
+    if (hot) {
+        Gdiplus::Color bg;
+        bg.SetFromCOLORREF(hoverBg);
+        Gdiplus::SolidBrush b(bg);
+        g.FillEllipse(&b, r.x, r.y, r.dx - 2, r.dy - 2);
+    }
+    int side = std::min(r.dx, r.dy);
+    if (side < 8) {
+        return;
+    }
+    // About the same visual size as the copy icon, with the thinner 1.25 stroke.
+    float inset = std::max(3.5f, side * 0.22f);
+    float penW = 1.25f;
+    Gdiplus::Color c;
+    c.SetFromCOLORREF(col);
+    Gdiplus::Pen pen(c, penW);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    float x0 = (float)r.x + inset;
+    float y0 = (float)r.y + inset;
+    float x1 = (float)r.x + (float)r.dx - inset;
+    float y1 = (float)r.y + (float)r.dy - inset;
+    g.DrawLine(&pen, x0, y0, x1, y1);
+    g.DrawLine(&pen, x1, y0, x0, y1);
 }
 
 static void DrawCheckGlyph(HDC hdc, const Rect& r, COLORREF col) {
@@ -2548,18 +2581,10 @@ static void PaintPopup(InlineTranslatePopup* p, HDC hdcWnd) {
         }
         if (!p->closeRc.IsEmpty()) {
             bool closeHot = p->hot == PopupHot::Close || PopupIconPressed(p, PopupHot::Close);
-            DrawCloseButtonArgs cb;
-            cb.hdc = hdc;
-            cb.r = p->closeRc;
-            cb.isHover = closeHot;
-            cb.colX = muted;
-            cb.colXHover = txt;
-            cb.colHoverBg = FloatingPopupCloseHoverBg(bg);
-            DrawCloseButton(cb);
+            DrawTranslatePopupClose(hdc, p->closeRc, closeHot, closeHot ? txt : muted, FloatingPopupCloseHoverBg(bg));
         }
         if (!p->copyRc.IsEmpty()) {
             bool copyHot = p->hot == PopupHot::Copy || PopupIconPressed(p, PopupHot::Copy);
-            COLORREF mark = (copyHot || p->copied) ? txt : muted;
             if (copyHot) {
                 DrawPopupIconHover(hdc, p->copyRc, FloatingPopupCloseHoverBg(bg));
             }
@@ -2568,19 +2593,18 @@ static void PaintPopup(InlineTranslatePopup* p, HDC hdcWnd) {
                 int insetX = std::max(0, (p->copyRc.dx - glyph) / 2);
                 int insetY = std::max(0, (p->copyRc.dy - glyph) / 2);
                 Rect ink(p->copyRc.x + insetX, p->copyRc.y + insetY, glyph, glyph);
-                DrawCheckGlyph(hdc, ink, mark);
+                DrawCheckGlyph(hdc, ink, txt);
             } else {
-                DrawPopupHeaderIcon(hdc, p->copyRc, kPopupCopySvg, mark);
+                DrawPopupHeaderIcon(hdc, p->copyRc, kPopupCopySvg, txt);
             }
         }
         if (!p->speakRc.IsEmpty()) {
             bool speakHot = p->hot == PopupHot::Speak || PopupIconPressed(p, PopupHot::Speak);
             bool speaking = p->speakFromPopup && TtsIsSpeaking();
-            COLORREF mark = (speakHot || speaking) ? txt : muted;
             if (speakHot) {
                 DrawPopupIconHover(hdc, p->speakRc, FloatingPopupCloseHoverBg(bg));
             }
-            DrawPopupHeaderIcon(hdc, p->speakRc, kPopupSpeakSvg, speaking ? FloatingPopupAccentColor() : mark);
+            DrawPopupHeaderIcon(hdc, p->speakRc, kPopupSpeakSvg, speaking ? FloatingPopupAccentColor() : txt);
         }
         SelectObject(hdc, old);
         buffer.Flush(hdcWnd);
