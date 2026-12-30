@@ -1,6 +1,6 @@
 [SumatraPDF]
-Latest: 3.7.192
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.192/SumatraPDF-Plus.exe
-DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.192/SumatraPDF-Plus-3.7.192-arm64.dmg
-Notes: Opening an EPUB with many footnotes no longer compares every note reference with every HTML id, so a book split into many small HTML files opens promptly. CAD drawings no longer show the small note badge beside annotations that have a note. After a PDF page is deleted, bookmarks that pointed at that page are removed. Scan enhance preview can hold to show the original page. Left- or right-drag on a PDF now pans only within the page where the drag started.
-NotesZh: 打开带大量脚注的 EPUB 时，注释索引不再逐个对照全书引用，拆成很多小 HTML 的书可以马上阅读。CAD 工程图上不再显示有备注标注旁边的小便签。删除 PDF 页面后，指向已删页面的书签会去掉。扫描增强预览可按住显示原图。PDF 上左键或右键拖动只在开始拖动的那一页内平移。
+Latest: 3.7.193
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.193/SumatraPDF-Plus.exe
+DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.193/SumatraPDF-Plus-3.7.193-arm64.dmg
+Notes: In 中华经典藏书, a [N] or (N) note mark raised by the math-super class now shows the note on hover. The translation popup uses thinner copy and speak icons, and a larger close mark.
+NotesZh: 《中华经典藏书》里用 math-super 标成上标的注释，悬停时会显示注释内容。翻译弹出窗口的复制和朗读图标线条改细，关闭叉号加大。
