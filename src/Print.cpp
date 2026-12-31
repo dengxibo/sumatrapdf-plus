@@ -8,6 +8,8 @@
 #include "utils/ThreadUtil.h"
 #include "utils/WinUtil.h"
 
+#include <UIAutomation.h>
+
 #include "wingui/UIModels.h"
 
 #include "Settings.h"
@@ -1059,7 +1061,196 @@ So far have tested printing from XP to
 enum {
     MAXPAGERANGES = 10
 };
-void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
+
+static int CmpPrintPageNo(const void* a, const void* b) {
+    return *(const int*)a - *(const int*)b;
+}
+
+static void AppendPrintRangeText(StrBuilder& out, const PRINTPAGERANGE& range) {
+    if (range.nFromPage == range.nToPage) {
+        out.AppendFmt("%u", range.nFromPage);
+    } else {
+        out.AppendFmt("%u-%u", range.nFromPage, range.nToPage);
+    }
+}
+
+// "1,3,5-8" for the print dialog's range box.
+static char* FormatPrintPageRanges(const Vec<PRINTPAGERANGE>& ranges) {
+    StrBuilder out;
+    for (int i = 0; i < ranges.Size(); i++) {
+        if (i > 0) {
+            out.AppendChar(',');
+        }
+        AppendPrintRangeText(out, ranges[i]);
+    }
+    return out.StealData();
+}
+
+// The Windows 11 print dialog stays on "正在连接" when PrintDlgEx is given more
+// than one PRINTPAGERANGE. One range opens. Write the full range into the box.
+struct PrintRangeFill {
+    WCHAR* text = nullptr;
+    WCHAR* initial = nullptr;
+    WCHAR* initialAlt = nullptr;
+    AtomicBool stop = 0;
+};
+
+struct PrintDlgFind {
+    HWND preferred = nullptr;
+    HWND fallback = nullptr;
+};
+
+static BOOL CALLBACK FindPrintDialogCb(HWND hwnd, LPARAM lp) {
+    auto* find = (PrintDlgFind*)lp;
+    if (!IsWindowVisible(hwnd)) {
+        return TRUE;
+    }
+    WCHAR title[512]{};
+    if (GetWindowTextW(hwnd, title, dimof(title)) <= 0) {
+        return TRUE;
+    }
+    bool print = str::Find(title, L"打印") || str::Find(title, L"列印") || str::Find(title, L" - Print");
+    if (!print) {
+        return TRUE;
+    }
+    if (str::Find(title, L"Sumatra")) {
+        find->preferred = hwnd;
+        return FALSE;
+    }
+    if (!find->fallback) {
+        find->fallback = hwnd;
+    }
+    return TRUE;
+}
+
+static bool SetNamedEditValue(IUIAutomation* uia, IUIAutomationElement* root, const WCHAR* name, const WCHAR* text,
+                              const WCHAR* initial, const WCHAR* initialAlt) {
+    VARIANT var{};
+    var.vt = VT_BSTR;
+    var.bstrVal = SysAllocString(name);
+    if (!var.bstrVal) {
+        return false;
+    }
+    IUIAutomationCondition* cond = nullptr;
+    HRESULT hr = uia->CreatePropertyCondition(UIA_NamePropertyId, var, &cond);
+    VariantClear(&var);
+    if (FAILED(hr) || !cond) {
+        return false;
+    }
+    IUIAutomationElement* edit = nullptr;
+    hr = root->FindFirst(TreeScope_Descendants, cond, &edit);
+    cond->Release();
+    if (FAILED(hr) || !edit) {
+        return false;
+    }
+    IUIAutomationValuePattern* value = nullptr;
+    hr = edit->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value));
+    edit->Release();
+    if (FAILED(hr) || !value) {
+        return false;
+    }
+    BSTR current = nullptr;
+    bool same = SUCCEEDED(value->get_CurrentValue(&current)) && current && str::Eq(current, text);
+    bool canReplace = !current || !current[0] || (initial && str::Eq(current, initial)) ||
+                      (initialAlt && str::Eq(current, initialAlt));
+    if (current) {
+        SysFreeString(current);
+    }
+    if (!same && canReplace) {
+        BSTR wanted = SysAllocString(text);
+        hr = wanted ? value->SetValue(wanted) : E_OUTOFMEMORY;
+        if (wanted) {
+            SysFreeString(wanted);
+        }
+        same = SUCCEEDED(hr);
+        if (same) {
+            BSTR after = nullptr;
+            same = SUCCEEDED(value->get_CurrentValue(&after)) && after && str::Eq(after, text);
+            if (after) {
+                SysFreeString(after);
+            }
+        }
+    }
+    value->Release();
+    return same;
+}
+
+static bool TryFillPrintDialogRange(const WCHAR* text, const WCHAR* initial, const WCHAR* initialAlt) {
+    PrintDlgFind find;
+    EnumWindows(FindPrintDialogCb, (LPARAM)&find);
+    HWND hwnd = find.preferred ? find.preferred : find.fallback;
+    if (!hwnd) {
+        return false;
+    }
+    IUIAutomation* uia = nullptr;
+    HRESULT hr = CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia));
+    if (FAILED(hr) || !uia) {
+        return false;
+    }
+    IUIAutomationElement* root = nullptr;
+    hr = uia->ElementFromHandle(hwnd, &root);
+    if (FAILED(hr) || !root) {
+        uia->Release();
+        return false;
+    }
+    const WCHAR* names[] = {L"页面范围", L"頁面範圍", L"Pages", L"Page range"};
+    bool filled = false;
+    for (const WCHAR* name : names) {
+        if (SetNamedEditValue(uia, root, name, text, initial, initialAlt)) {
+            filled = true;
+            break;
+        }
+    }
+    root->Release();
+    uia->Release();
+    return filled;
+}
+
+static void FillPrintDialogRange(PrintRangeFill* job) {
+    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool uninit = SUCCEEDED(co);
+    while (job->text && !AtomicBoolGet(&job->stop)) {
+        // Keep watching: the dialog can rewrite the box back to the first range.
+        TryFillPrintDialogRange(job->text, job->initial, job->initialAlt);
+        Sleep(120);
+    }
+    free(job->text);
+    free(job->initial);
+    free(job->initialAlt);
+    delete job;
+    if (uninit) {
+        CoUninitialize();
+    }
+}
+
+// Collapse selected pages into ascending ranges such as 1,3,5-8.
+static void BuildPrintPageRanges(const int* pages, int nPages, int pageCount, Vec<PRINTPAGERANGE>& ranges) {
+    ranges.Reset();
+    if (!pages || nPages <= 0 || pageCount <= 0) {
+        return;
+    }
+    Vec<int> ordered;
+    for (int i = 0; i < nPages; i++) {
+        int page = pages[i];
+        if (page < 1 || page > pageCount || ordered.Contains(page)) {
+            continue;
+        }
+        ordered.Append(page);
+    }
+    ordered.Sort(CmpPrintPageNo);
+    for (int i = 0; i < ordered.Size(); i++) {
+        int from = ordered[i];
+        int to = from;
+        while (i + 1 < ordered.Size() && ordered[i + 1] == to + 1) {
+            i++;
+            to = ordered[i];
+        }
+        PRINTPAGERANGE range = {(DWORD)from, (DWORD)to};
+        ranges.Append(range);
+    }
+}
+
+void PrintCurrentFile(MainWindow* win, bool waitForCompletion, const int* pages, int nPagesToPrint) {
     // we remember some printer settings per process
     static ScopedMem<DEVMODE> defaultDevMode;
     static PrintScaleAdv defaultScaleAdv = PrintScaleAdv::Shrink;
@@ -1130,16 +1321,59 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
         pdex.Flags |= PD_NOSELECTION;
     }
     pdex.nCopies = 1;
-    /* by default print all pages */
-    pdex.nPageRanges = 1;
-    pdex.nMaxPageRanges = MAXPAGERANGES;
-    PRINTPAGERANGE* ppr = AllocArray<PRINTPAGERANGE>(MAXPAGERANGES);
+    Vec<PRINTPAGERANGE> presetRanges;
+    BuildPrintPageRanges(pages, nPagesToPrint, nPages, presetRanges);
+    DWORD maxRanges = MAXPAGERANGES;
+    if ((DWORD)presetRanges.Size() > maxRanges) {
+        maxRanges = (DWORD)presetRanges.Size();
+    }
+    PRINTPAGERANGE* ppr = AllocArray<PRINTPAGERANGE>(maxRanges);
     pdex.lpPageRanges = ppr;
-    ppr->nFromPage = 1;
-    ppr->nToPage = nPages;
+    pdex.nMaxPageRanges = maxRanges;
     pdex.nMinPage = 1;
     pdex.nMaxPage = nPages;
     pdex.nStartPage = START_PAGE_GENERAL;
+    HANDLE fillThread = nullptr;
+    PrintRangeFill* fill = nullptr;
+    if (presetRanges.Size() > 1) {
+        // One range lets the dialog open. The worker writes 1,3,5-8 into the box.
+        pdex.nPageRanges = 1;
+        ppr[0] = presetRanges[0];
+        pdex.Flags |= PD_PAGENUMS;
+        fill = new PrintRangeFill();
+        char* text = FormatPrintPageRanges(presetRanges);
+        fill->text = ToWStr(text);
+        free(text);
+        Vec<PRINTPAGERANGE> first;
+        first.Append(presetRanges[0]);
+        char* initial = FormatPrintPageRanges(first);
+        fill->initial = ToWStr(initial);
+        free(initial);
+        if (presetRanges[0].nFromPage == presetRanges[0].nToPage) {
+            char* alt = str::FormatTemp("%u-%u", presetRanges[0].nFromPage, presetRanges[0].nToPage);
+            fill->initialAlt = ToWStr(alt);
+        }
+        if (fill->text) {
+            fillThread = StartThread(MkFunc0(FillPrintDialogRange, fill), "PrintRangeFill");
+        }
+        if (!fillThread) {
+            free(fill->text);
+            free(fill->initial);
+            free(fill->initialAlt);
+            delete fill;
+            fill = nullptr;
+        }
+    } else if (presetRanges.Size() > 0) {
+        pdex.nPageRanges = 1;
+        ppr[0] = presetRanges[0];
+        // Pages is selected, and the range box shows the chosen pages.
+        pdex.Flags |= PD_PAGENUMS;
+    } else {
+        /* by default print all pages */
+        pdex.nPageRanges = 1;
+        ppr->nFromPage = 1;
+        ppr->nToPage = nPages;
+    }
 
     Print_Advanced_Data advanced(PrintRangeAdv::All, defaultScaleAdv);
     ScopedMem<DLGTEMPLATE> dlgTemplate; // needed for RTL languages
@@ -1156,6 +1390,15 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
     }
 
     HRESULT res = PrintDlgExW(&pdex);
+    if (fill) {
+        AtomicBoolSet(&fill->stop, true);
+    }
+    if (fillThread) {
+        // The worker owns its job and exits after stop is set.
+        WaitForSingleObject(fillThread, 3000);
+        CloseHandle(fillThread);
+        fillThread = nullptr;
+    }
 
     // PrintDlgExW pumps messages, so the window may have been closed/destroyed while the dialog was open
     if (!IsMainWindowValid(win)) {

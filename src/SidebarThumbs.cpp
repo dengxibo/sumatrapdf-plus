@@ -52,6 +52,7 @@
 #include "PdfPageSelection.h"
 #include "PdfTools.h"
 #include "TocCalib.h"
+#include "Print.h"
 
 constexpr UINT_PTR kThumbRenderTimerId = 0x106;
 constexpr const WCHAR* kThumbsClass = L"SUMATRA_SIDEBAR_THUMBS";
@@ -658,7 +659,8 @@ enum ThumbPageAction {
     ThumbPasteImage,
     ThumbExtract,
     ThumbOcr,
-    ThumbSelectPages
+    ThumbSelectPages,
+    ThumbPrint
 };
 
 static UINT PageClipboardFormat() {
@@ -1023,6 +1025,9 @@ static void ThumbContextMenu(SidebarThumbsWnd* t, LPARAM lp) {
     AppendMenuW(menu, MF_STRING | (EngineMupdfCanUndoPageOrder(t->win->CurrentTab()->GetEngine()) ? 0 : MF_GRAYED),
                 ThumbUndo, _TRW("Undo page edit\tCtrl+Z"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    bool canPrint = HasPermission(Perm::PrinterAccess) && engine && engine->AllowsPrinting();
+    AppendMenuW(menu, MF_STRING | (canPrint ? 0 : MF_GRAYED), ThumbPrint, _TRW("Print selected pages…"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ThumbSelectAll, _TRW("Select all\tCtrl+A"));
     MarkMenuOwnerDraw(menu);
     int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, t->win->hwndFrame, nullptr);
@@ -1037,6 +1042,20 @@ static void ThumbContextMenu(SidebarThumbsWnd* t, LPARAM lp) {
             OcrScheduleForPage(t->win, t->win->ctrl->CurrentPageNo(), true);
         } else {
             OcrScheduleSelectedPages(t->win, t->selected);
+        }
+    } else if (command == ThumbPrint) {
+        Vec<int> pages;
+        // A right-click outside the selection prints only that page. The menu
+        // already narrows the selection in that case; keep the same rule here.
+        if (clickedPage > 0 && !t->selected.Contains(clickedPage)) {
+            pages.Append(clickedPage);
+        } else if (!t->selected.IsEmpty()) {
+            pages = t->selected;
+        } else if (t->win->ctrl) {
+            pages.Append(t->win->ctrl->CurrentPageNo());
+        }
+        if (pages.Size() > 0) {
+            PrintCurrentFile(t->win, false, pages.LendData(), pages.Size());
         }
     } else if (command) {
         ThumbStartAction(t, command, command == ThumbPasteImage ? clickedPage : 0);

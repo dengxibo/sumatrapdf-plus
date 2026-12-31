@@ -45877,4 +45877,7 @@ tw:作者名單
 :License
 cn:许可证
 tw:授權條款
+:Print selected pages…
+cn:打印选中页面
+tw:列印選取頁面
 

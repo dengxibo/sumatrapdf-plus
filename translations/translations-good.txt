@@ -47604,6 +47604,9 @@ tw:頁面
 :Copy pages	Ctrl+C
 cn:复制页面	Ctrl+C
 tw:複製頁面	Ctrl+C
+:Print selected pages…
+cn:打印选中页面
+tw:列印選取頁面
 :Cut pages	Ctrl+X
 cn:剪切页面	Ctrl+X
 tw:剪下頁面	Ctrl+X
