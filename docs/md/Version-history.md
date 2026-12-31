@@ -1,6 +1,9 @@
 # Version history
 
-## next
+## 3.7.194 (2026-12-31)
+
+- 缩略图侧栏可用 Ctrl 和 Shift 选页。右键菜单里的「打印选中页面」会打开打印对话框，并按页码顺序填好范围，例如 `1,3,5-8`。一段连续页和几段分开的页都会马上打开对话框。只选一页时只打印这一页。右键点在未选中的页上时，只打印这一页。不能编辑但允许打印的文档也可以这样打印。
+  The thumbnail sidebar can select pages with Ctrl and Shift. Print selected pages on the context menu opens the print dialog with the range already filled in page order, such as `1,3,5-8`. A continuous range and several separate ranges both open the dialog right away. One selected page prints only that page. Right-clicking a page that is not selected prints only that page. Documents that cannot be edited but allow printing can use this too.
 
 ## 3.7.193 (2026-12-30)
 
