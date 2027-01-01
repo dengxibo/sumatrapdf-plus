@@ -1,6 +1,6 @@
 [SumatraPDF]
-Latest: 3.7.194
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.194/SumatraPDF-Plus.exe
-DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.194/SumatraPDF-Plus-3.7.194-arm64.dmg
-Notes: The thumbnail sidebar can print selected pages. The print dialog opens with the page range already filled, including several separate ranges.
-NotesZh: 缩略图侧栏可以打印选中的页面。打印对话框会填好页码范围，几段分开的页也能打开。
+Latest: 3.7.195
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.195/SumatraPDF-Plus.exe
+DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.195/SumatraPDF-Plus-3.7.195-arm64.dmg
+Notes: When the home page fits and no scrollbar is shown, the wheel no longer keeps scrolling the page down.
+NotesZh: 首页内容能完整显示、没有滚动条时，滚轮不再把页面一直往下滚。
