@@ -1,5 +1,10 @@
 # Version history
 
+## next
+
+- 首页内容能完整显示、没有滚动条时，滚轮不再把页面一直往下滚。出现滚动条后，滚动范围仍和原来一样。
+  When the home page content fits and no scrollbar is shown, the wheel no longer keeps scrolling the page down. When a scrollbar is present, scrolling stays in the same range as before.
+
 ## 3.7.194 (2026-12-31)
 
 - 缩略图侧栏可用 Ctrl 和 Shift 选页。右键菜单里的「打印选中页面」会打开打印对话框，并按页码顺序填好范围，例如 `1,3,5-8`。一段连续页和几段分开的页都会马上打开对话框。只选一页时只打印这一页。右键点在未选中的页上时，只打印这一页。不能编辑但允许打印的文档也可以这样打印。

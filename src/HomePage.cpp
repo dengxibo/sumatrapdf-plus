@@ -3448,7 +3448,7 @@ void HomePageOnVScroll(MainWindow* win, WPARAM wp) {
     if (newScrollY < 0) {
         newScrollY = 0;
     }
-    if (win->homePageMaxScrollY > 0 && newScrollY > win->homePageMaxScrollY) {
+    if (newScrollY > win->homePageMaxScrollY) {
         newScrollY = win->homePageMaxScrollY;
     }
     if (newScrollY == win->homePageScrollTargetY) {
@@ -3498,7 +3498,7 @@ void HomePageOnMouseWheel(MainWindow* win, int delta) {
         newTarget = 0;
         win->wheelAccumDelta = 0;
     }
-    if (win->homePageMaxScrollY > 0 && newTarget > win->homePageMaxScrollY) {
+    if (newTarget > win->homePageMaxScrollY) {
         newTarget = win->homePageMaxScrollY;
         win->wheelAccumDelta = 0;
     }
