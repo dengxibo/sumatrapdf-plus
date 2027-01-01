@@ -1,5 +1,12 @@
 # Version history
 
+## 3.7.198 (2027-01-01)
+
+- 设置里新增「划词」页，可以开关划词工具栏，并显示、隐藏、调整按钮顺序。恢复默认会回到现在的按钮和顺序。
+  Settings has a Selection page that can turn the selection toolbar on or off, and show, hide, or reorder its buttons. Restore default returns the current buttons and order.
+- 双显示器时，进入或退出全屏、最大化、还原，不再把窗口边缘闪到旁边那块屏幕上。
+  On two monitors, entering or leaving fullscreen, maximizing, and restoring no longer flash the window edge onto the neighboring screen.
+
 ## 3.7.197 (2027-01-01)
 
 - 设置里新增「划词」页，可以开关划词工具栏，并显示、隐藏、调整按钮顺序。恢复默认会回到现在的按钮和顺序。
