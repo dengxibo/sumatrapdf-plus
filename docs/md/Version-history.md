@@ -1,6 +1,6 @@
 # Version history
 
-## next
+## 3.7.197 (2027-01-01)
 
 - 设置里新增「划词」页，可以开关划词工具栏，并显示、隐藏、调整按钮顺序。恢复默认会回到现在的按钮和顺序。
   Settings has a Selection page that can turn the selection toolbar on or off, and show, hide, or reorder its buttons. Restore default returns the current buttons and order.
