@@ -11084,6 +11084,8 @@ static void TogglePdfSplit(MainWindow* win, bool stacked) {
 
 static void ClipRestoredWindowChildrenToRoundCorners(MainWindow* win);
 static void UpdateRestoredWindowRoundRgn(MainWindow* win);
+static void ClipFullscreenOverflowToMonitor(HWND hwnd);
+static bool RectIsMaximizedMonitorOverflow(const RECT& wr);
 
 static bool WindowHasFileTabs(MainWindow* win) {
     if (!win) {
@@ -12266,11 +12268,6 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
         } else {
             win->windowStateBeforePresentation = WIN_STATE_NORMAL;
         }
-        win->presentation = PM_ENABLED;
-        // hack: this tells OnMouseMove() to hide cursor immediately
-        win->dragPrevPos = Point(-2, -3);
-    } else {
-        win->isFullScreen = true;
     }
 
     // Save window style and rect before hiding anything, since
@@ -12288,9 +12285,26 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
         }
     }
 
-    // Hide sidebar before suppressing redraws so the hide takes
-    // visual effect immediately, preventing a flash of sidebar at
-    // fullscreen size during the transition.
+    // Hide the maximized overflow before the caption comes off. Then remove
+    // the caption and thick frame, and only after that set the fullscreen flag
+    // that sizes the window to the monitor.
+    BeginFrameRedrawSuppression(win);
+    ClipFullscreenOverflowToMonitor(win->hwndFrame);
+    ws &= ~(WS_CAPTION | WS_THICKFRAME);
+    SetWindowLong(win->hwndFrame, GWL_STYLE, ws);
+    SetWindowPos(win->hwndFrame, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    ClipFullscreenOverflowToMonitor(win->hwndFrame);
+    if (presentation) {
+        win->presentation = PM_ENABLED;
+        // hack: this tells OnMouseMove() to hide cursor immediately
+        win->dragPrevPos = Point(-2, -3);
+    } else {
+        win->isFullScreen = true;
+    }
+    UpdateRestoredWindowRoundRgn(win);
+
+    // Hide the sidebar before the window is shown at fullscreen size.
     // TODO: make showFavorites a per-window pref
     bool showFavoritesTmp = gGlobalPrefs->showFavorites;
     if (presentation && (win->tocVisible || gGlobalPrefs->showFavorites)) {
@@ -12309,10 +12323,6 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
         SetTimer(win->hwndFrame, kFullscreenToolbarTimerId, 100, nullptr);
     }
     win->tabsCtrl->SetIsVisible(false);
-
-    // suppress redraws before any operations that trigger WM_SIZE
-    // (SetMenu, SetWindowLong, SetWindowPos all change non-client area)
-    BeginFrameRedrawSuppression(win);
 
     // always remove native menu in fullscreen (WS_CAPTION is stripped, so SetMenu won't work)
     SetMenu(win->hwndFrame, nullptr);
@@ -12333,7 +12343,7 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
     if (win->fullscreenRestoreMaximized) {
         ShowWindow(win->hwndFrame, SW_SHOWNORMAL);
     }
-    ws &= ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE);
+    ws &= ~WS_MAXIMIZE;
     SetWindowLong(win->hwndFrame, GWL_STYLE, ws);
     ws |= WS_MAXIMIZE;
     Rect rect = GetFullscreenRect(win->hwndFrame);
@@ -12347,6 +12357,7 @@ void EnterFullScreen(MainWindow* win, bool presentation) {
     // windows) while sizing. Do not keep WS_EX_TOPMOST: that blocks Alt+Tab.
     uint flags = SWP_FRAMECHANGED | SWP_NOACTIVATE;
     SetWindowPos(win->hwndFrame, HWND_TOPMOST, rect.x, rect.y, rect.dx, rect.dy, flags);
+    UpdateRestoredWindowRoundRgn(win);
 
     if (presentation) {
         win->ctrl->SetInPresentation(true);
@@ -17280,6 +17291,49 @@ static bool SetMaximizedClientRectToWorkArea(RECT* r) {
     return true;
 }
 
+// A maximized window extends a few pixels past the monitor, including onto
+// the neighboring monitor. Restore clears WS_MAXIMIZE before the rect shrinks,
+// and that leftover rect must not be treated as an ordinary window.
+static bool RectIsMaximizedMonitorOverflow(const RECT& wr) {
+    HMONITOR monitor = MonitorFromRect(&wr, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!monitor || !GetMonitorInfoW(monitor, &mi)) {
+        return false;
+    }
+    int frameX = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+    int frameY = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+    int limit = (frameX > frameY ? frameX : frameY) + 4;
+    int overL = mi.rcMonitor.left - wr.left;
+    int overT = mi.rcMonitor.top - wr.top;
+    int overR = wr.right - mi.rcMonitor.right;
+    int overB = wr.bottom - mi.rcWork.bottom;
+    if (overL < 1 || overT < 1 || overR < 1 || overB < 0) {
+        return false;
+    }
+    if (overL > limit || overT > limit || overR > limit || overB > limit) {
+        return false;
+    }
+    return wr.bottom <= mi.rcMonitor.bottom;
+}
+
+// A maximized window rect extends past the monitor, including onto the
+// neighboring monitor. Fullscreen must not give the client that overflow
+// while the window is still that rect. The settled fullscreen rect is the
+// monitor, so the intersection leaves that client unchanged.
+static void SetFullscreenClientRectToMonitor(RECT* r) {
+    HMONITOR monitor = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!monitor || !GetMonitorInfoW(monitor, &mi)) {
+        return;
+    }
+    RECT clipped{};
+    if (IntersectRect(&clipped, r, &mi.rcMonitor)) {
+        *r = clipped;
+    }
+}
+
 // Win11 corner radius is ~8 DIP. Clip painting to that curve so the custom
 // caption does not square off the DWM rounded corners.
 static int RestoredWindowCornerRadius(HWND hwnd) {
@@ -17362,6 +17416,29 @@ static void ClipHwndToRestoredWindowCorners(MainWindow* win, HWND hwnd) {
     }
 }
 
+// A maximized rect extends past the monitor. Hide that overflow before the
+// caption comes off, and keep it hidden until the window rect is the monitor.
+static void ClipFullscreenOverflowToMonitor(HWND hwnd) {
+    if (!hwnd) {
+        return;
+    }
+    Rect current = WindowRect(hwnd);
+    Rect vis = current.Intersect(GetFullscreenRect(hwnd));
+    Rect normal = PlacementNormalRect(hwnd);
+    if (vis.IsEmpty() || vis == current) {
+        ClearHwndWindowRgn(hwnd);
+    } else {
+        HRGN rgn =
+            CreateRectRgn(vis.x - current.x, vis.y - current.y, vis.Right() - current.x, vis.Bottom() - current.y);
+        if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
+            DeleteObject(rgn);
+        }
+    }
+    if (!normal.IsEmpty()) {
+        KeepPlacementNormalRect(hwnd, normal);
+    }
+}
+
 // DWM does not clip this custom caption to rounded corners, so the frame
 // itself uses a rounded region while the window is restored.
 static void UpdateRestoredWindowRoundRgn(MainWindow* win) {
@@ -17374,6 +17451,17 @@ static void UpdateRestoredWindowRoundRgn(MainWindow* win) {
     // later caption double-click still has a small window to return to.
     Rect normal = PlacementNormalRect(hwnd);
     Rect current = WindowRect(hwnd);
+    if (win->isFullScreen || win->presentation) {
+        ClipFullscreenOverflowToMonitor(hwnd);
+        return;
+    }
+    RECT currentRc = ToRECT(current);
+    if (RectIsMaximizedMonitorOverflow(currentRc)) {
+        // Restore drops the maximized state while the window rect is still the
+        // overflow rect. Keep that overflow off the neighboring monitor.
+        ClipFullscreenOverflowToMonitor(hwnd);
+        return;
+    }
     if (!round) {
         ClearHwndWindowRgn(hwnd);
     } else if (current.dx >= 2 && current.dy >= 2) {
@@ -17635,7 +17723,19 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                     r->right -= frameX;
                     r->bottom -= frameY;
                 }
-            } else if (!isFullScreen) {
+            } else if (isFullScreen) {
+                // EnterFullScreen sets the fullscreen flag before the window
+                // leaves the maximized overflow rect. Keep the client on the
+                // monitor for that interval, and after the window is the monitor.
+                SetFullscreenClientRectToMonitor(r);
+            } else {
+                // Restore can leave the maximized overflow rect after IsZoomed
+                // is already false. Keep the client on the monitor for that
+                // interval, then apply the normal restored insets.
+                bool overflow = RectIsMaximizedMonitorOverflow(*r);
+                if (overflow) {
+                    SetFullscreenClientRectToMonitor(r);
+                }
                 // keep 1px non-client area at top so DWM preserves content
                 // during resize (returning 0 makes DWM clear the surface)
                 r->top += 1;
@@ -21867,12 +21967,34 @@ LRESULT CALLBACK WndProcSumatraFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             return DefWindowProc(hwnd, msg, wp, lp);
 
-        case WM_SYSCOMMAND:
+        case WM_SYSCOMMAND: {
             // temporarily show the menu bar if it has been hidden
             if (wp == SC_KEYMENU && win && !IsMenubarVisible()) {
                 ToggleMenuBar(win, true);
             }
-            return DefWindowProc(hwnd, msg, wp, lp);
+            WPARAM cmd = wp & 0xFFF0;
+            // The maximize and restore animation draws the maximized overflow
+            // onto the neighboring monitor. Skip that animation, and clip the
+            // overflow if the window is still the maximized rect.
+            bool sizing = win && !win->isFullScreen && !win->presentation && (cmd == SC_RESTORE || cmd == SC_MAXIMIZE);
+            BOOL disableTransitions = TRUE;
+            if (sizing) {
+                dwm::SetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disableTransitions,
+                                        sizeof(disableTransitions));
+                RECT rc = ToRECT(WindowRect(hwnd));
+                if (RectIsMaximizedMonitorOverflow(rc)) {
+                    ClipFullscreenOverflowToMonitor(hwnd);
+                }
+            }
+            LRESULT sysRes = DefWindowProc(hwnd, msg, wp, lp);
+            if (sizing) {
+                UpdateRestoredWindowRoundRgn(win);
+                disableTransitions = FALSE;
+                dwm::SetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disableTransitions,
+                                        sizeof(disableTransitions));
+            }
+            return sysRes;
+        }
 
         case WM_ENTERMENULOOP:
             gOverlayScrollbarSuppressThick = true;
