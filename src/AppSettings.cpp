@@ -27,6 +27,7 @@
 #include "GlobalPrefs.h"
 #include "ProgressUpdateUI.h"
 #include "PdfDarkMode.h"
+#include "SelectionToolbar.h"
 #include "SumatraPDF.h"
 #include "EdgeSpeechTransport.h"
 #include "WindowTab.h"
@@ -688,6 +689,16 @@ bool LoadSettings() {
         if (!fontOk) {
             str::ReplaceWithCopy(&gprefs->annotations.freeTextFont, kFreeTextPresetFont);
         }
+    }
+    {
+        // Selection toolbar buttons: drop unknown or duplicated command
+        // names and cap the count so a broken settings file cannot overflow
+        // the toolbar's button array.
+        char* sanitized = SanitizeSelectionToolbarButtons(gprefs->annotations.selectionToolbarButtons);
+        if (!str::Eq(sanitized, gprefs->annotations.selectionToolbarButtons)) {
+            str::ReplaceWithCopy(&gprefs->annotations.selectionToolbarButtons, sanitized);
+        }
+        str::Free(sanitized);
     }
     // The old factory note was 21pt in a black frame. A missing color key now
     // loads as the new ink, so treat that as unset too.

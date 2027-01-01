@@ -50835,3 +50835,35 @@ tw:作者名單
 cn:许可证
 tw:授權條款
 
+
+:Selection toolbar buttons
+cn:划词工具栏按钮
+tw:選取工具列按鈕
+
+:&Available:
+cn:可用(&A)：
+tw:可用(&A)：
+
+:&Selected (in order):
+cn:已选（按顺序）(&S)：
+tw:已選（按順序）(&S)：
+
+:&Up
+cn:上移(&U)
+tw:上移(&U)
+
+:&Down
+cn:下移(&D)
+tw:下移(&D)
+
+:&Add >
+cn:添加(&A) >
+tw:新增(&A) >
+
+:< &Remove
+cn:< 移除(&R)
+tw:< 移除(&R)
+
+:Re&set to default
+cn:恢复默认(&S)
+tw:重設為預設(&S)

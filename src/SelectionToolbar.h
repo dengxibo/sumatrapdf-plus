@@ -1,7 +1,52 @@
 /* Copyright 2022 the SumatraPDF project authors (see AUTHORS file).
    License: GPLv3 */
 
+#pragma once
+
+#include "SvgIcons.h"
+
 struct MainWindow;
+
+// Hard cap of the buttons on the selection toolbar; the configured button
+// list is truncated to this many entries.
+constexpr int kSelectionToolbarMaxButtons = 12;
+
+// One configurable action of the floating selection toolbar. The factory
+// order of this table is also the default value of
+// Annotations [ SelectionToolbarButtons ].
+struct SelectionToolbarButtonDef {
+    int cmdId;
+    const char* cmdName; // "CmdCopySelection", used in the saved settings
+    const char* label;   // English literal, translated for display
+    TbIcon icon;
+    int group; // 0 copy, 1 reading aids, 2 annotations; a separator is drawn
+               // wherever the group changes
+};
+
+// All selectable buttons in factory order. Shared by the toolbar and the
+// settings dialog so both agree on the canonical list.
+const SelectionToolbarButtonDef* GetSelectionToolbarButtonDefs(int& countOut);
+
+// Look up a single button definition by command id; nullptr when unknown.
+const SelectionToolbarButtonDef* FindSelectionToolbarDef(int cmdId);
+
+// The factory order as a "|"-separated command-name list.
+const char* GetSelectionToolbarDefaultOrder();
+
+// Split a "|"-separated command-name list into command ids in order.
+// Unknown or duplicated names are dropped and the result is capped at
+// kSelectionToolbarMaxButtons. Returns the number of ids written to idsOut
+// (a newly allocated array; caller frees with str::Free).
+int ParseSelectionToolbarOrder(const char* list, int** idsOut);
+
+// Join command ids back into a "|"-separated canonical command-name list.
+// Unknown ids are skipped. Returns a newly allocated string.
+char* SerializeSelectionToolbarOrder(const int* ids, int nIds);
+
+// Normalize a saved "|"-separated list with the ParseSelectionToolbarOrder
+// rules, keeping the original (trimmed) name spellings. Returns a newly
+// allocated string ("" when nothing survives).
+char* SanitizeSelectionToolbarButtons(const char* list);
 
 // Show the floating selection toolbar for the current text selection.
 // Does nothing if the feature is disabled, the engine doesn't support
