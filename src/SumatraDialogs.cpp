@@ -40,6 +40,8 @@
 #include "AiTocApi.h"
 #include "InlineTranslateLang.h"
 #include "InlineTranslate.h"
+#include "SelectionToolbar.h"
+#include "Toolbar.h"
 
 // Modeless Enter/Esc routing (defined in wingui/Wnd.cpp).
 HWND GetCurrentModelessDialog();
@@ -1030,6 +1032,11 @@ static const int gSettingsAdvancedControls[] = {IDC_GROUP_WINDOW,
                                                 IDC_MORE_EXPERT_SETTINGS,
                                                 IDC_OPEN_ADVANCED_OPTIONS};
 
+static const int gSettingsSelectionControls[] = {IDC_GROUP_SELTOOL, IDC_SELTOOL_SHOW,           IDC_SELTOOL_AVAIL_LABEL,
+                                                 IDC_SELTOOL_AVAIL, IDC_SELTOOL_SELECTED_LABEL, IDC_SELTOOL_SELECTED,
+                                                 IDC_SELTOOL_ADD,   IDC_SELTOOL_REMOVE,         IDC_SELTOOL_UP,
+                                                 IDC_SELTOOL_DOWN,  IDC_SELTOOL_RESET};
+
 static const int gSettingsShortcutControls[] = {IDC_SHORTCUT_SEARCH,
                                                 IDC_SHORTCUT_GROUP,
                                                 IDC_SHORTCUT_GROUP_ALL,
@@ -1567,6 +1574,7 @@ static void SetSettingsPageControlsVisible(HWND hDlg, int page) {
                  {gSettingsOcrControls, dimof(gSettingsOcrControls)},
                  {gSettingsAiControls, dimof(gSettingsAiControls)},
                  {gSettingsShortcutControls, dimof(gSettingsShortcutControls)},
+                 {gSettingsSelectionControls, dimof(gSettingsSelectionControls)},
                  {gSettingsAdvancedControls, dimof(gSettingsAdvancedControls)}};
     auto* prefs = (GlobalPrefs*)GetWindowLongPtr(hDlg, GWLP_USERDATA);
     bool showInverseSearch = prefs && prefs->enableTeXEnhancements && CanAccessDisk();
@@ -1591,7 +1599,7 @@ static void SetSettingsPageControlsVisible(HWND hDlg, int page) {
 // so each label centers on its own field.
 static void AlignAllSettingsPageLabels(HWND hDlg) {
     int current = gSettingsPages.current;
-    for (int page = 0; page < 8; page++) {
+    for (int page = 0; page < 9; page++) {
         SetSettingsPageControlsVisible(hDlg, page);
         if (page == kSettingsPageInterface) {
             UpdateWarmIntensityAvailability(hDlg);
@@ -1813,6 +1821,7 @@ static void ShowSettingsPage(HWND hDlg, int page) {
                  {gSettingsOcrControls, dimof(gSettingsOcrControls)},
                  {gSettingsAiControls, dimof(gSettingsAiControls)},
                  {gSettingsShortcutControls, dimof(gSettingsShortcutControls)},
+                 {gSettingsSelectionControls, dimof(gSettingsSelectionControls)},
                  {gSettingsAdvancedControls, dimof(gSettingsAdvancedControls)}};
     page = limitValue(page, 0, dimof(pages) - 1);
     auto* prefs = (GlobalPrefs*)GetWindowLongPtr(hDlg, GWLP_USERDATA);
@@ -2787,6 +2796,309 @@ static void VolcTranslateTestFinished(VolcTranslateTestReq* req) {
 static void VolcTranslateTestWorker(VolcTranslateTestReq* req) {
     req->ok = InlineTranslateVolcTest(req->ak, req->sk, &req->result, &req->err);
     uitask::Post(MkFunc0<VolcTranslateTestReq>(VolcTranslateTestFinished, req), "VolcTranslateTest");
+}
+
+// Selection toolbar buttons (Settings -> Selection): show, hide, reorder,
+// and restore the default. Edits Annotations.SelectionToolbar and
+// Annotations.SelectionToolbarButtons.
+
+static const WCHAR* kSelToolbarStateProp = L"SelToolbarSettingsState";
+static constexpr UINT_PTR kSelToolbarListSubclassId = 2;
+
+struct SelToolbarSettingsState {
+    Vec<int> selected; // command ids in toolbar order
+};
+
+static SelToolbarSettingsState* GetSelToolbarState(HWND dialog) {
+    return (SelToolbarSettingsState*)GetPropW(dialog, kSelToolbarStateProp);
+}
+
+static int SelToolbarDip(HWND hwnd, int px) {
+    int dpi = gSettingsLayoutDpi > 0 ? gSettingsLayoutDpi : DpiGet(hwnd);
+    return MulDiv(px, dpi, 96);
+}
+
+static void SelToolbarListSetItemHeight(HWND list) {
+    if (!list) {
+        return;
+    }
+    SendMessageW(list, LB_SETITEMHEIGHT, 0, SelToolbarDip(list, 28));
+}
+
+static LRESULT CALLBACK SelToolbarListSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR subclassId,
+                                                   DWORD_PTR) {
+    if (msg == WM_SETFONT) {
+        // SumatraList sizes rows to the text. Restore the taller owner-draw
+        // row after a font or DPI refresh so the icons are not clipped.
+        LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+        SelToolbarListSetItemHeight(hwnd);
+        return result;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, SelToolbarListSubclassProc, subclassId);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static void SelToolbarInstallList(HWND list) {
+    if (!list) {
+        return;
+    }
+    SetWindowSubclass(list, SelToolbarListSubclassProc, kSelToolbarListSubclassId, 0);
+    SelToolbarListSetItemHeight(list);
+}
+
+static const char* SelToolbarCmdLabel(int cmdId) {
+    auto* def = FindSelectionToolbarDef(cmdId);
+    return def ? def->label : nullptr;
+}
+
+static int SelToolbarSelRow(HWND list) {
+    int n = (int)SendMessageW(list, LB_GETSELCOUNT, 0, 0);
+    if (n <= 0) {
+        return -1;
+    }
+    int row = -1;
+    SendMessageW(list, LB_GETSELITEMS, 1, (LPARAM)&row);
+    return row;
+}
+
+static void SelToolbarUpdateButtons(HWND dialog) {
+    auto* state = GetSelToolbarState(dialog);
+    if (!state) {
+        return;
+    }
+    bool on = IsDlgButtonChecked(dialog, IDC_SELTOOL_SHOW) == BST_CHECKED;
+    HWND avail = GetDlgItem(dialog, IDC_SELTOOL_AVAIL);
+    HWND sel = GetDlgItem(dialog, IDC_SELTOOL_SELECTED);
+    int availSel = on ? SelToolbarSelRow(avail) : -1;
+    int selSel = on ? SelToolbarSelRow(sel) : -1;
+    EnableWindow(avail, on);
+    EnableWindow(sel, on);
+    EnableWindow(GetDlgItem(dialog, IDC_SELTOOL_ADD), on && availSel >= 0);
+    EnableWindow(GetDlgItem(dialog, IDC_SELTOOL_REMOVE), on && selSel >= 0);
+    EnableWindow(GetDlgItem(dialog, IDC_SELTOOL_UP), on && selSel > 0);
+    EnableWindow(GetDlgItem(dialog, IDC_SELTOOL_DOWN), on && selSel >= 0 && selSel < state->selected.Size() - 1);
+    EnableWindow(GetDlgItem(dialog, IDC_SELTOOL_RESET), on);
+}
+
+static void SelToolbarFillLists(HWND dialog) {
+    auto* state = GetSelToolbarState(dialog);
+    if (!state) {
+        return;
+    }
+    HWND sel = GetDlgItem(dialog, IDC_SELTOOL_SELECTED);
+    SendMessageW(sel, LB_RESETCONTENT, 0, 0);
+    SelToolbarListSetItemHeight(sel);
+    for (int cmdId : state->selected) {
+        const char* label = SelToolbarCmdLabel(cmdId);
+        if (!label) {
+            continue;
+        }
+        int row = (int)SendMessageW(sel, LB_ADDSTRING, 0, (LPARAM)ToWStrTemp(_TRA(label)));
+        if (row >= 0) {
+            SendMessageW(sel, LB_SETITEMDATA, row, cmdId);
+        }
+    }
+    HWND avail = GetDlgItem(dialog, IDC_SELTOOL_AVAIL);
+    SendMessageW(avail, LB_RESETCONTENT, 0, 0);
+    SelToolbarListSetItemHeight(avail);
+    int nDefs = 0;
+    auto* defs = GetSelectionToolbarButtonDefs(nDefs);
+    for (int i = 0; i < nDefs; i++) {
+        bool taken = false;
+        for (int cmdId : state->selected) {
+            if (cmdId == defs[i].cmdId) {
+                taken = true;
+                break;
+            }
+        }
+        if (taken) {
+            continue;
+        }
+        int row = (int)SendMessageW(avail, LB_ADDSTRING, 0, (LPARAM)ToWStrTemp(_TRA(defs[i].label)));
+        if (row >= 0) {
+            SendMessageW(avail, LB_SETITEMDATA, row, defs[i].cmdId);
+        }
+    }
+    SelToolbarUpdateButtons(dialog);
+}
+
+static void SelToolbarInit(HWND dialog, GlobalPrefs* prefs) {
+    auto* state = new SelToolbarSettingsState();
+    int* ids = nullptr;
+    int n = ParseSelectionToolbarOrder(prefs->annotations.selectionToolbarButtons, &ids);
+    for (int i = 0; i < n; i++) {
+        if (FindSelectionToolbarDef(ids[i])) {
+            state->selected.Append(ids[i]);
+        }
+    }
+    free(ids);
+    SetPropW(dialog, kSelToolbarStateProp, (HANDLE)state);
+    CheckDlgButton(dialog, IDC_SELTOOL_SHOW, prefs->annotations.selectionToolbar ? BST_CHECKED : BST_UNCHECKED);
+    SelToolbarInstallList(GetDlgItem(dialog, IDC_SELTOOL_AVAIL));
+    SelToolbarInstallList(GetDlgItem(dialog, IDC_SELTOOL_SELECTED));
+    SelToolbarFillLists(dialog);
+}
+
+static void SelToolbarCommit(HWND dialog, GlobalPrefs* prefs) {
+    auto* state = GetSelToolbarState(dialog);
+    if (!state || !prefs) {
+        return;
+    }
+    prefs->annotations.selectionToolbar = IsDlgButtonChecked(dialog, IDC_SELTOOL_SHOW) == BST_CHECKED;
+    char* joined = SerializeSelectionToolbarOrder(state->selected.LendData(), state->selected.Size());
+    str::ReplaceWithCopy(&prefs->annotations.selectionToolbarButtons, joined);
+    str::Free(joined);
+}
+
+static void SelToolbarAdd(HWND dialog) {
+    auto* state = GetSelToolbarState(dialog);
+    if (!state) {
+        return;
+    }
+    HWND avail = GetDlgItem(dialog, IDC_SELTOOL_AVAIL);
+    int n = (int)SendMessageW(avail, LB_GETSELCOUNT, 0, 0);
+    if (n <= 0) {
+        return;
+    }
+    Vec<int> rows;
+    rows.AppendBlanks((size_t)n);
+    SendMessageW(avail, LB_GETSELITEMS, n, (LPARAM)rows.LendData());
+    int lastInserted = -1;
+    for (int i = 0; i < n && state->selected.Size() < kSelectionToolbarMaxButtons; i++) {
+        int cmdId = (int)SendMessageW(avail, LB_GETITEMDATA, rows[i], 0);
+        if (!FindSelectionToolbarDef(cmdId)) {
+            continue;
+        }
+        bool dup = false;
+        for (int have : state->selected) {
+            if (have == cmdId) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            state->selected.Append(cmdId);
+            lastInserted = state->selected.Size() - 1;
+        }
+    }
+    SelToolbarFillLists(dialog);
+    if (lastInserted >= 0) {
+        SendMessageW(GetDlgItem(dialog, IDC_SELTOOL_SELECTED), LB_SETCURSEL, lastInserted, 0);
+    }
+    SelToolbarUpdateButtons(dialog);
+}
+
+static void SelToolbarRemove(HWND dialog) {
+    auto* state = GetSelToolbarState(dialog);
+    if (!state) {
+        return;
+    }
+    HWND sel = GetDlgItem(dialog, IDC_SELTOOL_SELECTED);
+    int n = (int)SendMessageW(sel, LB_GETSELCOUNT, 0, 0);
+    if (n <= 0) {
+        return;
+    }
+    Vec<int> rows;
+    rows.AppendBlanks((size_t)n);
+    SendMessageW(sel, LB_GETSELITEMS, n, (LPARAM)rows.LendData());
+    Vec<int> removed;
+    for (int r : rows) {
+        removed.Append((int)SendMessageW(sel, LB_GETITEMDATA, r, 0));
+    }
+    int firstRow = rows[0];
+    Vec<int> kept;
+    for (int id : state->selected) {
+        bool drop = false;
+        for (int rm : removed) {
+            if (rm == id) {
+                drop = true;
+                break;
+            }
+        }
+        if (!drop) {
+            kept.Append(id);
+        }
+    }
+    state->selected.Reset();
+    for (int id : kept) {
+        state->selected.Append(id);
+    }
+    SelToolbarFillLists(dialog);
+    if (state->selected.Size() > 0) {
+        int caret = std::min(firstRow, state->selected.Size() - 1);
+        SendMessageW(sel, LB_SETCURSEL, caret, 0);
+    }
+    SelToolbarUpdateButtons(dialog);
+}
+
+static void SelToolbarMove(HWND dialog, int dir) {
+    auto* state = GetSelToolbarState(dialog);
+    if (!state) {
+        return;
+    }
+    HWND sel = GetDlgItem(dialog, IDC_SELTOOL_SELECTED);
+    int idx = SelToolbarSelRow(sel);
+    int j = idx + dir;
+    if (idx < 0 || j < 0 || j >= state->selected.Size()) {
+        return;
+    }
+    int tmp = state->selected.At(idx);
+    state->selected.At(idx) = state->selected.At(j);
+    state->selected.At(j) = tmp;
+    SelToolbarFillLists(dialog);
+    SendMessageW(sel, LB_SETCURSEL, j, 0);
+    SelToolbarUpdateButtons(dialog);
+}
+
+static void SelToolbarReset(HWND dialog) {
+    auto* state = GetSelToolbarState(dialog);
+    if (!state) {
+        return;
+    }
+    int* ids = nullptr;
+    int n = ParseSelectionToolbarOrder(GetSelectionToolbarDefaultOrder(), &ids);
+    state->selected.Reset();
+    for (int i = 0; i < n; i++) {
+        state->selected.Append(ids[i]);
+    }
+    free(ids);
+    SelToolbarFillLists(dialog);
+    if (n > 0) {
+        SendMessageW(GetDlgItem(dialog, IDC_SELTOOL_SELECTED), LB_SETCURSEL, 0, 0);
+    }
+    SelToolbarUpdateButtons(dialog);
+}
+
+static void DrawSelToolbarListItem(DRAWITEMSTRUCT* dis) {
+    if (!dis || dis->itemID == (UINT)-1) {
+        return;
+    }
+    bool selected = (dis->itemState & ODS_SELECTED) != 0;
+    RECT row = dis->rcItem;
+    COLORREF bg = selected ? ThemeInspectorSelectedBackgroundColor() : ThemeSidebarBackgroundColor();
+    ScopedGdiObj<HBRUSH> background(CreateSolidBrush(bg));
+    FillRect(dis->hDC, &row, background);
+    int iconSize = SelToolbarDip(dis->hwndItem, 20);
+    int textPad = SelToolbarDip(dis->hwndItem, 7);
+    auto* def = FindSelectionToolbarDef((int)dis->itemData);
+    RECT label = row;
+    if (def) {
+        Rect glyph(row.left + textPad, row.top + ((row.bottom - row.top) - iconSize) / 2, iconSize, iconSize);
+        DrawSvgIcon(dis->hDC, glyph, def->icon, ThemeWindowTextColor(), bg);
+        label.left = glyph.x + glyph.dx + textPad;
+    } else {
+        label.left = row.left + textPad;
+    }
+    WCHAR buf[128]{};
+    SendMessageW(dis->hwndItem, LB_GETTEXT, dis->itemID, (LPARAM)buf);
+    SetBkMode(dis->hDC, TRANSPARENT);
+    SetTextColor(dis->hDC, selected ? ThemeInspectorSelectedTextColor() : ThemeWindowTextColor());
+    DrawTextW(dis->hDC, buf, -1, &label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (dis->itemState & ODS_FOCUS) {
+        DrawFocusRect(dis->hDC, &row);
+    }
 }
 
 static void UpdateSettingsDependencies(HWND hDlg) {
@@ -3922,6 +4234,8 @@ static void SettingsDialogThemeRefresh(HWND hwnd, void*) {
     }
     AppDialogApplyChrome(hwnd);
     SettingsCategoryRefreshChrome(GetDlgItem(hwnd, IDC_SETTINGS_CATEGORY));
+    SelToolbarListSetItemHeight(GetDlgItem(hwnd, IDC_SELTOOL_AVAIL));
+    SelToolbarListSetItemHeight(GetDlgItem(hwnd, IDC_SELTOOL_SELECTED));
     EnumChildWindows(hwnd, SoftenSettingsInputTheme, 0);
     SyncSettingsThemeCombo(hwnd);
     HWND heightRef = GetDlgItem(hwnd, IDC_DEFAULT_LAYOUT);
@@ -4302,9 +4616,11 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             SendMessageW(category, LB_ADDSTRING, 0,
                          (LPARAM)ToWStrTemp(SettingsCategoryLabel(_TRN("AI (settings navigation)"), _TRN("AI"))));
             SendMessageW(category, LB_ADDSTRING, 0, (LPARAM)ToWStrTemp(_TRA("Keyboard shortcuts")));
+            SendMessageW(category, LB_ADDSTRING, 0, (LPARAM)ToWStrTemp(_TRA("Selection page")));
             SendMessageW(category, LB_ADDSTRING, 0, (LPARAM)(WCHAR*)ToWStrTemp(_TRA("Advanced")));
             ListBox_SetCurSel(category, gSettingsInitialPage);
             InitShortcutOptions(hDlg);
+            SelToolbarInit(hDlg, prefs);
 
             HWND scrollbars = GetDlgItem(hDlg, IDC_SCROLLBARS);
             CbAddString(scrollbars, _TRA("Standard scrollbars"));
@@ -4414,6 +4730,15 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_TREE_FONT_LABEL, _TRA("Tree &font:"));
             HwndSetDlgItemText(hDlg, IDC_TREE_FONT_SIZE_LABEL, _TRA("Si&ze (0 = auto, 6-72):"));
             HwndSetDlgItemText(hDlg, IDC_TREE_WRAP_LABELS, _TRA("&Wrap long titles"));
+            HwndSetDlgItemText(hDlg, IDC_GROUP_SELTOOL, _TRA("Selection toolbar"));
+            HwndSetDlgItemText(hDlg, IDC_SELTOOL_SHOW, _TRA("Show the selection &toolbar"));
+            HwndSetDlgItemText(hDlg, IDC_SELTOOL_AVAIL_LABEL, _TRA("A&vailable:"));
+            HwndSetDlgItemText(hDlg, IDC_SELTOOL_SELECTED_LABEL, _TRA("&Shown:"));
+            HwndSetDlgItemText(hDlg, IDC_SELTOOL_ADD, _TRA("&Add"));
+            HwndSetDlgItemText(hDlg, IDC_SELTOOL_REMOVE, _TRA("Re&move"));
+            HwndSetDlgItemText(hDlg, IDC_SELTOOL_UP, _TRA("&Up"));
+            HwndSetDlgItemText(hDlg, IDC_SELTOOL_DOWN, _TRA("&Down"));
+            HwndSetDlgItemText(hDlg, IDC_SELTOOL_RESET, _TRA("Restore de&fault"));
             HwndSetDlgItemText(hDlg, IDC_GROUP_DEFAULT_VIEW, _TRA("Default view"));
             HwndSetDlgItemText(hDlg, IDC_OPEN_EPUB_CONTINUOUS_FACING,
                                _TRA("Open new ebooks in continuous facing view (EPUB, MOBI, AZW, etc.)"));
@@ -4593,6 +4918,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             // WM_SETFONT collapsed to the text size.
             AppDialogRefreshFontsForDpi(hDlg, gSettingsLayoutDpi);
             SettingsCategoryListSetItemHeight(GetDlgItem(hDlg, IDC_SETTINGS_CATEGORY));
+            SelToolbarListSetItemHeight(GetDlgItem(hDlg, IDC_SELTOOL_AVAIL));
+            SelToolbarListSetItemHeight(GetDlgItem(hDlg, IDC_SELTOOL_SELECTED));
             LayoutSettingsViewport(hDlg, gSettingsScrollPos);
             EnsureSettingsFocusVisible(hDlg);
             return TRUE;
@@ -4684,6 +5011,10 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
 
         case WM_DRAWITEM: {
             DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lp;
+            if (dis && (dis->CtlID == IDC_SELTOOL_AVAIL || dis->CtlID == IDC_SELTOOL_SELECTED)) {
+                DrawSelToolbarListItem(dis);
+                return TRUE;
+            }
             if (dis && dis->CtlID == IDC_SHORTCUT_COMMANDS) {
                 DrawShortcutOption(hDlg, dis);
                 return TRUE;
@@ -4750,6 +5081,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             gAppearanceLayoutReady = false;
             ReadAloudSettingsPageDestroy();
             delete (ShortcutSettingsState*)RemovePropW(hDlg, kShortcutSettingsState);
+            delete (SelToolbarSettingsState*)RemovePropW(hDlg, kSelToolbarStateProp);
             delete GetAiTocSettingsState(hDlg);
             RemovePropW(hDlg, kAiTocSettingsStateProp);
             gSettingsCategoryHover = -1;
@@ -4822,6 +5154,28 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     return TRUE;
                 case IDC_SHORTCUT_CLEAR:
                     if (HIWORD(wp) == BN_CLICKED) RemoveShortcut(hDlg);
+                    return TRUE;
+                case IDC_SELTOOL_SHOW:
+                    if (HIWORD(wp) == BN_CLICKED) SelToolbarUpdateButtons(hDlg);
+                    return TRUE;
+                case IDC_SELTOOL_ADD:
+                    if (HIWORD(wp) == BN_CLICKED) SelToolbarAdd(hDlg);
+                    return TRUE;
+                case IDC_SELTOOL_REMOVE:
+                    if (HIWORD(wp) == BN_CLICKED) SelToolbarRemove(hDlg);
+                    return TRUE;
+                case IDC_SELTOOL_UP:
+                    if (HIWORD(wp) == BN_CLICKED) SelToolbarMove(hDlg, -1);
+                    return TRUE;
+                case IDC_SELTOOL_DOWN:
+                    if (HIWORD(wp) == BN_CLICKED) SelToolbarMove(hDlg, 1);
+                    return TRUE;
+                case IDC_SELTOOL_RESET:
+                    if (HIWORD(wp) == BN_CLICKED) SelToolbarReset(hDlg);
+                    return TRUE;
+                case IDC_SELTOOL_AVAIL:
+                case IDC_SELTOOL_SELECTED:
+                    if (HIWORD(wp) == LBN_SELCHANGE) SelToolbarUpdateButtons(hDlg);
                     return TRUE;
                 case IDC_LIGHT_WARM_RESET:
                     SendDlgItemMessage(hDlg, IDC_LIGHT_WARM_INTENSITY, TBM_SETPOS, TRUE, 20);
@@ -5043,6 +5397,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     char* defaultAuthor = HwndGetTextTemp(GetDlgItem(hDlg, IDC_DEFAULT_AUTHOR));
                     str::TrimWSInPlace(defaultAuthor, str::TrimOpt::Both);
                     str::ReplaceWithCopy(&prefs->annotations.defaultAuthor, defaultAuthor);
+                    SelToolbarCommit(hDlg, prefs);
                     AiTocCommitProfiles(hDlg, prefs);
                     int scrollbarIdx = (int)SendDlgItemMessage(hDlg, IDC_SCROLLBARS, CB_GETCURSEL, 0, 0);
                     if (scrollbarIdx == 2) scrollbarIdx = kScrollbarHidden;

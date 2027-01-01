@@ -596,6 +596,13 @@ Annotations [
     ; last drawn style of each annotation type, used the next time that type is
     ; drawn
     LastDrawStyle = 
+
+    ; selection toolbar buttons and their order, as |-separated command names.
+    ; Only the selection-toolbar commands are kept. An empty value shows no
+    ; buttons after text selection. The default order is Copy, Look Up,
+    ; Translate, Ask AI, Read Aloud, Highlight, Underline, Squiggly, Strike Out,
+    ; Cover
+    SelectionToolbarButtons = CmdCopySelection|CmdLookupSelection|CmdTranslateSelection|CmdAnalyzeSelectionWithDoubao|CmdReadAloudSelection|CmdCreateAnnotHighlight|CmdCreateAnnotUnderline|CmdCreateAnnotSquiggly|CmdCreateAnnotStrikeOut|CmdCreateCover
 ]
 
 ; list of additional external viewers for various file types. See docs for more information (https://www.sumatrapdfreader.org/docs/Customize-external-viewers)

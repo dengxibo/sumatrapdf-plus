@@ -547,6 +547,14 @@ const annotations: Field[] = [
   mkField("FreeTextHeight", Int, 0, "remembered free-text box height in PDF points; 0 keeps the engine default"),
   mkField("FreeTextRecentFonts", Str, "", "up to three recently chosen free text fonts, newest first, separated by |"),
   mkField("LastDrawStyle", Str, "", "last drawn style of each annotation type, used the next time that type is drawn"),
+  mkField(
+    "SelectionToolbarButtons",
+    Str,
+    "CmdCopySelection|CmdLookupSelection|CmdTranslateSelection|CmdAnalyzeSelectionWithDoubao|" +
+      "CmdReadAloudSelection|CmdCreateAnnotHighlight|CmdCreateAnnotUnderline|CmdCreateAnnotSquiggly|" +
+      "CmdCreateAnnotStrikeOut|CmdCreateCover",
+    "selection toolbar buttons and their order, as |-separated command names. Only the selection-toolbar commands are kept. An empty value shows no buttons after text selection. The default order is Copy, Look Up, Translate, Ask AI, Read Aloud, Highlight, Underline, Squiggly, Strike Out, Cover",
+  ),
 ];
 
 const favorite: Field[] = [

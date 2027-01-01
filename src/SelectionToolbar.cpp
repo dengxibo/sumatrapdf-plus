@@ -56,7 +56,7 @@ struct SelectionToolbar {
     Size size;
     Rect lastPlaced; // last screen rect we moved the window to (avoids redundant SetWindowPos)
     HWND tip = nullptr;
-    SelectionToolbarButton buttons[12];
+    SelectionToolbarButton buttons[kSelectionToolbarMaxButtons];
     int nButtons = 0;
     // Colors for the bubble of the markup tool under the pointer.
     COLORREF swatchColor[9]{};
@@ -149,44 +149,178 @@ bool SelectionToolbarConsumeMarkupColor(COLORREF* out) {
     return true;
 }
 
-// Groups, left to right:
-// - Copy: the most common action, always first (as in system text menus)
-// - reading aids: Look Up, Translate, Ask AI, then Read Aloud (listening)
-// - annotations: they change the document, so they come last
+// Factory order; also the default value of the setting.
+static const char* const kSelectionToolbarDefaultOrder =
+    "CmdCopySelection|CmdLookupSelection|CmdTranslateSelection|CmdAnalyzeSelectionWithDoubao|"
+    "CmdReadAloudSelection|CmdCreateAnnotHighlight|CmdCreateAnnotUnderline|CmdCreateAnnotSquiggly|"
+    "CmdCreateAnnotStrikeOut|CmdCreateCover";
+
+static const SelectionToolbarButtonDef gSelectionToolbarDefs[] = {
+    {CmdCopySelection, "CmdCopySelection", "Copy", TbIcon::SelCopy, 0},
+    {CmdLookupSelection, "CmdLookupSelection", "Look Up", TbIcon::SelLookup, 1},
+    {CmdTranslateSelection, "CmdTranslateSelection", "Translate", TbIcon::Dictionary, 1},
+    {CmdAnalyzeSelectionWithDoubao, "CmdAnalyzeSelectionWithDoubao", "Ask AI", TbIcon::SidebarAi, 1},
+    {CmdReadAloudSelection, "CmdReadAloudSelection", "Read Aloud", TbIcon::SelSpeak, 1},
+    {CmdCreateAnnotHighlight, "CmdCreateAnnotHighlight", "Highlight", TbIcon::SelHighlight, 2},
+    {CmdCreateAnnotUnderline, "CmdCreateAnnotUnderline", "Underline", TbIcon::SelUnderline, 2},
+    {CmdCreateAnnotSquiggly, "CmdCreateAnnotSquiggly", "Squiggly", TbIcon::SelSquiggly, 2},
+    {CmdCreateAnnotStrikeOut, "CmdCreateAnnotStrikeOut", "Strike Out", TbIcon::SelStrikeOut, 2},
+    {CmdCreateCover, "CmdCreateCover", "Cover", TbIcon::SelCover, 2},
+};
+
+const SelectionToolbarButtonDef* GetSelectionToolbarButtonDefs(int& countOut) {
+    countOut = dimof(gSelectionToolbarDefs);
+    return gSelectionToolbarDefs;
+}
+
+const char* GetSelectionToolbarDefaultOrder() {
+    return kSelectionToolbarDefaultOrder;
+}
+
+const SelectionToolbarButtonDef* FindSelectionToolbarDef(int cmdId) {
+    for (auto& def : gSelectionToolbarDefs) {
+        if (def.cmdId == cmdId) {
+            return &def;
+        }
+    }
+    return nullptr;
+}
+
+static const SelectionToolbarButtonDef* FindSelectionToolbarDefByName(const char* name) {
+    if (!name) {
+        return nullptr;
+    }
+    for (auto& def : gSelectionToolbarDefs) {
+        if (str::EqI(def.cmdName, name)) {
+            return &def;
+        }
+    }
+    return nullptr;
+}
+
+// Only the ten selection-toolbar commands survive. Other command names,
+// including a hand-edited extra command, are dropped so the toolbar and the
+// settings list stay in sync.
+static void ResolveSelectionToolbarList(const char* list, Vec<int>& idsOut) {
+    idsOut.Reset();
+    const char* p = list ? list : "";
+    while (*p) {
+        const char* end = str::FindChar(p, '|');
+        const char* tokEnd = end ? end : p + str::Len(p);
+        StrBuilder tok;
+        tok.Append(p, tokEnd - p);
+        p = end ? end + 1 : tokEnd;
+        char* name = str::Dup(tok.Get());
+        str::TrimWSInPlace(name, str::TrimOpt::Both);
+        auto* def = FindSelectionToolbarDefByName(name);
+        str::Free(name);
+        if (!def) {
+            continue;
+        }
+        bool dup = false;
+        for (int seen : idsOut) {
+            if (seen == def->cmdId) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        idsOut.Append(def->cmdId);
+        if (idsOut.Size() >= kSelectionToolbarMaxButtons) {
+            break;
+        }
+    }
+}
+
+int ParseSelectionToolbarOrder(const char* list, int** idsOut) {
+    Vec<int> ids;
+    ResolveSelectionToolbarList(list, ids);
+    int n = ids.Size();
+    *idsOut = nullptr;
+    if (n > 0) {
+        *idsOut = (int*)malloc(n * sizeof(int));
+        if (*idsOut) {
+            memcpy(*idsOut, ids.LendData(), n * sizeof(int));
+        } else {
+            n = 0;
+        }
+    }
+    return n;
+}
+
+char* SerializeSelectionToolbarOrder(const int* ids, int nIds) {
+    StrBuilder out;
+    for (int i = 0; i < nIds; i++) {
+        auto* def = FindSelectionToolbarDef(ids[i]);
+        if (!def) {
+            continue;
+        }
+        if (out.size() > 0) {
+            out.AppendChar('|');
+        }
+        out.Append(def->cmdName);
+    }
+    return str::Dup(out.Get());
+}
+
+char* SanitizeSelectionToolbarButtons(const char* list) {
+    int* ids = nullptr;
+    int n = ParseSelectionToolbarOrder(list, &ids);
+    char* out = SerializeSelectionToolbarOrder(ids, n);
+    free(ids);
+    return out;
+}
+
+// The buttons follow the configured order. Existing availability rules still
+// apply: Translate and Ask AI are omitted when those features are off, Look Up
+// is grayed without a dictionary, annotation buttons are omitted when the
+// document cannot be annotated, and Cover is omitted when unsupported.
 static void InitButtons(SelectionToolbar* tb, MainWindow* win) {
-    int i = 0;
-    auto add = [&](int cmdId, const char* label, TbIcon icon, bool enabled, bool groupStart) {
-        bool sep = groupStart && i > 0;
-        tb->buttons[i++] = {cmdId, label, icon, enabled, {}, sep};
-    };
-    add(CmdCopySelection, "Copy", TbIcon::SelCopy, true, false);
-
-    bool readingGroup = true;
-    add(CmdLookupSelection, "Look Up", TbIcon::SelLookup, CanLookupSelectionInTab(win->CurrentTab()), readingGroup);
-    readingGroup = false;
-    if (gGlobalPrefs->enableInlineTranslate) {
-        add(CmdTranslateSelection, "Translate", TbIcon::Dictionary, true, false);
+    tb->nButtons = 0;
+    int* order = nullptr;
+    const char* list = gGlobalPrefs->annotations.selectionToolbarButtons;
+    if (!list) {
+        list = kSelectionToolbarDefaultOrder;
     }
-    if (gGlobalPrefs->enableAskAI) {
-        add(CmdAnalyzeSelectionWithDoubao, "Ask AI", TbIcon::SidebarAi, true, readingGroup);
-        readingGroup = false;
-    }
-    add(CmdReadAloudSelection, "Read Aloud", TbIcon::SelSpeak, HasPermission(Perm::CopySelection), readingGroup);
-
+    int nOrder = ParseSelectionToolbarOrder(list, &order);
     DisplayModel* dm = win->AsFixed();
     EngineBase* engine = dm ? dm->GetEngine() : nullptr;
     bool canAnnotate = (engine && EngineSupportsAnnotations(engine)) || EbookAnnotationsSupported(win->CurrentTab());
-    if (canAnnotate) {
-        add(CmdCreateAnnotHighlight, "Highlight", TbIcon::SelHighlight, true, true);
-        add(CmdCreateAnnotUnderline, "Underline", TbIcon::SelUnderline, true, false);
-        add(CmdCreateAnnotSquiggly, "Squiggly", TbIcon::SelSquiggly, true, false);
-        add(CmdCreateAnnotStrikeOut, "Strike Out", TbIcon::SelStrikeOut, true, false);
+    int lastGroup = -1;
+    for (int i = 0; i < nOrder && tb->nButtons < kSelectionToolbarMaxButtons; i++) {
+        auto* def = FindSelectionToolbarDef(order[i]);
+        if (!def) {
+            continue;
+        }
+        bool enabled = true;
+        if (def->cmdId == CmdLookupSelection) {
+            enabled = CanLookupSelectionInTab(win->CurrentTab());
+        } else if (def->cmdId == CmdReadAloudSelection) {
+            enabled = HasPermission(Perm::CopySelection);
+        } else if (def->cmdId == CmdTranslateSelection) {
+            if (!gGlobalPrefs->enableInlineTranslate) {
+                continue;
+            }
+        } else if (def->cmdId == CmdAnalyzeSelectionWithDoubao) {
+            if (!gGlobalPrefs->enableAskAI) {
+                continue;
+            }
+        } else if (def->cmdId == CmdCreateCover) {
+            if (!CoverAnnotationsSupported(win->CurrentTab())) {
+                continue;
+            }
+        } else if (def->group == 2) {
+            if (!canAnnotate) {
+                continue;
+            }
+        }
+        bool sep = tb->nButtons > 0 && def->group != lastGroup;
+        tb->buttons[tb->nButtons++] = {def->cmdId, def->label, def->icon, enabled, {}, sep};
+        lastGroup = def->group;
     }
-    bool showCover = CoverAnnotationsSupported(win->CurrentTab());
-    if (showCover) {
-        add(CmdCreateCover, _TRN("Cover"), TbIcon::SelCover, true, !canAnnotate);
-    }
-    tb->nButtons = i;
+    free(order);
 }
 
 constexpr int kIcon = 20;    // glyph inside each button
@@ -1146,6 +1280,10 @@ void ShowSelectionToolbar(MainWindow* win) {
     tb->pressedIndex = -1;
     HideColorBubble(tb);
     InitButtons(tb, win);
+    if (tb->nButtons == 0) {
+        HideSelectionToolbar(win);
+        return;
+    }
     ApplyToolbarDpi(tb, DpiGet(win->hwndFrame));
     LayoutToolbar(tb);
     PositionToolbar(tb, sel);

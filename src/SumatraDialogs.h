@@ -17,6 +17,7 @@ constexpr int kSettingsPageInterface = 1;
 constexpr int kSettingsPageReading = 2;
 constexpr int kSettingsPageReadAloud = 3;
 constexpr int kSettingsPageAi = 5;
+constexpr int kSettingsPageSelection = 7;
 INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs, int initialPage = 0);
 bool TestShortcutOptions();
 bool TestReadingPageLayout();

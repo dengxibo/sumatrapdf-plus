@@ -1,5 +1,10 @@
 # Version history
 
+## next
+
+- 设置里新增「划词」页，可以开关划词工具栏，并显示、隐藏、调整按钮顺序。恢复默认会回到现在的按钮和顺序。
+  Settings has a Selection page that can turn the selection toolbar on or off, and show, hide, or reorder its buttons. Restore default returns the current buttons and order.
+
 ## 3.7.196 (2027-01-01)
 
 - 从工具栏主题菜单打开「选项...」时，界面页的页面底色、页外底色不再和「标签和工具栏」叠在一起。菜单里打开设置后再点界面，布局也一样。

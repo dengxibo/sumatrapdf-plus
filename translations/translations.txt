@@ -45881,3 +45881,43 @@ tw:授權條款
 cn:打印选中页面
 tw:列印選取頁面
 
+:Selection page
+cn:划词
+tw:劃詞
+
+:Selection toolbar
+cn:划词工具栏
+tw:劃詞工具列
+
+:Show the selection &toolbar
+cn:显示划词工具栏(&T)
+tw:顯示劃詞工具列(&T)
+
+:A&vailable:
+cn:未显示(&V)：
+tw:未顯示(&V)：
+
+:&Shown:
+cn:已显示(&S)：
+tw:已顯示(&S)：
+
+:&Add
+cn:添加(&A)
+tw:新增(&A)
+
+:Re&move
+cn:移除(&M)
+tw:移除(&M)
+
+:&Up
+cn:上移(&U)
+tw:上移(&U)
+
+:&Down
+cn:下移(&D)
+tw:下移(&D)
+
+:Restore de&fault
+cn:恢复默认(&F)
+tw:恢復預設(&F)
+
