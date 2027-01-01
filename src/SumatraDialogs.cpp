@@ -3717,7 +3717,8 @@ static void PlaceAppearanceColorRows(HWND hDlg, bool custom, bool warm, bool dar
                            IDC_CUSTOM_MARGIN_COLOR};
     for (int id : appearanceIds) {
         HWND hwnd = GetDlgItem(hDlg, id);
-        if (!hwnd || !IsWindowVisible(hwnd)) {
+        // The dialog itself may still be hidden during WM_INITDIALOG.
+        if (!hwnd || !(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE)) {
             continue;
         }
         SettingsScrollItem* item = FindSettingsScrollItem(hwnd);

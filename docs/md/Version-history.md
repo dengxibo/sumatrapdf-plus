@@ -1,5 +1,10 @@
 # Version history
 
+## next
+
+- 从工具栏主题菜单打开「选项...」时，界面页的页面底色、页外底色不再和「标签和工具栏」叠在一起。菜单里打开设置后再点界面，布局也一样。
+  Opening Options from the toolbar theme menu no longer overlaps the page and margin color rows with Tabs and Toolbar on the Interface page. Opening Settings from the menu and then choosing Interface uses the same layout.
+
 ## 3.7.195 (2027-01-01)
 
 - 首页内容能完整显示、没有滚动条时，滚轮不再把页面一直往下滚。出现滚动条后，滚动范围仍和原来一样。
