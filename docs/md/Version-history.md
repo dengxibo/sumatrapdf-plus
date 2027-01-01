@@ -1,6 +1,6 @@
 # Version history
 
-## next
+## 3.7.195 (2027-01-01)
 
 - 首页内容能完整显示、没有滚动条时，滚轮不再把页面一直往下滚。出现滚动条后，滚动范围仍和原来一样。
   When the home page content fits and no scrollbar is shown, the wheel no longer keeps scrolling the page down. When a scrollbar is present, scrolling stays in the same range as before.
