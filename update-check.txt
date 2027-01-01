@@ -1,6 +1,6 @@
 [SumatraPDF]
-Latest: 3.7.196
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.196/SumatraPDF-Plus.exe
-DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.196/SumatraPDF-Plus-3.7.196-arm64.dmg
-Notes: Opening Options from the toolbar theme menu no longer overlaps the Interface color rows with Tabs and Toolbar.
-NotesZh: 从工具栏主题菜单打开选项时，界面页的底色行不再和标签和工具栏叠在一起。
+Latest: 3.7.198
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.198/SumatraPDF-Plus.exe
+DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.198/SumatraPDF-Plus-3.7.198-arm64.dmg
+Notes: Settings has a Selection page for the selection toolbar. On two monitors, fullscreen, maximize, and restore no longer flash the neighboring screen.
+NotesZh: 设置里新增划词页。双显示器时，全屏、最大化和还原不再闪到旁边那块屏幕。
