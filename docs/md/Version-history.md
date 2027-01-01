@@ -1,6 +1,6 @@
 # Version history
 
-## next
+## 3.7.196 (2027-01-01)
 
 - 从工具栏主题菜单打开「选项...」时，界面页的页面底色、页外底色不再和「标签和工具栏」叠在一起。菜单里打开设置后再点界面，布局也一样。
   Opening Options from the toolbar theme menu no longer overlaps the page and margin color rows with Tabs and Toolbar on the Interface page. Opening Settings from the menu and then choosing Interface uses the same layout.
