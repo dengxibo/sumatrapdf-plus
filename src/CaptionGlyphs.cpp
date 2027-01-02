@@ -242,10 +242,10 @@ static void BuildClosePath(Gdiplus::GraphicsPath* path) {
     b.ClosePath();
 }
 
-// Same outer square and same 205-unit band as the maximize glyph, so the
-// corners share its size and ink weight. Enter and exit both use four corner
-// brackets. Enter opens outward; exit turns inward and the brackets do not
-// meet. Overlap at the elbow is filled with winding so the joint stays solid.
+// Maximize and restore use the same 205-unit stroke. Enter fullscreen keeps
+// that stroke, but the four brackets sit slightly inside the maximize square
+// so the caption mark matches maximize and restore. Exit keeps the full box.
+// Overlap at the elbow is filled with winding so the joint stays solid.
 static void AddThickH(Gdiplus::GraphicsPath* path, float x, float y, float dx) {
     path->AddRectangle(Gdiplus::RectF(x, y, dx, 205.0f));
 }
@@ -257,17 +257,24 @@ static void AddThickV(Gdiplus::GraphicsPath* path, float x, float y, float dy) {
 static void BuildEnterFullscreenPath(Gdiplus::GraphicsPath* path) {
     path->SetFillMode(Gdiplus::FillModeWinding);
     const float s = kCaptionGlyphEm;
-    const float arm = s * (5.0f / 16.0f);
+    // Sit just inside the maximize square. The square corners of these brackets
+    // otherwise read larger than the rounded maximize and restore glyphs.
+    const float pad = 148.0f;
+    const float box = s - pad * 2.0f;
+    const float arm = box * (5.0f / 16.0f);
     const float w = 205.0f;
-    // Four outward corner brackets on the same box as maximize.
-    AddThickH(path, 0, s - w, arm);
-    AddThickV(path, 0, s - arm, arm);
-    AddThickH(path, s - arm, s - w, arm);
-    AddThickV(path, s - w, s - arm, arm);
-    AddThickH(path, 0, 0, arm);
-    AddThickV(path, 0, 0, arm);
-    AddThickH(path, s - arm, 0, arm);
-    AddThickV(path, s - w, 0, arm);
+    const float x0 = pad;
+    const float y0 = pad;
+    const float x1 = s - pad;
+    const float y1 = s - pad;
+    AddThickH(path, x0, y1 - w, arm);
+    AddThickV(path, x0, y1 - arm, arm);
+    AddThickH(path, x1 - arm, y1 - w, arm);
+    AddThickV(path, x1 - w, y1 - arm, arm);
+    AddThickH(path, x0, y0, arm);
+    AddThickV(path, x0, y0, arm);
+    AddThickH(path, x1 - arm, y0, arm);
+    AddThickV(path, x1 - w, y0, arm);
 }
 
 static void BuildExitFullscreenPath(Gdiplus::GraphicsPath* path) {
@@ -319,9 +326,7 @@ void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, COLO
     }
     Gdiplus::GraphicsPath path(Gdiplus::FillModeAlternate);
     BuildCaptionSysButtonPath(kind, &path);
-    // Fullscreen brackets use the same 2048 box and 205-unit stroke as maximize.
-    // Scaling them down made the stroke thinner and the ink lighter than the
-    // neighboring caption buttons.
+    // Enter fullscreen is inset in its path. Exit keeps the maximize box.
 
     float scale = (float)iconPx / kCaptionGlyphEm;
     float ox = (float)rc.x + ((float)rc.dx - (float)iconPx) / 2.0f;

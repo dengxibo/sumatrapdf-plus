@@ -53,12 +53,13 @@ static const char* gIconLayoutSinglePage =
   <path stroke-width="0.8" d="M9.75 9.5L12 7.25L14.25 9.5 M9.75 14.5L12 16.75L14.25 14.5"/>
 </svg>)";
 
+// Same split frame as PdfSplitView, plus a folded top-right corner.
 static const char* gIconLayoutFacing =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke-width="0.9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <rect x="0" y="0" width="24" height="24" stroke="none"></rect>
-  <rect x="3" y="3" width="18" height="18" rx="2" />
+  <path d="M5 3H16.2L21 7.8V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"/>
+  <path d="M16.2 3V7.8H21"/>
   <path d="M12 3V21"/>
-  <path stroke-width="0.8" d="M5.75 9H9.25 M5.75 13H8 M14.75 9H18.25 M14.75 13H17"/>
 </svg>)";
 
 // Split views share the frame and stroke weight of LayoutFacing.

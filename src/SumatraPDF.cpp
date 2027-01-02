@@ -17537,6 +17537,12 @@ static void PaintRestoredWindowRoundBorder(HWND hwnd, HDC hdc, const RECT& clien
     }
 }
 
+// Undocumented messages. The theme sends them to draw the standard caption
+// and frame. A custom caption already owns that area, so the native draw
+// flashes the system caption color and title text.
+constexpr UINT kWmNcUahDrawCaption = 0x00AE;
+constexpr UINT kWmNcUahDrawFrame = 0x00AF;
+
 static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool* callDef, MainWindow* win) {
     switch (msg) {
         case WM_SETTINGCHANGE:
@@ -17544,6 +17550,33 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                 RelayoutCaption(win);
             }
             break;
+
+        case WM_SETTEXT: {
+            // DefWindowProc stores the title, then paints the standard caption.
+            // Keep the title for the taskbar and skip that paint.
+            bool wasVisible = (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
+            bool restoreRedraw = !win->suppressFrameRedraw;
+            if (restoreRedraw) {
+                SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
+                if (wasVisible) {
+                    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                    if ((style & WS_VISIBLE) == 0) {
+                        SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_VISIBLE);
+                    }
+                }
+            }
+            LRESULT setTextRes = DefWindowProcW(hwnd, WM_SETTEXT, wp, lp);
+            if (restoreRedraw) {
+                SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
+            }
+            *callDef = false;
+            return setTextRes;
+        }
+
+        case kWmNcUahDrawCaption:
+        case kWmNcUahDrawFrame:
+            *callDef = false;
+            return 0;
 
         case WM_NCPAINT: {
             // paint the 1px NC strips at top/bottom with the correct color

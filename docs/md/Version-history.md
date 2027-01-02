@@ -1,5 +1,14 @@
 # Version history
 
+## 3.7.199 (2027-01-02)
+
+- 双页显示按钮改成和左右分栏相同的外框，右上角加上折角，页内的短线去掉了。
+  The facing-page button now uses the same frame as the left-right split view, with a folded top-right corner and without the short lines inside the pages.
+- 进入全屏的标题栏按钮略缩小，看起来和最大化、还原按钮一样大。退出全屏的按钮不变。
+  The enter-fullscreen caption button is slightly smaller so it matches maximize and restore. The exit-fullscreen button is unchanged.
+- 切换标签或拖动窗口时，标题栏不再闪出系统的蓝色标题栏。
+  Switching tabs or dragging the window no longer flashes the system blue caption.
+
 ## 3.7.198 (2027-01-01)
 
 - 设置里新增「划词」页，可以开关划词工具栏，并显示、隐藏、调整按钮顺序。恢复默认会回到现在的按钮和顺序。
