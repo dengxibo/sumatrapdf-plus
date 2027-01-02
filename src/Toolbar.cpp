@@ -202,10 +202,35 @@ static bool IsToolbarAnnotationCreationCommand(int cmd) {
     return (cmd >= CmdCreateAnnotFirst && cmd <= CmdCreateAnnotLast) || cmd == CmdCreateAnnotSquareOutline;
 }
 
+static bool IsToolbarEbookCommand(int cmd) {
+    return cmd == CmdEbookFontSizeIncrease || cmd == CmdEbookFontSizeDecrease || cmd == CmdEpubParagraphLayout;
+}
+
+static bool IsToolbarDisplayCommand(int cmd) {
+    return cmd == CmdDisplayFilter || cmd == CmdSetPdfDocumentColorModeAuto || cmd == CmdSetPdfDocumentColorModeBlack ||
+           cmd == CmdSetPdfDocumentColorModeLight || cmd == CmdToggleLightDarkTheme;
+}
+
+static bool IsToolbarReadingCommand(int cmd) {
+    return cmd == CmdToggleAutoOcr || cmd == CmdReadAloud || cmd == CmdPauseReadAloud;
+}
+
 static bool ToolbarButtonHiddenByPreference(int idx) {
     int cmd = GetToolbarButtonInfoByIdx(idx).cmdId;
-    return !gGlobalPrefs->showAnnotToolbarButtons && (IsToolbarAnnotationCreationCommand(cmd) ||
-                                                      cmd == CmdAddHandwrittenSignature || cmd == CmdCapturePageRegion);
+    if (!gGlobalPrefs->showAnnotToolbarButtons &&
+        (IsToolbarAnnotationCreationCommand(cmd) || cmd == CmdAddHandwrittenSignature || cmd == CmdCapturePageRegion)) {
+        return true;
+    }
+    if (!gGlobalPrefs->showEbookToolbarButtons && IsToolbarEbookCommand(cmd)) {
+        return true;
+    }
+    if (!gGlobalPrefs->showDisplayToolbarButtons && IsToolbarDisplayCommand(cmd)) {
+        return true;
+    }
+    if (!gGlobalPrefs->showReadingToolbarButtons && IsToolbarReadingCommand(cmd)) {
+        return true;
+    }
+    return false;
 }
 
 static int ToolbarOverflowPriority(int idx, bool ebookToolsSupported) {
@@ -551,8 +576,8 @@ void UpdatePdfDocumentColorModeToolbarButton(MainWindow* win) {
     static const int kPdfDocumentColorModeCmds[] = {
         CmdSetPdfDocumentColorModeBlack,
     };
-    bool showForDoc = NeedsDocumentColorModeUI(win);
-    bool show = showForDoc || KeepToolbarLayoutOnHomeTab(win);
+    bool showForDoc = gGlobalPrefs->showDisplayToolbarButtons && NeedsDocumentColorModeUI(win);
+    bool show = gGlobalPrefs->showDisplayToolbarButtons && (showForDoc || KeepToolbarLayoutOnHomeTab(win));
     for (int cmdId : kPdfDocumentColorModeCmds) {
         int buttons[4];
         int n = GetToolbarButtonsByID(cmdId, buttons);
@@ -741,7 +766,7 @@ static bool IsCmdAvailable(MainWindow* win, int cmdId) {
         case CmdEpubParagraphLayout:
             // Keep these buttons in a stable toolbar position. They are disabled
             // (gray) rather than hidden for PDF and other fixed-layout documents.
-            return true;
+            return gGlobalPrefs->showEbookToolbarButtons;
         case CmdFindFirst:
         case CmdFindNext:
         case CmdFindPrev:
@@ -751,16 +776,16 @@ static bool IsCmdAvailable(MainWindow* win, int cmdId) {
         case PageInfoId:
             return true;
         case CmdToggleLightDarkTheme:
-            return true;
+            return gGlobalPrefs->showDisplayToolbarButtons;
         case CmdToggleAutoOcr:
-            return true;
+            return gGlobalPrefs->showReadingToolbarButtons;
         case CmdSetPdfDocumentColorModeAuto:
         case CmdSetPdfDocumentColorModeBlack:
         case CmdSetPdfDocumentColorModeLight:
-            return NeedsDocumentColorModeUI(win);
+            return gGlobalPrefs->showDisplayToolbarButtons && NeedsDocumentColorModeUI(win);
         case CmdDisplayFilter:
             // Keep visible; gray out for pictures and comics via IsCmdEnabled.
-            return true;
+            return gGlobalPrefs->showDisplayToolbarButtons;
         case CmdCreateAnnotFreeText:
             if (!gGlobalPrefs->showAnnotToolbarButtons || !win->AsFixed() ||
                 (!EngineSupportsAnnotations(win->AsFixed()->GetEngine()) &&
@@ -991,9 +1016,7 @@ void ToolbarUpdateStateForWindow(MainWindow* win, bool setButtonsVisibility, boo
         if (setButtonsVisibility && cmdId != WarningMsgId && cmdId != 0) {
             // Document capabilities affect enabled state, not toolbar geometry.
             // Still honor the explicit preference to hide annotation tools.
-            bool annotationTool = IsToolbarAnnotationCreationCommand(cmdId) || cmdId == CmdAddHandwrittenSignature ||
-                                  cmdId == CmdCapturePageRegion;
-            bool hide = cmdId == CmdToggleFullscreen || (annotationTool && !gGlobalPrefs->showAnnotToolbarButtons);
+            bool hide = cmdId == CmdToggleFullscreen || ToolbarButtonHiddenByPreference(i);
             UpdateToolbarButtonStateByIdx(hwnd, i, hide, TBSTATE_HIDDEN);
         }
         if (SkipBuiltInButton(tb)) {
@@ -2230,6 +2253,88 @@ static LRESULT CALLBACK WndProcEditBg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static WNDPROC DefWndProcToolbar = nullptr;
 
+constexpr int kToolbarGroupMenuAnnot = 1;
+constexpr int kToolbarGroupMenuEbook = 2;
+constexpr int kToolbarGroupMenuDisplay = 3;
+constexpr int kToolbarGroupMenuReading = 4;
+
+static void ApplyToolbarGroupVisibility() {
+    for (MainWindow* win : gWindows) {
+        if (!win->hwndToolbar) {
+            continue;
+        }
+        ToolbarUpdateStateForWindow(win, true);
+        RelayoutWindow(win);
+    }
+    SaveSettings();
+}
+
+static bool ToolbarPointIsEmpty(HWND hwnd, POINT clientPt) {
+    HWND child = ChildWindowFromPoint(hwnd, clientPt);
+    if (child && child != hwnd) {
+        return false;
+    }
+    int idx = (int)SendMessageW(hwnd, TB_HITTEST, 0, (LPARAM)&clientPt);
+    if (idx < 0) {
+        return true;
+    }
+    TBBUTTON button{};
+    if (!SendMessageW(hwnd, TB_GETBUTTON, idx, (LPARAM)&button)) {
+        return false;
+    }
+    return (button.fsStyle & BTNS_SEP) != 0;
+}
+
+static bool ShowToolbarGroupMenu(HWND hwnd, LPARAM lp) {
+    MainWindow* win = FindMainWindowByHwnd(hwnd);
+    if (!win) {
+        return false;
+    }
+    POINT screenPt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    if (screenPt.x == -1 && screenPt.y == -1) {
+        return false;
+    }
+    POINT clientPt = screenPt;
+    ScreenToClient(hwnd, &clientPt);
+    if (!ToolbarPointIsEmpty(hwnd, clientPt)) {
+        return false;
+    }
+
+    HMENU menu = CreatePopupMenu();
+    auto addItem = [&](int id, bool checked, const WCHAR* label) {
+        UINT flags = MF_STRING | (checked ? MF_CHECKED : MF_UNCHECKED);
+        AppendMenuW(menu, flags, id, label);
+    };
+    addItem(kToolbarGroupMenuAnnot, gGlobalPrefs->showAnnotToolbarButtons,
+            ToWStrTemp(_TRA("Show quick &annotation buttons")));
+    addItem(kToolbarGroupMenuEbook, gGlobalPrefs->showEbookToolbarButtons,
+            ToWStrTemp(_TRA("Show &ebook font buttons")));
+    addItem(kToolbarGroupMenuDisplay, gGlobalPrefs->showDisplayToolbarButtons,
+            ToWStrTemp(_TRA("Show &display tool buttons")));
+    addItem(kToolbarGroupMenuReading, gGlobalPrefs->showReadingToolbarButtons,
+            ToWStrTemp(_TRA("Show &reading tool buttons")));
+    UINT track = TPM_RETURNCMD | TPM_RIGHTBUTTON | (IsUIRtl() ? TPM_RIGHTALIGN | TPM_LAYOUTRTL : TPM_LEFTALIGN);
+    int cmd = TrackPopupMenu(menu, track, screenPt.x, screenPt.y, 0, win->hwndFrame, nullptr);
+    FreeMenuOwnerDrawInfoData(menu);
+    DestroyMenu(menu);
+    if (!IsMainWindowValid(win) || cmd == 0) {
+        return true;
+    }
+    if (cmd == kToolbarGroupMenuAnnot) {
+        gGlobalPrefs->showAnnotToolbarButtons = !gGlobalPrefs->showAnnotToolbarButtons;
+    } else if (cmd == kToolbarGroupMenuEbook) {
+        gGlobalPrefs->showEbookToolbarButtons = !gGlobalPrefs->showEbookToolbarButtons;
+    } else if (cmd == kToolbarGroupMenuDisplay) {
+        gGlobalPrefs->showDisplayToolbarButtons = !gGlobalPrefs->showDisplayToolbarButtons;
+    } else if (cmd == kToolbarGroupMenuReading) {
+        gGlobalPrefs->showReadingToolbarButtons = !gGlobalPrefs->showReadingToolbarButtons;
+    } else {
+        return true;
+    }
+    ApplyToolbarGroupVisibility();
+    return true;
+}
+
 static bool ShowEbookFontSizeContextMenu(HWND hwnd, LPARAM lp) {
     MainWindow* win = FindMainWindowByHwnd(hwnd);
     if (!win || !SupportsEbookFontSizeChange(win->CurrentTab())) {
@@ -2359,6 +2464,9 @@ static LRESULT CALLBACK WndProcToolbar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return res;
     }
     if (WM_CONTEXTMENU == msg && ShowEbookFontSizeContextMenu(hwnd, lp)) {
+        return 0;
+    }
+    if (WM_CONTEXTMENU == msg && ShowToolbarGroupMenu(hwnd, lp)) {
         return 0;
     }
     if (WM_CTLCOLORSTATIC == msg || WM_CTLCOLOREDIT == msg) {

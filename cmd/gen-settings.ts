@@ -972,6 +972,14 @@ const globalPrefs: Field[] = [
     ),
     "3.8",
   ),
+  mkField("ShowEbookToolbarButtons", Bool, true, "if true, show ebook font buttons on the toolbar"),
+  mkField("ShowDisplayToolbarButtons", Bool, true, "if true, show display tool buttons on the toolbar"),
+  mkField(
+    "ShowReadingToolbarButtons",
+    Bool,
+    true,
+    "if true, show OCR and read-aloud buttons on the toolbar",
+  ),
   setVersion(
     mkField(
       "SearchUIFloating",
@@ -1159,13 +1167,13 @@ const globalPrefs: Field[] = [
     "3.7",
   ),
   setVersion(mkField("ScrollbarInSinglePage", Bool, true, "if true, we show scrollbar in single page mode"), "3.6"),
-  setVersion(mkField("SmoothScroll", Bool, false, "if true, implements smooth scrolling"), "3.6"),
+  setVersion(mkField("SmoothScroll", Bool, true, "if true, implements smooth scrolling"), "3.6"),
   mkField("WheelScrollLines", Int, 0, "vertical lines per mouse wheel notch: 0 follows Windows, 1-100 overrides it; invalid values follow Windows"),
   setVersion(
     mkField(
       "FastScrollOverScrollbar",
       Bool,
-      false,
+      true,
       "if true, mouse wheel scrolling is faster when mouse is over a scrollbar",
     ),
     "3.6",

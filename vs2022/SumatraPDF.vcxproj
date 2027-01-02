@@ -1374,6 +1374,8 @@ cd /d "$(OutDir)" &amp;&amp; ..\..\bin\MakeLZSA.exe ..\..\src\PreviewPayload.dat
       <ForcedIncludeFiles />
     </ClCompile>
     <ClCompile Include="..\src\MdConvert.cpp" />
+    <ClCompile Include="..\src\MdHighlight.cpp" />
+    <ClCompile Include="..\src\MdMath.cpp" />
     <ClCompile Include="..\src\Menu.cpp" />
     <ClCompile Include="..\src\MobiDoc.cpp" />
     <ClCompile Include="..\src\Notifications.cpp" />

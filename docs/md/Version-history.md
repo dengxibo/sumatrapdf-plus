@@ -1,5 +1,16 @@
 # Version history
 
+## 3.7.200 (2027-01-02)
+
+- Markdown 会显示文件旁边的相对路径图片，并绘制 `$...$`、`$$...$$` 公式。宽表会缩进页面，代码块会高亮，过长的行会折行。
+  Markdown shows relative images beside the file and draws `$...$` and `$$...$$` math. Wide tables fit on the page, fenced code is highlighted, and long lines wrap.
+- 新的设置文件默认打开平滑滚动，以及在滚动条上快速翻页。已经保存过的这两项保持原值。
+  A new settings file turns on smooth scrolling and fast page scrolling over the scrollbar. A settings file that already saved either value keeps it.
+- 主工具栏可以分别显示或隐藏标注、电子书字体、显示工具，以及识别和朗读这几组按钮。设置里的界面页和工具栏空白处右键都可以改。
+  The main toolbar can show or hide the annotation, ebook font, display, and reading button groups. The Interface settings page and a right-click on empty toolbar space both change them.
+- 双显示器退出全屏时，旁边那块屏幕不再闪出窗口边缘，屏幕顶边也不再闪出一条细线。
+  Leaving fullscreen on two monitors no longer flashes the window edge onto the neighboring screen, and no longer flashes a thin line along the top of the screen.
+
 ## 3.7.199 (2027-01-02)
 
 - 双页显示按钮改成和左右分栏相同的外框，右上角加上折角，页内的短线去掉了。

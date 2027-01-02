@@ -112,6 +112,22 @@ CustomColors =
 # 显示顶部工具栏
 ShowToolbar = true
 
+# Show quick annotation buttons on the toolbar.
+# 工具栏显示标注快捷按钮
+ShowAnnotToolbarButtons = true
+
+# Show ebook font buttons on the toolbar.
+# 工具栏显示电子书字体按钮
+ShowEbookToolbarButtons = true
+
+# Show display tool buttons on the toolbar.
+# 工具栏显示显示工具按钮
+ShowDisplayToolbarButtons = true
+
+# Show OCR and read-aloud buttons on the toolbar.
+# 工具栏显示识别和朗读按钮
+ShowReadingToolbarButtons = true
+
 # true=floating movable search window with result list; false=compact toolbar search UI.
 # true=悬浮搜索窗口；false=顶部紧凑搜索栏
 SearchUIFloating = false
@@ -169,12 +185,12 @@ ScrollbarInSinglePage = false
 
 # Smooth scrolling animation.
 # 平滑滚动（部分 PDF 可能卡顿）
-SmoothScroll = false
+SmoothScroll = true
 
 # Faster mouse-wheel scrolling when the cursor is over the scrollbar area (right edge).
 # NOT faster dragging of the scrollbar thumb.
 # 滚轮在滚动条区域时半页滚动（不是拖动滚动条本身）
-FastScrollOverScrollbar = false
+FastScrollOverScrollbar = true
 
 # Prevent screen sleep in fullscreen and presentation mode.
 # 全屏/演示模式下阻止系统自动休眠

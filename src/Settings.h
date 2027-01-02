@@ -615,6 +615,12 @@ struct GlobalPrefs {
     // if true, show rectangle/ellipse/line/ink quick annotation buttons on
     // the toolbar
     bool showAnnotToolbarButtons;
+    // if true, show ebook font buttons on the toolbar
+    bool showEbookToolbarButtons;
+    // if true, show display tool buttons on the toolbar
+    bool showDisplayToolbarButtons;
+    // if true, show OCR and read-aloud buttons on the toolbar
+    bool showReadingToolbarButtons;
     // if true, Ctrl+F opens the detailed search window; the toolbar search
     // box is always shown
     bool searchUIFloating;
@@ -1303,6 +1309,9 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, showToolbar), SettingType::Bool, true, "显示顶部工具栏"},
     {offsetof(GlobalPrefs, showAnnotToolbarButtons), SettingType::Bool, true,
      "工具栏显示矩形/椭圆/直线/画笔快捷标注按钮"},
+    {offsetof(GlobalPrefs, showEbookToolbarButtons), SettingType::Bool, true, "工具栏显示电子书字体按钮"},
+    {offsetof(GlobalPrefs, showDisplayToolbarButtons), SettingType::Bool, true, "工具栏显示显示工具按钮"},
+    {offsetof(GlobalPrefs, showReadingToolbarButtons), SettingType::Bool, true, "工具栏显示识别和朗读按钮"},
     {offsetof(GlobalPrefs, searchUIFloating), SettingType::Bool, false,
      "true=Ctrl+F 打开详细搜索窗口；工具栏搜索框始终显示"},
     {offsetof(GlobalPrefs, offlineDictionaryPath), SettingType::String, 0, "离线词典目录"},
@@ -1344,10 +1353,10 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, scrollbars), SettingType::String, (intptr_t)"windows",
      "滚动条 windows/smart/overlay/hidden"},
     {offsetof(GlobalPrefs, scrollbarInSinglePage), SettingType::Bool, true, "单页模式显示滚动条"},
-    {offsetof(GlobalPrefs, smoothScroll), SettingType::Bool, false, "平滑滚动"},
+    {offsetof(GlobalPrefs, smoothScroll), SettingType::Bool, true, "平滑滚动"},
     {offsetof(GlobalPrefs, wheelScrollLines), SettingType::Int, 0,
      "垂直滚轮每格滚动行数：0=跟随 Windows，1-100=自定义，非法值跟随 Windows"},
-    {offsetof(GlobalPrefs, fastScrollOverScrollbar), SettingType::Bool, false, "滚轮在滚动条区域时半页滚动"},
+    {offsetof(GlobalPrefs, fastScrollOverScrollbar), SettingType::Bool, true, "滚轮在滚动条区域时半页滚动"},
     {offsetof(GlobalPrefs, preventSleepInFullscreen), SettingType::Bool, true, "全屏/演示时阻止休眠"},
     {offsetof(GlobalPrefs, fullscreenToolbarMode), SettingType::String, (intptr_t)"AutoHide",
      "全屏工具栏：Always 始终显示，AutoHide 自动隐藏，Never 始终隐藏"},
@@ -1458,30 +1467,30 @@ static const FieldInfo gGlobalPrefsFields[] = {
      "Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 159, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 162, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0HomePage"
     "ViewMode\0HomePageThumbnailDx\0ReloadModifiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSess"
     "ion\0ReuseInstance\0ShowMenubar\0ShowMenubarWithTabs\0ShowTips\0CustomColors\0ShowToolbar\0ShowAnnotToolbarButtons"
-    "\0SearchUIFloating\0OfflineDictionaryPath\0EnableDoubleClickWordLookup\0AutoOcrScanPages\0OcrAutoSave\0OcrDeskew\0"
-    "OcrFullDocumentMode\0CopySelectionAsSingleParagraph\0SkipDeletePageConfirm\0ExtractPdfTocMode\0AiChatProvider\0AiT"
-    "ocApiBaseUrl\0AiTocApiKey\0AiTocApiModel\0AiTocApiProfiles\0AiChatApiProfile\0AiChatModel\0AiTocApiConcurrency\0Ai"
-    "TocBodyProvider\0AiChatUseDeepSeekInsteadOfDoubao\0EnableAskAI\0EnableInlineTranslate\0TranslateVolcAccessKey\0Tra"
-    "nslateVolcSecretKey\0TranslateTargetMode\0ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0Scrollbars"
-    "\0ScrollbarInSinglePage\0SmoothScroll\0WheelScrollLines\0FastScrollOverScrollbar\0PreventSleepInFullscreen\0Fullsc"
-    "reenToolbarMode\0TabWidth\0TabFontSize\0TabBarHeight\0LightWarmIntensity\0LightWarmIntensityScale\0LightWarmBright"
-    "ness\0LightCustomColor\0Theme\0LastDarkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrategy\0TocDy"
-    "\0ToolbarSize\0TreeFontName\0TreeFontSize\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDrawingEnhance"
-    "\0UseSysColors\0UseTabs\0TabsMru\0MaxOpenDocuments\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBo"
-    "okUI\0\0ImageUI\0ImageOpenAfterSave\0PageImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0E"
-    "xternalViewers\0\0ForwardSearch\0\0PrinterDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0Ta"
-    "bGroups\0\0ReadAloudSystemVoiceId\0ReadAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0Rea"
-    "dAloudVoiceId\0ReadAloudSpeakingRate\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0Rea"
-    "dAloudSmartVoiceEn\0ReadAloudSmartOnlineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAlou"
-    "dHighlightColor\0ReadAloudAutoFollow\0ReadAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0Narr"
-    "ationSpeed\0UseDocumentPageLabels\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0Search"
-    "UIWindowPos\0FileStates\0SessionData\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0P"
-    "ropWinPos\0\0"};
+    "\0ShowEbookToolbarButtons\0ShowDisplayToolbarButtons\0ShowReadingToolbarButtons\0SearchUIFloating\0OfflineDictiona"
+    "ryPath\0EnableDoubleClickWordLookup\0AutoOcrScanPages\0OcrAutoSave\0OcrDeskew\0OcrFullDocumentMode\0CopySelectionA"
+    "sSingleParagraph\0SkipDeletePageConfirm\0ExtractPdfTocMode\0AiChatProvider\0AiTocApiBaseUrl\0AiTocApiKey\0AiTocApi"
+    "Model\0AiTocApiProfiles\0AiChatApiProfile\0AiChatModel\0AiTocApiConcurrency\0AiTocBodyProvider\0AiChatUseDeepSeekI"
+    "nsteadOfDoubao\0EnableAskAI\0EnableInlineTranslate\0TranslateVolcAccessKey\0TranslateVolcSecretKey\0TranslateTarge"
+    "tMode\0ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0Scrollbars\0ScrollbarInSinglePage\0SmoothScrol"
+    "l\0WheelScrollLines\0FastScrollOverScrollbar\0PreventSleepInFullscreen\0FullscreenToolbarMode\0TabWidth\0TabFontSi"
+    "ze\0TabBarHeight\0LightWarmIntensity\0LightWarmIntensityScale\0LightWarmBrightness\0LightCustomColor\0Theme\0LastD"
+    "arkTheme\0LastLightTheme\0DocumentColorMode\0DocumentImageDarkStrategy\0TocDy\0ToolbarSize\0TreeFontName\0TreeFont"
+    "Size\0TreeWrapLabels\0UIFontSize\0DisableAntiAlias\0EngineeringDrawingEnhance\0UseSysColors\0UseTabs\0TabsMru\0Max"
+    "OpenDocuments\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0\0ImageUI\0ImageOpenAfterSave\0"
+    "PageImagesOpenFolderAfterExport\0ImageSaveFolder\0\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch\0\0Pr"
+    "interDefaults\0\0Fullscreen\0\0SelectionHandlers\0\0Shortcuts\0\0Themes\0\0TabGroups\0\0ReadAloudSystemVoiceId\0Re"
+    "adAloudOfflineVoiceId\0ReadAloudEdgeVoiceId\0ReadAloudOnlineSpeechConfig\0ReadAloudVoiceId\0ReadAloudSpeakingRate"
+    "\0ReadAloudSpeakingRateZh\0ReadAloudSpeakingRateEn\0ReadAloudSmartVoiceZh\0ReadAloudSmartVoiceEn\0ReadAloudSmartOn"
+    "lineVoiceZh\0ReadAloudSmartOnlineVoiceEn\0ReadAloudMultilingualVoice\0ReadAloudHighlightColor\0ReadAloudAutoFollow"
+    "\0ReadAloudVolume\0NarrationUseBookAudio\0NarrationUseBookHighlightColor\0NarrationSpeed\0UseDocumentPageLabels\0"
+    "\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0SearchUIWindowPos\0FileStates\0SessionDat"
+    "a\0ReopenOnce\0TimeOfLastUpdateCheck\0TimeOfUpdateCheckSnooze\0OpenCountWeek\0PropWinPos\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)"", "主题名称"},
     {offsetof(Theme, textColor), SettingType::Color, (intptr_t)"", "文字颜色"},

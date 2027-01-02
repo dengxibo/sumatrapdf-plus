@@ -921,6 +921,9 @@ static const int gSettingsInterfaceControls[] = {IDC_GROUP_APPEARANCE,
                                                  IDC_SHOW_MENUBAR_WITH_TABS,
                                                  IDC_SHOW_TOOLBAR,
                                                  IDC_SHOW_ANNOT_TOOLBAR_BUTTONS,
+                                                 IDC_SHOW_EBOOK_TOOLBAR_BUTTONS,
+                                                 IDC_SHOW_DISPLAY_TOOLBAR_BUTTONS,
+                                                 IDC_SHOW_READING_TOOLBAR_BUTTONS,
                                                  IDC_TABS_MRU,
                                                  IDC_TAB_FONT_SIZE_LABEL,
                                                  IDC_TAB_FONT_SIZE,
@@ -3113,6 +3116,9 @@ static void UpdateSettingsDependencies(HWND hDlg) {
 
     bool showToolbar = IsDlgButtonChecked(hDlg, IDC_SHOW_TOOLBAR) == BST_CHECKED;
     EnableWindow(GetDlgItem(hDlg, IDC_SHOW_ANNOT_TOOLBAR_BUTTONS), showToolbar);
+    EnableWindow(GetDlgItem(hDlg, IDC_SHOW_EBOOK_TOOLBAR_BUTTONS), showToolbar);
+    EnableWindow(GetDlgItem(hDlg, IDC_SHOW_DISPLAY_TOOLBAR_BUTTONS), showToolbar);
+    EnableWindow(GetDlgItem(hDlg, IDC_SHOW_READING_TOOLBAR_BUTTONS), showToolbar);
 
     bool restoreSession = IsDlgButtonChecked(hDlg, IDC_RESTORE_SESSION) == BST_CHECKED;
     EnableWindow(GetDlgItem(hDlg, IDC_LAZY_LOADING), restoreSession);
@@ -4553,6 +4559,12 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             CheckDlgButton(hDlg, IDC_SHOW_TOOLBAR, prefs->showToolbar ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_SHOW_ANNOT_TOOLBAR_BUTTONS,
                            prefs->showAnnotToolbarButtons ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hDlg, IDC_SHOW_EBOOK_TOOLBAR_BUTTONS,
+                           prefs->showEbookToolbarButtons ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hDlg, IDC_SHOW_DISPLAY_TOOLBAR_BUTTONS,
+                           prefs->showDisplayToolbarButtons ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hDlg, IDC_SHOW_READING_TOOLBAR_BUTTONS,
+                           prefs->showReadingToolbarButtons ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_TABS_MRU, prefs->tabsMru ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_SMOOTH_SCROLL, prefs->smoothScroll ? BST_CHECKED : BST_UNCHECKED);
             SetDlgItemInt(hDlg, IDC_WHEEL_SCROLL_LINES, ValidWheelScrollLines(prefs->wheelScrollLines), FALSE);
@@ -4819,6 +4831,9 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             HwndSetDlgItemText(hDlg, IDC_SHOW_MENUBAR_WITH_TABS, _TRA("Show the &menu bar with tabs"));
             HwndSetDlgItemText(hDlg, IDC_SHOW_TOOLBAR, _TRA("Show the tool&bar"));
             HwndSetDlgItemText(hDlg, IDC_SHOW_ANNOT_TOOLBAR_BUTTONS, _TRA("Show quick &annotation buttons"));
+            HwndSetDlgItemText(hDlg, IDC_SHOW_EBOOK_TOOLBAR_BUTTONS, _TRA("Show &ebook font buttons"));
+            HwndSetDlgItemText(hDlg, IDC_SHOW_DISPLAY_TOOLBAR_BUTTONS, _TRA("Show &display tool buttons"));
+            HwndSetDlgItemText(hDlg, IDC_SHOW_READING_TOOLBAR_BUTTONS, _TRA("Show &reading tool buttons"));
             HwndSetDlgItemText(hDlg, IDC_TABS_MRU, _TRA("Ctrl+Tab uses most recently used &order"));
             HwndSetDlgItemText(hDlg, IDC_SCROLLBARS_LABEL, _TRA("&Scrollbars:"));
             HwndSetDlgItemText(hDlg, IDC_SMOOTH_SCROLL, _TRA("Use s&mooth scrolling"));
@@ -5299,6 +5314,12 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     prefs->showToolbar = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_SHOW_TOOLBAR));
                     prefs->showAnnotToolbarButtons =
                         (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_SHOW_ANNOT_TOOLBAR_BUTTONS));
+                    prefs->showEbookToolbarButtons =
+                        (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_SHOW_EBOOK_TOOLBAR_BUTTONS));
+                    prefs->showDisplayToolbarButtons =
+                        (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_SHOW_DISPLAY_TOOLBAR_BUTTONS));
+                    prefs->showReadingToolbarButtons =
+                        (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_SHOW_READING_TOOLBAR_BUTTONS));
                     prefs->tabsMru = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_TABS_MRU));
                     prefs->smoothScroll = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_SMOOTH_SCROLL));
                     prefs->wheelScrollLines = wheelLines;

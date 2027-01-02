@@ -55,7 +55,7 @@ int Md4cMarkdownToHtmlBody(const char* markdown, size_t markdownLen, char** html
     buf.data = NULL;
     buf.size = 0;
     buf.cap = 0;
-    unsigned parserFlags = MD_DIALECT_GITHUB;
+    unsigned parserFlags = MD_DIALECT_GITHUB | MD_FLAG_LATEXMATHSPANS;
     unsigned renderFlags = MD_HTML_FLAG_SKIP_UTF8_BOM;
     int ok = md_html(markdown, (MD_SIZE)markdownLen, MdHtmlAppend, &buf, parserFlags, renderFlags);
     if (ok != 0) {

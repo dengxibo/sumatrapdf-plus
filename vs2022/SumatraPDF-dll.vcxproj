@@ -1330,6 +1330,8 @@ cd ../out/rel64_prefast_asan &amp; ..\..\bin\MakeLZSA.exe InstallerData.dat libm
     <ClCompile Include="..\src\MainWindow.cpp" />
     <ClCompile Include="..\src\Md4cHtml.c" />
     <ClCompile Include="..\src\MdConvert.cpp" />
+    <ClCompile Include="..\src\MdHighlight.cpp" />
+    <ClCompile Include="..\src\MdMath.cpp" />
     <ClCompile Include="..\src\Menu.cpp" />
     <ClCompile Include="..\src\MobiDoc.cpp" />
     <ClCompile Include="..\src\MuPDF_Exports.cpp" />

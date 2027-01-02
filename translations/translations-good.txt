@@ -38356,6 +38356,12 @@ tw:顯示註解快捷按鈕(&A)
 uk:Показувати кнопки швидких &анотацій
 uz:Show quick &annotation buttons
 vn:Hiện nút &chú thích nhanh
+:Show &ebook font buttons
+cn:显示电子书字体按钮(&E)
+:Show &display tool buttons
+cn:显示显示工具按钮(&D)
+:Show &reading tool buttons
+cn:显示阅读工具按钮(&R)
 :Show Sidebar
 br:Mostrar barra lateral
 cn:显示侧栏

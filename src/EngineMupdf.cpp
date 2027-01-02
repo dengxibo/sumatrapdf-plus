@@ -5720,6 +5720,9 @@ thead th {
 tbody td {
   background-color: transparent !important;
 }
+th, td {
+  overflow-wrap: break-word !important;
+}
 )");
     }
     if (eyeCareLight) {
@@ -5734,6 +5737,9 @@ thead th {
 tbody td {
   background-color: transparent !important;
 }
+th, td {
+  overflow-wrap: break-word !important;
+}
 )");
     }
     return str::DupTemp(R"(table {
@@ -5746,6 +5752,9 @@ thead th {
 }
 tbody td {
   background-color: transparent !important;
+}
+th, td {
+  overflow-wrap: break-word !important;
 }
 )");
 }
@@ -5869,11 +5878,20 @@ static TempStr BuildMarkdownCodeBlockCss(bool darkTheme, bool eyeCareLight) {
   border-radius: 6px !important;
   line-height: 1.45 !important;
   white-space: pre-wrap !important;
+  overflow-wrap: break-word !important;
 }
 pre code {
   background-color: transparent !important;
   color: inherit !important;
+  white-space: pre-wrap !important;
+  overflow-wrap: break-word !important;
 }
+pre code .md-hl-kw { color: #ff7b72 !important; }
+pre code .md-hl-str { color: #a5d6ff !important; }
+pre code .md-hl-cmt { color: #8b949e !important; }
+pre code .md-hl-num { color: #79c0ff !important; }
+pre code .md-hl-fn { color: #d2a8ff !important; }
+.md-frac .md-den, .md-sqrt { border-top-color: #e6edf3 !important; }
 )");
         return str::JoinTemp(css, "\n", kMdInlineCodeCssDark);
     }
@@ -5887,11 +5905,20 @@ pre code {
   border-radius: 6px !important;
   line-height: 1.45 !important;
   white-space: pre-wrap !important;
+  overflow-wrap: break-word !important;
 }
 pre code {
   background-color: transparent !important;
   color: inherit !important;
+  white-space: pre-wrap !important;
+  overflow-wrap: break-word !important;
 }
+pre code .md-hl-kw { color: #9a3412 !important; }
+pre code .md-hl-str { color: #1d4e89 !important; }
+pre code .md-hl-cmt { color: #6b6258 !important; }
+pre code .md-hl-num { color: #1d4e89 !important; }
+pre code .md-hl-fn { color: #6d28d9 !important; }
+.md-frac .md-den, .md-sqrt { border-top-color: #3f3a34 !important; }
 )");
         return str::JoinTemp(css, "\n", kMdInlineCodeCssEyeCare);
     }
@@ -5904,11 +5931,19 @@ pre code {
   border-radius: 6px !important;
   line-height: 1.45 !important;
   white-space: pre-wrap !important;
+  overflow-wrap: break-word !important;
 }
 pre code {
   background-color: transparent !important;
   color: inherit !important;
+  white-space: pre-wrap !important;
+  overflow-wrap: break-word !important;
 }
+pre code .md-hl-kw { color: #cf222e !important; }
+pre code .md-hl-str { color: #0a3069 !important; }
+pre code .md-hl-cmt { color: #6e7781 !important; }
+pre code .md-hl-num { color: #0550ae !important; }
+pre code .md-hl-fn { color: #8250df !important; }
 )");
     return str::JoinTemp(css, "\n", kMdInlineCodeCssLight);
 }
@@ -6902,7 +6937,25 @@ bool EngineMupdf::LoadFromStream(fz_stream* stm, const char* nameHint, PasswordU
     fz_var(dx);
     fz_var(dy);
     fz_try(ctx) {
-        _doc = fz_open_accelerated_document_with_stream(ctx, nameHint, stm, nullptr);
+        fz_archive* mdDir = nullptr;
+        if (IsMarkdownReflowDocument(nameHint, FilePath())) {
+            TempStr mdFolder = path::GetDirTemp(FilePath());
+            if (mdFolder) {
+                fz_try(ctx) {
+                    mdDir = fz_open_directory(ctx, mdFolder);
+                }
+                fz_catch(ctx) {
+                    fz_report_error(ctx);
+                    mdDir = nullptr;
+                }
+            }
+        }
+        if (mdDir) {
+            _doc = fz_open_accelerated_document_with_stream_and_dir(ctx, nameHint, stm, nullptr, mdDir);
+            fz_drop_archive(ctx, mdDir);
+        } else {
+            _doc = fz_open_accelerated_document_with_stream(ctx, nameHint, stm, nullptr);
+        }
         txtUsesRenderPalette = IsTxtParagraphLayoutFile(FilePath()) && !GetCustomReflowCss();
         StyleMupdfReflowDocument(ctx, _doc, nameHint, FilePath(), ldxPt, ldyPt, lfontDyPt, displayDPI,
                                  txtUsesRenderPalette, &readestPage);

@@ -123,6 +123,15 @@ ShowToolbar = true
 ; toolbar (introduced in version 3.8)
 ShowAnnotToolbarButtons = true
 
+; if true, show ebook font buttons on the toolbar
+ShowEbookToolbarButtons = true
+
+; if true, show display tool buttons on the toolbar
+ShowDisplayToolbarButtons = true
+
+; if true, show OCR and read-aloud buttons on the toolbar
+ShowReadingToolbarButtons = true
+
 ; if true, Ctrl+F opens the detailed search window; the toolbar search box is
 ; always shown (introduced in version 3.7)
 SearchUIFloating = false
@@ -240,7 +249,7 @@ Scrollbars = windows
 ScrollbarInSinglePage = true
 
 ; if true, implements smooth scrolling (introduced in version 3.6)
-SmoothScroll = false
+SmoothScroll = true
 
 ; vertical lines per mouse wheel notch: 0 follows Windows, 1-100 overrides it;
 ; invalid values follow Windows
@@ -248,7 +257,7 @@ WheelScrollLines = 0
 
 ; if true, mouse wheel scrolling is faster when mouse is over a scrollbar
 ; (introduced in version 3.6)
-FastScrollOverScrollbar = false
+FastScrollOverScrollbar = true
 
 ; if true, prevents the screen from turning off when in fullscreen or
 ; presentation mode

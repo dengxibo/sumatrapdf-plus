@@ -4338,8 +4338,14 @@ static void UpdateWindowFrameBorderColor(MainWindow* win) {
     // maximized windows can't be edge-resized; hiding the DWM border avoids a bright
     // 1px seam above the taskbar (especially visible on dark themes).
     COLORREF borderCol = DwmFrameBorderColorForCurrentTheme();
-    if (IsZoomed(win->hwndFrame) || win->isFullScreen || win->presentation) {
+    // Exit clears fullscreen before the window leaves the monitor. Rounding the
+    // corners then makes DWM draw a 1px border on the shared screen edge.
+    bool stillMonitor = WindowRect(win->hwndFrame) == GetFullscreenRect(win->hwndFrame);
+    if (IsZoomed(win->hwndFrame) || win->isFullScreen || win->presentation || stillMonitor) {
         borderCol = (COLORREF)DWMWA_COLOR_NONE;
+        if (stillMonitor && !win->isFullScreen && !win->presentation) {
+            dwm::SetWindowCornerPreference(win->hwndFrame, false);
+        }
     } else {
         // COLOR_NONE (used while maximized) can leave bottom corners square after restore.
         dwm::SetWindowCornerPreference(win->hwndFrame, true);
@@ -11161,7 +11167,10 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars, int sidebarDx) {
     }
 
     // inset by border for resize hit-testing (only with custom caption, not when maximized/fullscreen)
-    if (win->tabsInTitlebar && !IsZoomed(win->hwndFrame) && !win->isFullScreen && !win->presentation) {
+    // Exit clears those flags before the window leaves the monitor. Insetting
+    // then paints a 1px frame border on the shared screen edge.
+    bool stillMonitor = WindowRect(win->hwndFrame) == GetFullscreenRect(win->hwndFrame);
+    if (win->tabsInTitlebar && !IsZoomed(win->hwndFrame) && !win->isFullScreen && !win->presentation && !stillMonitor) {
         rc.x += kFrameBorderSize;
         // top border is kFrameBorderSize - 1 because 1px is already NC area
         // (WM_NCCALCSIZE keeps 1px NC to prevent DWM transparent flash)
@@ -11740,6 +11749,9 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
     bool showToolbarBefore = gGlobalPrefs->showToolbar;
     AutoFreeStr fullscreenToolbarModeBefore(str::Dup(gGlobalPrefs->fullscreenToolbarMode));
     bool showAnnotToolbarButtonsBefore = gGlobalPrefs->showAnnotToolbarButtons;
+    bool showEbookToolbarButtonsBefore = gGlobalPrefs->showEbookToolbarButtons;
+    bool showDisplayToolbarButtonsBefore = gGlobalPrefs->showDisplayToolbarButtons;
+    bool showReadingToolbarButtonsBefore = gGlobalPrefs->showReadingToolbarButtons;
     bool showMenubarWithTabsBefore = gGlobalPrefs->showMenubarWithTabs;
     bool searchUIFloatingBefore = gGlobalPrefs->searchUIFloating;
     bool reloadModifiedBefore = gGlobalPrefs->reloadModifiedDocuments;
@@ -11854,7 +11866,10 @@ static void ShowOptionsDialog(HWND hwnd, int initialPage = 0) {
         return;
     }
 
-    bool toolbarLayoutChanged = gGlobalPrefs->showAnnotToolbarButtons != showAnnotToolbarButtonsBefore;
+    bool toolbarLayoutChanged = gGlobalPrefs->showAnnotToolbarButtons != showAnnotToolbarButtonsBefore ||
+                                gGlobalPrefs->showEbookToolbarButtons != showEbookToolbarButtonsBefore ||
+                                gGlobalPrefs->showDisplayToolbarButtons != showDisplayToolbarButtonsBefore ||
+                                gGlobalPrefs->showReadingToolbarButtons != showReadingToolbarButtonsBefore;
     bool toolbarVisibilityChanged = gGlobalPrefs->showToolbar != showToolbarBefore;
     bool fullscreenToolbarModeChanged = !str::EqI(fullscreenToolbarModeBefore, gGlobalPrefs->fullscreenToolbarMode);
     bool menuVisibilityChanged = gGlobalPrefs->showMenubarWithTabs != showMenubarWithTabsBefore;
@@ -12462,6 +12477,16 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
     }
 
     BeginFrameRedrawSuppression(win);
+    // Restoring the caption lets DWM draw its 1px border. While the window
+    // still covers the monitor, that border sits on the shared screen edge.
+    // The canvas pixels stay the page color; the line is only in the composition.
+    dwm::SetWindowBorderColor(win->hwndFrame, (COLORREF)DWMWA_COLOR_NONE);
+    // ShowWindow(SW_SHOWMAXIMIZED) does not go through the SC_MAXIMIZE
+    // handler, so that handler's transition disable does not run. Keep
+    // transitions off until the maximized overflow is clipped and redrawn.
+    BOOL disableTransitions = TRUE;
+    dwm::SetWindowAttribute(win->hwndFrame, DWMWA_TRANSITIONS_FORCEDISABLED, &disableTransitions,
+                            sizeof(disableTransitions));
     // Drop the overlay before the windowed toolbar is restored from ShouldShowToolbar.
     FullscreenToolbarHideOverlay(win);
     bool tocVisible = win->CurrentTab() && win->CurrentTab()->showToc;
@@ -12484,8 +12509,9 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
         }
     }
 
-    // restore DWM rounded corners and border
-    dwm::SetWindowRoundedCorners(win->hwndFrame, true);
+    // Keep the fullscreen DWM border off until the window leaves the monitor.
+    // Restoring it here draws a 1px border on the shared screen edge.
+    // UpdateWindowFrameBorderColor restores the border after the resize.
 
     // The maximize button always lands on a maximized window. The fullscreen
     // button returns to whichever state was current before entering.
@@ -12509,7 +12535,12 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
         // window is already maximized to the monitor and SW_SHOWMAXIMIZED
         // does not move it onto the work area.
         SetWindowPos(win->hwndFrame, HWND_NOTOPMOST, 0, 0, 0, 0, frameFlags);
+        dwm::SetWindowBorderColor(win->hwndFrame, (COLORREF)DWMWA_COLOR_NONE);
         ShowWindow(win->hwndFrame, SW_SHOWMAXIMIZED);
+        dwm::SetWindowBorderColor(win->hwndFrame, (COLORREF)DWMWA_COLOR_NONE);
+        // The maximized rect extends onto the neighbor. Hide that overflow
+        // before redraw is turned back on.
+        ClipFullscreenOverflowToMonitor(win->hwndFrame);
     } else {
         // Fullscreen left WS_MAXIMIZE set. A size change is ignored until that
         // is dropped, and SWP_NOSIZE while dropping it keeps the monitor rect.
@@ -12517,7 +12548,14 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
         ShowWindow(win->hwndFrame, SW_RESTORE);
         Rect dst = FrameRectInsideWorkArea(win->hwndFrame, win->nonFullScreenFrameRect);
         SetWindowPos(win->hwndFrame, HWND_NOTOPMOST, dst.x, dst.y, dst.dx, dst.dy, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        UpdateRestoredWindowRoundRgn(win);
     }
+    dwm::SetWindowBorderColor(win->hwndFrame, (COLORREF)DWMWA_COLOR_NONE);
+    // A nested SC_MAXIMIZE can turn transitions back on. Leave them off until
+    // the exit redraw below.
+    disableTransitions = TRUE;
+    dwm::SetWindowAttribute(win->hwndFrame, DWMWA_TRANSITIONS_FORCEDISABLED, &disableTransitions,
+                            sizeof(disableTransitions));
     // TODO: this ReportIf() fires in pre-release e.g. 64011
     // ReportIf(WindowRect(win.hwndFrame) != win.nonFullScreenFrameRect);
     // WM_SIZE may have laid out the still monitor-sized client from the frame
@@ -12560,6 +12598,9 @@ void ExitFullScreen(MainWindow* win, bool toMaximized) {
     RelayoutFrame(win);
     KeepPlacementNormalRect(win->hwndFrame, win->nonFullScreenFrameRect);
     ReadAloudBarUpdate(win);
+    disableTransitions = FALSE;
+    dwm::SetWindowAttribute(win->hwndFrame, DWMWA_TRANSITIONS_FORCEDISABLED, &disableTransitions,
+                            sizeof(disableTransitions));
 }
 
 void OnCaptionDoubleClick(MainWindow* win) {
@@ -17357,9 +17398,20 @@ static bool HwndHasWindowRgn(HWND hwnd) {
     return hwnd && GetWindowRgnBox(hwnd, &rc) != ERROR;
 }
 
+// SetWindowRgn(..., TRUE) repaints immediately. During a fullscreen exit that
+// repaint shows the maximized overflow on the neighboring monitor, even while
+// WM_SETREDRAW is off. Leave the repaint to EndFrameRedrawSuppression.
+static BOOL FrameRegionRedraw(HWND hwnd) {
+    MainWindow* win = FindMainWindowByHwnd(hwnd);
+    if (win && win->suppressFrameRedraw) {
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static void ClearHwndWindowRgn(HWND hwnd) {
     if (HwndHasWindowRgn(hwnd)) {
-        SetWindowRgn(hwnd, nullptr, TRUE);
+        SetWindowRgn(hwnd, nullptr, FrameRegionRedraw(hwnd));
     }
 }
 
@@ -17428,9 +17480,20 @@ static void ClipFullscreenOverflowToMonitor(HWND hwnd) {
     if (vis.IsEmpty() || vis == current) {
         ClearHwndWindowRgn(hwnd);
     } else {
-        HRGN rgn =
-            CreateRectRgn(vis.x - current.x, vis.y - current.y, vis.Right() - current.x, vis.Bottom() - current.y);
-        if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
+        RECT have{};
+        int wantL = vis.x - current.x;
+        int wantT = vis.y - current.y;
+        int wantR = vis.Right() - current.x;
+        int wantB = vis.Bottom() - current.y;
+        if (GetWindowRgnBox(hwnd, &have) != ERROR && have.left == wantL && have.top == wantT && have.right == wantR &&
+            have.bottom == wantB) {
+            if (!normal.IsEmpty()) {
+                KeepPlacementNormalRect(hwnd, normal);
+            }
+            return;
+        }
+        HRGN rgn = CreateRectRgn(wantL, wantT, wantR, wantB);
+        if (rgn && !SetWindowRgn(hwnd, rgn, FrameRegionRedraw(hwnd))) {
             DeleteObject(rgn);
         }
     }
@@ -17462,12 +17525,19 @@ static void UpdateRestoredWindowRoundRgn(MainWindow* win) {
         ClipFullscreenOverflowToMonitor(hwnd);
         return;
     }
+    // Exit clears the fullscreen flag before the window leaves the monitor.
+    // A restored round region sized to that monitor rect moves with the window
+    // when maximize shifts the origin onto the neighbor.
+    if (current == GetFullscreenRect(hwnd)) {
+        ClearHwndWindowRgn(hwnd);
+        return;
+    }
     if (!round) {
         ClearHwndWindowRgn(hwnd);
     } else if (current.dx >= 2 && current.dy >= 2) {
         int radius = RestoredWindowCornerRadius(hwnd);
         HRGN rgn = CreateRoundRectRgn(0, 0, current.dx + 1, current.dy + 1, radius * 2, radius * 2);
-        if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
+        if (rgn && !SetWindowRgn(hwnd, rgn, FrameRegionRedraw(hwnd))) {
             DeleteObject(rgn);
         }
     }
@@ -17543,6 +17613,12 @@ static void PaintRestoredWindowRoundBorder(HWND hwnd, HDC hdc, const RECT& clien
 constexpr UINT kWmNcUahDrawCaption = 0x00AE;
 constexpr UINT kWmNcUahDrawFrame = 0x00AF;
 
+// Exit clears fullscreen before the window leaves the monitor. The 1px NC
+// strip is still the monitor edge then, and painting it gray flashes a line.
+static bool FrameStillCoversMonitor(HWND hwnd) {
+    return hwnd && WindowRect(hwnd) == GetFullscreenRect(hwnd);
+}
+
 static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool* callDef, MainWindow* win) {
     switch (msg) {
         case WM_SETTINGCHANGE:
@@ -17579,6 +17655,10 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             return 0;
 
         case WM_NCPAINT: {
+            if (win && (win->isFullScreen || win->presentation || FrameStillCoversMonitor(hwnd))) {
+                *callDef = false;
+                return 0;
+            }
             // paint the 1px NC strips at top/bottom with the correct color
             HDC hdc = GetWindowDC(hwnd);
             if (hdc) {
@@ -17620,6 +17700,13 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         case WM_PAINT: {
             if (win->isFullScreen || win->presentation) {
                 break; // no custom caption painting in fullscreen
+            }
+            if (FrameStillCoversMonitor(hwnd)) {
+                PAINTSTRUCT ps;
+                BeginPaint(hwnd, &ps);
+                EndPaint(hwnd, &ps);
+                *callDef = false;
+                return 0;
             }
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
@@ -17743,7 +17830,10 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         case WM_NCCALCSIZE: {
             RECT* r = wp == TRUE ? &((NCCALCSIZE_PARAMS*)lp)->rgrc[0] : (RECT*)lp;
             bool isFullScreen = win->isFullScreen || win->presentation;
-            if (IsZoomed(hwnd) && !isFullScreen) {
+            // Exit clears fullscreen while the window is still the monitor.
+            // A 1px NC inset then exposes the top row, and that row flashes.
+            bool monitorSized = ToRect(*r) == GetFullscreenRect(hwnd) || FrameStillCoversMonitor(hwnd);
+            if (IsZoomed(hwnd) && !isFullScreen && !monitorSized) {
                 // The maximized outer frame extends beyond the work area. Global
                 // system metrics can still describe the old monitor during a
                 // cross-DPI move, leaving an unpainted row at the screen edge.
@@ -17756,7 +17846,7 @@ static LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                     r->right -= frameX;
                     r->bottom -= frameY;
                 }
-            } else if (isFullScreen) {
+            } else if (isFullScreen || monitorSized) {
                 // EnterFullScreen sets the fullscreen flag before the window
                 // leaves the maximized overflow rect. Keep the client on the
                 // monitor for that interval, and after the window is the monitor.

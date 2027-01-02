@@ -3198,9 +3198,26 @@ static int layout_table(fz_context* ctx, layout_data* ld, fz_html_box* box) {
         if (min_tabw >= avail_w) {
             /* The minimum table width is equal to or wider than the available space.
              * Assign the minimum widths and let the lines overflow...
+             * A table that asked for a width (Markdown sets width:100%) stays on
+             * the page: scale the minimum columns into that width so the right
+             * edge is not clipped. Cell text wraps with overflow-wrap.
              */
-            box->s.layout.w = min_tabw;
-            for (col = 0; col < ncol; ++col) colw[col].actual = colw[col].min;
+            if (table_has_width && avail_w > 1 && ncol > 0) {
+                float inner = avail_w - spacing * (ncol + 1);
+                float minInner = min_tabw - spacing * (ncol + 1);
+                if (inner < 1) {
+                    inner = 1;
+                }
+                if (minInner < 1) {
+                    minInner = 1;
+                }
+                float scale = inner / minInner;
+                box->s.layout.w = avail_w;
+                for (col = 0; col < ncol; ++col) colw[col].actual = colw[col].min * scale;
+            } else {
+                box->s.layout.w = min_tabw;
+                for (col = 0; col < ncol; ++col) colw[col].actual = colw[col].min;
+            }
         } else if (max_tabw <= avail_w && !table_has_width) {
             /* The maximum table width fits within the available space. */
             /* Set the columns to their maximum widths. */
