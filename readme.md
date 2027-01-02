@@ -5,7 +5,7 @@ A Windows document reader based on SumatraPDF, with Chinese ebook improvements, 
 
 **非官方社区增强版 / Unofficial fork** · 与 [sumatrapdfreader.org](https://www.sumatrapdfreader.org/) 无隶属关系 / Not affiliated with the official project.
 
-**当前版本 / Current release: [3.7.198](https://github.com/dengxibo/sumatrapdf-plus/releases/tag/3.7.198)** · [下载 / Downloads](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) · [Gitee 下载](https://gitee.com/dengxibo/sumatrapdf-plus/releases) · [手册 / Manual](docs/plus-manual.md) · [快捷键 / Shortcuts](docs/plus-shortcuts.md) · [更新记录 / Changelog](docs/md/Version-history.md) · [反馈 / Issues](https://github.com/dengxibo/sumatrapdf-plus/issues)
+**当前版本 / Current release: [3.7.199](https://github.com/dengxibo/sumatrapdf-plus/releases/tag/3.7.199)** · [下载 / Downloads](https://github.com/dengxibo/sumatrapdf-plus/releases/latest) · [Gitee 下载](https://gitee.com/dengxibo/sumatrapdf-plus/releases) · [手册 / Manual](docs/plus-manual.md) · [快捷键 / Shortcuts](docs/plus-shortcuts.md) · [更新记录 / Changelog](docs/md/Version-history.md) · [反馈 / Issues](https://github.com/dengxibo/sumatrapdf-plus/issues)
 
 ![Sumatra PDF Plus](docs/github-social-preview.png)
 
@@ -29,9 +29,9 @@ Supported formats include PDF, EPUB, MOBI, AZW/AZW3, FB2, CHM, CBZ/CBR, DjVu, XP
 
 ### Gitee · 推荐下载
 
-- [3.7.198 发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases)
-- 可下载 `SumatraPDF-Plus.exe` 和 `SumatraPDF-Plus-3.7.198-arm64.dmg`。安装包和便携完整包超过 Gitee 单文件 100 MB 限制，所以是分卷：`SumatraPDF-Plus-install.part1.rar` 与 `part2`，以及 `SumatraPDF-Plus-portable.part1.rar` 与 `part2`。两个分卷放在同一文件夹，用 WinRAR 或 7-Zip 打开 `part1`。
-  Download `SumatraPDF-Plus.exe` and `SumatraPDF-Plus-3.7.198-arm64.dmg` from the [Gitee release page](https://gitee.com/dengxibo/sumatrapdf-plus/releases). The installer and portable package are split there because a Gitee file cannot exceed 100 MB. Put both volumes in one folder and open `part1` with WinRAR or 7-Zip.
+- [3.7.199 发布页](https://gitee.com/dengxibo/sumatrapdf-plus/releases)
+- 可下载 `SumatraPDF-Plus.exe` 和 `SumatraPDF-Plus-3.7.199-arm64.dmg`。安装包和便携完整包超过 Gitee 单文件 100 MB 限制，所以是分卷：`SumatraPDF-Plus-install.part1.rar` 与 `part2`，以及 `SumatraPDF-Plus-portable.part1.rar` 与 `part2`。两个分卷放在同一文件夹，用 WinRAR 或 7-Zip 打开 `part1`。
+  Download `SumatraPDF-Plus.exe` and `SumatraPDF-Plus-3.7.199-arm64.dmg` from the [Gitee release page](https://gitee.com/dengxibo/sumatrapdf-plus/releases). The installer and portable package are split there because a Gitee file cannot exceed 100 MB. Put both volumes in one folder and open `part1` with WinRAR or 7-Zip.
 
 ### GitHub · 源码 / 备用下载
 
