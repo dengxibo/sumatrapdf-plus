@@ -1,6 +1,6 @@
 [SumatraPDF]
-Latest: 3.7.199
-PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.199/SumatraPDF-Plus.exe
-DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.199/SumatraPDF-Plus-3.7.199-arm64.dmg
-Notes: The facing-page button matches the split view. The enter-fullscreen caption button matches maximize and restore. Switching tabs or dragging the window no longer flashes the system blue caption.
-NotesZh: 双页按钮改成和分栏相同的外框。进入全屏按钮和最大化、还原一样大。切换标签或拖动窗口时，标题栏不再闪出系统蓝底。
+Latest: 3.7.200
+PortableExe64: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.200/SumatraPDF-Plus.exe
+DmgUrl: https://github.com/dengxibo/sumatrapdf-plus/releases/download/3.7.200/SumatraPDF-Plus-3.7.200-arm64.dmg
+Notes: Markdown shows relative images, math, fitted wide tables, and highlighted wrapped code. New settings turn on smooth scrolling and fast scrollbar paging. The main toolbar can hide annotation, ebook, display, and reading button groups. Leaving fullscreen on two monitors no longer flashes the neighboring edge or a thin top line.
+NotesZh: Markdown 会显示相对路径图片和公式，宽表会缩进页面，代码块会高亮并折行。新设置默认打开平滑滚动和滚动条快速翻页。主工具栏可以分别隐藏标注、电子书、显示和朗读按钮。双显示器退出全屏时，旁边屏幕和顶边不再闪线。
